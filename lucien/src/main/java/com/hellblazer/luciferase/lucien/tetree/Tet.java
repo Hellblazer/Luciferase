@@ -1960,35 +1960,16 @@ public class Tet implements Spatial.aabt, HybridElement {
     }
 
     /**
-     * Get the coordinates using the subdivision-compatible vertex system where V3 = anchor + (h,h,h). This method is
-     * specifically for geometric subdivision operations to ensure compatibility with the Bey refinement algorithm.
+     * The four vertices of this tetrahedron. Since the type alignment with t8code dtet (RDR-010, Luciferase-4pd) this
+     * is the same array {@link #coordinates()} returns: v3 is the opposite cube corner, anchor + (h,h,h), for every
+     * type, so there is no separate subdivision coordinate space. {@link BeySubdivision} uses {@link #coordinates()}.
+     * The method stays for callers that still name it.
      *
      * @return array of 4 Point3i vertices in canonical order [v0, v1, v2, v3]
+     * @see #coordinates()
      */
     public Point3i[] subdivisionCoordinates() {
-        var coords = new Point3i[4];
-        var h = length();
-
-        // Same ei/ej computation as standard coordinates
-        int ei = type / 2;
-        int ej = (ei + ((type % 2 == 0) ? 2 : 1)) % 3;
-
-        // vertex 0: anchor coordinates (x, y, z)
-        coords[0] = new Point3i(x, y, z);
-
-        // vertex 1: anchor + h in dimension ei
-        coords[1] = new Point3i(x, y, z);
-        addToDimension(coords[1], ei, h);
-
-        // vertex 2: anchor + h in dimension ei + h in dimension ej
-        coords[2] = new Point3i(x, y, z);
-        addToDimension(coords[2], ei, h);
-        addToDimension(coords[2], ej, h);
-
-        // vertex 3: anchor + (h,h,h) for subdivision compatibility
-        coords[3] = new Point3i(x + h, y + h, z + h);
-
-        return coords;
+        return coordinates();
     }
 
     /**

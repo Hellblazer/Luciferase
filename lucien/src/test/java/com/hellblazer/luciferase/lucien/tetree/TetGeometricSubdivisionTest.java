@@ -1,10 +1,17 @@
 package com.hellblazer.luciferase.lucien.tetree;
 
 import com.hellblazer.luciferase.geometry.MortonCurve;
+import com.hellblazer.luciferase.lucien.Constants;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Point3i;
+import java.util.ArrayList;
+import java.util.Random;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -27,57 +34,51 @@ public class TetGeometricSubdivisionTest {
                      "Should not be able to subdivide at max refinement level");
     }
 
-    @Test
-    void testGeometricSubdivideProducesContainedChildren() {
-        // Create a parent tetrahedron
-        // At level 8 with max refinement 21, cellSize = 8192
-        // Use coordinates that are valid multiples of 8192 (4096 * 4 = 2 * 8192)
-        Tet parent = new Tet(4096 * 4, 4096 * 4, 4096 * 4, (byte) 8, (byte) 0);
+    /**
+     * Every vertex of every child lies in the parent, for all six types at several levels, with seeded anchors away
+     * from the origin. Containment is checked twice: by {@code contains12DOP} (exact: vertices are ints below 2^21, so
+     * they are exact floats) and by barycentric coordinates on the parent's vertices.
+     */
+    @ParameterizedTest(name = "type {0} level {1}")
+    @MethodSource("typesAndLevels")
+    void testGeometricSubdivideProducesContainedChildren(int type, int level) {
+        int h = Constants.lengthAtLevel((byte) level);
+        int cellsPerAxis = 1 << level;
+        var random = new Random(31L * type + level);
+        Tet parent = new Tet(h * random.nextInt(cellsPerAxis), h * random.nextInt(cellsPerAxis),
+                             h * random.nextInt(cellsPerAxis), (byte) level, (byte) type);
 
-        // Subdivide it
         Tet[] children = parent.geometricSubdivide();
-
-        // Verify we get 8 children
         assertEquals(8, children.length, "Should produce 8 children");
 
-        // Get parent vertices in subdivision coordinate space
-        Point3i[] parentSubdivVerts = parent.subdivisionCoordinates();
-        Point3f[] parentFloatVerts = toFloatArray(parentSubdivVerts);
-
-        // Check that all children are contained in subdivision space
-        int containedCount = 0;
+        Point3f[] parentFloatVerts = toFloatArray(parent.coordinates());
         for (int i = 0; i < 8; i++) {
             Tet child = children[i];
-
-            // Child should be at next level
-            assertEquals(parent.l() + 1, child.l(), "Child should be at next level");
-
-            // Check containment in subdivision coordinate space
-            Point3i[] childSubdivVerts = child.subdivisionCoordinates();
-            boolean isContained = true;
-
-            for (Point3i vertex : childSubdivVerts) {
-                Point3f p = new Point3f(vertex.x, vertex.y, vertex.z);
-                if (!TetrahedralGeometry.containsPoint(p, parentFloatVerts)) {
-                    isContained = false;
-                    break;
-                }
-            }
-
-            if (isContained) {
-                containedCount++;
+            assertEquals(parent.l() + 1, child.l(), "Child " + i + " should be at next level");
+            for (Point3i vertex : child.coordinates()) {
+                assertTrue(parent.contains12DOP(vertex.x, vertex.y, vertex.z),
+                           "child " + i + " vertex " + vertex + " outside parent " + parent + " (12-DOP)");
+                assertTrue(TetrahedralGeometry.containsPoint(new Point3f(vertex.x, vertex.y, vertex.z),
+                                                             parentFloatVerts),
+                           "child " + i + " vertex " + vertex + " outside parent " + parent + " (barycentric)");
             }
         }
+    }
 
-        // All children should be contained in subdivision space
-        assertEquals(8, containedCount,
-                     "All 8 children should be geometrically contained within parent in subdivision space");
+    static Stream<Arguments> typesAndLevels() {
+        var args = new ArrayList<Arguments>();
+        for (int type = 0; type < 6; type++) {
+            for (int level : new int[] { 1, 4, 8, 12, 16, 20 }) {
+                args.add(Arguments.of(type, level));
+            }
+        }
+        return args.stream();
     }
 
     @Test
     void testSubdivisionCoordinatesMatchCoordinates() {
-        // Since the type alignment with t8code dtet (RDR-010, Luciferase-4pd), coordinates() already has
-        // v3 = anchor + (h,h,h) for every type, so subdivisionCoordinates() must be the same four vertices.
+        // Since the type alignment with t8code dtet (RDR-010, Luciferase-4pd), coordinates() has
+        // v3 = anchor + (h,h,h) for every type, and subdivisionCoordinates() returns the same four vertices.
         // At level 10 with max refinement 21, cellSize = 2048; anchors are multiples of it.
         int h = 1 << (MortonCurve.MAX_REFINEMENT_LEVEL - 10);
         for (byte type = 0; type < 6; type++) {

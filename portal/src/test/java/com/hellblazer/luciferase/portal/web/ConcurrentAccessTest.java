@@ -275,20 +275,81 @@ class ConcurrentAccessTest {
                             failures.add(label + ": info " + infoResponse.code() + " " + info);
                         }
                     } catch (Throwable e) {
-                        failures.add(label + ": " + e);
+                        failures.add(label + ": " + describe(e));
                     } finally {
                         latch.countDown();
                     }
                 });
             }
 
-            assertTrue(latch.await(60, TimeUnit.SECONDS), "All threads should complete");
-            executor.shutdown();
+            var completed = latch.await(60, TimeUnit.SECONDS);
+            executor.shutdownNow();
+            assertTrue(completed, "All threads should complete; " + successCount.get() + " succeeded; failures: "
+                                  + failures);
             assertEquals(5, successCount.get(), "All sessions should work correctly; failures: " + failures);
         });
     }
 
+    /**
+     * A DELETE that races with requests that touch the session must leave no session behind: every touch is a
+     * get-then-put, and a put after the delete's remove would put the deleted session back.
+     */
+    @Test
+    void deleteRacingWithTouchesLeavesNoSession() throws Exception {
+        var server = new SpatialInspectorServer(0);
+        JavalinTest.test(server.app(), (javalin, client) -> {
+            var executor = Executors.newFixedThreadPool(4);
+            var resurrected = new ConcurrentLinkedQueue<String>();
+            var errors = new ConcurrentLinkedQueue<String>();
+            try {
+                for (var round = 0; round < 300; round++) {
+                    var sessionId = extractJsonField(client.post("/api/session/create").body().string(), "sessionId");
+                    assertNotNull(sessionId, "session created");
+                    var stop = new java.util.concurrent.atomic.AtomicBoolean(false);
+                    var started = new CountDownLatch(4);
+                    var touches = new ArrayList<Future<?>>();
+                    for (var t = 0; t < 4; t++) {
+                        touches.add(executor.submit(() -> {
+                            started.countDown();
+                            try {
+                                while (!stop.get()) {
+                                    client.get("/api/session/" + sessionId).body().close();
+                                }
+                            } catch (Throwable e) {
+                                errors.add(e.toString());
+                            }
+                        }));
+                    }
+                    assertTrue(started.await(60, TimeUnit.SECONDS), "touch threads started");
+                    var deleted = client.delete("/api/session/" + sessionId);
+                    assertEquals(200, deleted.code(), "delete");
+                    stop.set(true);
+                    for (var touch : touches) {
+                        touch.get(60, TimeUnit.SECONDS);
+                    }
+                    if (client.get("/api/session/" + sessionId).code() != 404) {
+                        resurrected.add(sessionId);
+                    }
+                }
+            } finally {
+                executor.shutdownNow();
+            }
+            assertTrue(errors.isEmpty(), "touch errors: " + errors);
+            assertTrue(resurrected.isEmpty(), "deleted sessions that came back after a racing touch: " + resurrected);
+        });
+    }
+
     // ===== Helper Methods =====
+
+    /** The throwable and its first eight stack frames, so a swallowed failure says where it came from. */
+    private static String describe(Throwable e) {
+        var sb = new StringBuilder(e.toString());
+        var frames = e.getStackTrace();
+        for (var i = 0; i < Math.min(8, frames.length); i++) {
+            sb.append("\n    at ").append(frames[i]);
+        }
+        return sb.toString();
+    }
 
     private String extractJsonField(String json, String field) {
         var marker = "\"" + field + "\":\"";
