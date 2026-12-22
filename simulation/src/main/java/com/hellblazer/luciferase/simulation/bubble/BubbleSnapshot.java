@@ -74,8 +74,10 @@ import java.util.UUID;
  * {@link #atRank(int)} reads a record by rank.
  * <p>
  * <b>Positions tested.</b> The distance test reads the positions from one array, three floats to a record in rank order,
- * filled when the snapshot is built, so a query does not follow a record to its point for every record it tests. They are
- * the floats the records held then; since no caller modifies a record of a snapshot, they are the records' positions.
+ * filled when the snapshot is built, so a query does not follow a record to its point for every record it tests.
+ * <b>A record's point must not be changed after the snapshot is built.</b> The point is a mutable object that
+ * {@link #records()}, {@link #atRank(int)} and every query hand out. If it is changed, queries still answer from the
+ * positions as they were, while whoever reads {@code position()} on the record sees the new one.
  * <p>
  * <b>Entity box.</b> The snapshot holds the tight axis-aligned box around its records' positions
  * ({@link #entityBox()}), found in the same pass that checks the positions, so it costs nothing extra to ask for.
@@ -264,7 +266,11 @@ public final class BubbleSnapshot implements Perception.Source {
         return ownerId;
     }
 
-    /** The frozen records, in the order given when the snapshot was made (not rank order). Unmodifiable. */
+    /**
+     * The frozen records, in the order given when the snapshot was made (not rank order). The list is unmodifiable. The
+     * records' points and velocities are not, and a caller must not change them: queries read a copy of the positions
+     * taken when the snapshot was built, so a record whose point is moved afterwards is still found where it was.
+     */
     public List<EntityRecord> records() {
         return records;
     }
@@ -296,7 +302,9 @@ public final class BubbleSnapshot implements Perception.Source {
     }
 
     /**
-     * The record of rank {@code rank}: the {@code rank}th record in id order.
+     * The record of rank {@code rank}: the {@code rank}th record in id order. The record is the snapshot's own and a
+     * caller must not change its point or velocity: queries read a copy of the positions taken when the snapshot was
+     * built, so a record whose point is moved afterwards is still found where it was.
      *
      * @throws IndexOutOfBoundsException if {@code rank} is negative or at least {@link #size()}
      */
