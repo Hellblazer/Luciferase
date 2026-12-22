@@ -161,11 +161,13 @@ class ESVOModesTreeTest {
     }
 
     @Test
-    void aRadiusOfNoMoreThanOneVoxelDiagonalLeavesNoRay() {
+    void aRadiusShorterThanTheDistanceToTheWallSeesNoWall() {
         var vertex = new Vector3f(0.25f, 0.5f, 0.5f);
         var tree = wallAndVertex(vertex);
-        // The diagonal at level 3 is sqrt(3) / 8 = 0.2165
+        // the wall begins 0.25 from the vertex; a ray of radius 0.2165 (one voxel diagonal at level 3) cannot reach it
         assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, vertex, new Vector3f(1, 0, 0), 4, 0.2165f, 3), 1e-6f);
+        // and a radius of 0.01 is no special case: the voxel of the vertex is ignored, nothing else is in reach
+        assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, vertex, new Vector3f(1, 0, 0), 64, 0.01f, 3), 1e-6f);
     }
 
     /** A plane of voxels one thick at level 3, z in [0.375, 0.5), over the whole of x and y: nothing above it. */
@@ -215,14 +217,8 @@ class ESVOModesTreeTest {
         assertEquals(0.5f, ESVOAmbientMode.aoValue(tree, vertex, new Vector3f(0, 0, 1), 4, 0.5f, 3), 1e-6f);
     }
 
-    /**
-     * A crease: the floor of {@link #flatPlane}, and a wall one voxel thick (x in [0.5, 0.625)) from the floor up to z = 1,
-     * at a vertex of the floor 0.12 from the wall. The values are what the rule gives, pinned: the hemisphere above the
-     * floor is half open (rays toward -x leave) and half against the wall (rays with a +x component meet it above the
-     * layer), less the rays that are too low to leave the layer before they meet the wall.
-     */
-    @Test
-    void aCreaseOfAFloorAndAWallAtTheVertexIsPinned() {
+    /** The floor of {@link #flatPlane} (z in [0.375, 0.5)) and a wall one voxel thick (x in [0.5, 0.625)) from the floor up. */
+    private static ESVOTraversal.Tree creaseOfFloorAndWall() {
         var points = new java.util.ArrayList<Vector3f>();
         for (int x = 0; x < 8; x++) {
             for (int y = 0; y < 8; y++) {
@@ -234,24 +230,195 @@ class ESVOModesTreeTest {
                 points.add(new Vector3f(0.5625f, (y + 0.5f) / 8, (z + 0.5f) / 8)); // the wall, x in [0.5, 0.625), z from 0.5
             }
         }
-        var tree = ESVOAmbientMode.buildTree(points, 3);
-        var vertex = new Vector3f(0.38f, 0.5f, 0.38f);
+        return ESVOAmbientMode.buildTree(points, 3);
+    }
+
+    /**
+     * A crease of a floor and a wall, with vertices of the floor at 0.4, 0.12, 0.05 and 0.01 from the wall: the value falls
+     * as the vertex nears the wall. A hit is ignored as the vertex's own surface only when the plane through the vertex passes
+     * through the voxel that was hit, so the lowest voxels of the wall (a voxel above the floor's layer) count however near the
+     * vertex is. The rule used to ignore any hit less than a voxel diagonal above the plane, so the corner got lighter: 1.0 at
+     * 0.4, 0.61 at 0.12 and 0.81 at 0.05. The values are pinned for the wall on +x (64 samples); {@link
+     * #aCreaseDarkensTowardTheWallWhicheverSideTheWallIsOn} has the other three sides. Pinned before the sampler took its azimuth
+     * from the radical inverse of the index: 1.0, 0.609375, 0.546875, 0.515625.
+     */
+    @Test
+    void aCreaseOfAFloorAndAWallDarkensTowardTheWall() {
+        var tree = creaseOfFloorAndWall();
         var normal = new Vector3f(0, 0, 1);
-        // 0.12 from the wall: 4 samples give 0.75, 64 give 39 of 64 unoccluded
-        assertEquals(0.75f, ESVOAmbientMode.aoValue(tree, vertex, normal, 4, 0.5f, 3), 1e-6f);
-        assertEquals(0.609375f, ESVOAmbientMode.aoValue(tree, vertex, normal, 64, 0.5f, 3), 1e-6f);
-        // 0.05 from the wall reads lighter, 52 of 64, not darker: a hit on the wall less than a diagonal (0.2165) above the
-        // vertex's plane counts as the vertex's own layer and the ray goes on past it, and the nearer the wall, the larger
-        // the share of the rays that meet it that low (the same limit as the README sentence on occluders under 1.73 voxels)
-        assertEquals(0.8125f, ESVOAmbientMode.aoValue(tree, new Vector3f(0.45f, 0.5f, 0.38f), normal, 64, 0.5f, 3), 1e-6f);
-        // 0.4 from the wall is beyond what a ray of radius 0.5 less the start reaches
-        assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, new Vector3f(0.1f, 0.5f, 0.38f), normal, 64, 0.5f, 3), 1e-6f);
+        float at04 = ESVOAmbientMode.aoValue(tree, new Vector3f(0.1f, 0.5f, 0.38f), normal, 64, 0.5f, 3);
+        float at012 = ESVOAmbientMode.aoValue(tree, new Vector3f(0.38f, 0.5f, 0.38f), normal, 64, 0.5f, 3);
+        float at005 = ESVOAmbientMode.aoValue(tree, new Vector3f(0.45f, 0.5f, 0.38f), normal, 64, 0.5f, 3);
+        float at001 = ESVOAmbientMode.aoValue(tree, new Vector3f(0.49f, 0.5f, 0.38f), normal, 64, 0.5f, 3);
+        // 0.4 from the wall a ray reaches it within 0.5 only when it lies within 37 degrees of the x axis, and it meets the wall
+        // above the floor's layer (z 0.5) only when it also rises 0.3 per unit of x or more: 3 of the 64 rays do both
+        assertEquals(0.953125f, at04, 1e-6f, "0.4 from the wall: 3 of 64 rays reach the wall above the floor's layer");
+        assertEquals(0.71875f, at012, 1e-6f);
+        assertEquals(0.640625f, at005, 1e-6f);
+        assertEquals(0.640625f, at001, 1e-6f);
+        assertTrue(at005 <= at012 && at012 <= at04, "0.05: " + at005 + ", 0.12: " + at012 + ", 0.4: " + at04);
+        assertTrue(at001 <= at005, "0.01: " + at001 + ", 0.05: " + at005);
+        assertEquals(0.75f, ESVOAmbientMode.aoValue(tree, new Vector3f(0.38f, 0.5f, 0.38f), normal, 4, 0.5f, 3), 1e-6f);
+    }
+
+    /** A point of {@link #creaseOfFloorAndWall} turned to put the wall on +x (0), -x (1), +y (2) or -y (3) of the vertices. */
+    private static Vector3f orient(Vector3f p, int orientation) {
+        return switch (orientation) {
+            case 0 -> new Vector3f(p.x, p.y, p.z);
+            case 1 -> new Vector3f(1.0f - p.x, p.y, p.z);
+            case 2 -> new Vector3f(p.y, p.x, p.z);
+            default -> new Vector3f(p.y, 1.0f - p.x, p.z);
+        };
+    }
+
+    private static final String[] WALL_SIDES = { "+x", "-x", "+y", "-y" };
+
+    /** The crease with the wall on one side: the floor and the wall of {@link #creaseOfFloorAndWall}, turned. */
+    private static ESVOTraversal.Tree creaseWithWall(int orientation) {
+        var points = new java.util.ArrayList<Vector3f>();
+        for (int x = 0; x < 8; x++) {
+            for (int y = 0; y < 8; y++) {
+                points.add(orient(new Vector3f((x + 0.5f) / 8, (y + 0.5f) / 8, 0.4f), orientation));
+            }
+        }
+        for (int y = 0; y < 8; y++) {
+            for (int z = 4; z < 8; z++) {
+                points.add(orient(new Vector3f(0.5625f, (y + 0.5f) / 8, (z + 0.5f) / 8), orientation));
+            }
+        }
+        return ESVOAmbientMode.buildTree(points, 3);
+    }
+
+    /** The values at 0.4, 0.12, 0.05 and 0.01 from the wall of a crease with the wall on one side, 64 samples, radius 0.5. */
+    private static float[] creaseValues(int orientation) {
+        var tree = creaseWithWall(orientation);
+        var normal = new Vector3f(0, 0, 1);
+        float[] xs = { 0.1f, 0.38f, 0.45f, 0.49f };
+        var values = new float[4];
+        for (int k = 0; k < 4; k++) {
+            values[k] = ESVOAmbientMode.aoValue(tree, orient(new Vector3f(xs[k], 0.5f, 0.38f), orientation), normal, 64, 0.5f, 3);
+        }
+        return values;
+    }
+
+    /**
+     * The wall on any of the four sides: the value falls toward the wall for each, and the four agree. With the sampler that
+     * took the azimuth and the elevation both from the sample's index, the rays lay on one spiral, and the value for the wall
+     * on -y read 0.891, 0.609, 0.797 and 0.859 (lighter toward the wall) where the wall on +x read 1.0, 0.609, 0.547, 0.516.
+     * Now the four read 0.953, 0.719, 0.641, 0.641 (+x), 0.953, 0.703, 0.656, 0.609 (-x), 0.953, 0.703, 0.641, 0.641 (+y) and
+     * 0.953, 0.734, 0.641, 0.641 (-y).
+     */
+    @Test
+    void aCreaseDarkensTowardTheWallWhicheverSideTheWallIsOn() {
+        float[][] values = new float[4][];
+        for (int o = 0; o < 4; o++) {
+            values[o] = creaseValues(o);
+            var v = values[o];
+            String shown = WALL_SIDES[o] + ": " + java.util.Arrays.toString(v);
+            assertTrue(v[3] <= v[2] && v[2] <= v[1] && v[1] <= v[0], "the value falls toward the wall, wall on " + shown);
+        }
+        for (int k = 0; k < 4; k++) {
+            for (int o = 1; o < 4; o++) {
+                assertEquals(values[0][k], values[o][k], CREASE_ORIENTATION_TOLERANCE,
+                             "distance " + k + ": the wall on " + WALL_SIDES[o] + " against the wall on +x");
+            }
+        }
+    }
+
+    /** The values of the four orientations agree to this much at 64 samples (2.5 rays of 64; they differ by 2 rays at most). */
+    private static final float CREASE_ORIENTATION_TOLERANCE = 0.04f;
+
+    /**
+     * The samples cover the hemisphere: at 64 samples, around each of three normals, every one of eight azimuth sectors has
+     * rays below and above 45 degrees from the tangent plane (dot with the normal under and over 0.7), and the mean of the
+     * directions (cosine-weighted already) lies along the normal: its component along the normal is 2/3 and each of its
+     * components across the normal is 0. With the azimuth a function of the index that rose with the elevation, a sector held
+     * only the low rays or only the high ones, and the mean leaned 0.12 across the normal.
+     */
+    @Test
+    void theSamplesCoverTheHemisphereAndTheirMeanIsAlongTheNormal() {
+        var normals = new Vector3f[] { new Vector3f(0, 0, 1), new Vector3f(0.6f, 0.0f, 0.8f), new Vector3f(-0.48f, 0.6f, -0.64f) };
+        for (var normal : normals) {
+            var tangent = new Vector3f();
+            tangent.cross(normal, Math.abs(normal.x) < 0.9f ? new Vector3f(1, 0, 0) : new Vector3f(0, 1, 0));
+            tangent.normalize();
+            var bitangent = new Vector3f();
+            bitangent.cross(normal, tangent);
+            int[][] sectors = new int[8][2];
+            var mean = new Vector3f();
+            int samples = 64;
+            for (int i = 0; i < samples; i++) {
+                var d = ESVOAmbientMode.hemisphereRay(normal, i, samples);
+                float along = d.dot(normal);
+                assertTrue(along > 0, "above the tangent plane, sample " + i);
+                assertEquals(1.0f, d.length(), 1e-5f);
+                double azimuth = Math.atan2(d.dot(bitangent), d.dot(tangent));
+                int sector = (int) Math.floor((azimuth + Math.PI) / (Math.PI / 4));
+                sectors[Math.min(7, sector)][along < 0.7f ? 0 : 1]++;
+                mean.add(d);
+            }
+            mean.scale(1.0f / samples);
+            for (int sector = 0; sector < 8; sector++) {
+                assertTrue(sectors[sector][0] >= 1 && sectors[sector][1] >= 1,
+                           "sector " + sector + " holds " + sectors[sector][0] + " low and " + sectors[sector][1] + " high rays, normal " + normal);
+            }
+            assertEquals(2.0f / 3.0f, mean.dot(normal), 0.01f, "mean along the normal " + normal);
+            assertEquals(0.0f, mean.dot(tangent), 0.02f, "mean across the normal " + normal);
+            assertEquals(0.0f, mean.dot(bitangent), 0.02f, "mean across the normal " + normal);
+        }
+    }
+
+    /**
+     * A step one voxel high: the floor (z in [0.375, 0.5)) with a second layer (z in [0.5, 0.625)) over x from 0.5, turned to
+     * each of the four sides. The plane through a vertex of the lower floor does not pass through a voxel of the upper layer,
+     * whether the vertex is at the bottom of its voxel (z = 0.38) or at the top (0.49, 0.01 from the layer), so the step's
+     * voxels count. The same floor without the step reads 1. Pinned for the step on +x at the bottom of the voxel: 0.625 (it was
+     * 0.578125 before the sampler changed); at the bottom of the voxel the four sides read 0.625 (+x), 0.625 (-x), 0.640625 (+y) and 0.609375 (-y), and at the top 0.703125, 0.703125, 0.6875 and 0.6875.
+     */
+    @Test
+    void aStepOneVoxelHighOccludes() {
+        for (int o = 0; o < 4; o++) {
+            var floor = new java.util.ArrayList<Vector3f>();
+            for (int x = 0; x < 8; x++) {
+                for (int y = 0; y < 8; y++) {
+                    floor.add(orient(new Vector3f((x + 0.5f) / 8, (y + 0.5f) / 8, 0.4f), o));
+                }
+            }
+            var withStep = new java.util.ArrayList<>(floor);
+            for (int x = 4; x < 8; x++) {
+                for (int y = 0; y < 8; y++) {
+                    withStep.add(orient(new Vector3f((x + 0.5f) / 8, (y + 0.5f) / 8, 0.55f), o));   // the step, z in [0.5, 0.625)
+                }
+            }
+            var flat = ESVOAmbientMode.buildTree(floor, 3);
+            var stepped = ESVOAmbientMode.buildTree(withStep, 3);
+            var normal = new Vector3f(0, 0, 1);
+            for (float z : new float[] {0.38f, 0.49f}) {
+                var vertex = orient(new Vector3f(0.45f, 0.5f, z), o);
+                assertEquals(1.0f, ESVOAmbientMode.aoValue(flat, vertex, normal, 64, 0.5f, 3), 1e-6f, "no step, step side " + WALL_SIDES[o] + ", z " + z);
+                float value = ESVOAmbientMode.aoValue(stepped, vertex, normal, 64, 0.5f, 3);
+                assertTrue(value <= 0.75f, "the step occludes a quarter or more of the hemisphere, step on " + WALL_SIDES[o] + ", z " + z + ": " + value);
+            }
+        }
+        var floor = new java.util.ArrayList<Vector3f>();
+        var withStep = new java.util.ArrayList<Vector3f>();
+        for (int x = 0; x < 8; x++) {
+            for (int y = 0; y < 8; y++) {
+                floor.add(new Vector3f((x + 0.5f) / 8, (y + 0.5f) / 8, 0.4f));
+                if (x >= 4) {
+                    withStep.add(new Vector3f((x + 0.5f) / 8, (y + 0.5f) / 8, 0.55f));
+                }
+            }
+        }
+        withStep.addAll(floor);
+        var stepped = ESVOAmbientMode.buildTree(withStep, 3);
+        assertEquals(0.625f, ESVOAmbientMode.aoValue(stepped, new Vector3f(0.45f, 0.5f, 0.38f), new Vector3f(0, 0, 1), 64, 0.5f, 3), 1e-6f);
     }
 
     /**
      * A plane tilted 45 degrees about y, as the staircase of voxels one thick at level 3 (a voxel per 1/8 step in x and z). A
-     * vertex on it, with the normal of the plane: the value the rule gives is pinned; the staircase's treads are voxels
-     * the layer rule has to skip, and a step is up to one diagonal high.
+     * vertex on it, with the normal of the plane: the value the rule gives is pinned; the staircase's voxels are all
+     * ones the vertex's plane passes through, so the rule skips them.
      */
     @Test
     void aTiltedPlaneIsPinned() {
@@ -264,10 +431,171 @@ class ESVOModesTreeTest {
         var tree = ESVOAmbientMode.buildTree(points, 3);
         var vertex = new Vector3f(0.5f, 0.5f, 0.5f);
         var normal = new Vector3f(-0.70710678f, 0, 0.70710678f);
-        // the treads of the staircase are within a diagonal of the plane, so the whole plane reads 1
+        // the plane passes through every voxel of the staircase, so the whole plane reads 1
         assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, vertex, normal, 4, 0.5f, 3), 1e-6f);
         assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, vertex, normal, 64, 0.5f, 3), 1e-6f);
         assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, new Vector3f(0.3f, 0.5f, 0.3f), normal, 64, 0.5f, 3), 1e-6f);
+    }
+
+    /**
+     * The tilted plane of {@link #aTiltedPlaneIsPinned} with a second sheet of voxels two steps above it (z = x + 2, whose
+     * centres lie 0.177 from the vertex's plane along the normal, 0.088 beyond the 0.0896 the plane reaches). The bare plane
+     * reads 1.0 under the rule that ignored a hit less than a voxel diagonal (0.2165) above the plane and under the rule of the
+     * voxel the plane passes through alike, so {@link #aTiltedPlaneIsPinned} cannot tell them apart. With the sheet, the distance
+     * rule skipped the hits within 0.2165 of the plane and read 0.78125; the rule that asks whether the plane passes through
+     * the voxel counts them: 0.0625.
+     */
+    @Test
+    void aSheetTwoStepsAboveATiltedPlaneOccludesItWhichADistanceRuleDidNotSee() {
+        var points = new java.util.ArrayList<Vector3f>();
+        for (int x = 0; x < 8; x++) {
+            for (int y = 0; y < 8; y++) {
+                points.add(new Vector3f((x + 0.5f) / 8, (y + 0.5f) / 8, (x + 0.5f) / 8));
+                if (x <= 5) {
+                    points.add(new Vector3f((x + 0.5f) / 8, (y + 0.5f) / 8, (x + 2.5f) / 8));
+                }
+            }
+        }
+        var tree = ESVOAmbientMode.buildTree(points, 3);
+        var vertex = new Vector3f(0.5f, 0.5f, 0.5f);
+        var normal = new Vector3f(-0.70710678f, 0, 0.70710678f);
+        float value = ESVOAmbientMode.aoValue(tree, vertex, normal, 64, 0.5f, 3);
+        assertEquals(SHEET_VALUE, value, 1e-6f);
+        assertTrue(value < 0.5f, "the sheet covers most of the hemisphere: " + value);
+    }
+
+    private static final float SHEET_VALUE = 0.0625f;
+
+    /** The floor of {@link #flatPlane} and a pillar of one voxel at x, y in [0.5, 0.625) rising {@code layers} voxels from z = 0.375. */
+    private static ESVOTraversal.Tree floorWithPillar(int layers) {
+        var points = new java.util.ArrayList<Vector3f>();
+        for (int x = 0; x < 8; x++) {
+            for (int y = 0; y < 8; y++) {
+                points.add(new Vector3f((x + 0.5f) / 8, (y + 0.5f) / 8, 0.4f));
+            }
+        }
+        for (int z = 3; z < 3 + layers; z++) {
+            points.add(new Vector3f(0.5625f, 0.5625f, (z + 0.5f) / 8));
+        }
+        return ESVOAmbientMode.buildTree(points, 3);
+    }
+
+    /**
+     * A pillar that stands on the floor occludes from its second layer. The floor's layer is z in [0.375, 0.5); the plane
+     * through a vertex of the floor passes through the pillar's base voxel (it is in that layer) and the rule skips it, so a
+     * pillar of one voxel reads 1.0 (the limit of the rule: a wall whose only voxel in reach is its base in the floor's own
+     * layer is not seen). With a second voxel, whose centre is 0.125 above the plane and so out of its reach, the pillar
+     * counts (0.859375 for two layers, 0.84375 for four; the distance rule read 1.0 for two). The vertex is 0.04 from the pillar, on its -x side, where the pillar covers about a seventh of the hemisphere.
+     */
+    @Test
+    void aPillarOnTheFloorOccludesFromItsSecondLayerAndNotFromItsBase() {
+        var vertex = new Vector3f(0.46f, 0.5625f, 0.38f);
+        var normal = new Vector3f(0, 0, 1);
+        assertEquals(1.0f, ESVOAmbientMode.aoValue(floorWithPillar(1), vertex, normal, 64, 0.5f, 3), 1e-6f, "the base alone, in the floor's layer");
+        float two = ESVOAmbientMode.aoValue(floorWithPillar(2), vertex, normal, 64, 0.5f, 3);
+        float four = ESVOAmbientMode.aoValue(floorWithPillar(4), vertex, normal, 64, 0.5f, 3);
+        assertEquals(PILLAR_TWO, two, 1e-6f);
+        assertEquals(PILLAR_FOUR, four, 1e-6f);
+        assertTrue(two < 1.0f && four <= two, "two layers " + two + ", four " + four);
+    }
+
+    private static final float PILLAR_TWO = 0.859375f, PILLAR_FOUR = 0.84375f;
+
+    /** A vertex on a convex sphere is fully lit: the sphere lies below every tangent plane, so no voxel the plane misses is above it. */
+    @Test
+    void aVertexOnAConvexSphereReadsOne() {
+        var points = new java.util.ArrayList<Vector3f>();
+        var centre = new Vector3f(0.5f, 0.5f, 0.5f);
+        float radius = 0.3f;
+        var directions = new java.util.ArrayList<Vector3f>();
+        for (int i = 0; i < 4000; i++) {
+            // a Fibonacci spiral over the sphere
+            double z = 1.0 - 2.0 * (i + 0.5) / 4000, r = Math.sqrt(1.0 - z * z), a = i * 2.399963229728653;
+            directions.add(new Vector3f((float) (r * Math.cos(a)), (float) (r * Math.sin(a)), (float) z));
+        }
+        for (var d : directions) {
+            points.add(new Vector3f(centre.x + radius * d.x, centre.y + radius * d.y, centre.z + radius * d.z));
+        }
+        var tree = ESVOAmbientMode.buildTree(points, 3);
+        for (int i = 0; i < 4000; i += 97) {
+            var d = directions.get(i);
+            var vertex = new Vector3f(centre.x + radius * d.x, centre.y + radius * d.y, centre.z + radius * d.z);
+            assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, vertex, d, 64, 0.5f, 3), 1e-6f, "vertex " + i + " at " + vertex);
+        }
+    }
+
+    /** A normal of no length, or not a number, has no hemisphere: the value would read open or occluded whatever it were. */
+    @Test
+    void aNormalOfNoLengthOrNotANumberIsRefused() {
+        var tree = flatPlane();
+        var vertex = new Vector3f(0.5f, 0.5f, 0.38f);
+        for (var normal : new Vector3f[] { new Vector3f(0, 0, 0), new Vector3f(Float.NaN, 0, 1), new Vector3f(0, Float.POSITIVE_INFINITY, 0),
+                                           new Vector3f(1e-30f, 0, 0) }) {
+            var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                                                                  () -> ESVOAmbientMode.aoValue(tree, vertex, normal, 64, 0.5f, 3), "normal " + normal);
+            assertTrue(e.getMessage().contains("normal"), e.getMessage());
+        }
+        // a normal that is not of unit length is the direction it points in
+        assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, vertex, new Vector3f(0, 0, 5), 64, 0.5f, 3), 1e-6f);
+        assertEquals(0.953125f, ESVOAmbientMode.aoValue(creaseOfFloorAndWall(), new Vector3f(0.1f, 0.5f, 0.38f), new Vector3f(0, 0, 0.25f), 64, 0.5f, 3), 1e-6f);
+    }
+
+    /** The vertex with no usable normal is named in the failure, and the computation stops: there is no value to write for it. */
+    @Test
+    void aVertexWithoutAUsableNormalFailsTheComputationNamingIt() {
+        var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> ESVOAmbientMode.computeInParallel(10, 2, i -> {
+            if (i == 7) {
+                return ESVOAmbientMode.aoValue(flatPlane(), new Vector3f(0.5f, 0.5f, 0.38f), new Vector3f(Float.NaN, 0, 0), 4, 0.5f, 3);
+            }
+            return 1.0f;
+        }));
+        assertTrue(e.getMessage().contains("normal"), e.getMessage());
+    }
+
+    /**
+     * Two limits of the rule, pinned as they behave. A vertex is judged by the plane through it, perpendicular to its normal,
+     * so the normal decides which voxels are its own surface.
+     * <p>A vertex at the crease of a floor and a wall, with the floor's normal, reads 0.656 (at the floor's top, 0.001 from the
+     * wall's face); with the average of the floor's and the wall's normals, which a mesh gives a vertex both share, the plane
+     * passes through the first voxels of the wall and of the floor, they are skipped, and it reads 0.75: lighter, where the
+     * crease is the darkest place.
+     * <p>The inside of a curved shell: the voxels of the shell beside the vertex lie below the plane on the side of the
+     * vertex's own surface only for a flat surface; on a concave one they curve up out of the plane's reach and count as
+     * occluders. Vertices on the inside of a sphere of radius 0.35 (voxels of 1/8, rays of 0.5) read 0.05 to 0.31, mean 0.21.
+     */
+    @Test
+    void theLimitsOfTheRuleAreAnAveragedNormalAtACreaseAndTheInsideOfACurvedShell() {
+        var tree = creaseOfFloorAndWall();
+        float r = 0.70710678f;
+        var corner = new Vector3f(0.499f, 0.5f, 0.499f);
+        float floorNormal = ESVOAmbientMode.aoValue(tree, corner, new Vector3f(0, 0, 1), 64, 0.5f, 3);
+        float averaged = ESVOAmbientMode.aoValue(tree, corner, new Vector3f(-r, 0, r), 64, 0.5f, 3);
+        assertEquals(0.65625f, floorNormal, 1e-6f);
+        assertEquals(0.75f, averaged, 1e-6f);
+
+        var points = new java.util.ArrayList<Vector3f>();
+        var directions = new java.util.ArrayList<Vector3f>();
+        for (int i = 0; i < 6000; i++) {
+            double z = 1.0 - 2.0 * (i + 0.5) / 6000, ring = Math.sqrt(1.0 - z * z), azimuth = i * 2.399963229728653;
+            var d = new Vector3f((float) (ring * Math.cos(azimuth)), (float) (ring * Math.sin(azimuth)), (float) z);
+            directions.add(d);
+            points.add(new Vector3f(0.5f + 0.35f * d.x, 0.5f + 0.35f * d.y, 0.5f + 0.35f * d.z));
+        }
+        var shell = ESVOAmbientMode.buildTree(points, 3);
+        float sum = 0, min = Float.MAX_VALUE, max = -1.0f;
+        int count = 0;
+        for (int i = 0; i < 6000; i += 61) {
+            var d = directions.get(i);
+            var vertex = new Vector3f(0.5f + 0.35f * d.x, 0.5f + 0.35f * d.y, 0.5f + 0.35f * d.z);
+            float value = ESVOAmbientMode.aoValue(shell, vertex, new Vector3f(-d.x, -d.y, -d.z), 64, 0.5f, 3);
+            sum += value;
+            min = Math.min(min, value);
+            max = Math.max(max, value);
+            count++;
+        }
+        assertEquals(0.046875f, min, 1e-6f);
+        assertEquals(0.3125f, max, 1e-6f);
+        assertEquals(0.214f, sum / count, 0.005f);
     }
 
     @Test

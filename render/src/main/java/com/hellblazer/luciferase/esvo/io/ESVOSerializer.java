@@ -20,33 +20,28 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Serializer for ESVO octree data with resource management.
  *
- * <p>Writes VERSION_3 format by default: sparse (index, node) pairs + farPointers section.
- * Legacy VERSION_1/VERSION_2 files can still be read by {@link ESVODeserializer}.
+ * <p>Writes VERSION_4: sparse (index, node) pairs + farPointers section, with the node layout in the header.
+ * Files of versions 1 to 3 are refused by {@link ESVODeserializer}.
  */
 public class ESVOSerializer implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(ESVOSerializer.class);
 
-    private final int version;
     private final UnifiedResourceManager resourceManager;
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final AtomicLong totalBytesWritten = new AtomicLong(0);
     private final List<ByteBuffer> allocatedBuffers = new ArrayList<>();
 
     public ESVOSerializer() {
-        this(ESVOFileFormat.VERSION_3);
-    }
-
-    public ESVOSerializer(int version) {
-        this.version = version;
         this.resourceManager = UnifiedResourceManager.getInstance();
-        log.debug("ESVOSerializer created with version {}", version);
+        log.debug("ESVOSerializer created, writing version {}", ESVOFileFormat.VERSION_4);
     }
 
     /**
-     * Serialize octree data to file using the configured format version.
+     * Serialize octree data to file as VERSION_4.
      */
     public void serialize(ESVOOctreeData octree, Path outputFile) throws IOException {
         ensureNotClosed();
+        checkUnifiedLayout(octree);
 
         try (FileChannel channel = FileChannel.open(outputFile,
                 StandardOpenOption.CREATE,
@@ -57,7 +52,6 @@ public class ESVOSerializer implements AutoCloseable {
             int[] farPointers = octree.getFarPointers();
 
             ESVOFileFormat.Header header = new ESVOFileFormat.Header();
-            header.version = version;
             header.nodeCount = indices.length;            // true sparse count
             header.farPtrCount = farPointers.length;
 
@@ -67,7 +61,7 @@ public class ESVOSerializer implements AutoCloseable {
             headerBuffer.flip();
             totalBytesWritten.addAndGet(channel.write(headerBuffer));
 
-            writeNodesV3(channel, octree, indices);
+            writeNodes(channel, octree, indices);
             writeFarPointers(channel, farPointers);
 
             log.info("Serialized {} nodes ({} far-ptrs) to {}, {} bytes",
@@ -78,14 +72,9 @@ public class ESVOSerializer implements AutoCloseable {
     /**
      * Serialize with metadata appended after node and far-pointer sections.
      *
-     * <p>Only VERSION_3 (or later) files support the metadata section; a lower
-     * version would miscalculate the header-rewrite offsets.  This method
-     * therefore enforces {@code version >= VERSION_3} and rejects any attempt to
-     * write metadata into a legacy-versioned serializer.
-     *
      * <h2>Header-rewrite layout guarantee</h2>
      * <pre>
-     * Byte 0: Header (VERSION_3 = 40 bytes) — written twice:
+     * Byte 0: Header (VERSION_4 = 40 bytes) — written twice:
      *   Pass 1: metadataOffset=0 / metadataSize=0 (placeholder)
      *   Pass 2: metadataOffset=actual, metadataSize=actual (rewrite via fresh buffer)
      * After header: node section + far-pointer section + metadata section
@@ -97,13 +86,7 @@ public class ESVOSerializer implements AutoCloseable {
     public void serializeWithMetadata(ESVOOctreeData octree, ESVOMetadata metadata, Path outputFile)
             throws IOException {
         ensureNotClosed();
-
-        // Only VERSION_3+ headers carry metadataOffset/metadataSize fields.
-        // A lower version would silently produce a corrupt header rewrite.
-        if (version < ESVOFileFormat.VERSION_3) {
-            throw new IllegalStateException(
-                    "serializeWithMetadata requires version >= VERSION_3 (configured version=" + version + ")");
-        }
+        checkUnifiedLayout(octree);
 
         try (FileChannel channel = FileChannel.open(outputFile,
                 StandardOpenOption.CREATE,
@@ -114,19 +97,18 @@ public class ESVOSerializer implements AutoCloseable {
             int[] farPointers = octree.getFarPointers();
 
             ESVOFileFormat.Header header = new ESVOFileFormat.Header();
-            header.version = ESVOFileFormat.VERSION_3;
             header.nodeCount = indices.length;
             header.farPtrCount = farPointers.length;
 
             // Pass 1: write placeholder header (metadataOffset/Size still 0)
-            int headerSize = header.getHeaderSize(); // must be HEADER_SIZE_V3 = 40
+            int headerSize = header.getHeaderSize(); // HEADER_SIZE = 40
             ByteBuffer headerBuffer = allocateBuffer(headerSize, "header");
             headerBuffer.order(ByteOrder.LITTLE_ENDIAN);
             writeHeader(headerBuffer, header);
             headerBuffer.flip();
             totalBytesWritten.addAndGet(channel.write(headerBuffer));
 
-            writeNodesV3(channel, octree, indices);
+            writeNodes(channel, octree, indices);
             writeFarPointers(channel, farPointers);
 
             // Serialize metadata using Java object serialization.
@@ -160,27 +142,43 @@ public class ESVOSerializer implements AutoCloseable {
     // Private helpers
     // -------------------------------------------------------------------------
 
+    /**
+     * The header says the nodes are in the unified layout, so a tree whose walk from node 0 meets a child slot that names no
+     * node, or one node twice, is refused: it is not in that layout, and a file that said it was would be read as a tree.
+     * Data with no node 0 (a sparse set of nodes, which the loader accepts) has no walk and passes. A tree whose children
+     * are in the wrong order among their siblings walks cleanly and passes: nothing in the data tells.
+     *
+     * @throws IllegalArgumentException when the walk meets such a slot
+     */
+    private static void checkUnifiedLayout(ESVOOctreeData octree) {
+        if (octree.getNode(0) == null || !octree.getNode(0).isValid()) {
+            return;
+        }
+        var shape = octree.shape();
+        if (shape.invalidEdges() > 0 || shape.revisits() > 0) {
+            throw new IllegalArgumentException("the nodes are not in the unified layout the file would record: a walk from node 0 meets "
+                                               + shape.invalidEdges() + " child slots that name no node and " + shape.revisits()
+                                               + " that lead to a node already reached");
+        }
+    }
+
     private void writeHeader(ByteBuffer buffer, ESVOFileFormat.Header header) {
         buffer.putInt(header.magic);
         buffer.putInt(header.version);
         buffer.putInt(header.nodeCount);
-        buffer.putInt(header.reserved);
+        buffer.putInt(header.nodeLayout);
 
-        if (header.version >= ESVOFileFormat.VERSION_2) {
-            buffer.putLong(header.metadataOffset);
-            buffer.putLong(header.metadataSize);
-        }
-        if (header.version >= ESVOFileFormat.VERSION_3) {
-            buffer.putInt(header.farPtrCount);
-            buffer.putInt(header.reserved2);
-        }
+        buffer.putLong(header.metadataOffset);
+        buffer.putLong(header.metadataSize);
+        buffer.putInt(header.farPtrCount);
+        buffer.putInt(header.reserved2);
     }
 
     /**
      * Write sparse (index, childDescriptor, contourDescriptor) triples — 12 bytes each.
      * Only actually-present nodes are written; no zero-padding for gaps.
      */
-    private void writeNodesV3(FileChannel channel, ESVOOctreeData octree, int[] indices)
+    private void writeNodes(FileChannel channel, ESVOOctreeData octree, int[] indices)
             throws IOException {
         if (indices.length == 0) {
             return;

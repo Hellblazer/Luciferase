@@ -137,9 +137,9 @@ class ESVOInspectModeTreeTest {
     void aChildThatIsNotANodeIsAnInvalidPointer(@TempDir Path dir) throws Exception {
         var data = TreeRays.block(8, 24, 5);
         var root = data.getNode(0);
-        data.setNode(0, new ESVONodeUnified((byte) root.getLeafMask(), (byte) root.getChildMask(), false, 9000, (byte) 0, 0));
         var file = dir.resolve("bad2.esvo");
-        new ESVOSerializer().serialize(data, file);
+        com.hellblazer.luciferase.esvo.core.TreeRays.writeWithRoot(data, new ESVONodeUnified((byte) root.getLeafMask(),
+                                                                   (byte) root.getChildMask(), false, 9000, (byte) 0, 0), file);
 
         var out = inspect(file);
 
@@ -187,9 +187,9 @@ class ESVOInspectModeTreeTest {
     void aChildThatIsNotANodeMakesTheCommandExitNonZero(@TempDir Path dir) throws Exception {
         var data = TreeRays.block(8, 24, 5);
         var root = data.getNode(0);
-        data.setNode(0, new ESVONodeUnified((byte) root.getLeafMask(), (byte) root.getChildMask(), false, 9000, (byte) 0, 0));
         var file = dir.resolve("bad3.esvo");
-        new ESVOSerializer().serialize(data, file);
+        com.hellblazer.luciferase.esvo.core.TreeRays.writeWithRoot(data, new ESVONodeUnified((byte) root.getLeafMask(),
+                                                                   (byte) root.getChildMask(), false, 9000, (byte) 0, 0), file);
         assertEquals(1, status(file));
     }
 

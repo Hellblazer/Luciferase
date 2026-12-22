@@ -284,20 +284,18 @@ public class OctreeBuilder implements AutoCloseable {
     }
     
     /**
-     * Build and serialize the octree to the provided buffer
+     * Not implemented. It wrote a 12-byte header, the ESVO magic and then the maximum depth where the file format has its
+     * version, and no nodes, so a reader took it for a file; it no longer pretends to write one.
+     *
+     * @throws UnsupportedOperationException always: build the tree with {@link #buildFromVoxels(List, int)} and write it
+     *                                       with {@code com.hellblazer.luciferase.esvo.io.ESVOSerializer#serialize}, which
+     *                                       writes a version-4 file
      */
     public void serialize(ByteBuffer buffer) {
         ensureNotClosed();
-        
-        // Stub implementation - just write a simple header
-        buffer.putInt(0x4553564F); // "ESVO" magic number
-        buffer.putInt(maxDepth);
-        buffer.putInt(voxels.size());
-        
-        // In full implementation, would build octree structure
-        // and serialize nodes in breadth-first order
-        
-        log.debug("Serialized {} voxels to buffer", voxels.size());
+        throw new UnsupportedOperationException("OctreeBuilder.serialize(ByteBuffer) is not implemented: build the tree with "
+                                                + "buildFromVoxels and write it with ESVOSerializer.serialize(octree, path), which "
+                                                + "writes an ESVO file of version " + 4);
     }
     
     /**

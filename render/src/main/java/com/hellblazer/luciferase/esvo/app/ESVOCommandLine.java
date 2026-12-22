@@ -77,7 +77,7 @@ public class ESVOCommandLine {
         public float contourError = 0.001f;
         
         // Ambient mode options
-        public float aoRadius = 0.5f;  // more than one voxel diagonal of the AO tree (see ESVOAmbientMode.aoValue)
+        public float aoRadius = 0.5f;  // in the octree's [0,1] space (see ESVOAmbientMode.aoValue)
         public boolean flipNormals = false;
         public int aoSamples = 64;
         
