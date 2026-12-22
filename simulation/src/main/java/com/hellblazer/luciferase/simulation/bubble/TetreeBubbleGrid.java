@@ -118,18 +118,13 @@ public class TetreeBubbleGrid {
      * <p>
      * Distribution Strategy:
      * <ul>
-     *   <li>Distribute evenly across levels 0 to maxLevel</li>
+     *   <li>One bubble at level 0, which has a single cell</li>
+     *   <li>The others are dealt one at a time over levels 1 to maxLevel, passing over a level whose cells are all
+     *       taken</li>
      *   <li>Example: 9 bubbles with maxLevel=1 → 1 at L0, 8 at L1</li>
      *   <li>Each bubble gets a unique TetreeKey at its assigned level</li>
      * </ul>
-     * <p>
-     * Algorithm:
-     * <ol>
-     *   <li>Determine number of levels to use (min(maxLevel+1, count))</li>
-     *   <li>Distribute bubbles across levels using round-robin</li>
-     *   <li>For each bubble, pick a distinct tetrahedron at that level</li>
-     *   <li>Create EnhancedBubble with TetreeKey and BubbleLocation</li>
-     * </ol>
+     * The levels hold {@code 1 + 8 + ... + 8^maxLevel} cells. A larger {@code count} creates one bubble per cell.
      *
      * @param count      Number of bubbles to create
      * @param maxLevel   Maximum tree level for distribution
@@ -161,44 +156,15 @@ public class TetreeBubbleGrid {
         partitionLevel = -1;
         maxLeafLevel.set(-1);
 
-        // Determine number of levels to use
-        int numLevels = Math.min(maxLevel + 1, count);
+        var perLevel = bubblesPerLevel(count, maxLevel);
 
-        // Calculate bubbles per level
-        int bubblesPerLevel = count / numLevels;
-        int remainder = count % numLevels;
-
-        // Track used keys to avoid duplicates
-        var usedKeys = new HashSet<TetreeKey<?>>();
-
-        int createdCount = 0;
-
-        for (byte level = 0; level < numLevels && createdCount < count; level++) {
-            // Distribute remainder across first few levels
-            int bubblesAtThisLevel = bubblesPerLevel + (level < remainder ? 1 : 0);
-
-            // Level 0 can only have 1 bubble maximum (hierarchical root)
-            if (level == 0) {
-                bubblesAtThisLevel = Math.min(bubblesAtThisLevel, 1);
-            }
-
-            // Use a per-level index to avoid collisions
-            int levelIndex = 0;
-
-            while (levelIndex < bubblesAtThisLevel && createdCount < count) {
+        for (byte level = 0; level < perLevel.length; level++) {
+            for (int levelIndex = 0; levelIndex < perLevel[level]; levelIndex++) {
                 // Generate a valid Tet at this level using levelIndex
                 Tet tet = createTetAtLevel(level, levelIndex);
 
                 // Get TetreeKey from the Tet (guaranteed valid)
                 var key = tet.tmIndex();
-
-                // Skip if we've already used this key (shouldn't happen with per-level index)
-                if (usedKeys.contains(key)) {
-                    levelIndex++;
-                    continue;
-                }
-
-                usedKeys.add(key);
 
                 // Create EnhancedBubble
                 var bubble = new EnhancedBubble(
@@ -231,11 +197,32 @@ public class TetreeBubbleGrid {
                     level,
                     location
                 );
-
-                levelIndex++;
-                createdCount++;
             }
         }
+    }
+
+    /**
+     * How many bubbles the mixed-level distribution puts at each level: one at the root, the rest dealt one at a time
+     * over the deeper levels, passing over a full one.
+     */
+    private static int[] bubblesPerLevel(int count, byte maxLevel) {
+        var perLevel = new int[Math.min(maxLevel + 1, count)];
+        perLevel[0] = 1;
+        int remaining = count - 1;
+        var placed = true;
+        while (remaining > 0 && placed) {
+            placed = false;
+            for (int level = 1; level < perLevel.length && remaining > 0; level++) {
+                // 8^level cells; from level 11 up that is more than an int counts
+                var cells = level <= 10 ? 1 << (3 * level) : Integer.MAX_VALUE;
+                if (perLevel[level] < cells) {
+                    perLevel[level]++;
+                    remaining--;
+                    placed = true;
+                }
+            }
+        }
+        return perLevel;
     }
 
     /**
