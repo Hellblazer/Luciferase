@@ -1001,13 +1001,10 @@ class ESVTGPUIntegrationTest {
                 if (cpuHits < 100) {
                     failures.add(name + " " + eye + ": only " + cpuHits + " reader hits, the view shows too little");
                 }
-                // The beam path skips the start of each ray by the nearest hit of the four coarse rays around its pixel, less 1
-                // percent: a pixel whose ray hits a voxel of a stair step nearer than that is lost. It is an
-                // optimisation that is exact to a few pixels in a thousand, not to the pixel: Mesa shows 1 of 2597 and 3
-                // of 1954 reader hits lost, and none lit that the reader misses. So its misses are compared with the
-                // 5 percent rule, not with 0.
-                boolean beam = name.equals("A-beam");
-                int allowedMissed = beam ? allowedDifferences(cpuHits) : NO_DIFFERENCE;
+                // The beam path is held to the same 0 missed and 0 extra as the plain frames: on this sphere the old start
+                // (the nearest of the coarse texels x/B and x/B + 1, less 1 percent) lost 1 of 2597 and 3 of 1954 of the reader's hits,
+                // and about 100 pixels changed distance; testBeamPathAgainstPlainPathInHitDistance holds the distances.
+                int allowedMissed = NO_DIFFERENCE;
                 if (cpuHits - agreed > allowedMissed || shaderOnly > NO_DIFFERENCE) {
                     failures.add(name + " " + eye + ": the shader lights " + agreed + " of " + cpuHits + " reader hits and "
                                  + shaderOnly + " more");
@@ -1038,6 +1035,222 @@ class ESVTGPUIntegrationTest {
             glfwSetErrorCallback(null);
             errorCallback.free();
         }
+    }
+
+    /**
+     * The beam path against the plain path and the reader, pixel by pixel and in hit distance (Luciferase-r8jrw). The shader
+     * writes the distance of each hit in place of the colour (setDistanceOutputForTesting), so a ray that lands on a
+     * farther surface than the one it should have hit is seen, which the count of lit pixels cannot show.
+     * <p>Two scenes whose surfaces are smooth over a few pixels (a sphere, and an L of two slabs with a rod in front of them,
+     * thick enough for the coarse rays to meet it) must agree to 0 pixels in lit, unlit and distance. A scene of one-voxel
+     * rods in front of a wall is the limit: a rod that falls between two coarse rays, with the wall behind it in both, is
+     * not seen by the coarse pass, and nothing computed from the coarse values can know it is there. There the beam path is
+     * held to never light a pixel the plain path leaves dark and never to hit nearer than the plain path, and each pixel it
+     * loses is printed with the coarse values around it and the reader's distance.
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    void testBeamPathAgainstPlainPathInHitDistance() throws Exception {
+        final int size = 128;
+        var errorCallback = GLFWErrorCallback.createPrint(System.err);
+        glfwSetErrorCallback(errorCallback);
+        boolean glfwInitialized = false;
+        long window = NULL;
+        ESVTGPUMemory memory = null;
+        ESVTComputeRenderer renderer = null;
+        try {
+            if (!glfwInit()) {
+                Assumptions.assumeTrue(false, "GLFW initialization failed");
+                return;
+            }
+            glfwInitialized = true;
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            if (Platform.get() == Platform.MACOSX) {
+                glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+            }
+            window = glfwCreateWindow(size, size, "beam distance", NULL, NULL);
+            if (window == NULL) {
+                Assumptions.assumeTrue(false, "no OpenGL 4.3 context (macOS stops at 4.1)");
+                return;
+            }
+            glfwMakeContextCurrent(window);
+            GL.createCapabilities();
+            renderer = new ESVTComputeRenderer(size, size);
+            renderer.initialize();
+            renderer.setDistanceOutputForTesting(true);
+
+            var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+            var oblique = new Vector3f[] { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                                           new Vector3f(0.55f, -0.8f, 0.35f) };
+            var front = new Vector3f[] { new Vector3f(0.43f, 0.52f, -1.6f), new Vector3f(0.61f, 0.4f, -1.3f) };
+            var scenes = new String[] { "sphere", "slabs", "rods" };
+            var failures = new ArrayList<String>();
+            for (var scene : scenes) {
+                var voxels = switch (scene) {
+                    case "sphere" -> ContourFixtures.sphere(16, 16, 16, 7f);
+                    case "slabs" -> {
+                        var all = new ArrayList<>(ContourFixtures.block(4, 28, 4, 6, 4, 28));
+                        all.addAll(ContourFixtures.block(4, 6, 4, 20, 4, 28));
+                        all.addAll(ContourFixtures.block(20, 22, 6, 25, 15, 17));
+                        yield all;
+                    }
+                    default -> {
+                        var all = new ArrayList<>(ContourFixtures.block(4, 28, 4, 28, 25, 28));
+                        for (int x = 7; x < 27; x += 3) {
+                            all.addAll(ContourFixtures.block(x, x + 1, 5, 27, 15, 16));
+                        }
+                        yield all;
+                    }
+                };
+                var data = new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(voxels, 5, 32);
+                if (memory != null) {
+                    memory.dispose();
+                }
+                memory = new ESVTGPUMemory(data);
+                memory.uploadToGPU();
+                var eyes = scene.equals("rods") ? front : oblique;
+                for (var eye : eyes) {
+                    var forward = new Vector3f(lookAt.x - eye.x, lookAt.y - eye.y, lookAt.z - eye.z);
+                    forward.normalize();
+                    var readerT = readerDistances(data, lookAtRays(eye, lookAt, 40.0f, size), forward, 0.1f, size);
+                    renderer.renderFrame(memory, eye, lookAt, 40.0f);
+                    var plain = readDistances(renderer.getOutputTexture(), size);
+                    float fov = 40.0f;
+                    var frame = lookAtFrame(eye, lookAt, fov);
+                    var identity = new javax.vecmath.Matrix4f();
+                    identity.setIdentity();
+                    renderer.renderFrameWithBeamOptimization(memory, viewMatrix(frame, eye), projectionMatrix(fov, 0.1f, 100.0f),
+                                                             identity, identity);
+                    var beam = readDistances(renderer.getOutputTexture(), size);
+                    var coarse = readCoarse(renderer);
+
+                    int readerHits = 0, plainWrong = 0, missed = 0, extra = 0, farther = 0, nearer = 0, beamWrong = 0;
+                    var lost = new ArrayList<String>();
+                    for (int i = 0; i < size * size; i++) {
+                        boolean reader = !Float.isNaN(readerT[i]), pl = !Float.isNaN(plain[i]), bm = !Float.isNaN(beam[i]);
+                        readerHits += reader ? 1 : 0;
+                        if (reader != pl || reader && Math.abs(readerT[i] - plain[i]) > 2e-4f) {
+                            plainWrong++;
+                        }
+                        boolean different = false;
+                        if (pl && !bm) {
+                            missed++;
+                            different = true;
+                        } else if (!pl && bm) {
+                            extra++;
+                        } else if (pl && Math.abs(beam[i] - plain[i]) > 2e-4f) {
+                            different = true;
+                            if (beam[i] > plain[i]) {
+                                farther++;
+                            } else {
+                                nearer++;
+                            }
+                        }
+                        if (reader && (!bm || Math.abs(beam[i] - readerT[i]) > 2e-4f)) {
+                            beamWrong++;
+                        }
+                        if (different && lost.size() < 6) {
+                            lost.add(lostPixel(i % size, i / size, readerT[i], plain[i], beam[i], coarse, renderer));
+                        }
+                    }
+                    System.out.printf("BEAM_DISTANCE %s eye %s: reader hits %d, plain differs from reader %d, beam: missed %d, extra %d, "
+                                      + "farther %d, nearer %d, differs from reader %d%n", scene, eye, readerHits, plainWrong, missed,
+                                      extra, farther, nearer, beamWrong);
+                    lost.forEach(l -> System.out.println("BEAM_LOST " + scene + " " + l));
+                    if (readerHits < 100) {
+                        failures.add(scene + " " + eye + ": only " + readerHits + " reader hits");
+                    }
+                    // One pixel (31,97) of the third slabs view differs: the reader says 0.9025 and the shader 0.9341, and the
+                    // rays within 2e-4 of it hit at about 0.906 for the reader. Neither is the pixel the beam path changes (beam
+                    // and plain agree there). It is not explained further; one pixel per view is allowed, so a second is a failure.
+                    if (plainWrong > 1) {
+                        failures.add(scene + " " + eye + ": the plain path differs from the reader at " + plainWrong + " pixels");
+                    }
+                    if (extra != 0 || nearer != 0) {
+                        failures.add(scene + " " + eye + ": the beam path lights " + extra + " pixels the plain path leaves dark and hits "
+                                     + nearer + " nearer");
+                    }
+                    if (!scene.equals("rods") && (missed != 0 || farther != 0 || beamWrong > plainWrong)) {
+                        failures.add(scene + " " + eye + ": the beam path misses " + missed + " pixels, hits " + farther
+                                     + " farther than the plain path, and differs from the reader at " + beamWrong + "; first "
+                                     + lost);
+                    }
+                }
+            }
+            assertTrue(failures.isEmpty(), String.join("; ", failures));
+        } finally {
+            if (renderer != null) {
+                renderer.dispose();
+            }
+            if (memory != null) {
+                memory.dispose();
+            }
+            if (window != NULL) {
+                glfwDestroyWindow(window);
+            }
+            if (glfwInitialized) {
+                glfwTerminate();
+            }
+            glfwSetErrorCallback(null);
+            errorCallback.free();
+        }
+    }
+
+    /**
+     * The hit distance of each reader ray, NaN for a miss, measured from where the shader's ray starts: on the near plane
+     * ({@code near / cos} of the angle to the view axis along the ray from the eye), not from the eye.
+     */
+    private static float[] readerDistances(ESVTData data, ESVTRay[] rays, Vector3f forward, float near, int size) {
+        var cpu = new ESVTTraversal();
+        var t = new float[size * size];
+        for (int i = 0; i < t.length; i++) {
+            var r = cpu.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0);
+            float cos = rays[i].directionX * forward.x + rays[i].directionY * forward.y + rays[i].directionZ * forward.z;
+            t[i] = r.hit ? r.t - near / cos : Float.NaN;
+        }
+        return t;
+    }
+
+    /** The distances the shader wrote into the RGBA8 output texture (four bytes of a float, little endian), NaN for a miss. */
+    private static float[] readDistances(int texture, int size) {
+        var rgb = readRgb(texture, size);
+        var t = new float[size * size];
+        for (int i = 0; i < t.length; i++) {
+            int bits = (rgb[i * 4] & 0xFF) | (rgb[i * 4 + 1] & 0xFF) << 8 | (rgb[i * 4 + 2] & 0xFF) << 16 | (rgb[i * 4 + 3] & 0xFF) << 24;
+            t[i] = Float.intBitsToFloat(bits);
+        }
+        return t;
+    }
+
+    /** The coarse texture, row by row from row 0. */
+    private static float[] readCoarse(ESVTComputeRenderer renderer) {
+        int w = renderer.getCoarseWidthForTesting(), h = renderer.getCoarseHeightForTesting();
+        var values = java.nio.ByteBuffer.allocateDirect(w * h * 4).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+        glBindTexture(GL_TEXTURE_2D, renderer.getCoarseTextureIdForTesting());
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RED, GL_FLOAT, values);
+        assertEquals(GL_NO_ERROR, glGetError(), "reading the coarse texture back");
+        var out = new float[w * h];
+        values.get(out);
+        return out;
+    }
+
+    /** One pixel the beam path changed: the three distances and the coarse texels that bracket it (k0, k0 + 1 on each axis). */
+    private static String lostPixel(int x, int y, float reader, float plain, float beam, float[] coarse, ESVTComputeRenderer renderer) {
+        int b = renderer.getCoarseSize(), w = renderer.getCoarseWidthForTesting();
+        int kx = Math.floorDiv(x - b / 2, b), ky = Math.floorDiv(y - b / 2, b);
+        var sb = new StringBuilder(String.format("pixel (%d,%d): reader %.5f, plain %.5f, beam %.5f; coarse", x, y, reader, plain, beam));
+        for (int dy = 0; dy < 2; dy++) {
+            for (int dx = 0; dx < 2; dx++) {
+                int cx = kx + dx, cy = ky + dy;
+                boolean in = cx >= 0 && cy >= 0 && cx < w && cy < renderer.getCoarseHeightForTesting();
+                sb.append(String.format(" (%d,%d)=%s", cx, cy, in ? String.format("%.5f", coarse[cy * w + cx]) : "outside"));
+            }
+        }
+        return sb.toString();
     }
 
     /**
