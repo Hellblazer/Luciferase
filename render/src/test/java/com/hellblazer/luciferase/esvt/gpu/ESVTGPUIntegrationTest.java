@@ -696,10 +696,10 @@ class ESVTGPUIntegrationTest {
      * {@code (1 + t) * 2 / width}, whatever the field of view and the camera distance: at 128 pixels that lit
      * the entry of every level-5 interior node a ray met past t = 1 (9 to 22 percent more pixels than the reader hits),
      * from 3 away 4 to 6 percent more, and from 100 away the whole frame; and its rays, from the inverse of the product of
-     * projection and view, were off by more than half a pixel from 300 away. That stop is now a level-of-detail setting,
+     * projection and view, missed 8 percent of the hits from 300 away. That stop is now a level-of-detail setting,
      * off by default, so the picture is the reader's at every resolution and distance: no CPU hit missed, no pixel lit
      * that the reader misses, apart from the knife-edge pixels ({@link #isKnifeEdge}), at most
-     * {@link #FOOTPRINT_KNIFE_EDGES_PER_VIEW} a view and {@link #FOOTPRINT_KNIFE_EDGES_ALLOWED} over the test (13 measured over the 48 views on Mesa llvmpipe, 11 of them from 300 away, where a ray's float error is the size of the nudge). Needs a GL 4.3
+     * {@link #knifeEdgesPerView} a view and {@link #FOOTPRINT_KNIFE_EDGES_ALLOWED} over the test (13 measured over the 48 views on Mesa llvmpipe: none at 3 away, 1 at 30, 1 at 100, 11 at 300; each excused only with the shader's ray shown within {@link #KNIFE_EDGE_NUDGES} nudges of the ideal ray in double precision). Needs a GL 4.3
      * context (mesa-software-test, RUN_GPU_TESTS=true).
      */
     @Test
@@ -734,13 +734,42 @@ class ESVTGPUIntegrationTest {
                                     float fov = fillingFov(distance);
                                     renderer.renderFrame(memory, cameras[cam], lookAt, fov);
                                     var lit = readLitPixels(renderer.getOutputTexture(), size);
+                                    renderer.setDistanceOutputForTesting(true);
+                                    renderer.renderFrame(memory, cameras[cam], lookAt, fov);
+                                    renderer.setDistanceOutputForTesting(false);
+                                    var shaderT = readDistances(renderer.getOutputTexture(), size);
                                     var rays = lookAtRays(cameras[cam], lookAt, fov, size);
+                                    var forward = new Vector3f(lookAt);
+                                    forward.sub(cameras[cam]);
+                                    forward.normalize();
+                                    var readerT = readerDistances(data, rays, forward, 0.1f, size);
+                                    var shaderRay = readShaderRays(renderer, memory, cameras[cam], lookAt, fov, size);
+                                    double pitch = distance * 2.0 * Math.tan(Math.toRadians(fov) / 2.0) / size;
+                                    double worstLateral = 0, worstReaderLateral = 0, worstDistance = 0;
+                                    int distancePairs = 0;
+                                    var diffs = new double[size * size];
                                     int cpuHits = 0, missed = 0, shaderOnly = 0, knifeEdges = 0;
                                     for (int i = 0; i < size * size; i++) {
                                         boolean cpuHit = cpu.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit;
                                         cpuHits += cpuHit ? 1 : 0;
                                         if (cpuHit != lit[i]) {
+                                            boolean excused = false;
                                             if (isKnifeEdge(cpu, rays[i], data, cpuHit)) {
+                                                // excused only when the shader's ray is shown to be within the float limit of the ideal one
+                                                var ideal = idealDirection(cameras[cam], lookAt, fov, size, i % size, i / size);
+                                                double lateral = lateralError(cameras[cam], ideal, distance,
+                                                    new double[] { shaderRay[0][i], shaderRay[1][i], shaderRay[2][i] },
+                                                    new double[] { shaderRay[3][i], shaderRay[4][i], shaderRay[5][i] });
+                                                double readerLateral = lateralError(cameras[cam], ideal, distance,
+                                                    new double[] { rays[i].originX, rays[i].originY, rays[i].originZ },
+                                                    new double[] { rays[i].directionX, rays[i].directionY, rays[i].directionZ });
+                                                double nudge = 6e-8 * distance;
+                                                System.out.printf("SHADER_KNIFE %s pixel (%d,%d): cpu %b; shader ray %.2f, reader ray %.2f nudges (6e-8 at range) from the ideal ray%n",
+                                                                  tree.getKey() + " " + size + " px, camera " + distance + "/" + cam, i % size, i / size, cpuHit,
+                                                                  lateral / nudge, readerLateral / nudge);
+                                                excused = lateral <= KNIFE_EDGE_NUDGES * nudge;
+                                            }
+                                            if (excused) {
                                                 knifeEdges++;
                                             } else if (cpuHit) {
                                                 missed++;
@@ -749,6 +778,29 @@ class ESVTGPUIntegrationTest {
                                             }
                                         }
                                     }
+                                    for (int i = 0; i < size * size; i++) {
+                                        var ideal = idealDirection(cameras[cam], lookAt, fov, size, i % size, i / size);
+                                        worstLateral = Math.max(worstLateral, lateralError(cameras[cam], ideal, distance,
+                                            new double[] { shaderRay[0][i], shaderRay[1][i], shaderRay[2][i] },
+                                            new double[] { shaderRay[3][i], shaderRay[4][i], shaderRay[5][i] }));
+                                        worstReaderLateral = Math.max(worstReaderLateral, lateralError(cameras[cam], ideal, distance,
+                                            new double[] { rays[i].originX, rays[i].originY, rays[i].originZ },
+                                            new double[] { rays[i].directionX, rays[i].directionY, rays[i].directionZ }));
+                                        if (!Float.isNaN(shaderT[i]) && !Float.isNaN(readerT[i])) {
+                                            distancePairs++;
+                                            diffs[distancePairs - 1] = Math.abs(shaderT[i] - readerT[i]) / Math.ulp(distance);
+                                            worstDistance = Math.max(worstDistance, diffs[distancePairs - 1]);
+                                        }
+                                    }
+                                    java.util.Arrays.sort(diffs, 0, distancePairs);
+                                    System.out.printf("SHADER_DIST %s: median %.1f, p99 %.1f, p99.9 %.1f ulps; within 64 ulps %d of %d%n",
+                                                      tree.getKey() + " " + size + " px, camera " + distance + "/" + cam,
+                                                      diffs[distancePairs / 2], diffs[(int) (distancePairs * 0.99)], diffs[(int) (distancePairs * 0.999)],
+                                                      java.util.Arrays.stream(diffs, 0, distancePairs).filter(v -> v <= 64).count(), distancePairs);
+                                    System.out.printf("SHADER_RAYS %s: worst lateral error of the shader's ray %.3e of a pixel, of the reader's ray %.3e; "
+                                                      + "%d hit distances compared, worst difference %.1f ulps of the camera distance%n",
+                                                      tree.getKey() + " " + size + " px, camera " + distance + "/" + cam,
+                                                      worstLateral / pitch, worstReaderLateral / pitch, distancePairs, worstDistance);
                                     views++;
                                     knifeEdgesTotal += knifeEdges;
                                     String view = tree.getKey() + " " + size + " px, camera " + distance + "/" + cam;
@@ -760,8 +812,20 @@ class ESVTGPUIntegrationTest {
                                     if (missed > NO_DIFFERENCE || shaderOnly > NO_DIFFERENCE) {
                                         failures.add(view + ": the shader misses " + missed + " CPU hits and lights " + shaderOnly + " more");
                                     }
-                                    if (knifeEdges > FOOTPRINT_KNIFE_EDGES_PER_VIEW) {
-                                        failures.add(view + ": " + knifeEdges + " knife-edge pixels, over " + FOOTPRINT_KNIFE_EDGES_PER_VIEW + " a view");
+                                    if (knifeEdges > knifeEdgesPerView(distance)) {
+                                        failures.add(view + ": " + knifeEdges + " knife-edge pixels, over " + knifeEdgesPerView(distance) + " a view");
+                                    }
+                                    // the shader's rays: within a few ulps of the range of the ideal ray, as the reader's float rays are
+                                    double rayBound = RAY_ULPS * (Math.ulp(distance) + 6e-8 * distance);
+                                    if (worstLateral > rayBound) {
+                                        failures.add(view + ": a shader ray passes " + worstLateral + " from the ideal ray, over " + rayBound);
+                                    }
+                                    // the hit distances (from the near plane, which the reader's are shifted to): a dropped or doubled
+                                    // move of the ray origin moves every one of them by the distance of the move
+                                    if (diffs[distancePairs / 2] > 4 || diffs[(int) (distancePairs * 0.99)] > 32
+                                        || java.util.Arrays.stream(diffs, 0, distancePairs).filter(v -> v <= 64).count() < 0.995 * distancePairs) {
+                                        failures.add(view + ": hit distances differ from the reader's: median " + diffs[distancePairs / 2] + ", p99 "
+                                                     + diffs[(int) (distancePairs * 0.99)] + " ulps of the camera distance");
                                     }
                                 }
                             }
@@ -789,19 +853,29 @@ class ESVTGPUIntegrationTest {
     }
 
     /** Knife-edge pixels the resolution-and-distance parity test excuses over its 48 views. */
-    private static final int FOOTPRINT_KNIFE_EDGES_ALLOWED = 16;
+    private static final int FOOTPRINT_KNIFE_EDGES_ALLOWED = 16;   // measured 13
 
     /**
      * The level-of-detail stop, on (Luciferase-r8jrw): the shader draws a node smaller than the footprint of the pixel
-     * where the ray meets it as a leaf. The CPU reader has the same stop ({@code ESVTTraversal.setPixelFootprint}),
-     * given each ray's footprint (the angle between the ray and its right neighbour's, times the distance from the
-     * camera), and the shader's picture is the reader's with the stop: within 0.3 percent of the pixels the reader
-     * hits, in both directions, at 16 and 32 pixels (a pixel is wider than a node of depth 5 or 4 there; at 128 pixels the
-     * leaves of depth 6 are wider than a pixel and the stop never fires) from 3, 30 and 300 away. The stop is worth
-     * having and is bounded: on the reader the traversal makes fewer node visits with it (at most 90 percent of those
-     * without it at 16 pixels), a node is drawn at its entry, so
-     * a hit never moves away from the camera, and the ray passes a leaf within the node's diagonal, 1.74 times its
-     * size, which is under 1.74 footprints, so a pixel it lights that the full traversal misses has a pixel the full traversal hits within 2 pixels. Needs a GL 4.3 context
+     * where the ray meets it as a leaf, with no contour. The CPU reader has the same stop
+     * ({@code ESVTTraversal.setPixelFootprint}), given each ray's footprint (the larger of the angles between the ray and
+     * its right and its lower neighbour's, times the distance from the camera), and the shader's picture is the reader's
+     * with the stop: no pixel the reader hits is missed and none it misses is lit, apart from knife-edge pixels as in
+     * {@link #testShaderParityAtEveryResolutionAndCameraDistance}, at 16 and 32 pixels (a pixel is wider than a node of
+     * depth 5 or 4 there; at 128 pixels the leaves of depth 6 are wider than a pixel and the stop never fires on this
+     * tree) from 3, 30 and 300 away. What the stop costs is bounded, and the test asserts the bounds:
+     * <ul>
+     * <li>a node is drawn at the entry of the ray into it, so a hit is never farther than the full traversal's (asserted);
+     * <li>the distance a hit moves nearer is not bounded by the footprint: where the ray passes beside the surface inside
+     * the node and the full traversal finds a surface behind it, the stop draws the node and the hit moves by the depth
+     * between them (measured up to 4.8 footprints of the true hit's distance at 32 pixels, 2.5 at 16; printed, not asserted);
+     * <li>the surface inside a node lies within the node's diagonal, 1.73 times its edge, of the ray, and the edge is under
+     * the footprint, which is at least a pixel, so a pixel the stop lights that the full traversal misses has a true hit
+     * within 1.73 + 0.5 pixels, so within 3 pixels (asserted);
+     * <li>the reader makes at most 90 percent of the visits at 16 pixels, and never more than without the stop (asserted).
+     * </ul>
+     * A node whose descriptor holds a contour is drawn whole: the same views from a tree with a clip-stamped contour on
+     * every interior node give the same picture and the same distances (asserted). Needs a GL 4.3 context
      * (mesa-software-test, RUN_GPU_TESTS=true).
      */
     @Test
@@ -814,25 +888,36 @@ class ESVTGPUIntegrationTest {
             window = openGlWindow("ESVT level of detail");
             var scene = com.hellblazer.luciferase.esvt.builder.ContourScenes.sphereMesh(40);
             var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles());
+            var poisoned = com.hellblazer.luciferase.esvt.traversal.ESVTPixelFootprintTest.withContoursOnInteriorNodes(data);
             var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
             var full = new ESVTTraversal();
             var lod = new ESVTTraversal();
             var failures = new ArrayList<String>();
+            int knifeEdgesTotal = 0;
             for (int size : new int[] { 16, 32 }) {
                 var renderer = new ESVTComputeRenderer(size, size);
                 var memory = new ESVTGPUMemory(data);
+                var poisonedMemory = new ESVTGPUMemory(poisoned);
                 try {
                     renderer.initialize();
                     memory.uploadToGPU();
-                    renderer.uploadData(data);
+                    poisonedMemory.uploadToGPU();
                     renderer.setLodStopEnabled(true);
                     assertTrue(renderer.isLodStopEnabled());
+                    var picture = new java.util.HashMap<String, boolean[]>();
+                    var depth = new java.util.HashMap<String, float[]>();
+                    renderer.uploadData(data);
                     for (float distance : new float[] { 3f, 30f, 300f }) {
                         var cameras = cameraRing(distance);
                         for (int cam = 0; cam < cameras.length; cam++) {
                             float fov = fillingFov(distance);
                             renderer.renderFrame(memory, cameras[cam], lookAt, fov);
                             var lit = readLitPixels(renderer.getOutputTexture(), size);
+                            renderer.setDistanceOutputForTesting(true);
+                            renderer.renderFrame(memory, cameras[cam], lookAt, fov);
+                            renderer.setDistanceOutputForTesting(false);
+                            picture.put(distance + "/" + cam, lit);
+                            depth.put(distance + "/" + cam, readDistances(renderer.getOutputTexture(), size));
                             var rays = lookAtRays(cameras[cam], lookAt, fov, size);
                             boolean[] fullHit = new boolean[size * size];
                             boolean[] lodHit = new boolean[size * size];
@@ -840,10 +925,9 @@ class ESVTGPUIntegrationTest {
                             double worstError = 0, advance = 0;
                             for (int i = 0; i < size * size; i++) {
                                 int x = i % size, y = i / size;
-                                var next = lookAtRay(cameras[cam], lookAt, fov, size, x, y, 1.0f, 0.0f);
-                                float angle = (float) Math.sqrt(Math.pow(next.directionX - rays[i].directionX, 2)
-                                                                + Math.pow(next.directionY - rays[i].directionY, 2)
-                                                                + Math.pow(next.directionZ - rays[i].directionZ, 2));
+                                var right = lookAtRay(cameras[cam], lookAt, fov, size, x, y, 1.0f, 0.0f);
+                                var lower = lookAtRay(cameras[cam], lookAt, fov, size, x, y, 0.0f, 1.0f);
+                                float angle = (float) Math.max(angleBetween(right, rays[i]), angleBetween(lower, rays[i]));
                                 full.setPixelFootprint(0, 0);
                                 lod.setPixelFootprint(0, angle);
                                 var f = full.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0);
@@ -858,35 +942,46 @@ class ESVTGPUIntegrationTest {
                                     advance = Math.max(advance, (f.t - l.t) / Math.max(f.t * angle, 1e-9));
                                 }
                             }
-                            int cpuHits = 0, missed = 0, shaderOnly = 0, farFromSurface = 0;
+                            int cpuHits = 0, missed = 0, shaderOnly = 0, knifeEdges = 0, farFromSurface = 0;
                             for (int i = 0; i < size * size; i++) {
                                 cpuHits += lodHit[i] ? 1 : 0;
-                                if (lodHit[i] && !lit[i]) {
-                                    missed++;
-                                } else if (lit[i] && !lodHit[i]) {
-                                    shaderOnly++;
+                                if (lodHit[i] != lit[i]) {
+                                    var right = lookAtRay(cameras[cam], lookAt, fov, size, i % size, i / size, 1.0f, 0.0f);
+                                    var lower = lookAtRay(cameras[cam], lookAt, fov, size, i % size, i / size, 0.0f, 1.0f);
+                                    lod.setPixelFootprint(0, (float) Math.max(angleBetween(right, rays[i]), angleBetween(lower, rays[i])));
+                                    if (isKnifeEdge(lod, rays[i], data, lodHit[i])) {
+                                        knifeEdges++;
+                                    } else if (lodHit[i]) {
+                                        missed++;
+                                    } else {
+                                        shaderOnly++;
+                                    }
                                 }
-                                if (lodHit[i] && !fullHit[i] && !hitWithin(fullHit, size, i % size, i / size, 2)) {
+                                if (lit[i] && !fullHit[i] && !hitWithin(fullHit, size, i % size, i / size, 3)) {
                                     farFromSurface++;
                                 }
                             }
+                            knifeEdgesTotal += knifeEdges;
                             String view = size + " px, camera " + distance + "/" + cam;
-                            System.out.printf("SHADER_LOD %s: reader hits with the stop %d, shader misses %d, shader-only %d; "
+                            System.out.printf("SHADER_LOD %s: reader hits with the stop %d, shader misses %d, shader-only %d, knife-edge %d; "
                                               + "visits %d against %d (%.1f%%); hit moved nearer by %.2f footprints at most, farther by %.1e of its distance; "
-                                              + "lit by the stop with no true hit within 2 pixels %d%n",
-                                              view, cpuHits, missed, shaderOnly, lodVisits, fullVisits, 100.0 * lodVisits / fullVisits,
+                                              + "lit with no true hit within 3 pixels %d%n",
+                                              view, cpuHits, missed, shaderOnly, knifeEdges, lodVisits, fullVisits, 100.0 * lodVisits / fullVisits,
                                               advance, worstError, farFromSurface);
                             if (cpuHits < size * size / 40) {
                                 failures.add(view + ": only " + cpuHits + " hits, the view shows too little");
                             }
-                            if (missed + shaderOnly > Math.max(2, 0.003 * cpuHits)) {
-                                failures.add(view + ": the shader and the reader with the stop differ at " + missed + " + " + shaderOnly + " pixels");
+                            if (missed > NO_DIFFERENCE || shaderOnly > NO_DIFFERENCE) {
+                                failures.add(view + ": the shader and the reader with the stop differ: it misses " + missed + " hits and lights " + shaderOnly + " more");
+                            }
+                            if (knifeEdges > KNIFE_EDGES_PER_VIEW) {
+                                failures.add(view + ": " + knifeEdges + " knife-edge pixels, over " + KNIFE_EDGES_PER_VIEW + " a view");
                             }
                             if (worstError > 1e-5) {
                                 failures.add(view + ": the stop moved a hit away from the camera, by " + worstError + " of its distance");
                             }
                             if (farFromSurface > 0) {
-                                failures.add(view + ": " + farFromSurface + " pixels lit by the stop have no true hit within 2 pixels");
+                                failures.add(view + ": " + farFromSurface + " pixels lit by the stop have no true hit within 3 pixels");
                             }
                             if (size == 16 && lodVisits > 0.9 * fullVisits) {
                                 failures.add(view + ": the stop saves only " + (fullVisits - lodVisits) + " of " + fullVisits + " visits");
@@ -896,10 +991,136 @@ class ESVTGPUIntegrationTest {
                             }
                         }
                     }
+                    // a contour on every interior node changes nothing: the stop draws the node whole
+                    renderer.uploadData(poisoned);
+                    for (float distance : new float[] { 3f, 30f, 300f }) {
+                        var cameras = cameraRing(distance);
+                        for (int cam = 0; cam < cameras.length; cam++) {
+                            float fov = fillingFov(distance);
+                            renderer.renderFrame(poisonedMemory, cameras[cam], lookAt, fov);
+                            var lit = readLitPixels(renderer.getOutputTexture(), size);
+                            renderer.setDistanceOutputForTesting(true);
+                            renderer.renderFrame(poisonedMemory, cameras[cam], lookAt, fov);
+                            renderer.setDistanceOutputForTesting(false);
+                            var t = readDistances(renderer.getOutputTexture(), size);
+                            String view = size + " px, camera " + distance + "/" + cam;
+                            if (!java.util.Arrays.equals(lit, picture.get(distance + "/" + cam))
+                                || !java.util.Arrays.equals(t, depth.get(distance + "/" + cam))) {
+                                failures.add(view + ": contours on interior nodes change what the stop draws");
+                            }
+                        }
+                    }
                 } finally {
+                    poisonedMemory.dispose();
                     memory.dispose();
                     renderer.dispose();
                 }
+            }
+            assertTrue(knifeEdgesTotal <= 2, "knife-edge pixels over the test: " + knifeEdgesTotal);
+            assertTrue(failures.isEmpty(), String.join("; ", failures));
+        } finally {
+            if (window != NULL) {
+                glfwDestroyWindow(window);
+            }
+            glfwTerminate();
+            glfwSetErrorCallback(null);
+            errorCallback.free();
+        }
+    }
+
+    private static double angleBetween(ESVTRay a, ESVTRay b) {
+        return Math.sqrt(Math.pow((double) a.directionX - b.directionX, 2) + Math.pow((double) a.directionY - b.directionY, 2)
+                         + Math.pow((double) a.directionZ - b.directionZ, 2));
+    }
+
+    /** A camera ray like {@link #lookAtRay} with a field of view of its own along each side of the frame: {@code tanX} and {@code tanY} are the tangents of the half angles. */
+    private static ESVTRay skewedRay(Vector3f eye, Vector3f target, float tanX, float tanY, int size, int x, int y, float dx, float dy) {
+        var frame = lookAtFrame(eye, target, 0f);
+        float ndcX = (x + 0.5f + dx) / size * 2.0f - 1.0f;
+        float ndcY = (y + 0.5f + dy) / size * 2.0f - 1.0f;
+        var d = new Vector3f(frame[2]);
+        d.scaleAdd(ndcX * tanX, frame[0], d);
+        d.scaleAdd(ndcY * tanY, frame[1], d);
+        d.normalize();
+        return new ESVTRay(eye.x, eye.y, eye.z, d.x, d.y, d.z);
+    }
+
+    /**
+     * The footprint is the larger of the pixel's two sides (Luciferase-r8jrw): a projection that makes the pixels twice
+     * as tall as wide (the field of view along y twice the one along x, a square frame) leaves the shader with the stop on
+     * equal to the reader given the larger footprint, the lower neighbour's, at 32 pixels from 3 away. With the right
+     * neighbour's footprint alone the shader stops at fewer nodes and draws a different picture. Needs a GL 4.3 context
+     * (mesa-software-test, RUN_GPU_TESTS=true).
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    void testTheLevelOfDetailFootprintIsTheLargerSideOfAPixelWithANonSquareProjection() throws Exception {
+        var errorCallback = GLFWErrorCallback.createPrint(System.err);
+        glfwSetErrorCallback(errorCallback);
+        long window = NULL;
+        try {
+            window = openGlWindow("ESVT level of detail, non-square pixels");
+            var scene = com.hellblazer.luciferase.esvt.builder.ContourScenes.sphereMesh(40);
+            var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles());
+            var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+            final int size = 32;
+            var renderer = new ESVTComputeRenderer(size, size);
+            var memory = new ESVTGPUMemory(data);
+            var identity = new javax.vecmath.Matrix4f();
+            identity.setIdentity();
+            var lod = new ESVTTraversal();
+            var failures = new ArrayList<String>();
+            try {
+                renderer.initialize();
+                memory.uploadToGPU();
+                renderer.uploadData(data);
+                renderer.setLodStopEnabled(true);
+                int bothSidesDiffer = 0;
+                for (var eye : cameraRing(3f)) {
+                    float tanX = 0.7f / 3f, tanY = 2 * tanX;
+                    var proj = projectionMatrix(2.0f, 0.1f, 100.0f);
+                    proj.m00 = 1.0f / tanX;
+                    proj.m11 = 1.0f / tanY;
+                    renderer.renderFrame(memory, viewMatrix(lookAtFrame(eye, lookAt, 0f), eye), proj, identity, identity);
+                    var lit = readLitPixels(renderer.getOutputTexture(), size);
+                    int missed = 0, shaderOnly = 0, knifeEdges = 0, rightOnlyDiffers = 0, hits = 0;
+                    var rightOnly = new ESVTTraversal();
+                    for (int i = 0; i < size * size; i++) {
+                        int x = i % size, y = i / size;
+                        var ray = skewedRay(eye, lookAt, tanX, tanY, size, x, y, 0f, 0f);
+                        double right = angleBetween(skewedRay(eye, lookAt, tanX, tanY, size, x, y, 1f, 0f), ray);
+                        double lower = angleBetween(skewedRay(eye, lookAt, tanX, tanY, size, x, y, 0f, 1f), ray);
+                        lod.setPixelFootprint(0, (float) Math.max(right, lower));
+                        rightOnly.setPixelFootprint(0, (float) right);
+                        boolean hit = lod.castRay(ray, data.nodes(), data.contours(), data.farPointers(), 0).hit;
+                        hits += hit ? 1 : 0;
+                        rightOnlyDiffers += rightOnly.castRay(ray, data.nodes(), data.contours(), data.farPointers(), 0).hit != hit ? 1 : 0;
+                        if (hit != lit[i]) {
+                            if (isKnifeEdge(lod, ray, data, hit)) {
+                                knifeEdges++;
+                            } else if (hit) {
+                                missed++;
+                            } else {
+                                shaderOnly++;
+                            }
+                        }
+                    }
+                    System.out.printf("SHADER_LOD non-square: reader hits %d, shader misses %d, shader-only %d, knife-edge %d; "
+                                      + "the right neighbour's footprint alone would give %d different pixels%n",
+                                      hits, missed, shaderOnly, knifeEdges, rightOnlyDiffers);
+                    if (hits < size * size / 40) {
+                        failures.add("only " + hits + " hits");
+                    }
+                    if (missed > NO_DIFFERENCE || shaderOnly > NO_DIFFERENCE || knifeEdges > KNIFE_EDGES_PER_VIEW) {
+                        failures.add("the shader and the reader with the larger footprint differ: misses " + missed + ", lights " + shaderOnly
+                                     + " more, knife-edge " + knifeEdges);
+                    }
+                    bothSidesDiffer += rightOnlyDiffers;
+                }
+                assertTrue(bothSidesDiffer > 20, "the two footprints give different pictures, or the test shows nothing: " + bothSidesDiffer);
+            } finally {
+                memory.dispose();
+                renderer.dispose();
             }
             assertTrue(failures.isEmpty(), String.join("; ", failures));
         } finally {
@@ -910,6 +1131,57 @@ class ESVTGPUIntegrationTest {
             glfwSetErrorCallback(null);
             errorCallback.free();
         }
+    }
+
+    /** The shader's ray of every pixel in tetree space (here the world), read back: origin xyz then direction xyz. */
+    private static float[][] readShaderRays(ESVTComputeRenderer renderer, ESVTGPUMemory memory, Vector3f eye, Vector3f lookAt,
+                                            float fov, int size) {
+        var rays = new float[6][];
+        try {
+            for (int c = 0; c < 6; c++) {
+                renderer.setRayOutputForTesting(c);
+                renderer.renderFrame(memory, eye, lookAt, fov);
+                rays[c] = readDistances(renderer.getOutputTexture(), size);
+            }
+        } finally {
+            renderer.setRayOutputForTesting(-1);
+        }
+        return rays;
+    }
+
+    /** The unit direction of the pixel's ray, from the eye, in double precision (the pixel centre, as {@link #lookAtRay}). */
+    private static double[] idealDirection(Vector3f eye, Vector3f target, float fovDegrees, int size, int x, int y) {
+        double[] f = { (double) target.x - eye.x, (double) target.y - eye.y, (double) target.z - eye.z };
+        double fl = Math.sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+        for (int k = 0; k < 3; k++) {
+            f[k] /= fl;
+        }
+        double[] right = { f[1] * 0 - f[2] * 1, f[2] * 0 - f[0] * 0, f[0] * 1 - f[1] * 0 };   // forward x (0,1,0)
+        double rl = Math.sqrt(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
+        for (int k = 0; k < 3; k++) {
+            right[k] /= rl;
+        }
+        double[] up = { right[1] * f[2] - right[2] * f[1], right[2] * f[0] - right[0] * f[2], right[0] * f[1] - right[1] * f[0] };
+        double tanHalf = Math.tan(Math.toRadians(fovDegrees) / 2.0);
+        double nx = (x + 0.5) / size * 2.0 - 1.0, ny = (y + 0.5) / size * 2.0 - 1.0;
+        double[] d = new double[3];
+        for (int k = 0; k < 3; k++) {
+            d[k] = f[k] + nx * tanHalf * right[k] + ny * tanHalf * up[k];
+        }
+        double dl = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        return new double[] { d[0] / dl, d[1] / dl, d[2] / dl };
+    }
+
+    /**
+     * How far a ray (origin o, unit direction d, both as given) passes from the ideal ray from the eye along {@code ideal},
+     * in the plane at {@code range} from the eye perpendicular to the ideal ray; the ideal point is {@code eye + range * ideal}.
+     */
+    private static double lateralError(Vector3f eye, double[] ideal, double range, double[] o, double[] d) {
+        double[] target = { eye.x + range * ideal[0], eye.y + range * ideal[1], eye.z + range * ideal[2] };
+        double dd = d[0] * ideal[0] + d[1] * ideal[1] + d[2] * ideal[2];
+        double u = ((target[0] - o[0]) * ideal[0] + (target[1] - o[1]) * ideal[1] + (target[2] - o[2]) * ideal[2]) / dd;
+        double e0 = o[0] + u * d[0] - target[0], e1 = o[1] + u * d[1] - target[1], e2 = o[2] + u * d[2] - target[2];
+        return Math.sqrt(e0 * e0 + e1 * e1 + e2 * e2);
     }
 
     /** True when a pixel of {@code hit} within {@code radius} pixels (Chebyshev) of (x, y) is set. */
@@ -2067,8 +2339,24 @@ class ESVTGPUIntegrationTest {
      */
     private static final int KNIFE_EDGES_PER_VIEW = 1;
 
-    /** Knife-edge pixels the resolution-and-distance test excuses in one view: 3 were measured, at 256 pixels from 300 away. */
-    private static final int FOOTPRINT_KNIFE_EDGES_PER_VIEW = 3;
+    /**
+     * A knife-edge pixel is excused only when the shader's ray for it is within this many nudges (6e-8 of the range, the
+     * float spacing of a direction component) of the ideal ray: 13 were measured, at 0.13 to 1.83 nudges.
+     */
+    private static final double KNIFE_EDGE_NUDGES = 4;
+
+    /** The shader's rays are within this many times (ulp of the range + one nudge) of the ideal ray in every view; 0.9 percent of a pixel was the worst measured, at 300 away. */
+    private static final double RAY_ULPS = 3;
+
+    /**
+     * Knife-edge pixels excused in one view, by camera distance: the measured maximum plus one (none at 3 away; 1 at 30 and
+     * at 100; 3 at 300). Both rays, the shader's and the reader's, are floats within a few ulps of the ideal ray, so
+     * the chance that a ray grazes an edge closely enough for the two to disagree grows with the range (the nudge is 6e-8
+     * of it, a larger share of a pixel); 3 away it is under 1 in 10,000 pixels of an edge.
+     */
+    private static int knifeEdgesPerView(float distance) {
+        return distance < 10 ? 0 : distance < 200 ? 2 : 4;
+    }
 
     private static final int KNIFE_EDGES_ALLOWED = 2;
 

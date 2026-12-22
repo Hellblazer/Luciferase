@@ -193,6 +193,7 @@ const uint FLAG_COARSE_PASS = 1u;
 const uint FLAG_USE_COARSE_DATA = 2u;
 const uint FLAG_DISTANCE_OUTPUT = 4u;   // fine pass: write the hit distance, not the colour (tests)
 const uint FLAG_LOD_STOP = 8u;         // draw a node smaller than a pixel's footprint as a leaf (level of detail; off by default)
+const uint FLAG_RAY_OUTPUT = 16u;   // fine pass: write one component of the ray (tests): bits 8-11 pick it, 0-2 the origin, 3-5 the direction
 
 // Coarse buffer for beam optimization (stores t-min values)
 // Binding 4: Write in coarse pass
@@ -739,7 +740,7 @@ float getBeamStart(ivec2 finePixel) {
 // plane. Both are found in view space, from the inverse of the projection alone, where they are of the size of the near and
 // far distances; only the last step moves them to world space (the inverse of the view matrix), so the error of a camera 300
 // away is the rounding of its position, not that of an inverse of the product of projection and view, whose entries span
-// 1e5 and which put rays off by more than half a pixel at 300 (Luciferase-r8jrw). The two points lie on one line through the
+// 1e5 and which missed 8 percent of the hits at 300 away (Luciferase-r8jrw). The two points lie on one line through the
 // view-space origin, so a rounding of either one's scale does not turn the direction.
 void tetreeRay(vec2 ndc, mat4 invProj, mat4 invView, mat4 worldToTetree, out vec3 origin, out vec3 direction) {
     vec4 nearView = invProj * vec4(ndc, -1.0, 1.0);
@@ -766,16 +767,21 @@ Ray generateRay(ivec2 pixel) {
     Ray ray;
     tetreeRay(ndc, invProj, invView, worldToTetree, ray.origin, ray.direction);
 
-    // Footprint of a pixel, for the level-of-detail stop (FLAG_LOD_STOP): the distance between this pixel's ray and the next
-    // pixel's, at the ray origin (orig_sz) and per unit distance along the ray (dir_sz), in tetree space, measured from the
-    // same projection the ray comes from. The footprint at distance t from the ray origin is at most orig_sz + t * dir_sz.
+    // Footprint of a pixel, for the level-of-detail stop (FLAG_LOD_STOP): the distance between this pixel's ray and the
+    // rays of its right and lower neighbours, the larger of the two (a pixel need not be square in the projection in use), as
+    // the angle between the unit directions in tetree space. The footprint at distance d from the camera is d * dir_sz; the
+    // ray starts on the near plane, so at distance t along it d is t plus the distance from the camera to the ray origin, and
+    // orig_sz is that distance times dir_sz. Perspective projections only: an orthographic one has dir_sz 0 and no stop.
     ray.orig_sz = 0.0;
     ray.dir_sz = 0.0;
     if ((renderFlags.flags & FLAG_LOD_STOP) != 0u) {
-        vec3 originNext, directionNext;
-        tetreeRay(ndc + vec2(2.0 / float(imageSize(outputImage).x), 0.0), invProj, invView, worldToTetree, originNext, directionNext);
-        ray.orig_sz = length(originNext - ray.origin);
-        ray.dir_sz = length(directionNext - ray.direction);
+        vec2 pitch = vec2(2.0) / vec2(imageSize(outputImage));
+        vec3 originRight, directionRight, originLower, directionLower;
+        tetreeRay(ndc + vec2(pitch.x, 0.0), invProj, invView, worldToTetree, originRight, directionRight);
+        tetreeRay(ndc + vec2(0.0, pitch.y), invProj, invView, worldToTetree, originLower, directionLower);
+        ray.dir_sz = max(length(directionRight - ray.direction), length(directionLower - ray.direction));
+        vec3 eye = (worldToTetree * (invView * vec4(0.0, 0.0, 0.0, 1.0))).xyz;
+        ray.orig_sz = length(ray.origin - eye) * ray.dir_sz;
     }
 
     ray.tmin = 0.0;
@@ -1004,9 +1010,16 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     float childScale = tetSize(cv0, cv1, cv2, cv3);
 
                     // Apply contour refinement if available
-                    ContourRefinement contourRef = refineHitWithContours(
-                        childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
-                        rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
+                    ContourRefinement contourRef;
+                    contourRef.t = childHit.tEntry;
+                    contourRef.normal = vec3(0.0);
+                    contourRef.miss = false;
+                    if (isChildLeaf(node, childIdx)) {
+                        // only a leaf carries a contour; a node the stop draws is the whole tetrahedron, whatever its descriptor holds
+                        contourRef = refineHitWithContours(
+                            childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
+                            rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
+                    }
                     if (contourRef.miss) {
                         continue; // the slab misses the ray inside this leaf
                     }
@@ -1111,9 +1124,16 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     float childScale = tetSize(cv0, cv1, cv2, cv3);
 
                     // Apply contour refinement if available
-                    ContourRefinement contourRef = refineHitWithContours(
-                        childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
-                        rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
+                    ContourRefinement contourRef;
+                    contourRef.t = childHit.tEntry;
+                    contourRef.normal = vec3(0.0);
+                    contourRef.miss = false;
+                    if (isChildLeaf(node, childIdx)) {
+                        // only a leaf carries a contour; a node the stop draws is the whole tetrahedron, whatever its descriptor holds
+                        contourRef = refineHitWithContours(
+                            childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
+                            rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
+                    }
                     if (contourRef.miss) {
                         continue; // the slab misses the ray inside this leaf
                     }
@@ -1263,6 +1283,14 @@ void main() {
         if (beamStart > ray.tmin) {
             ray.tmin = beamStart;
         }
+    }
+
+    // Test output: one component of the ray, as the four bytes of its float bits
+    if ((renderFlags.flags & FLAG_RAY_OUTPUT) != 0u) {
+        uint component = (renderFlags.flags >> 8) & 15u;
+        float value = component < 3u ? ray.origin[component] : ray.direction[component - 3u];
+        imageStore(outputImage, pixel, unpackUnorm4x8(floatBitsToUint(value)));
+        return;
     }
 
     // Cast ray through ESVT

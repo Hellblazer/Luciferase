@@ -18,6 +18,8 @@ package com.hellblazer.luciferase.esvt.traversal;
 
 import com.hellblazer.luciferase.esvt.builder.ContourScenes;
 import com.hellblazer.luciferase.esvt.builder.ESVTBuilder;
+import com.hellblazer.luciferase.esvt.core.ESVTData;
+import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -26,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * The reader's level-of-detail stop (Luciferase-r8jrw), which the shader shares behind FLAG_LOD_STOP: a node smaller than
  * the footprint of a pixel where the ray meets it is drawn as a leaf. It is off unless a footprint is set.
  */
-class ESVTPixelFootprintTest {
+public class ESVTPixelFootprintTest {
 
     private static final int SIZE = 32;
 
@@ -56,42 +58,119 @@ class ESVTPixelFootprintTest {
         return new double[] { d[0] / l, d[1] / l, d[2] / l };
     }
 
+    /**
+     * The tree with a contour on every face of every interior node: four consecutive contours of the tree's own table, all
+     * non-zero, are the slots of every interior node, which is clip-stamped, so that a reader which refines an interior
+     * node's hit would find a slab on whatever face the ray enters by.
+     */
+    public static ESVTData withContoursOnInteriorNodes(ESVTData data) {
+        int[] contours = data.contours();
+        int slot = -1;
+        for (int i = 0; i + 4 <= contours.length && slot < 0; i++) {
+            if (contours[i] != 0 && contours[i + 1] != 0 && contours[i + 2] != 0 && contours[i + 3] != 0) {
+                slot = i;
+            }
+        }
+        assertTrue(slot >= 0, "the table holds four non-zero contours in a row");
+        var nodes = new ESVTNodeUnified[data.nodes().length];
+        int poisoned = 0;
+        for (int i = 0; i < nodes.length; i++) {
+            var node = data.nodes()[i];
+            var copy = new ESVTNodeUnified(node.getChildDescriptor(), node.getContourDescriptor());
+            if (node.getChildMask() != 0) {
+                copy.setContourMask(0xF);
+                copy.setContourPtr(slot);
+                copy.setContourClip(true);
+                poisoned++;
+            }
+            nodes[i] = copy;
+        }
+        assertTrue(poisoned > 10, "interior nodes with a contour: " + poisoned);
+        return new ESVTData(nodes, data.contours(), data.farPointers(), data.rootType(), data.maxDepth(), data.leafCount(),
+                            data.internalCount(), data.gridResolution(), data.leafVoxelCoords());
+    }
+
     @Test
     void aFootprintStopVisitsFewerNodesAndNeverMovesAHitAwayAndTheDefaultIsNoStop() throws Exception {
         var scene = ContourScenes.sphereMesh(40);
         var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles());
-        var untouched = new ESVTTraversal();
-        var full = new ESVTTraversal();
-        full.setPixelFootprint(0, 0);
+        var untouched = new ESVTTraversal();            // setPixelFootprint never called
+        var zero = new ESVTTraversal();
+        zero.setPixelFootprint(0, 0);
         var stop = new ESVTTraversal();
-        long fullVisits = 0, stopVisits = 0;
-        int hits = 0, drawnEarlier = 0;
+        var other = new ESVTTraversal();                // the same footprint on another instance, to see it is the setting that acts
+        long untouchedVisits = 0, stopVisits = 0;
+        int hits = 0, drawnEarlier = 0, differsFromUntouched = 0;
         var angle = new float[1];
         for (int y = 0; y < SIZE; y++) {
             for (int x = 0; x < SIZE; x++) {
                 var r = ray(x, y, angle);
                 var a = untouched.castRay(r, data.nodes(), data.contours(), data.farPointers(), 0);
-                var b = full.castRay(r, data.nodes(), data.contours(), data.farPointers(), 0);
-                assertEquals(a.hit, b.hit, "no footprint set is no stop");
-                assertEquals(a.t, b.t, 0f, "no footprint set is no stop");
+                var b = zero.castRay(r, data.nodes(), data.contours(), data.farPointers(), 0);
+                assertEquals(a.hit, b.hit, "a zero footprint is no stop");
+                assertEquals(a.t, b.t, 0f, "a zero footprint is no stop");
+                assertEquals(a.iterations, b.iterations, "a zero footprint is no stop");
                 stop.setPixelFootprint(0, angle[0]);
                 var c = stop.castRay(r, data.nodes(), data.contours(), data.farPointers(), 0);
-                fullVisits += b.iterations;
+                other.setPixelFootprint(0, angle[0]);
+                assertEquals(c.t, other.castRay(r, data.nodes(), data.contours(), data.farPointers(), 0).t, 0f, "the stop is deterministic");
+                untouchedVisits += a.iterations;
                 stopVisits += c.iterations;
-                if (b.hit && c.hit) {
+                if (c.hit != a.hit || c.iterations != a.iterations || (a.hit && c.t != a.t)) {
+                    differsFromUntouched++;
+                }
+                if (a.hit && c.hit) {
                     hits++;
-                    assertTrue(c.t <= b.t * (1 + 1e-5f), "a node is drawn at its entry, no later than the first leaf in it: " + c.t + " against " + b.t);
-                    if (c.t < b.t - 1e-6f) {
+                    assertTrue(c.t <= a.t * (1 + 1e-5f), "a node is drawn at its entry, no later than the first leaf in it: " + c.t + " against " + a.t);
+                    if (c.t < a.t - 1e-6f) {
                         drawnEarlier++;
                     }
                 }
             }
         }
-        System.out.printf("FOOTPRINT 32 px: visits %d against %d (%.1f%%), %d hits in both, %d drawn at a node's entry%n", stopVisits, fullVisits,
-                          100.0 * stopVisits / fullVisits, hits, drawnEarlier);
+        System.out.printf("FOOTPRINT 32 px: visits %d against %d (%.1f%%), %d hits in both, %d drawn at a node's entry, %d rays differ%n",
+                          stopVisits, untouchedVisits, 100.0 * stopVisits / untouchedVisits, hits, drawnEarlier, differsFromUntouched);
         assertTrue(hits > 100, "the view meets the sphere: " + hits);
         assertTrue(drawnEarlier > 20, "the stop is in play: " + drawnEarlier);
-        assertTrue(stopVisits < 0.8 * fullVisits, "the stop saves visits: " + stopVisits + " against " + fullVisits);
+        assertTrue(differsFromUntouched > 100, "a positive footprint changes the traversal: " + differsFromUntouched);
+        assertTrue(stopVisits < 0.8 * untouchedVisits, "the stop saves visits: " + stopVisits + " against " + untouchedVisits);
+    }
+
+    @Test
+    void aNodeTheStopDrawsIsTheWholeTetrahedronWhateverItsDescriptorHolds() throws Exception {
+        var scene = ContourScenes.sphereMesh(40);
+        var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles());
+        var poisoned = withContoursOnInteriorNodes(data);
+        var plain = new ESVTTraversal();
+        var other = new ESVTTraversal();
+        var angle = new float[1];
+        int compared = 0, drawn = 0;
+        for (int y = 0; y < SIZE; y++) {
+            for (int x = 0; x < SIZE; x++) {
+                var r = ray(x, y, angle);
+                plain.setPixelFootprint(0, angle[0]);
+                other.setPixelFootprint(0, angle[0]);
+                var a = plain.castRay(r, data.nodes(), data.contours(), data.farPointers(), 0);
+                var b = other.castRay(r, poisoned.nodes(), poisoned.contours(), poisoned.farPointers(), 0);
+                assertEquals(a.hit, b.hit, "a contour on an interior node does not change the hit at " + x + "," + y);
+                assertEquals(a.t, b.t, 0f, "a contour on an interior node does not change the distance at " + x + "," + y);
+                compared++;
+                drawn += a.hit ? 1 : 0;
+            }
+        }
+        // without the stop the interior nodes are descended into and their descriptors are not read
+        var full = new ESVTTraversal();
+        for (int y = 0; y < SIZE; y++) {
+            for (int x = 0; x < SIZE; x++) {
+                var r = ray(x, y, angle);
+                var a = full.castRay(r, data.nodes(), data.contours(), data.farPointers(), 0);
+                var b = full.castRay(r, poisoned.nodes(), poisoned.contours(), poisoned.farPointers(), 0);
+                assertEquals(a.hit, b.hit);
+                assertEquals(a.t, b.t, 0f);
+            }
+        }
+        assertEquals(SIZE * SIZE, compared);
+        assertTrue(drawn > 100, "the view meets the sphere: " + drawn);
     }
 
     @Test

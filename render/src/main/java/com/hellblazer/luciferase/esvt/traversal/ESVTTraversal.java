@@ -396,7 +396,8 @@ public final class ESVTTraversal {
                         float refinedT = childTEntry;
                         Vector3f refinedNormal = null;
 
-                        if (contours != null && childNode != null && childNode.hasContour()) {
+                        // only a leaf carries a contour: a node the stop draws is the whole tetrahedron, whatever its descriptor holds
+                        if (currentNode.isChildLeaf(childIdx) && contours != null && childNode != null && childNode.hasContour()) {
                             if (!refineWithContour(childNode, contours, childEntryFace, childTEntry,
                                                    tetResult.tExit, rayOrigin, rayDir)) {
                                 continue; // the slab misses the ray inside this leaf
@@ -495,7 +496,8 @@ public final class ESVTTraversal {
                         float refinedT = childTEntry;
                         Vector3f refinedNormal = null;
 
-                        if (contours != null && childNode != null && childNode.hasContour()) {
+                        // only a leaf carries a contour: a node the stop draws is the whole tetrahedron, whatever its descriptor holds
+                        if (currentNode.isChildLeaf(childIdx) && contours != null && childNode != null && childNode.hasContour()) {
                             if (!refineWithContour(childNode, contours, childEntryFace, childTEntry,
                                                    tetResult.tExit, rayOrigin, rayDir)) {
                                 continue; // the slab misses the ray inside this leaf

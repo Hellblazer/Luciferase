@@ -278,7 +278,13 @@ class ESVTCubeRootSourcePinTest {
         assertEquals(2, comp.split("bool drawn = isChildLeaf", -1).length - 1, "both visit sites");
         assertTrue(!comp.contains("(1 + t) * 2") && !comp.contains("float pixelSize = 2.0 / float(imageSize"),
                    "the footprint is not a constant of the width");
-        assertTrue(comp.contains("ray.dir_sz = length(directionNext - ray.direction);"));
+        assertTrue(comp.contains("ray.dir_sz = max(length(directionRight - ray.direction), length(directionLower - ray.direction));"),
+                   "the footprint is the larger of the pixel's two sides");
+        assertTrue(comp.contains("ray.orig_sz = length(ray.origin - eye) * ray.dir_sz;"), "the footprint at the ray origin is its distance from the camera times the angle");
+        assertEquals(2, count(comp, "if (isChildLeaf(node, childIdx)) { // only a leaf carries a contour"),
+                     "the contour refinement is only of a leaf, at both visit sites: a node the stop draws is the whole tetrahedron");
+        assertTrue(comp.contains("const uint FLAG_RAY_OUTPUT = 16u;"));
+        assertTrue(comp.contains("uint component = (renderFlags.flags >> 8) & 15u;"));
         assertTrue(comp.contains("mat4 invProj = inverse(camera.projMatrix); mat4 invView = inverse(camera.viewMatrix);"),
                    "rays come from the inverse of the projection and of the view, not of their product");
         assertTrue(!comp.contains("inverse(camera.projMatrix * camera.viewMatrix)"));
@@ -286,6 +292,9 @@ class ESVTCubeRootSourcePinTest {
         var flag = Class.forName("com.hellblazer.luciferase.esvt.gpu.ESVTComputeRenderer").getDeclaredField("FLAG_LOD_STOP");
         flag.setAccessible(true);
         assertEquals(8, flag.getInt(null), "the renderer's bit is the shader's");
+        var rayFlag = Class.forName("com.hellblazer.luciferase.esvt.gpu.ESVTComputeRenderer").getDeclaredField("FLAG_RAY_OUTPUT");
+        rayFlag.setAccessible(true);
+        assertEquals(16, rayFlag.getInt(null), "the renderer's ray-output bit is the shader's");
         assertTrue(!new com.hellblazer.luciferase.esvt.gpu.ESVTComputeRenderer(8, 8).isLodStopEnabled(), "the renderer's stop is off by default");
         var lodField = com.hellblazer.luciferase.esvt.traversal.ESVTTraversal.class.getDeclaredField("pixelPerDistance");
         lodField.setAccessible(true);
