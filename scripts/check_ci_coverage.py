@@ -151,13 +151,15 @@ UNNAMED_TEST_ALLOWLIST = [
 # test that does not execute in CI (CI gate, CI read, @Disabled, @EnabledIfEnvironmentVariable,
 # @RequiresJavaFX, hardware assumption, platform or version condition): 73, 2026-12-20, after the fix
 # rounds of Luciferase-8znoq.61 removed 53 CI-gate annotations from 42 test files (82 on main, 29 here) and
-# ungated or tagged the wrongly treated ones (floor 60). A change that
+# ungated or tagged the wrongly treated ones (floor 60); 56, 2026-12-22, after the defect-disabled and
+# wrongly gated tests in lucien, portal, simulation and render were fixed and run in CI (floor 56, set to the
+# count by the owner's decision of 2026-12-22). A change that
 # legitimately lowers one of these (SU-4.1 merged geometry into common: modules
 # 10 to 9, with tests 9 to 8; SU-4.4 moved dyada-java to its own repository:
 # modules 9 to 8, with tests 8 to 7) lowers the floor in the same PR; raise a
 # floor when the count grows.
 FLOORS = {"modules": 8, "modules_with_tests": 7, "batches": 4, "sim_tests": 400, "pkg_files": 1200,
-          "ci_gate_files": 60}
+          "ci_gate_files": 56}
 
 FAILSAFE_GOALS = {"failsafe:integration-test", "failsafe:verify", "integration-test", "verify"}
 TEST_GOALS = {"surefire:test", "test", "verify", "integration-test", "install", "package",
