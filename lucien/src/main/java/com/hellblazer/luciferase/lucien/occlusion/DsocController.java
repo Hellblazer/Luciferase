@@ -96,8 +96,23 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     private final VisibilityStateManager<ID>                visibilityManager;
     private final HierarchicalOcclusionCuller<Key, ID, Content> occlusionCuller;
 
-    private float[] currentViewMatrix;
-    private float[] currentProjectionMatrix;
+    /**
+     * The camera of the index: view and projection matrices read together (one volatile reference, so a cull never
+     * sees the view of one {@code updateCamera} and the projection of another).
+     */
+    private record Camera(float[] view, float[] projection) {
+    }
+
+    private volatile Camera currentCamera;
+
+    // Threading contract of an occlusion cull. A cull writes a Z-buffer, the camera matrices it projects through, the
+    // scratch of that projection and an occluder count. All of it lives in a frame the cull opens for itself
+    // (HierarchicalOcclusionCuller.openFrame): a buffer from a small pool, at most DEFAULT_MAX_FRAMES at once, so
+    // occlusion culls run side by side and each sees only its own camera. Nothing else a cull writes is per-cull:
+    // statistics are atomic counters, the visibility state is concurrent, and the traversal reads the index under the
+    // index's read lock. A cull takes the index's read lock first and then its frame; a thread that holds the write
+    // lock (or the read lock) may cull, because every holder of a frame already holds the read lock and so finishes
+    // without waiting for anything a waiter holds. Standard culls use no frame.
 
     // Performance monitoring. AtomicLong (not volatile long ++/+=): concurrent frustumCullVisible calls otherwise
     // lose counts and bias the totals, so the >20% auto-disable safety valve computes wrong averages
@@ -184,8 +199,21 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             throw new IllegalArgumentException(
             "Projection matrix must be 4x4 (16 elements), got " + projectionMatrix.length);
         }
-        this.currentViewMatrix = viewMatrix.clone();
-        this.currentProjectionMatrix = projectionMatrix.clone();
+        this.currentCamera = new Camera(viewMatrix.clone(), projectionMatrix.clone());
+    }
+
+    private static Camera cameraOf(float[] viewMatrix, float[] projectionMatrix) {
+        if (viewMatrix == null || projectionMatrix == null) {
+            throw new NullPointerException("View and projection matrices cannot be null");
+        }
+        if (viewMatrix.length != 16) {
+            throw new IllegalArgumentException("View matrix must be 4x4 (16 elements), got " + viewMatrix.length);
+        }
+        if (projectionMatrix.length != 16) {
+            throw new IllegalArgumentException(
+            "Projection matrix must be 4x4 (16 elements), got " + projectionMatrix.length);
+        }
+        return new Camera(viewMatrix.clone(), projectionMatrix.clone());
     }
 
     /** Advance to the next frame, returning the new frame number (0 when DSOC machinery is absent). */
@@ -259,6 +287,25 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         return deferredMoves.size();
     }
 
+    /** Called where a cull borrows its working collections; a test sets one that throws. */
+    private volatile Runnable borrowHook = () -> { };
+
+    void setBorrowHookForTest(Runnable hook) {
+        borrowHook = hook != null ? hook : () -> { };
+    }
+
+    /** Z-buffer frames that can be opened now without waiting (tests). */
+    int availableFrames() {
+        return occlusionCuller.availableFrames();
+    }
+
+    /** Sets how many occlusion culls may hold a Z-buffer frame at once (tests; none may be running). */
+    void setMaxFrames(int maxFrames) {
+        if (occlusionCuller != null) {
+            occlusionCuller.setMaxFrames(maxFrames);
+        }
+    }
+
     /** Force the Z-buffer active (test hook). */
     public void forceZBufferActivation() {
         if (occlusionCuller != null) {
@@ -309,10 +356,11 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
      * replaced, when a cull takes the standard path, and on the entity's next update. A pending move is dropped when
      * the entity is removed or inserted again, and when the index is cleared.
      * <p>
-     * Limit: a deferred move does not touch the entity's dynamics, and the intermediate positions of several deferred
-     * moves are lost (only the newest destination is kept). When the move is applied the dynamics see one step from the
-     * stored position to the destination, timed from the entity's previous dynamics update, so the velocity estimated
-     * from it is the average over the whole deferral.
+     * The entity's dynamics (velocity and acceleration, when auto-dynamics is on and the entity has them) take the
+     * position at the time of this call, as an applied update would give it, so a deferral does not turn into one step
+     * from the stored position to the destination over the whole deferral. Applying the move later gives them nothing
+     * more. Every deferred call is a sample, including the ones whose destination a later call replaces. The sample is
+     * taken here, under the write lock, on the entity manager's clock.
      */
     public boolean tryDeferUpdate(ID entityId, Point3f newPosition, byte level) {
         if (!isEnabled() || visibilityManager == null || applyingMove.get()) {
@@ -333,6 +381,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             return false;
         }
         deferredMoves.put(entityId, new DeferredMove(new Point3f(stored), new Point3f(newPosition), level));
+        core.entityManager().recordDynamicsSample(entityId, newPosition);
         // A move is pending again, so a cull with DSOC off must drain once more (the shared configuration can be
         // switched back on and off by its owner).
         drainedWhileDisabled = false;
@@ -355,22 +404,34 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         return move;
     }
 
-    /** The entity was created, replaced or removed: a move deferred for it as it was is void, and so is its state. */
+    /**
+     * The entity was created, replaced or removed: a move deferred for it as it was is void, and so is everything DSOC
+     * holds for it (its visibility state, its TBV, a flag that it needs an update). An id that is only removed would
+     * otherwise stay in those maps for as long as the index lives.
+     */
     private void forgetDeferred(ID entityId) {
         if (!deferredMoves.isEmpty()) {
             deferredMoves.remove(entityId);
             endedDeferrals.remove(entityId);
         }
-        if (visibilityManager != null && visibilityManager.getState(entityId)
-                                         == VisibilityStateManager.VisibilityState.HIDDEN_WITH_TBV) {
+        if (visibilityManager != null) {
             visibilityManager.clearEntity(entityId);
+        }
+        if (occlusionCuller != null) {
+            occlusionCuller.forgetEntity(entityId);
         }
     }
 
-    /** The index was cleared: nothing is pending. */
+    /** The index was cleared: nothing is pending, and DSOC holds nothing for any entity. */
     public void forgetAllDeferred() {
         deferredMoves.clear();
         endedDeferrals.clear();
+        if (visibilityManager != null) {
+            visibilityManager.clear();
+        }
+        if (occlusionCuller != null) {
+            occlusionCuller.forgetAllEntities();
+        }
     }
 
     private final java.util.concurrent.atomic.AtomicBoolean unknownLockLogged = new java.util.concurrent.atomic.AtomicBoolean();
@@ -512,6 +573,25 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
      * and measures whichever path runs. Mirrors the DSOC decision block formerly inlined in {@code frustumCullVisible}.
      */
     public List<FrustumIntersection<ID, Content>> frustumCullVisible(Frustum3D frustum, Point3f cameraPosition) {
+        return frustumCullVisible(frustum, cameraPosition, currentCamera);
+    }
+
+    /**
+     * The same cull with the camera of this call: {@code viewMatrix} and {@code projectionMatrix} (row-major, as
+     * {@link #updateCamera}) describe the camera {@code frustum} was made from. Threads that cull different cameras at
+     * once use this form: the camera set by {@link #updateCamera} is one per index, so a thread that sets it and
+     * then culls can be overtaken by another that sets its own. This form leaves the index's camera alone and takes
+     * its own Z-buffer frame. Without DSOC enabled it is the standard cull and the matrices are not read.
+     */
+    public List<FrustumIntersection<ID, Content>> frustumCullVisible(Frustum3D frustum, Point3f cameraPosition,
+                                                                     float[] viewMatrix, float[] projectionMatrix) {
+        // As updateCamera and the two-argument cull: with DSOC off the matrices are not read, so they are not checked.
+        return frustumCullVisible(frustum, cameraPosition,
+                                  isEnabled() ? cameraOf(viewMatrix, projectionMatrix) : null);
+    }
+
+    private List<FrustumIntersection<ID, Content>> frustumCullVisible(Frustum3D frustum, Point3f cameraPosition,
+                                                                      Camera camera) {
         // Auto-disable evaluation
         if (isEnabled() && shouldEvaluatePerformance()) {
             if (shouldAutoDisableDSOC()) {
@@ -525,14 +605,16 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
 
         // Use DSOC only when still enabled and hierarchical occlusion is configured and worthwhile
         if (isEnabled() && config.isEnableHierarchicalOcclusion()) {
-            if (shouldSkipDSOC()) {
+            if (shouldSkipDSOC(camera)) {
                 applyDeferredIfAny(); // the standard cull reads the index: it must hold the entities where they are
                 var standard = measureAndExecute(() -> cullProvider.frustumCullVisibleStandard(frustum, cameraPosition),
                                                  false);
-                activateZBufferIfOccludersVisible(standard);
+                activateZBufferIfOccludersVisible(standard, camera);
                 return standard;
             }
-            var result = measureDsocFrame(() -> frustumCullVisibleWithDSOC(frustum, cameraPosition),
+            var waited = new long[1];
+            var result = measureDsocFrame(() -> frustumCullVisibleWithDSOC(frustum, cameraPosition, camera, waited),
+                                          waited,
                                           () -> cullProvider.frustumCullVisibleStandard(frustum, cameraPosition));
             applyPending(endedDeferrals); // outside the cull's read lock
             return result;
@@ -558,9 +640,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
      * unchanged: it measures the occlusion path against the standard cull on the same query and switches DSOC off
      * when it costs more than 20% extra.
      */
-    private void activateZBufferIfOccludersVisible(List<FrustumIntersection<ID, Content>> visible) {
-        if (occlusionCuller == null || occlusionCuller.isActivated() || currentViewMatrix == null
-            || currentProjectionMatrix == null || core.entityManager().getEntityCount() < MIN_ENTITIES_FOR_DSOC) {
+    private void activateZBufferIfOccludersVisible(List<FrustumIntersection<ID, Content>> visible, Camera camera) {
+        if (occlusionCuller == null || occlusionCuller.isActivated() || camera == null
+            || core.entityManager().getEntityCount() < MIN_ENTITIES_FOR_DSOC) {
             return;
         }
         int occluders = 0;
@@ -590,21 +672,52 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
      * standard cull runs.
      */
     List<FrustumIntersection<ID, Content>> frustumCullVisibleWithDSOC(Frustum3D frustum, Point3f cameraPosition) {
+        return frustumCullVisibleWithDSOC(frustum, cameraPosition, currentCamera);
+    }
+
+    /** {@link #frustumCullVisibleWithDSOC(Frustum3D, Point3f)} with the camera of the call; takes the cull lock. */
+    List<FrustumIntersection<ID, Content>> frustumCullVisibleWithDSOC(Frustum3D frustum, Point3f cameraPosition,
+                                                                      float[] viewMatrix, float[] projectionMatrix) {
+        return frustumCullVisibleWithDSOC(frustum, cameraPosition, cameraOf(viewMatrix, projectionMatrix));
+    }
+
+    private List<FrustumIntersection<ID, Content>> frustumCullVisibleWithDSOC(Frustum3D frustum,
+                                                                              Point3f cameraPosition, Camera camera) {
+        return frustumCullVisibleWithDSOC(frustum, cameraPosition, camera, new long[1]);
+    }
+
+    /** {@code waited[0]} receives the nanoseconds the cull spent waiting for a free frame. */
+    private List<FrustumIntersection<ID, Content>> frustumCullVisibleWithDSOC(Frustum3D frustum,
+                                                                              Point3f cameraPosition, Camera camera,
+                                                                              long[] waited) {
         if (occlusionCuller == null) {
             throw new IllegalStateException("DSOC not enabled");
         }
         // Early exit if Z-buffer is not activated (no occluders) or there is no camera to project with.
-        if (!occlusionCuller.isActivated() || currentViewMatrix == null || currentProjectionMatrix == null) {
+        if (!occlusionCuller.isActivated() || camera == null) {
             return cullProvider.frustumCullVisibleStandard(frustum, cameraPosition);
         }
+        return cullOnBuffer(frustum, cameraPosition, camera, waited);
+    }
 
-        core.lock().readLock().lock();
+    private List<FrustumIntersection<ID, Content>> cullOnBuffer(Frustum3D frustum, Point3f cameraPosition,
+                                                                Camera camera, long[] waited) {
+        core.lock().readLock().lock(); // first: see the threading contract above
+        // Everything the cull holds is released in this one finally, whatever fails and wherever: the working
+        // collections are borrowed before the frame is opened, and the frame is closed whether or not the collections
+        // were borrowed. A frame that is not closed is a slot lost for good (DsocFramePoolTest).
+        ArrayList<FrustumIntersection<ID, Content>> intersections = null;
+        HashSet<ID> visitedEntities = null;
+        HierarchicalOcclusionCuller<Key, ID, Content>.Frame frame = null;
         try {
-            var intersections = ObjectPools.<FrustumIntersection<ID, Content>>borrowArrayList();
-            var visitedEntities = ObjectPools.<ID>borrowHashSet();
-            occlusionCuller.beginFrame(currentViewMatrix, currentProjectionMatrix, frustum);
-
             try {
+                borrowHook.run();
+                intersections = ObjectPools.borrowArrayList();
+                borrowHook.run();
+                visitedEntities = ObjectPools.borrowHashSet();
+                frame = occlusionCuller.openFrame(camera.view(), camera.projection(), frustum, nanoTimeSource);
+                waited[0] = frame.waitedNanos(); // timed on nanoTimeSource, which measureDsocFrame times the cull on
+
                 var frustumNodes = callback.getFrustumTraversalOrder(frustum, cameraPosition).collect(Collectors.toList());
                 final boolean anyDeferred = !deferredMoves.isEmpty();
                 // Per-node scratch: the entities of the node that are tested individually, with what was read for
@@ -618,7 +731,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                     if (node == null || node.isEmpty()) {
                         continue;
                     }
-                    if (!callback.doesFrustumIntersectNode(nodeIndex, frustum)) {
+                    if (!cullProvider.frustumAdmitsNode(nodeIndex, node.getEntityIds(), frustum)) {
                         continue;
                     }
 
@@ -660,7 +773,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                     }
 
                     var testVolume = new EntityBounds(new Point3f(loX, loY, loZ), new Point3f(hiX, hiY, hiZ));
-                    if (occlusionCuller.isNodeOccluded(testVolume)) {
+                    if (frame.isNodeOccluded(testVolume)) {
                         if (node instanceof OcclusionAwareSpatialNode) {
                             ((OcclusionAwareSpatialNode<ID>) node).markOccluded(getCurrentFrame());
                         }
@@ -683,21 +796,27 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                         if (content == null) {
                             continue;
                         }
-                        testEntity(entityId, content, positions.get(i), explicitBounds.get(i), frustum,
+                        testEntity(frame, entityId, content, positions.get(i), explicitBounds.get(i), frustum,
                                    cameraPosition, intersections);
                     }
                 }
 
                 if (anyDeferred) {
-                    testDeferredMoves(frustum, cameraPosition, intersections, visitedEntities);
+                    testDeferredMoves(frame, frustum, cameraPosition, intersections, visitedEntities);
                 }
 
                 intersections.sort(Comparator.comparingDouble(FrustumIntersection::distanceFromCamera));
                 return new ArrayList<>(intersections);
             } finally {
-                occlusionCuller.endFrame();
-                ObjectPools.returnArrayList(intersections);
-                ObjectPools.returnHashSet(visitedEntities);
+                if (frame != null) {
+                    frame.close();
+                }
+                if (visitedEntities != null) {
+                    ObjectPools.returnHashSet(visitedEntities);
+                }
+                if (intersections != null) {
+                    ObjectPools.returnArrayList(intersections);
+                }
             }
         } finally {
             core.lock().readLock().unlock();
@@ -708,7 +827,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
      * Test one entity at {@code position} with {@code explicit} bounds (null: a point, as the standard cull does),
      * add it to {@code out} when it is visible, and record what was found. Returns true when it was visible.
      */
-    private boolean testEntity(ID entityId, Content content, Point3f position, EntityBounds explicit, Frustum3D frustum,
+    private boolean testEntity(HierarchicalOcclusionCuller<Key, ID, Content>.Frame frame, ID entityId, Content content, Point3f position, EntityBounds explicit, Frustum3D frustum,
                                Point3f cameraPosition, List<FrustumIntersection<ID, Content>> out) {
         // The standard cull's own verdict and record for this entity, so the two paths return the same thing.
         var hit = cullProvider.frustumIntersectionOf(frustum, cameraPosition, entityId, content, position, explicit);
@@ -719,7 +838,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             }
             return false;
         }
-        if (occlusionCuller.isEntityOccluded(explicit != null ? explicit : EntityBounds.point(position))) {
+        if (frame.isEntityOccluded(explicit != null ? explicit : EntityBounds.point(position))) {
             markHidden(entityId, position);
             return false;
         }
@@ -729,7 +848,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             visibilityManager.updateVisibility(entityId, true, (int) getCurrentFrame());
         }
         if (explicit != null && config.isRenderEntitiesAsOccluders()) {
-            occlusionCuller.renderOccluder(explicit);
+            frame.renderOccluder(explicit);
         }
         return true;
     }
@@ -739,7 +858,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
      * A visible one is returned, flagged for an update, and marked visible, which ends its deferral at its next
      * update. A pending move of an entity that is gone is dropped.
      */
-    private void testDeferredMoves(Frustum3D frustum, Point3f cameraPosition,
+    private void testDeferredMoves(HierarchicalOcclusionCuller<Key, ID, Content>.Frame frame, Frustum3D frustum, Point3f cameraPosition,
                                    List<FrustumIntersection<ID, Content>> out, Set<ID> visited) {
         for (var id : new ArrayList<>(deferredMoves.keySet())) {
             var move = pendingFor(id);
@@ -764,7 +883,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                                           new Point3f(current.getMaxX() + dx, current.getMaxY() + dy,
                                                       current.getMaxZ() + dz));
             }
-            boolean visible = testEntity(id, content, move.position(), bounds, frustum, cameraPosition, out);
+            boolean visible = testEntity(frame, id, content, move.position(), bounds, frustum, cameraPosition, out);
             if (visible) {
                 occlusionCuller.markEntityForUpdate(id);
             }
@@ -823,7 +942,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
      * expensive-DSOC-vs-cheap-skip mix.
      */
     private List<FrustumIntersection<ID, Content>> measureDsocFrame(
-    Supplier<List<FrustumIntersection<ID, Content>>> dsocOp,
+    Supplier<List<FrustumIntersection<ID, Content>>> dsocOp, long[] waited,
     Supplier<List<FrustumIntersection<ID, Content>>> shadowStandardOp) {
         // Deterministic sampling on the pre-increment frame index — no RNG (CLAUDE.md determinism mandate).
         boolean sample = dsocFrameCount.get() % SHADOW_SAMPLE_INTERVAL == 0;
@@ -833,7 +952,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         try {
             return dsocOp.get();
         } finally {
-            dsocDuration = nanoTimeSource.getAsLong() - startTime;
+            // Waiting for a free frame is queueing, not the cost of the occlusion path: it must not count against it.
+            dsocDuration = Math.max(0, nanoTimeSource.getAsLong() - startTime - waited[0]);
             dsocFrameCount.incrementAndGet();
             dsocTotalTime.addAndGet(dsocDuration);
             if (sample) {
@@ -894,14 +1014,14 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         return (double) shadowDsocTotalTime.get() / standardTotal;
     }
 
-    private boolean shouldSkipDSOC() {
+    private boolean shouldSkipDSOC(Camera camera) {
         if (core.entityManager().getEntityCount() < MIN_ENTITIES_FOR_DSOC) {
             return true;
         }
         if (occlusionCuller != null && !occlusionCuller.isActivated()) {
             return true;
         }
-        if (currentViewMatrix == null || currentProjectionMatrix == null) {
+        if (camera == null) {
             return true; // no camera yet: the Z-buffer has nothing to project with
         }
         // Use the shadow-baseline overhead (Luciferase-vdv4p); only meaningful once a few comparable samples exist.

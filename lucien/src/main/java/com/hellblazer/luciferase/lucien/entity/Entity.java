@@ -162,16 +162,17 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     }
 
     /**
-     * Set the entity's bounds
+     * Set the entity's bounds. Not public: bounds are given through {@link EntityManager}, which records that some
+     * entity now has them ({@link EntityManager#mayHaveBoundedEntities()}).
      */
-    public void setBounds(EntityBounds bounds) {
+    void setBounds(EntityBounds bounds) {
         this.bounds = bounds;
     }
 
     /**
-     * Set the collision shape for this entity
+     * Set the collision shape for this entity. Not public, for the reason given at {@link #setBounds}.
      */
-    public void setCollisionShape(CollisionShape shape) {
+    void setCollisionShape(CollisionShape shape) {
         this.collisionShape = shape;
         // Update bounds from collision shape's AABB
         if (shape != null) {

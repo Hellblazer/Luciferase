@@ -75,11 +75,18 @@ class DsocDeferredMoveTest {
         final float[] visibleSpot, hiddenSpot, hiddenSpot2, farSpot;
 
         Setup(DsocOcclusionScene.Kind kind, boolean thresholdZero) throws Exception {
+            this(kind, thresholdZero, false);
+        }
+
+        Setup(DsocOcclusionScene.Kind kind, boolean thresholdZero, boolean autoDynamics) throws Exception {
             scene = new DsocOcclusionScene(kind, 100, 5, 20_261_220L);
             index = scene.index;
             var cfg = scene.configWithDeferral();
             if (thresholdZero) {
                 cfg = cfg.withTBVRefreshThreshold(0f);
+            }
+            if (autoDynamics) {
+                cfg = cfg.withAutoDynamicsEnabled(true);
             }
             index.enableDSOC(cfg, 512, 512);
             index.forceZBufferActivation();
@@ -324,5 +331,46 @@ class DsocDeferredMoveTest {
         t.scene.moveTo(t.e, t.at(t.hiddenSpot));
         assertEquals(0, t.controller.deferredMoveCount(), kind + ": no move is deferred behind an expired TBV");
         assertEquals(t.at(t.hiddenSpot), t.index.getEntityPosition(t.e), kind + ": it was applied");
+    }
+
+    // ---- dynamics see each deferred update at its own time ------------------------------------------------------
+
+    /**
+     * Two deferred updates, one second apart, applied much later: the entity's dynamics hold the two samples at their
+     * own times (so the velocity is the speed between them) and nothing at the time of the application. Without that
+     * the application is one step from the stored position over the whole deferral, with the application's time.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("kinds")
+    void deferredUpdatesGiveTheDynamicsTheirPositionsAtTheirOwnTimes(DsocOcclusionScene.Kind kind) throws Exception {
+        var t = new Setup(kind, false, true);
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
+        t.index.getEntityManager().setClock(clock);
+        var dynamics = t.index.getEntityManager().getOrCreateDynamics(t.e);
+        t.hideWithTbv();
+        int before = dynamics.getHistoryCount();
+
+        clock.setTime(2_000L);
+        t.defer(t.hiddenSpot2);
+        var p1 = t.at(t.hiddenSpot2);
+        clock.setTime(3_000L);
+        t.scene.moveTo(t.e, t.at(t.hiddenSpot));
+        var p2 = t.at(t.hiddenSpot);
+        assertEquals(1, t.controller.deferredMoveCount(), kind + ": both moves were deferred, one is pending");
+        assertEquals(before + 2, dynamics.getHistoryCount(), kind + ": each deferred update is a sample");
+
+        // Applied 6 seconds later (replacing the controller applies every pending move).
+        clock.setTime(9_000L);
+        t.index.enableDSOC(t.scene.configWithDeferral().withAutoDynamicsEnabled(true), 512, 512);
+        assertEquals(p2, t.index.getEntityPosition(t.e), kind + ": the move is applied");
+        assertEquals(before + 2, dynamics.getHistoryCount(), kind + ": the application gave the dynamics nothing");
+        assertEquals(3_000L, dynamics.getCurrentTimestamp(), kind + ": the latest sample is the second update's");
+        assertEquals(p2, dynamics.getCurrentPosition(), kind + ": at its destination");
+        // Velocity: from p1 at 2 s to p2 at 3 s, per second.
+        var expected = new javax.vecmath.Vector3f(p2.x - p1.x, p2.y - p1.y, p2.z - p1.z);
+        var v = dynamics.getVelocity();
+        assertEquals(expected.x, v.x, 1e-3f * kind.scale(), kind + ": velocity x");
+        assertEquals(expected.y, v.y, 1e-3f * kind.scale(), kind + ": velocity y");
+        assertEquals(expected.z, v.z, 1e-3f * kind.scale(), kind + ": velocity z");
     }
 }

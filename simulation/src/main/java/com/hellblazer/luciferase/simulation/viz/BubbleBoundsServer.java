@@ -43,7 +43,9 @@ public class BubbleBoundsServer {
 
     /**
      * Create server with specified port.
-     * Use port 0 for dynamic port assignment (useful for testing).
+     * Port 0 picks a free port (useful for testing) and binds {@code 127.0.0.1} only, so the server is reachable from
+     * this machine only. A chosen port binds every address and {@link #start()} fails when another process holds it on
+     * {@code 127.0.0.1} (see {@link EphemeralPortBinding}).
      */
     public BubbleBoundsServer(int port) {
         this.port = port;
@@ -54,6 +56,7 @@ public class BubbleBoundsServer {
         var javalin = Javalin.create(config -> {
             config.staticFiles.add("/web");
             config.http.defaultContentType = "application/json";
+            EphemeralPortBinding.bindLoopbackWhenEphemeral(config, port);
         });
 
         // Register endpoints
@@ -113,6 +116,7 @@ public class BubbleBoundsServer {
      * Start the server.
      */
     public void start() {
+        EphemeralPortBinding.requireLoopbackPortFree(port);
         app.start(port);
         var actualPort = app.port();
         log.info("=".repeat(70));
