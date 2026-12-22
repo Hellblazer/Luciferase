@@ -58,7 +58,7 @@ import java.util.concurrent.CompletableFuture;
  *     write-lock-release happens-before the subsequent read-lock-acquire per the Java Memory Model monitor
  *     semantics, guaranteeing visibility without any extra synchronization.</li>
  *     <li><b>P1 DSOC seam in {@link #updateEntity}.</b> The two callbacks
- *     ({@code dsoc.tryDeferUpdate(entityId, newPosition)} early-return and {@code dsoc.markVisibleOnUpdate(entityId)}
+ *     ({@code dsoc.tryDeferUpdate(entityId, newPosition, level)} early-return and {@code dsoc.markVisibleOnUpdate(entityId)}
  *     post-update) survive verbatim — the DSOC controller is read from {@link EntityLifecycleHost#dsocController()}
  *     at call time so a concurrent {@code enableDSOC} is observed via the host's volatile field.</li>
  *     <li><b>Tetree.insertBatch is unaffected.</b> {@link #insertBatch} keeps the public entry point structure;
@@ -274,6 +274,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
             // Create or update entity
             core.entityManager().createOrUpdateEntity(entityId, content, position, bounds);
+            core.entityCache().remove(entityId); // an insert over an existing id changes its position and bounds
 
             // If spanning is enabled and entity has bounds, check for spanning
             if (host.spanningPolicy().isSpanningEnabled() && bounds != null) {
@@ -539,6 +540,16 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * Update an entity's position to {@code newPosition} at {@code level}. Carries the P1 DSOC seam: when DSOC is
      * enabled, {@code dsoc.tryDeferUpdate} may short-circuit this call (deferred update behind a still-valid
      * temporal bounding volume) and {@code dsoc.markVisibleOnUpdate} is invoked on the post-update path.
+     * <p>
+     * <b>Deferral contract.</b> With DSOC enabled, a move of an entity that is hidden behind a valid temporal bounding
+     * volume may return without being applied. Until it is applied, {@code getEntityPosition}, k-NN, range, ray and
+     * collision queries see the entity at its previous position; only the DSOC cull (which tests it at the new
+     * position) knows. The move is applied, under this index's write lock, as soon as the deferral ends: when the
+     * entity is found visible at the new position, when its TBV expires (at {@code nextFrame()} or in the cull), when
+     * DSOC is auto-disabled, replaced or skipped for a cull, and on the entity's next update. A pending move is
+     * dropped when the entity is removed, inserted again or the index is cleared. The one case where it stays pending
+     * is a call made from a thread that holds the index's read lock, which cannot take the write lock: it is applied
+     * by the next call that is not.
      * Increments {@link SpatialIndexCore#spatialVersion()} under the write lock and invalidates the cell-granular
      * k-NN cache for both the old and new positions.
      */
@@ -550,7 +561,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             // RDR-008 P1: DSOC may defer this move behind a still-valid temporal bounding volume. Read the
             // controller via the host at each call so a concurrent enableDSOC publication is observed.
             var dsoc = host.dsocController();
-            if (dsoc != null && dsoc.tryDeferUpdate(entityId, newPosition)) {
+            if (dsoc != null && dsoc.tryDeferUpdate(entityId, newPosition, level)) {
                 return; // Skip normal update
             }
 
@@ -638,6 +649,10 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     public void clear() {
         core.lock().writeLock().lock();
         try {
+            var dsoc = host.dsocController();
+            if (dsoc != null) {
+                dsoc.forgetAllDeferred();
+            }
             core.spatialIndex().clear();
             core.entityManager().clear();
             var subdivisionManager = host.subdivisionManager();

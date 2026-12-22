@@ -1,6 +1,6 @@
 # DSOC performance testing guide
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -11,6 +11,28 @@ by hand or through the `performance` Maven profile. This guide lists the tests, 
 contains. It gives no reference timings, because the tests depend on the host.
 
 ## The tests
+
+### Occlusion timing test (run in the weekly job, not disabled)
+
+- Class: `DsocOcclusionTimingTest` (`lucien/src/test/java/com/hellblazer/luciferase/lucien/occlusion/`), methods
+  `dsocAgainstTheStandardCullOnASceneWithOccluders`, `theActivationScanCostsLittleOnASceneWithoutOccluders` and
+  `whereTheOcclusionPathSpendsItsTime`, all
+  `@Tag("performance")`. Run one with `mvn test -pl lucien -Dtest=DsocOcclusionTimingTest`.
+- The scenes are `DsocOcclusionScene`: seeded occluders between the camera and the entities, on Octree, Tetree and
+  Prism, 1,000, 10,000 and 50,000 entities, 4, 16 and 48 occluders, in three variants (slabs with a fixed camera, slabs
+  with a camera that moves on every call, walls). Three copies of each index (standard cull, DSOC as shipped, DSOC
+  forced on) are timed in alternating windows. Two pairs at 50,000 entities, three below. A row's ratio is the median
+  of the paired ratios (standard window over the side's window, within one trial) over all trials, and the minimum and
+  maximum of those ratios are printed beside it; the milliseconds are medians of the windows. A break-even column gives
+  the extra time per entity removed from the result. The test lists the rows where DSOC costs more than 1.2 times the
+  standard cull, which is the class's own overhead target.
+- `theActivationScanCostsLittleOnASceneWithoutOccluders` times the shipped path on a scene with no occluder, where the
+  Z-buffer never activates and the cost is the activation scan of the standard result.
+- It prints the tables and asserts only what the measurement needs (the occlusion path returned fewer entities than the
+  standard cull, so the scene occludes). It asserts no speed bound; the figures are in
+  [DSOC_CURRENT_STATUS.md](DSOC_CURRENT_STATUS.md). Add a bound where a win is measured.
+- `DsocOcclusionCorrectnessTest` is the untagged half: it checks that DSOC never drops an entity that an independent
+  oracle calls visible.
 
 ### Basic performance tests
 

@@ -33,6 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @author hal.hildebrand
  */
 class DsocShadowBaselineTest {
+    private static final float[] IDENTITY = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+
 
     private static DSOCConfiguration config() {
         return DSOCConfiguration.defaultConfig()
@@ -75,6 +77,7 @@ class DsocShadowBaselineTest {
         populate(octree, 60); // >= MIN_ENTITIES_FOR_DSOC so DSOC runs
         var controller = controllerOf(octree);
         controller.forceZBufferActivation(); // activate the Z-buffer so the DSOC path (not skip) runs
+        octree.updateCamera(IDENTITY, IDENTITY, new Point3f(0.5f, 0.5f, -1)); // the occlusion path needs a camera
 
         final long delta = 321L;
         var clock = new AtomicLong(0);

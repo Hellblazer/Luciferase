@@ -136,6 +136,15 @@ public class VisibilityStateManager<ID extends EntityID> {
      * @return the new visibility state
      */
     public VisibilityState updateVisibility(ID entityId, boolean isVisible, long currentFrame) {
+        // The two states that a repeated observation leaves as they are (VISIBLE seen again, HIDDEN_EXPIRED not seen
+        // again) are the steady state of nearly every entity in nearly every frame. Answer them with a read: the
+        // compute below takes a bin lock, allocates a lambda and a holder per call, and was 38% of the occlusion
+        // path's samples on 10,000 entities (Luciferase-8znoq.71). The transition table is unchanged.
+        var info = entityStates.get(entityId);
+        if (info != null && (isVisible ? info.state == VisibilityState.VISIBLE
+                                       : info.state == VisibilityState.HIDDEN_EXPIRED)) {
+            return info.state;
+        }
         var resultHolder = new AtomicReference<VisibilityState>();
 
         entityStates.compute(entityId, (k, currentInfo) -> {
