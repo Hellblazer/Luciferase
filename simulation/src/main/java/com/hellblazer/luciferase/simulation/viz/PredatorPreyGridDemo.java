@@ -33,7 +33,8 @@ import java.util.function.Supplier;
  * mvn exec:java -Dexec.mainClass=com.hellblazer.luciferase.simulation.viz.PredatorPreyGridDemo
  * </pre>
  * then open {@code http://localhost:7081/predator-prey-grid.html}; the counters are at {@code /api/status}. The port is the first argument or the
- * {@code predatorprey.port} system property (default 7081). {@code predatorprey.runSeconds} stops the
+ * {@code predatorprey.port} system property (default 7081); 0 picks a free port and listens on {@code 127.0.0.1} only, so the page
+ * opens from this machine only, and a chosen port that another process already holds on {@code 127.0.0.1} is refused. {@code predatorprey.runSeconds} stops the
  * demo after that many seconds (default: run until interrupted). {@code predatorprey.speed} is the playback speed (default
  * {@value #DEFAULT_SPEED}, above 0 and at most {@value #MAX_SPEED}): the demo runs that many 50 ms simulation steps per 50 ms of
  * wall-clock time. It changes how often a tick runs and nothing a tick computes, so a run's trajectories are the same at every

@@ -102,7 +102,10 @@ public class MultiBubbleVisualizationServer {
     }
 
     /**
-     * Create server with specified port.
+     * Create server with specified port. Port 0 picks a free port and binds {@code 127.0.0.1} only, so the server is
+     * reachable from this machine only; read the port back with {@link #port()}. A chosen port binds every address
+     * and {@link #start()} fails when another process holds it on {@code 127.0.0.1}
+     * (see {@link EphemeralPortBinding}).
      */
     public MultiBubbleVisualizationServer(int port) {
         this(port, STREAM_INTERVAL_MS);
@@ -113,6 +116,7 @@ public class MultiBubbleVisualizationServer {
      * a frame is also sent when it is published, so for a producer that publishes frames a long interval delays only
      * that resend. With no published frame the timer is the only sender, and the interval is the frame period.
      *
+     * @param port             0 for a free port on {@code 127.0.0.1} only, or the port to bind on every address
      * @param streamIntervalMs milliseconds between the stream timer's runs, at least 1
      */
     public MultiBubbleVisualizationServer(int port, long streamIntervalMs) {
@@ -522,8 +526,11 @@ public class MultiBubbleVisualizationServer {
 
     /**
      * Start the server.
+     *
+     * @throws io.javalin.util.JavalinBindException when the port is already in use
      */
     public void start() {
+        EphemeralPortBinding.requireLoopbackPortFree(port);
         app.start(port);
         var boundPort = app.port();
         log.info("MultiBubbleVisualizationServer started on http://localhost:{}", boundPort);
@@ -538,6 +545,11 @@ public class MultiBubbleVisualizationServer {
         app.stop();
         scheduler.shutdown();
         log.info("MultiBubbleVisualizationServer stopped");
+    }
+
+    /** The Javalin app, for the tests that inspect what the server is bound to. */
+    Javalin app() {
+        return app;
     }
 
     /**
