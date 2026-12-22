@@ -22,7 +22,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -269,24 +271,51 @@ class RenderingServerAuthTest {
         assertEquals(-1, right.closeStatus.get());
         assertNotNull(right.reply);
 
-        assertEquals(2, methodsCalling(RenderingServer.class, "java/security/MessageDigest", "isEqual"),
-                     "the REST filter and the WebSocket upgrade both compare with MessageDigest.isEqual");
+        var methods = methodBodies(RenderingServer.class);
+        var helper = methods.get("bearerMatches");
+        assertNotNull(helper, "RenderingServer compares a presented key in bearerMatches");
+        assertTrue(helper.stream().anyMatch(call -> call.equals("java/security/MessageDigest.isEqual")),
+                   "bearerMatches compares with MessageDigest.isEqual: " + helper);
+
+        var handlers = methods.entrySet()
+                              .stream()
+                              .filter(e -> e.getValue().stream().anyMatch(call -> call.endsWith(".bearerMatches")))
+                              .toList();
+        assertEquals(2, handlers.size(), "the REST filter and the WebSocket upgrade both use bearerMatches");
+
+        for (var handler : handlers) {
+            assertNoEarlyExitComparison(handler.getKey(), handler.getValue());
+        }
+        assertNoEarlyExitComparison("bearerMatches", helper);
     }
 
-    /** How many methods of the class, lambda bodies included, contain a call to {@code owner.name}. */
-    private static long methodsCalling(Class<?> type, String owner, String name) throws IOException {
+    /** No call that returns at the first differing character, which would leak how much of the key was right. */
+    private static void assertNoEarlyExitComparison(String method, List<String> calls) {
+        var leaks = calls.stream()
+                         .filter(call -> call.matches(".*\\.(equals|equalsIgnoreCase|contentEquals|compareTo|"
+                                                      + "compareToIgnoreCase|regionMatches)"))
+                         .toList();
+        assertEquals(List.of(), leaks, method + " compares strings or arrays in a way that leaks by timing");
+    }
+
+    /** Each method of the class, lambda bodies included, by name, with the {@code owner.name} of every call it makes. */
+    private static Map<String, List<String>> methodBodies(Class<?> type) throws IOException {
         byte[] bytes;
         try (var in = type.getResourceAsStream(type.getSimpleName() + ".class")) {
             bytes = in.readAllBytes();
         }
-        return ClassFile.of().parse(bytes).methods().stream()
-                        .filter(method -> method.code()
-                                                .map(code -> code.elementStream()
-                                                                 .anyMatch(e -> e instanceof InvokeInstruction call
-                                                                                && call.owner().asInternalName().equals(owner)
-                                                                                && call.name().equalsString(name)))
-                                                .orElse(false))
-                        .count();
+        var bodies = new HashMap<String, List<String>>();
+        for (var method : ClassFile.of().parse(bytes).methods()) {
+            method.code().ifPresent(code -> bodies.computeIfAbsent(method.methodName().stringValue(),
+                                                                   name -> new ArrayList<>())
+                                                  .addAll(code.elementStream()
+                                                              .filter(InvokeInstruction.class::isInstance)
+                                                              .map(InvokeInstruction.class::cast)
+                                                              .map(call -> call.owner().asInternalName() + "."
+                                                                           + call.name().stringValue())
+                                                              .toList()));
+        }
+        return bodies;
     }
 
     @Test
