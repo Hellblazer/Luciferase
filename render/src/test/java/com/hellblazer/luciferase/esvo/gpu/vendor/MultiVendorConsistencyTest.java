@@ -30,6 +30,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.AfterEach;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -61,6 +62,8 @@ class MultiVendorConsistencyTest {
 
     private DAGOctreeData testDAG;
 
+    private final java.util.List<DAGOpenCLRenderer> renderers = new java.util.ArrayList<>();
+
     @BeforeEach
     void setUp() {
         testDAG = createMinimalTestDAG();
@@ -73,8 +76,9 @@ class MultiVendorConsistencyTest {
     void testAllVendorsHaveConfigurations() {
         for (var vendor : GPUVendor.values()) {
             var config = VendorKernelConfig.forVendor(vendor);
-            assertNotNull(config, "Vendor " + vendor + " should have configuration");
-            assertNotNull(config.getCompilerFlags(), "Vendor " + vendor + " should have compiler flags");
+            assertEquals(vendor, config.getVendor());
+            assertTrue(config.applyPreprocessorDefinitions("source").contains("#define GPU_VENDOR_" + vendor.name() + " 1"),
+                       "Vendor " + vendor + " should name itself to the kernel");
         }
     }
 
@@ -296,8 +300,8 @@ class MultiVendorConsistencyTest {
     @Test
     @DisplayName("MultiVendorConsistencyReport can be created")
     void testConsistencyReportCreation() {
-        var report = new MultiVendorConsistencyReport();
-        assertNotNull(report, "Consistency report should be created");
+        var report = new MultiVendorConsistencyReport().generateReport();
+        assertTrue(report.contains("- **Total Tests**: 0"), "a new report has no results: " + report);
     }
 
     @Test
@@ -396,7 +400,16 @@ class MultiVendorConsistencyTest {
      * Create renderer configured for specific vendor
      */
     private DAGOpenCLRenderer createRendererForVendor(GPUVendor vendor) {
-        return new DAGOpenCLRenderer(512, 512);
+        var renderer = new DAGOpenCLRenderer(512, 512);
+        renderers.add(renderer);
+        renderer.initialize();
+        return renderer;
+    }
+
+    @AfterEach
+    void disposeRenderers() {
+        renderers.forEach(DAGOpenCLRenderer::dispose);
+        renderers.clear();
     }
 
     /**
