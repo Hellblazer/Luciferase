@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Luciferase-ewa3t: {@link Perception} returns the same lists in the same order as when it sorted every result by id
@@ -128,6 +129,26 @@ class PerceptionIdOrderTest {
         var result = Perception.of(snapshot, "self", new Point3f(20f, 20f, 20f), 30f, 1L, 7L).withinRadius(10f);
         for (var r : result) {
             assertSame(r, snapshot.atRank(rankOf(snapshot, r.id())));
+        }
+    }
+
+    /** A behaviour cannot change the list it is given, whatever the source (Luciferase-rfxk9 removed the copy). */
+    @Test
+    void theResultOfAQueryCannotBeModified() {
+        var universe = lattice(new Random(6L), 80, 4);
+        var owned = BubbleSnapshot.of(universe.subList(0, 60), 30f);
+        var ghosts = BubbleSnapshot.of(universe.subList(60, 80), 30f);
+        var none = BubbleSnapshot.of(List.of(), 30f);
+        Perception.Source[] sources = { (c, r) -> new ArrayList<>(universe), owned, new GhostMergedSource(owned, ghosts),
+                                        new GhostMergedSource(owned, none), none };
+        for (int i = 0; i < sources.length; i++) {
+            var perception = Perception.of(sources[i], "self", new Point3f(5f, 5f, 5f), 30f, 1L, 7L);
+            for (var result : List.of(perception.withinRadius(30f), perception.nearest(5, 30f))) {
+                var extra = record("x", 0f, 0f, 0f);
+                assertThrows(UnsupportedOperationException.class, () -> result.add(extra), "add, source " + i);
+                assertThrows(UnsupportedOperationException.class, () -> result.removeIf(r -> true) , "removeIf, source " + i);
+                assertThrows(UnsupportedOperationException.class, () -> result.sort(BY_ID), "sort, source " + i);
+            }
         }
     }
 

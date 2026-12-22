@@ -466,7 +466,8 @@ public class Tet implements Spatial.aabt, HybridElement {
      *
      * @param index the consecutive SFC index of the tetrahedron
      * @param level the refinement level of the target tetrahedron (0-21)
-     * @return the Tet corresponding to the given index and level
+     * @return the descendant of the type 0 root with the given index at the given level. A tetrahedron outside that
+     *         root's tree has the same {@link #consecutiveIndex()} as one inside it and is never returned here.
      * @throws IllegalArgumentException if level is out of valid range
      */
     public static Tet tetrahedron(long index, byte level) {
@@ -1013,11 +1014,18 @@ public class Tet implements Spatial.aabt, HybridElement {
      * <p><b>CRITICAL:</b> The consecutive index encodes the complete path with NO level offset.</p>
      * Each level contributes exactly 3 bits to the final index.
      *
-     * <p><b>CRITICAL:</b> The consecutive index is not unique across levels. thus this index
-     * does <b>not</b> implement a space filling curve.  This index is not a replacement
-     * for the <code>tmIndex()</code> method.</p>
+     * <p><b>CRITICAL: what the index is unique within.</b> It is unique among the tetrahedra of one level that
+     * descend from the same level 0 tetrahedron, and in each such tree it takes the values {@code 0} to
+     * {@code 8^level - 1}. There are six level 0 tetrahedra, one per type, filling the root cube
+     * ({@link #parent()} reports the type 0 one at level 0 for all of them). The index records the local index at
+     * levels 1 to {@code level} and not the type at level 0, so six tetrahedra of a level, one in each tree, share
+     * every value. It is also not unique across levels, so it does <b>not</b> implement a space
+     * filling curve.</p>
      *
-     * @return the consecutive index (0 for root, 1-7 for level 1, etc.)
+     * <p>{@link #tetrahedron(long, byte)} inverts it only for descendants of the type 0 root. {@link #tmIndex()} is
+     * the globally unique key.</p>
+     *
+     * @return the consecutive index (0 for level 0, 0 to 7 at level 1, etc.)
      */
     public long consecutiveIndex() {
         // Try cache first for O(1) lookup

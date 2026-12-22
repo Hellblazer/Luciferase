@@ -20,7 +20,11 @@ package com.hellblazer.sentry;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
+import java.util.HashSet;
 import java.util.Random;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  *
@@ -53,6 +57,7 @@ public class TestTimeInsert {
         }
         long iter = (System.nanoTime() - now) / iterations;
         System.out.println("insert cubic (" + cubicCrystalStructure.length + " points): " + iter / 1E6 + " Ms");
+        assertHoldsExactly(tet, cubicCrystalStructure);
     }
 
     @Test
@@ -76,6 +81,7 @@ public class TestTimeInsert {
         }
         long iter = (System.nanoTime() - now) / iterations;
         System.out.println("insert grid (" + grid.length + " points): " + iter / 1E6 + " Ms");
+        assertHoldsExactly(tet, grid);
     }
 
     @Test
@@ -97,6 +103,7 @@ public class TestTimeInsert {
         }
         long iter = (System.nanoTime() - now) / iterations;
         System.out.println("insert random case (" + ourPoints.length + " points): " + iter / 1E6 + " Ms");
+        assertHoldsExactly(tet, ourPoints);
     }
 
     @Test
@@ -118,6 +125,7 @@ public class TestTimeInsert {
         }
         long iter = (System.nanoTime() - now) / 2;
         System.out.println("insert random case (" + ourPoints.length + " points): " + iter / 1E6 + " Ms");
+        assertHoldsExactly(tet, ourPoints);
     }
 
     @Test
@@ -140,5 +148,30 @@ public class TestTimeInsert {
         }
         long iter = (System.nanoTime() - now) / iterations;
         System.out.println("insert worst case (" + worstCase.length + " points): " + iter / 1E6 + " Ms");
+        assertHoldsExactly(tet, worstCase);
+    }
+
+    /**
+     * The grid counts every point, and the vertices of its tetrahedra are exactly those points plus the four corners of
+     * the universe.
+     */
+    private static void assertHoldsExactly(MutableGrid grid, Point3f[] points) {
+        Set<Point3f> expected = new HashSet<>();
+        for (var point : points) {
+            expected.add(new Point3f(point));
+        }
+        assertEquals(points.length, expected.size(), "the input has no duplicate point");
+        assertEquals(points.length, grid.size());
+
+        for (var corner : Grid.getFourCorners()) {
+            expected.add(new Point3f(corner));
+        }
+        Set<Point3f> meshed = new HashSet<>();
+        for (var tetrahedron : grid.tetrahedrons()) {
+            for (var vertex : tetrahedron.getVertices()) {
+                meshed.add(new Point3f(vertex));
+            }
+        }
+        assertEquals(expected, meshed);
     }
 }

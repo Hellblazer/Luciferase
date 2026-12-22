@@ -83,7 +83,8 @@ class GpuEndpointTest {
     }
 
     @Test
-    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true",
+                                  disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
     void enableAndDisableGpu() throws Exception {
         var server = new SpatialInspectorServer(0);
         JavalinTest.test(server.app(), (javalin, client) -> {
@@ -122,7 +123,8 @@ class GpuEndpointTest {
     }
 
     @Test
-    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true",
+                                  disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
     void gpuRender() throws Exception {
         var server = new SpatialInspectorServer(0);
         JavalinTest.test(server.app(), (javalin, client) -> {
@@ -167,7 +169,8 @@ class GpuEndpointTest {
     }
 
     @Test
-    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true",
+                                  disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
     void gpuBenchmark() throws Exception {
         var server = new SpatialInspectorServer(0);
         JavalinTest.test(server.app(), (javalin, client) -> {
@@ -205,7 +208,8 @@ class GpuEndpointTest {
     }
 
     @Test
-    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true",
+                                  disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
     void gpuStats() throws Exception {
         var server = new SpatialInspectorServer(0);
         JavalinTest.test(server.app(), (javalin, client) -> {
