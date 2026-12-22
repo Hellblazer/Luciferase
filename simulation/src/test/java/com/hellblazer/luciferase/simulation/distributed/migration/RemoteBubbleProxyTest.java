@@ -30,6 +30,7 @@ import com.hellblazer.luciferase.simulation.von.transport.TestTransportFactory;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 
@@ -102,7 +103,15 @@ class RemoteBubbleProxyTest {
         assertNotEquals(new Point3d(0, 0, 0), expected);
 
         var proxy = new RemoteBubbleProxy(bubble2.id(), transport1, 5000);
-        var position = proxy.getPosition();
+        // Under a comma-decimal locale: the reply is split on commas, so it must not follow the locale
+        var previousLocale = Locale.getDefault();
+        Point3d position;
+        try {
+            Locale.setDefault(Locale.GERMANY);
+            position = proxy.getPosition();
+        } finally {
+            Locale.setDefault(previousLocale);
+        }
         assertEquals(0.0, expected.distance(position), 1e-5, "expected " + expected + ", got " + position);
     }
 
