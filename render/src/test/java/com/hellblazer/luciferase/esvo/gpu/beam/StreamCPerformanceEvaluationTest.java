@@ -108,22 +108,38 @@ class StreamCPerformanceEvaluationTest {
     }
 
     /**
-     * Test 4: Coherence metrics should be valid
+     * Test 4: the score is 1 - distinct nodes / visits. Every ray meets the tree and records the root and one leaf.
      */
     @Test
-    @DisplayName("Coherence metrics should be within valid ranges")
+    @DisplayName("Coherence of the generated rays against a tree of eight different leaves")
     void testEvaluate_CoherenceMetricsValid() {
-        var result = evaluation.evaluate(testDag, 100_000, true);
+        var dag = createDistinctLeafDAG();
 
-        var coherence = result.coherence();
+        // 2 x 2 rays go through the four front octants: root and four leaves over 8 visits
+        assertCoherence(dag, 4, 5, 8, 0.375);
+        assertCoherence(dag, 100, 5, 200, 0.975);
+        // Counts that are not squares take seeded rays for the remainder; all of them meet the tree
+        assertCoherence(dag, 5, 5, 10, 0.5);
+        assertCoherence(dag, 7, 5, 14, 1.0 - 5.0 / 14);
+        assertCoherence(dag, 100_000, 5, 200_000, 1.0 - 5.0 / 200_000);
 
-        assertTrue(coherence.coherenceScore() >= 0.0 && coherence.coherenceScore() <= 1.0,
-                   "Coherence score should be in [0, 1]");
-        assertTrue(coherence.upperLevelSharingPercent() >= 0.0 && coherence.upperLevelSharingPercent() <= 1.0,
-                   "Upper-level sharing should be in [0, 1]");
-        assertTrue(coherence.uniqueNodesVisited() > 0, "Should have visited some nodes");
-        assertTrue(coherence.totalNodeVisits() >= coherence.uniqueNodesVisited(),
-                   "Total visits should be >= unique nodes");
+        // The share of visits made to nodes another ray also visits: the root only, then every node
+        assertEquals(0.5, sharing(dag, 4), 1e-9);
+        assertEquals(0.7, sharing(dag, 5), 1e-9, "the fifth ray doubles up one leaf");
+        assertEquals(1.0, sharing(dag, 100), 1e-9);
+        assertEquals(sharing(dag, 7), sharing(dag, 7), "the remainder rays are seeded");
+    }
+
+    private double sharing(DAGOctreeData dag, int rayCount) {
+        return evaluation.evaluate(dag, rayCount, true).coherence().upperLevelSharingPercent();
+    }
+
+    private void assertCoherence(DAGOctreeData dag, int rayCount, int uniqueNodes, int totalVisits, double score) {
+        var coherence = evaluation.evaluate(dag, rayCount, true).coherence();
+
+        assertEquals(totalVisits, coherence.totalNodeVisits(), rayCount + " rays");
+        assertEquals(uniqueNodes, coherence.uniqueNodesVisited(), rayCount + " rays");
+        assertEquals(score, coherence.coherenceScore(), 1e-9, rayCount + " rays");
     }
 
     /**
@@ -236,6 +252,23 @@ class StreamCPerformanceEvaluationTest {
     }
 
     // Helper methods
+
+    private DAGOctreeData createDistinctLeafDAG() {
+        var octree = new ESVOOctreeData(16);
+        var root = new ESVONodeUnified();
+        root.setValid(true);
+        root.setChildMask(0xFF);
+        root.setChildPtr(1);
+        octree.setNode(0, root);
+        for (int i = 0; i < 8; i++) {
+            var leaf = new ESVONodeUnified();
+            leaf.setValid(true);
+            leaf.setChildMask(0);
+            leaf.setContourMask(i + 1);     // makes each leaf different, so none are shared
+            octree.setNode(i + 1, leaf);
+        }
+        return DAGBuilder.from(octree).build();
+    }
 
     private DAGOctreeData createTestDAG() {
         // Create minimal test DAG for evaluation

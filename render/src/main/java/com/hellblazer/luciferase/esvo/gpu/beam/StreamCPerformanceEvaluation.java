@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Objects;
+import java.util.Random;
 
 /**
  * Phase 4.2 P2: Stream C Performance Evaluation
@@ -41,6 +42,9 @@ import java.util.Objects;
  */
 public class StreamCPerformanceEvaluation {
     private static final Logger log = LoggerFactory.getLogger(StreamCPerformanceEvaluation.class);
+
+    // Fixed, so that a ray count always gives the same batch
+    private static final long TAIL_SEED = 42L;
 
     private final GPUPerformanceProfiler performanceProfiler;
     private final CoherenceProfiler coherenceProfiler;
@@ -124,8 +128,9 @@ public class StreamCPerformanceEvaluation {
     /**
      * Generate test rays for coherence analysis.
      *
-     * Creates rays in a grid pattern to ensure some coherence for analysis.
-     * In production, would use actual camera rays.
+     * One camera in front of the [0,1] cube the tree lies in, one ray per cell of a square grid over the cube's
+     * middle plane, so every ray meets the tree. A count that is not a square is filled with rays through seeded
+     * random points of the same plane. In production, would use actual camera rays.
      */
     private ESVORay[] generateTestRays(int rayCount) {
         var rays = new ESVORay[rayCount];
@@ -136,44 +141,25 @@ public class StreamCPerformanceEvaluation {
 
         for (int y = 0; y < gridSize && index < rayCount; y++) {
             for (int x = 0; x < gridSize && index < rayCount; x++) {
-                // Origin at camera position
-                var originX = 0.0f;
-                var originY = 0.0f;
-                var originZ = -10.0f;
-
-                // Map grid to -1..1 range for direction
-                var dx = (x / (float) gridSize) * 2.0f - 1.0f;
-                var dy = (y / (float) gridSize) * 2.0f - 1.0f;
-
-                // Create direction vector and normalize
-                var length = (float) Math.sqrt(dx * dx + dy * dy + 1.0f);
-                var directionX = dx / length;
-                var directionY = dy / length;
-                var directionZ = 1.0f / length;
-
-                rays[index++] = new ESVORay(originX, originY, originZ, directionX, directionY, directionZ);
+                rays[index++] = rayThrough((x + 0.5f) / gridSize, (y + 0.5f) / gridSize);
             }
         }
 
-        // Fill remaining with random rays if needed
+        var random = new Random(TAIL_SEED);
         while (index < rayCount) {
-            var originX = 0.0f;
-            var originY = 0.0f;
-            var originZ = -10.0f;
-
-            var dx = (float) Math.random() * 2.0f - 1.0f;
-            var dy = (float) Math.random() * 2.0f - 1.0f;
-
-            // Normalize direction
-            var length = (float) Math.sqrt(dx * dx + dy * dy + 1.0f);
-            var directionX = dx / length;
-            var directionY = dy / length;
-            var directionZ = 1.0f / length;
-
-            rays[index++] = new ESVORay(originX, originY, originZ, directionX, directionY, directionZ);
+            rays[index++] = rayThrough(random.nextFloat(), random.nextFloat());
         }
 
         return rays;
+    }
+
+    /** The ray from the camera at (0.5, 0.5, -10) through the point (u, v, 0.5). */
+    private static ESVORay rayThrough(float u, float v) {
+        var dx = u - 0.5f;
+        var dy = v - 0.5f;
+        var dz = 10.5f;
+        var length = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        return new ESVORay(0.5f, 0.5f, -10.0f, dx / length, dy / length, dz / length);
     }
 
     /**
