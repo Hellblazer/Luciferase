@@ -26,11 +26,15 @@ import org.junit.jupiter.api.Timeout;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -130,34 +134,193 @@ class FineGrainedLockingContractTest {
                     "no second writer");
     }
 
-    @Test
-    void anOptimisticReleaseWithoutItsAcquisitionGivesUpNothing() {
-        var locking = locking(FineGrainedLockingStrategy.highConcurrencyConfig());
-        var held = locking.acquireReadLock(3L);
-        assertTrue(held.isOptimistic(), "precondition");
+    /** Two holders of one stamp: A and B, A gone, then C, which is given the stamp B has. */
+    private static List<FineGrainedLockingStrategy.LockResult> twoHoldersOfOneStamp(
+    FineGrainedLockingStrategy<?, ?> locking) {
+        var a = locking.acquireReadLock(3L);
+        var b = locking.acquireReadLock(3L);
+        locking.releaseLock(a);
+        var c = locking.acquireReadLock(3L);
+        assertEquals(b.getStamp(), c.getStamp(), "precondition: equal stamps");
+        return List.of(b, c);
+    }
 
-        locking.releaseLock(3L, held.getStamp() + 256, true, false);
-        cleanEverything(locking);
+    private static boolean writeLockIsFree(FineGrainedLockingStrategy<?, ?> locking, long node) {
+        var attempt = locking.acquireWriteLock(node);
+        if (attempt.isSuccess()) {
+            locking.releaseLock(attempt);
+        }
+        return attempt.isSuccess();
+    }
 
-        assertEquals(1, nodeLocks(locking), "the other holder's lock is still kept");
-        assertTrue(locking.validateOptimisticLock(3L, held.getStamp()));
+    /** Release two holds of one stamp by stamp from two threads at once, many times over. */
+    private static void releaseTogether(int trials, Supplier<List<FineGrainedLockingStrategy.LockResult>> acquire,
+                                        Consumer<FineGrainedLockingStrategy.LockResult> release, Runnable check)
+    throws Exception {
+        var pairs = new ArrayBlockingQueue<FineGrainedLockingStrategy.LockResult>(1);
+        var start = new CyclicBarrier(2);
+        var done = new CyclicBarrier(2);
+        var failure = new ConcurrentLinkedQueue<Throwable>();
+        var other = new Thread(() -> {
+            try {
+                for (var i = 0; i < trials; i++) {
+                    var mine = pairs.take();
+                    start.await(30, TimeUnit.SECONDS);
+                    release.accept(mine);
+                    done.await(30, TimeUnit.SECONDS);
+                }
+            } catch (Throwable t) {
+                failure.add(t);
+            }
+        });
+        other.setDaemon(true);
+        other.start();
+        for (var i = 0; i < trials; i++) {
+            var pair = acquire.get();
+            pairs.put(pair.get(1));
+            start.await(30, TimeUnit.SECONDS);
+            release.accept(pair.get(0));
+            done.await(30, TimeUnit.SECONDS);
+            assertEquals(List.of(), List.copyOf(failure));
+            check.run();
+        }
+        other.join();
     }
 
     @Test
-    void aSecondReleaseOfAResultGivesUpNobodyElsesHold() {
-        var locking = locking(FineGrainedLockingStrategy.highConcurrencyConfig());
-        var first = locking.acquireReadLock(3L);
-        var second = locking.acquireReadLock(3L);
-        assertTrue(first.isOptimistic() && first.getStamp() == second.getStamp(), "precondition: equal stamps");
+    void readHoldsOfOneStampReleasedByStampAtOnceAreBothReleased() throws Exception {
+        var locking = locking(FineGrainedLockingStrategy.defaultConfig().withLockTimeout(1)
+                                                        .withDeadlockDetection(false));
 
-        locking.releaseLock(first);
-        locking.releaseLock(first);
-        cleanEverything(locking);
-        assertEquals(1, nodeLocks(locking), "the second reader still holds it");
+        releaseTogether(5_000, () -> twoHoldersOfOneStamp(locking),
+                        held -> locking.releaseLock(3L, held.getStamp(), false, false),
+                        () -> assertTrue(writeLockIsFree(locking, 3L), "a read hold was left behind"));
+    }
 
-        locking.releaseLock(second);
+    @Test
+    void optimisticReadsOfOneStampReleasedByStampAtOnceLeaveNothingBehind() throws Exception {
+        var locking = locking(FineGrainedLockingStrategy.highConcurrencyConfig().withDeadlockDetection(false));
+
+        releaseTogether(5_000, () -> {
+            var first = locking.acquireReadLock(3L);
+            var second = locking.acquireReadLock(3L);
+            assertTrue(first.isOptimistic() && first.getStamp() == second.getStamp(), "precondition");
+            return List.of(first, second);
+        }, held -> locking.releaseLock(3L, held.getStamp(), true, false), () -> {
+            cleanEverything(locking);
+            assertEquals(0, nodeLocks(locking), "something of a released read was kept");
+        });
+    }
+
+    @Test
+    void releasingOneHolderByStampAndTheOtherByItsResultReleasesBoth() {
+        var locking = locking(FineGrainedLockingStrategy.defaultConfig().withLockTimeout(1)
+                                                        .withDeadlockDetection(false));
+
+        for (var i = 0; i < 200; i++) {
+            var pair = twoHoldersOfOneStamp(locking);
+
+            locking.releaseLock(3L, pair.get(0).getStamp(), false, false);
+            locking.releaseLock(pair.get(1));
+
+            assertTrue(writeLockIsFree(locking, 3L), "a read hold was left behind on trial " + i);
+        }
+    }
+
+    @Test
+    void anOptimisticReadThatIsValidatedAndDroppedKeepsNothing() {
+        var locking = locking(FineGrainedLockingStrategy.highConcurrencyConfig().withDeadlockDetection(false));
+        for (var i = 0; i < 1_000; i++) {
+            var read = locking.acquireReadLock(3L);
+            assertTrue(read.isOptimistic() && locking.validateOptimisticLock(3L, read.getStamp()));
+        }
+
         cleanEverything(locking);
+
         assertEquals(0, nodeLocks(locking));
+    }
+
+    @Test
+    void anOptimisticReadNeverValidatesOnceItsNodeWasWrittenOrItsLockReplaced() {
+        var locking = locking(FineGrainedLockingStrategy.highConcurrencyConfig().withDeadlockDetection(false));
+        var overwritten = locking.acquireReadLock(3L);
+        locking.executeWrite(3L, () -> null);
+        assertFalse(locking.validateOptimisticLock(3L, overwritten.getStamp()), "a writer has been through");
+
+        var orphaned = locking.acquireReadLock(4L);
+        cleanEverything(locking);
+        assertFalse(locking.validateOptimisticLock(4L, orphaned.getStamp()), "the lock is gone");
+        var replacement = locking.acquireReadLock(4L); // as new, and as unwritten, as the one that is gone
+        assertFalse(locking.validateOptimisticLock(4L, orphaned.getStamp()), "a replacement does not vouch");
+        assertTrue(locking.validateOptimisticLock(4L, replacement.getStamp()));
+    }
+
+    /**
+     * Readers give their holds back by stamp and by result in turn, so equal stamps meet in every combination, while
+     * writers and the cleanup run. Nothing may be left held.
+     */
+    @Test
+    void readHoldsReleasedEitherWayAreAllGivenBack() throws InterruptedException {
+        var locking = locking(FineGrainedLockingStrategy.defaultConfig().withLockTimeout(2_000).withMaxRetries(1)
+                                                        .withDeadlockDetection(false));
+        var inside = new AtomicInteger();
+        var overlaps = new AtomicInteger();
+        var failures = new ConcurrentLinkedQueue<Throwable>();
+        var running = new AtomicBoolean(true);
+
+        var cleaner = new Thread(() -> {
+            while (running.get()) {
+                cleanEverything(locking);
+            }
+        });
+        var threads = new ArrayList<Thread>();
+        for (var r = 0; r < 4; r++) {
+            var byStamp = r % 2 == 0;
+            threads.add(new Thread(() -> {
+                try {
+                    for (var i = 0; i < 5_000; i++) {
+                        var held = locking.acquireReadLock(3L);
+                        assertTrue(held.isSuccess(), "a reader could not get in");
+                        if (inside.get() < 0) {
+                            overlaps.incrementAndGet();
+                        }
+                        if (byStamp || i % 2 == 0) {
+                            locking.releaseLock(3L, held.getStamp(), false, false);
+                        } else {
+                            locking.releaseLock(held);
+                        }
+                    }
+                } catch (Throwable t) {
+                    failures.add(t);
+                }
+            }));
+        }
+        threads.add(new Thread(() -> {
+            try {
+                for (var i = 0; i < 2_000; i++) {
+                    var held = locking.acquireWriteLock(3L);
+                    assertTrue(held.isSuccess(), "the writer could not get in");
+                    inside.set(-1);
+                    Thread.yield();
+                    inside.set(0);
+                    locking.releaseLock(3L, held.getStamp(), false, true);
+                }
+            } catch (Throwable t) {
+                failures.add(t);
+            }
+        }));
+
+        cleaner.start();
+        threads.forEach(Thread::start);
+        for (var thread : threads) {
+            thread.join();
+        }
+        running.set(false);
+        cleaner.join();
+
+        assertEquals(List.of(), List.copyOf(failures));
+        assertEquals(0, overlaps.get(), "a reader was inside with a writer");
+        assertTrue(writeLockIsFree(locking, 3L), "a read hold was left behind");
     }
 
     @Test
@@ -228,7 +391,11 @@ class FineGrainedLockingContractTest {
                                 assertTrue(held.isSuccess());
                                 critical.run();
                             } finally {
-                                locking.releaseLock(held);
+                                if (i % 4 < 2) {
+                                    locking.releaseLock(held);
+                                } else {
+                                    locking.releaseLock(node, held.getStamp(), false, true);
+                                }
                             }
                         } else {
                             locking.executeWrite(node, () -> {
