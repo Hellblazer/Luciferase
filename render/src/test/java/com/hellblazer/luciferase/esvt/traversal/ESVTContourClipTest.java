@@ -133,7 +133,8 @@ class ESVTContourClipTest {
                     double a = ((i + 0.5) / RAYS_PER_SIDE * 2 - 1) * EXTENT + shiftA, b = ((j + 0.5) / RAYS_PER_SIDE * 2 - 1) * EXTENT + shiftB;
                     var o = new double[] { 0.5 - distance * dd[0] + a * side.x + b * up.x, 0.5 - distance * dd[1] + a * side.y + b * up.y,
                                            0.5 - distance * dd[2] + a * side.z + b * up.z };
-                    double truth = meshT(tri, o, dd);
+                    // the ray the reader gets has the origin rounded to floats (half an ulp, 3e-5 at a camera 1000 away)
+                    double truth = meshT(tri, new double[] { (float) o[0], (float) o[1], (float) o[2] }, dd);
                     var r = traversal.castRay(new ESVTRay((float) o[0], (float) o[1], (float) o[2], d.x, d.y, d.z),
                                               data.nodes(), contours ? data.contours() : null, data.farPointers(), 0);
                     rays++;
@@ -417,15 +418,14 @@ class ESVTContourClipTest {
     }
 
     /**
-     * A camera far from the cube. The reader computes the plane distance {@code n . (origin - anchor)} in 32-bit floats,
-     * the producer pads the slab for an origin within 4 of the anchor (a camera within about 3 of the cube), and the
-     * readers' position error grows with the distance. Measured on the depth-9 sheet, whose slabs are the thinnest
-     * (0.002 voxel), at camera distances of 3, 10 and 30 from the centre of the cube over five lattice shifts (about
-     * 3,500 mesh hits each): the clip drops no ray the mesh meets and the plain reader hits. At 100 it drops 3 of 3,504
-     * (0.09 percent). Growing the slab by the extra plane-test error at that distance in the
-     * three readers did not change those drops, so the cause is not the slab test and the reader does not carry
-     * that growth; the bound of the clip is a camera within 30 of the cube, and the test pins 0 drops through 30 and
-     * under 0.3 percent at 100.
+     * A camera far from the cube. The reader works from the point where the ray enters the unit cube, not from the
+     * camera: the ray is moved to 0.25 before its entry once the entry is more than 2 away, so every position and
+     * distance inside the tree is of the size of the cube whatever the camera distance (before, the float error of a
+     * position grew with the distance: at 100 the ray-triangle test lost leaves the ray crosses near an edge, and the
+     * slab, 0.002 voxel thick on the depth-9 sheet, is thinner than the float error of {@code t} there, so the clip
+     * dropped 3 of 3,504 rays the mesh meets). Over five lattice shifts at camera distances of 3, 10, 30, 100 and 1000
+     * from the centre of the cube, no ray the mesh meets is missed by the plain reader or dropped by the clip, and the
+     * distance error against the mesh stays at the near camera's.
      */
     @Test
     void aFarCameraLosesNoHit() throws Exception {
@@ -433,25 +433,56 @@ class ESVTContourClipTest {
         var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), 9, scene.grid(), null, scene.triangles());
         var failures = new java.util.ArrayList<String>();
         int total = 0;
-        for (double distance : new double[] { 3, 10, 30, 100 }) {
-            int hits = 0, dropped = 0;
+        double nearMax = 0;
+        for (double distance : new double[] { 3, 10, 30, 100, 1000 }) {
+            int hits = 0, dropped = 0, plainMissed = 0;
+            double maxError = 0;
             for (double shift : new double[] { 0, 0.000613, -0.000377, 0.00171, 0.0123 }) {
                 var plain = measure("no contours", scene, data, false, true, shift, -shift / 2, distance);
                 var clip = measure("contour, clipped", scene, data, true, true, shift, -shift / 2, distance);
                 print(scene.name() + " camera at " + distance + " shift " + shift, 9, clip);
                 hits += clip.meshHits();
+                plainMissed += plain.falseNegatives();
                 dropped += clip.falseNegatives() - plain.falseNegatives();
+                maxError = Math.max(maxError, clip.maxError());
             }
             total += hits;
-            System.out.printf("FARCAMERA distance %.0f: %d mesh hits, the clip drops %d%n", distance, hits, dropped);
-            if (distance <= 30 && dropped > 0) {
-                failures.add("camera at " + distance + ": the clip drops " + dropped + " of " + hits + " rays the mesh meets");
-            } else if (dropped > 0.003 * hits) {
-                failures.add("camera at " + distance + ": the clip drops " + dropped + " of " + hits + ", over 0.3 percent");
+            System.out.printf("FARCAMERA distance %.0f: %d mesh hits, plain reader misses %d, the clip drops %d, max distance error %.4f voxels%n",
+                              distance, hits, plainMissed, dropped, maxError);
+            if (distance == 3) {
+                nearMax = maxError;
+            }
+            if (dropped > 0 || plainMissed > 0) {
+                failures.add("camera at " + distance + ": the plain reader misses " + plainMissed + " and the clip drops "
+                             + dropped + " of " + hits + " rays the mesh meets");
+            }
+            // the reported distance is a float near the camera distance: 4 ulp of it, and the rounding of the camera to
+            // floats (a lateral shift of half an ulp), against a voxel of 0.02 of the cube
+            double allowed = nearMax + (4 * Math.ulp((float) distance) + Math.ulp((float) distance)) / 0.02 * 3;
+            if (maxError > allowed) {
+                failures.add("camera at " + distance + ": distance error " + maxError + " voxels, over " + allowed);
             }
         }
-        assertTrue(total > 10_000, "the views meet the sheet " + total + " times");
+        assertTrue(total > 15_000, "the views meet the sheet " + total + " times");
         assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    /**
+     * A camera inside the cube, and rays that start inside a leaf, are not moved (the entry is 0): the figures are the
+     * mesh's, with no ray missed or dropped.
+     */
+    @Test
+    void aCameraInsideTheCubeLosesNoHit() throws Exception {
+        var scene = ContourScenes.sheetMesh(40);
+        var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), 9, scene.grid(), null, scene.triangles());
+        for (double distance : new double[] { 0.1, 0.3, 0.6 }) {
+            var plain = measure("no contours", scene, data, false, true, 0, 0, distance);
+            var clip = measure("contour, clipped", scene, data, true, true, 0, 0, distance);
+            print(scene.name() + " camera at " + distance, 9, clip);
+            assertTrue(clip.meshHits() > 100, "the view meets the sheet");
+            assertEquals(0, plain.falseNegatives(), "plain misses at " + distance);
+            assertEquals(0, clip.falseNegatives(), "clip drops at " + distance);
+        }
     }
 
     @Test

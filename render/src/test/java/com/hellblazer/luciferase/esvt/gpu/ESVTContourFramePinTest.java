@@ -77,7 +77,7 @@ class ESVTContourFramePinTest {
         var sites = callSites(compSource, "refineHitWithContours");
         assertEquals(4, sites.size(), "raycast_esvt.comp has four leaf-hit sites (fresh and resume, two scans)");
         for (var site : sites) {
-            assertTrue(site.contains("ray.origin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale"),
+            assertTrue(site.contains("rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale"),
                        "contour origin must be relative to the tetrahedron anchor, with the child's size: " + site);
         }
     }

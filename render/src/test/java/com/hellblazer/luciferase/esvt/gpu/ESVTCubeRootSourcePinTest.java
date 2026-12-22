@@ -226,6 +226,45 @@ class ESVTCubeRootSourcePinTest {
     }
 
     @Test
+    void theReoriginIsTheSameInTheCpuReaderTheKernelAndTheShader() throws Exception {
+        // A ray whose entry into the unit cube is over REORIGIN_DISTANCE away starts REORIGIN_MARGIN before it, computed
+        // with one rounding (fma) along the direction as given, and the distance reported adds the shift back. A camera
+        // 100 away otherwise loses the leaves and the slabs of a depth-9 tree to float error.
+        for (var name : new String[] { "REORIGIN_DISTANCE", "REORIGIN_MARGIN" }) {
+            var field = com.hellblazer.luciferase.esvt.traversal.ESVTTraversal.class.getDeclaredField(name);
+            field.setAccessible(true);
+            float cpu = field.getFloat(null);
+            var kernel = Pattern.compile("#define " + name + " ([0-9.eE+-]+)f").matcher(clSource);
+            assertTrue(kernel.find(), "the kernel defines " + name);
+            var shader = Pattern.compile("const float " + name + " = ([0-9.eE+-]+);").matcher(compSource);
+            assertTrue(shader.find(), "the shader declares " + name);
+            assertEquals(cpu, Float.parseFloat(kernel.group(1)), 0f, name + " in the kernel");
+            assertEquals(cpu, Float.parseFloat(shader.group(1)), 0f, name + " in the shader");
+        }
+        var distance = com.hellblazer.luciferase.esvt.traversal.ESVTTraversal.class.getDeclaredField("REORIGIN_DISTANCE");
+        distance.setAccessible(true);
+        assertEquals(2f, distance.getFloat(null), 0f);
+        var margin = com.hellblazer.luciferase.esvt.traversal.ESVTTraversal.class.getDeclaredField("REORIGIN_MARGIN");
+        margin.setAccessible(true);
+        assertEquals(0.25f, margin.getFloat(null), 0f);
+
+        var cl = squash(clSource);
+        assertTrue(cl.contains("float3 givenDir = rayDir;"), "the kernel keeps the direction as given");
+        assertTrue(cl.contains("if (rootHit_tEntry * givenLength > REORIGIN_DISTANCE)"));
+        assertTrue(cl.contains("tShift = rootHit_tEntry - REORIGIN_MARGIN / givenLength;"));
+        assertTrue(cl.contains("rayOrigin = fma((float3)(tShift), givenDir, rayOrigin);"));
+        assertTrue(cl.contains("bestT + tShift"), "the kernel adds the shift back to the distance");
+        var comp = squash(compSource);
+        assertTrue(comp.contains("vec3 givenDir = ray.direction;"), "the shader keeps the direction as given");
+        assertTrue(comp.contains("if (rootHit.tEntry * givenLength > REORIGIN_DISTANCE)"));
+        assertTrue(comp.contains("tShift = rootHit.tEntry - REORIGIN_MARGIN / givenLength;"));
+        assertTrue(comp.contains("rayOrigin = fma(vec3(tShift), givenDir, rayOrigin);"));
+        assertTrue(comp.contains("rayTmin = ray.tmin - tShift;"));
+        assertTrue(comp.contains("(childHit.tEntry + tShift) * ray.dir_sz + ray.orig_sz"),
+                   "the footprint test uses the distance from the camera");
+    }
+
+    @Test
     void theOriginInsideToleranceIsTheSameInTheCpuReaderTheKernelAndTheShader() throws Exception {
         // The "origin is inside" test (a single forward hit is a hit at t = 0 only when the origin is inside) has its
         // own slack on the barycentric coordinates. A value of -1e-5 written out in three places could drift in one;

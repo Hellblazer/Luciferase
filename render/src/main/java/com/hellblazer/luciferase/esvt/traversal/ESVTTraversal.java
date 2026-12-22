@@ -82,6 +82,17 @@ public final class ESVTTraversal {
     private Vector3f contourNormalHit;
 
     /**
+     * The distance from the unit cube (along the ray, for a unit direction) beyond which a ray is moved to start near
+     * the cube. With it the origin of the traversal is within 2 + the cube's diagonal (1.73) of every leaf's anchor,
+     * under the 4 that {@code ESVTContourProducer.FLOAT_PLANE_ERROR} assumes, whatever the camera distance. The same
+     * value is in the kernel and the shader.
+     */
+    static final float REORIGIN_DISTANCE = 2f;
+
+    /** How far before the cube a moved ray starts, in distance along the ray. The same value is in the kernel and the shader. */
+    static final float REORIGIN_MARGIN = 0.25f;
+
+    /**
      * Whether a leaf's contour slab clips the ray (the default; the shader and the kernel always clip). With false the
      * reader behaves as before the clip of 2026-12-22: the hit moves to the slab's centre plane when the plane lies
      * inside the leaf, and no leaf is dropped. The switch exists to measure what the clip changes.
@@ -168,6 +179,10 @@ public final class ESVTTraversal {
      */
     public ESVTResult castRay(ESVTRay ray, ESVTNodeUnified[] nodes, int[] contours, int[] farPointers, int rootIdx) {
         var result = new ESVTResult();
+        // the direction as given: the clamp of a zero component below tilts the ray by up to 2^-21, which a far camera
+        // would turn into a lateral shift of that much times its distance (4.8e-4 at 1000); the move to the cube moves
+        // along the direction as given and the tilt is about the point it moves to
+        var givenDir = ray.getDirection();
         ray.prepareForTraversal();
         stack.reset();
 
@@ -202,6 +217,25 @@ public final class ESVTTraversal {
         // children; a single-root tree draws only the part inside its root simplex.
         if (!intersector.intersectUnitCube(rayOrigin, rayDir, aabbResult)) {
             return result;
+        }
+
+        // Re-origin: a camera far from the cube makes every position and distance in the tree as big as the camera
+        // distance, and a float carries that many digits less (6e-6 of absolute error at 100, 6e-5 at 1000), which
+        // is more than a deep leaf, a barycentric tolerance or a thin slab. So once the ray's entry into the cube is
+        // more than REORIGIN_DISTANCE away, the ray starts REORIGIN_MARGIN before the entry, at a point computed with
+        // one rounding (fma: origin + tShift * dir, tShift a float), and the traversal works in distances from there;
+        // tShift is added back to the distance reported. The kernel and the shader do the same.
+        float tShift = 0f;
+        float dirLength = (float) Math.sqrt(givenDir.x * givenDir.x + givenDir.y * givenDir.y + givenDir.z * givenDir.z);
+        if (aabbResult.tEntry * dirLength > REORIGIN_DISTANCE) {
+            tShift = aabbResult.tEntry - REORIGIN_MARGIN / dirLength;
+            rayOrigin = new Point3f(Math.fma(tShift, givenDir.x, rayOrigin.x), Math.fma(tShift, givenDir.y, rayOrigin.y),
+                                    Math.fma(tShift, givenDir.z, rayOrigin.z));
+            // the cube's entry and exit again, from the new origin: the first pair carries the float error of the
+            // camera distance (6e-5 at 1000)
+            if (!intersector.intersectUnitCube(rayOrigin, rayDir, aabbResult)) {
+                return result;
+            }
         }
 
         // Ray hits cube - start traversal
@@ -525,6 +559,9 @@ public final class ESVTTraversal {
 
         // Return global best hit after stack exhaustion (bestT preserved across all pop/resume)
         bestResult.iterations = iterations;
+        if (bestResult.hit) {
+            bestResult.t += tShift;
+        }
         return bestResult;
     }
 

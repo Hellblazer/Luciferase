@@ -523,17 +523,43 @@ class ESVTGPUIntegrationTest {
             boolean thin = tree.getKey().equals("mesh");  // the trees whose clip the test shows at work
 
             var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
-            float fov = 40.0f;
             // The (2,2,2) camera puts its centre column of rays in the plane x = z that two root tetrahedra share. The
-            // last camera sits inside the sphere: every ray starts inside a leaf tetrahedron, so every pixel is a
-            // hit at t = 0 in all three readers (the origin-inside rule of Luciferase-r8jrw)
-            var cameras = new Vector3f[] { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+            // camera 4 sits inside the sphere: every ray starts inside a leaf tetrahedron, so every pixel is a
+            // hit at t = 0 in all three readers (the origin-inside rule of Luciferase-r8jrw). The mesh tree is also
+            // seen from 2.65 away (cameras 5 to 8, along four near-axis directions, with the field of view that fills the
+            // frame with the sphere): a ray enters the cube more than 2 away, so the shader moves it to start 0.25 before
+            // the cube (REORIGIN_DISTANCE), and its footprint stop, tmin and hit point must use the distance from the
+            // camera, as the reader does. The cameras go no farther: the shader stops at a node smaller than a pixel by
+            // (1 + t) * 2 / width, whatever the field of view, so from 3 away (grazing rays at t = 3, a node of 1/32)
+            // it lights 4% to 6% extra pixels, and from 100 away every ray stops at a node of depth 5 or less and it
+            // lights the whole frame (with the move off, the same figures: it is that stop, not the move); the far
+            // camera at 100 is the OpenCL test's and the CPU reader's.
+            var cameraList = new ArrayList<Vector3f>(java.util.List.of(new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
                                            new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(2.0f, 2.0f, 2.0f),
-                                           new Vector3f(0.47f, 0.52f, 0.40f) };
+                                           new Vector3f(0.47f, 0.52f, 0.40f)));
+            var fovList = new ArrayList<Float>(java.util.List.of(40.0f, 40.0f, 40.0f, 40.0f, 40.0f));
+            if (thin) {
+                for (var direction : new Vector3f[] { new Vector3f(0.15f, 0.1f, 1.0f), new Vector3f(-0.1f, 0.2f, -1.0f),
+                                                      new Vector3f(1.0f, 0.1f, 0.15f), new Vector3f(-1.0f, -0.15f, 0.1f) }) {
+                    var far = new Vector3f(direction);
+                    far.normalize();
+                    far.scale(2.65f);
+                    far.add(lookAt);
+                    // every ray of the view enters the cube more than 2 away, so every one is moved
+                    float nearest = (float) Math.sqrt(Math.pow(Math.max(0, Math.max(-far.x, far.x - 1)), 2)
+                                                      + Math.pow(Math.max(0, Math.max(-far.y, far.y - 1)), 2)
+                                                      + Math.pow(Math.max(0, Math.max(-far.z, far.z - 1)), 2));
+                    assertTrue(nearest > 2.0f, "the camera is " + nearest + " from the cube");
+                    cameraList.add(far);
+                    fovList.add((float) Math.toDegrees(2 * Math.atan(0.7 / 2.65)));
+                }
+            }
+            var cameras = cameraList.toArray(new Vector3f[0]);
             var cpu = new ESVTTraversal();
             var unclipped = new ESVTTraversal();
             unclipped.setSlabClip(false);
             for (int cam = 0; cam < cameras.length; cam++) {
+                float fov = fovList.get(cam);
                 renderer.renderFrame(memory, cameras[cam], lookAt, fov);
                 var lit = readLitPixels(renderer.getOutputTexture(), size);
                 var rays = lookAtRays(cameras[cam], lookAt, fov, size);
@@ -579,7 +605,7 @@ class ESVTGPUIntegrationTest {
                     failures.add("mesh unstamped camera " + cam + ": the CPU reader hits " + cpuHits + " rays and " + noClipHits
                                  + " with the clip off; an unstamped tree is not clipped");
                 }
-                if (thin && cam < cameras.length - 1 && noClipHits < 1.03 * cpuHits) {
+                if (thin && cam != 4 && noClipHits < 1.03 * cpuHits) {
                     failures.add(tree.getKey() + " camera " + cam + ": the clip removes only " + (noClipHits - cpuHits) + " of "
                                  + noClipHits + " hits, too few to show a shader clipping");
                 }
@@ -602,7 +628,7 @@ class ESVTGPUIntegrationTest {
                 }
             }
             }
-            System.out.printf("SHADER_PARITY clipped maxima over %d trees, 5 cameras each: CPU hits the shader misses %d, shader-only %d, "
+            System.out.printf("SHADER_PARITY clipped maxima over %d trees (5 cameras each, 9 for the mesh tree): CPU hits the shader misses %d, shader-only %d, "
                               + "knife-edge pixels excused %d%n", trees.size(), maxMissed, maxShaderOnly, totalKnifeEdges);
             if (totalKnifeEdges > KNIFE_EDGES_ALLOWED) {
                 failures.add(totalKnifeEdges + " knife-edge pixels, over " + KNIFE_EDGES_ALLOWED);

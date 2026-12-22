@@ -433,6 +433,58 @@ class ESVTGPUCPUParityTest {
     }
 
     /**
+     * A camera far from the cube (Luciferase-r8jrw): the kernel moves a ray to start 0.25 before the cube, as the CPU
+     * reader does, so its float error does not grow with the camera distance. The mesh tree is seen from 100 and 300
+     * away along three directions, with a field of view that fills the frame with the cube; the kernel must reproduce
+     * 99.9% of the CPU's hits, report at most one extra (without the move it reproduces 99.3% to 100% and reports up
+     * to 7 extra, from the camera at 100 and 300: the 98% of the other tests would pass it), and match the CPU's position and distance within the
+     * tolerance of {@code compareResults}. The cameras stop at 300: the renderer's rays come from a point 0.1 in front
+     * of the camera, and at 1000 the float rounding of that point (6e-5) is the size of its lateral offset (7e-5), so
+     * the rays are quantised and a view may meet the cube with 18 rays (both readers agree, but the view shows nothing);
+     * the CPU readers' far camera at 1000 is covered by {@code ESVTContourClipTest.aFarCameraLosesNoHit}.
+     * Not run in CI (no GPU).
+     */
+    @Test
+    @DisplayName("GPU/CPU parity - a mesh-built tree seen from a far camera, by hits")
+    void testFarCameraMeshTreeParityByHits() throws Exception {
+        Assumptions.assumeTrue(openclAvailable, "OpenCL not available");
+
+        var scene = com.hellblazer.luciferase.esvt.builder.ContourScenes.sphereMesh(40);
+        var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles());
+        assertTrue(data.hasContours());
+        var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+        Vector3f[] directions = { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                                  new Vector3f(0.3f, 0.7f, -0.9f) };
+        var failures = new ArrayList<String>();
+        for (float distance : new float[] { 100f, 300f }) {
+            for (int cam = 0; cam < directions.length; cam++) {
+                var dir = new Vector3f(directions[cam]);
+                dir.normalize();
+                dir.scale(distance);
+                var camera = new Vector3f(lookAt);
+                camera.add(dir);
+                float fov = (float) Math.toDegrees(2 * Math.atan(0.7 / distance));
+                var r = runParityTest(data, camera, lookAt, fov);
+                double reproduced = r.cpuHits == 0 ? 0 : (double) r.agreedHits / r.cpuHits;
+                int extra = r.gpuHits - r.agreedHits;
+                System.out.printf("PARITY far camera %.0f direction %d: CPU hits %d, kernel hits %d, agreed %d (%.2f%% of CPU hits), "
+                                  + "kernel-only %d, distance mismatches %d%n", distance, cam, r.cpuHits, r.gpuHits, r.agreedHits,
+                                  reproduced * 100, extra, r.distanceMismatches);
+                if (r.cpuHits < 300) {
+                    failures.add("camera " + distance + "/" + cam + ": only " + r.cpuHits + " CPU hits");
+                }
+                if (reproduced < 0.999) {
+                    failures.add("camera " + distance + "/" + cam + ": kernel reproduces " + r.agreedHits + " of " + r.cpuHits);
+                }
+                if (extra > 1) {
+                    failures.add("camera " + distance + "/" + cam + ": " + extra + " hits only the kernel reports");
+                }
+            }
+        }
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    /**
      * A tree without clip stamps, the contours of a builder before the slab held the surface, is not clipped by the
      * kernel (Luciferase-r8jrw): it refines the hit as the readers did before the clip, which the CPU reader does for
      * an unstamped tree and {@code setSlabClip(false)} does for any tree. The kernel must hit what the CPU hits, and

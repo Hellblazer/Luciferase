@@ -479,8 +479,11 @@ final class ESVTContourProducer {
 
     /**
      * Float error of a reader's plane test, in units of the unit cube (a plane distance), that the slab is padded
-     * by. A reader computes {@code n . (origin - anchor)} in 32-bit floats for a ray origin up to 4 from the anchor
-     * (a camera within about 3 of the cube): the subtraction rounds each coordinate by at most 4 * 2^-24 = 2.4e-7,
+     * by. A reader computes {@code n . (origin - anchor)} in 32-bit floats for a ray origin up to 4 from the anchor.
+     * That holds by construction, whatever the camera distance: a reader (CPU, kernel and shader) starts a ray
+     * where it is when it enters the unit cube within 2 of the origin, so the origin is within 2 + 1.73 = 3.73 of
+     * every anchor, and otherwise moves the origin to 0.25 before the entry, within 2 of every anchor
+     * ({@code ESVTTraversal.REORIGIN_DISTANCE} and {@code REORIGIN_MARGIN}). The subtraction rounds each coordinate by at most 4 * 2^-24 = 2.4e-7,
      * and the three products and two sums round by at most 5 * 2^-24 of their size, which for a normal whose
      * components sum to at most 1.74 of its length and a difference of at most 4 is 5 * 6e-8 * 1.74 * 4 = 2.1e-6 in
      * the worst case (about 3e-7 for a typical one, the roundings not adding up). The bound used is 2e-6.

@@ -19,6 +19,10 @@
 // The smallest direction component the traversal divides by: 2^-21, as ESVTRay.EPSILON of the CPU reader (EPSILON above is the
 // tolerance of the intersection tests and is vendor-tuned)
 #define DIR_EPSILON 4.7683716e-7f
+// A ray whose entry into the unit cube is more than REORIGIN_DISTANCE away starts REORIGIN_MARGIN before the entry, so the
+// positions and distances of the traversal are of the size of the cube whatever the camera distance (ESVTTraversal.REORIGIN_*)
+#define REORIGIN_DISTANCE 2.0f
+#define REORIGIN_MARGIN 0.25f
 #define TET_TYPES 6
 // Slack on the barycentric bounds of a triangle hit, the same as MollerTrumboreIntersection.BOUNDARY_TOLERANCE: a
 // ray in a plane two root tetrahedra share crosses a tetrahedron along edges, where u or v is 0 or u + v is 1
@@ -699,6 +703,11 @@ __kernel void traverseESVT(
     return;
     #endif
 
+    // The direction as given: the clamp below tilts a zero component by up to 2^-21, and the move to the cube is along the
+    // direction as given, so that the tilt is about the point it moves to (a far camera would shift the ray by the tilt
+    // times its distance)
+    float3 givenDir = rayDir;
+
     // Avoid division by zero - USE MANUAL ABS (fabs() crashes on macOS OpenCL!)
     float absX = (rayDir.x >= 0.0f) ? rayDir.x : -rayDir.x;
     float absY = (rayDir.y >= 0.0f) ? rayDir.y : -rayDir.y;
@@ -768,6 +777,20 @@ __kernel void traverseESVT(
     intersectUnitCubeInplace(rayOrigin, rayDir,
                               &rootCubeHit, &rootHit_tEntry, &rootHit_tExit,
                               &rootHit_entryFace);
+
+    // Re-origin (ESVTTraversal.castRay): move a far ray to start 0.25 before the cube, with one rounding (fma), and take
+    // the cube's entry and exit again from there; tShift is added back to the distance reported.
+    float tShift = 0.0f;
+    if (rootCubeHit) {
+        float givenLength = length(givenDir);
+        if (rootHit_tEntry * givenLength > REORIGIN_DISTANCE) {
+            tShift = rootHit_tEntry - REORIGIN_MARGIN / givenLength;
+            rayOrigin = fma((float3)(tShift), givenDir, rayOrigin);
+            intersectUnitCubeInplace(rayOrigin, rayDir,
+                                      &rootCubeHit, &rootHit_tEntry, &rootHit_tExit,
+                                      &rootHit_entryFace);
+        }
+    }
 
     // Map cube entry face (0-5: +X,-X,+Y,-Y,+Z,-Z) to tetrahedral entry face (0-3)
     // For the S0 tree, we use entry face 0 (opposite v0) as default for cube entries
@@ -1116,7 +1139,7 @@ __kernel void traverseESVT(
         // Output: leaf hit wins; root-without-leaf is a MISS (w=0, not a hit)
         if (foundLeafFlag > 0.5f) {
             // Leaf hit: output hit point, distance, and the real geometric normal
-            hitResults[gid] = (float4)(bestHitPoint.x, bestHitPoint.y, bestHitPoint.z, bestT);
+            hitResults[gid] = (float4)(bestHitPoint.x, bestHitPoint.y, bestHitPoint.z, bestT + tShift);
             hitNormals[gid] = (float4)(bestHitNormal.x, bestHitNormal.y, bestHitNormal.z, 1.0f);
         } else {
             // root-without-leaf is a MISS — same shape as the root-miss branch below

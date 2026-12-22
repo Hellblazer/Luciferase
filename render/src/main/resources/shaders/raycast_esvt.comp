@@ -31,6 +31,10 @@ const int MAX_RAYCAST_ITERATIONS = 10000;
 const float EPSILON = 1e-7;
 // The smallest direction component the traversal divides by: 2^-21, as ESVTRay.EPSILON of the CPU reader
 const float DIR_EPSILON = 4.7683716e-7;
+// A ray whose entry into the unit cube is more than REORIGIN_DISTANCE away starts REORIGIN_MARGIN before the entry, so the
+// positions and distances of the traversal are of the size of the cube whatever the camera distance (ESVTTraversal.REORIGIN_*)
+const float REORIGIN_DISTANCE = 2.0;
+const float REORIGIN_MARGIN = 0.25;
 // Slack on the barycentric bounds of a triangle hit, the same as MollerTrumboreIntersection.BOUNDARY_TOLERANCE: a ray
 // in a plane two root tetrahedra share crosses a tetrahedron along edges, where u or v is 0 or u + v is 1
 const float BOUNDARY_TOLERANCE = 1e-5;
@@ -774,6 +778,11 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
     hitPoint = vec3(0.0);
     hitNormal = vec3(0.0, 1.0, 0.0);
 
+    // The direction as given: the clamp below tilts a zero component by up to 2^-21, and the move to the cube is along the
+    // direction as given, so that the tilt is about the point it moves to (a far camera would shift the ray by the tilt
+    // times its distance)
+    vec3 givenDir = ray.direction;
+
     // Avoid division by zero
     // The clamp of the CPU reader ESVTRay.prepareForTraversal: a component under 2^-21 becomes 2^-21 with its sign, by
     // the sign bit (copySign: -0.0 gives -2^-21). It was EPSILON (1e-7) for any component under it, whatever its sign.
@@ -805,13 +814,30 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
     if (rootType != CUBE_ROOT_TYPE) {
         getRootVertices(rootType, pv0, pv1, pv2, pv3);
     }
-    TetrahedronHit rootHit = intersectUnitCube(ray.origin, ray.direction);
+    vec3 rayOrigin = ray.origin;
+    TetrahedronHit rootHit = intersectUnitCube(rayOrigin, ray.direction);
     if (!rootHit.hit) {
         return;
     }
 
+    // Re-origin (ESVTTraversal.castRay): move a far ray to start 0.25 before the cube, with one rounding (fma), and take
+    // the cube's entry and exit again from there; distances inside the traversal are from the moved origin, tShift is
+    // the distance between the two (ray.origin itself stays the camera, for the caller's distance)
+    float tShift = 0.0;
+    float rayTmin = ray.tmin;
+    float givenLength = length(givenDir);
+    if (rootHit.tEntry * givenLength > REORIGIN_DISTANCE) {
+        tShift = rootHit.tEntry - REORIGIN_MARGIN / givenLength;
+        rayOrigin = fma(vec3(tShift), givenDir, rayOrigin);
+        rayTmin = ray.tmin - tShift;
+        rootHit = intersectUnitCube(rayOrigin, ray.direction);
+        if (!rootHit.hit) {
+            return;
+        }
+    }
+
     // Beam optimization: skip if the root hit is before the start taken from the coarse pass
-    if (rootHit.tExit < ray.tmin) {
+    if (rootHit.tExit < rayTmin) {
         return;  // Entire root is before where we expect to find geometry
     }
 
@@ -887,12 +913,12 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                 // Convert Morton child index to Bey child index for geometry lookups.
                 vec3 sv0, sv1, sv2, sv3;
                 getChildVerticesFromParent(pv0, pv1, pv2, pv3, childIdx, parentType, sv0, sv1, sv2, sv3);
-                TetrahedronHit scanHit = intersectTetrahedron(ray.origin, ray.direction, sv0, sv1, sv2, sv3);
+                TetrahedronHit scanHit = intersectTetrahedron(rayOrigin, ray.direction, sv0, sv1, sv2, sv3);
                 if (!scanHit.hit) {
                     continue;
                 }
                 // Beam optimization: children entirely behind our tmin are not candidates
-                if (scanHit.tExit < ray.tmin) {
+                if (scanHit.tExit < rayTmin) {
                     continue;
                 }
                 candidateTEntry[nCandidates] = scanHit.tEntry;
@@ -937,18 +963,18 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                 // hasChild/isChildLeaf/getChildIndex use the Morton-ordered bitset — keep childIdx there.
                 vec3 cv0, cv1, cv2, cv3;
                 getChildVerticesFromParent(pv0, pv1, pv2, pv3, childIdx, parentType, cv0, cv1, cv2, cv3);
-                TetrahedronHit childHit = intersectTetrahedron(ray.origin, ray.direction, cv0, cv1, cv2, cv3);
+                TetrahedronHit childHit = intersectTetrahedron(rayOrigin, ray.direction, cv0, cv1, cv2, cv3);
                 if (!childHit.hit) {
                     continue;
                 }
 
                 // Beam optimization: skip children entirely behind our tmin
-                if (childHit.tExit < ray.tmin) {
+                if (childHit.tExit < rayTmin) {
                     continue;
                 }
 
                 // Check LOD termination
-                float raySize = childHit.tEntry * ray.dir_sz + ray.orig_sz;
+                float raySize = (childHit.tEntry + tShift) * ray.dir_sz + ray.orig_sz;
                 if (raySize >= tetSize(cv0, cv1, cv2, cv3)) {
                     // LOD termination - voxel small enough
                     // Get child node for contour data
@@ -959,7 +985,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     // Apply contour refinement if available
                     ContourRefinement contourRef = refineHitWithContours(
                         childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
-                        ray.origin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
+                        rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
                     if (contourRef.miss) {
                         continue; // the slab misses the ray inside this leaf
                     }
@@ -968,7 +994,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     if (contourRef.t < bestT) {
                         bestT = contourRef.t;
                         bestDidHit = true;
-                        bestHitPoint = ray.origin + ray.direction * contourRef.t;
+                        bestHitPoint = rayOrigin + ray.direction * contourRef.t;
 
                         // Use contour normal if available, otherwise calculate from face
                         if (length(contourRef.normal) > 0.5) {
@@ -1002,7 +1028,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     // Apply contour refinement if available
                     ContourRefinement contourRef = refineHitWithContours(
                         childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
-                        ray.origin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
+                        rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
                     if (contourRef.miss) {
                         continue; // the slab misses the ray inside this leaf
                     }
@@ -1011,7 +1037,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     if (contourRef.t < bestT) {
                         bestT = contourRef.t;
                         bestDidHit = true;
-                        bestHitPoint = ray.origin + ray.direction * contourRef.t;
+                        bestHitPoint = rayOrigin + ray.direction * contourRef.t;
 
                         // Use contour normal if available, otherwise calculate from face
                         if (length(contourRef.normal) > 0.5) {
@@ -1076,7 +1102,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                 // Re-derive vertices + re-intersect (resume re-intersects, no stored tEntry)
                 vec3 cv0, cv1, cv2, cv3;
                 getChildVerticesFromParent(pv0, pv1, pv2, pv3, childIdx, parentType, cv0, cv1, cv2, cv3);
-                TetrahedronHit childHit = intersectTetrahedron(ray.origin, ray.direction, cv0, cv1, cv2, cv3);
+                TetrahedronHit childHit = intersectTetrahedron(rayOrigin, ray.direction, cv0, cv1, cv2, cv3);
                 if (!childHit.hit) {
                     continue;
                 }
@@ -1087,12 +1113,12 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                 }
 
                 // Beam optimization: skip children entirely behind our tmin
-                if (childHit.tExit < ray.tmin) {
+                if (childHit.tExit < rayTmin) {
                     continue;
                 }
 
                 // Check LOD termination
-                float raySize = childHit.tEntry * ray.dir_sz + ray.orig_sz;
+                float raySize = (childHit.tEntry + tShift) * ray.dir_sz + ray.orig_sz;
                 if (raySize >= tetSize(cv0, cv1, cv2, cv3)) {
                     // LOD termination - voxel small enough
                     // Get child node for contour data
@@ -1103,7 +1129,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     // Apply contour refinement if available
                     ContourRefinement contourRef = refineHitWithContours(
                         childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
-                        ray.origin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
+                        rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
                     if (contourRef.miss) {
                         continue; // the slab misses the ray inside this leaf
                     }
@@ -1112,7 +1138,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     if (contourRef.t < bestT) {
                         bestT = contourRef.t;
                         bestDidHit = true;
-                        bestHitPoint = ray.origin + ray.direction * contourRef.t;
+                        bestHitPoint = rayOrigin + ray.direction * contourRef.t;
 
                         // Use contour normal if available, otherwise calculate from face
                         if (length(contourRef.normal) > 0.5) {
@@ -1146,7 +1172,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     // Apply contour refinement if available
                     ContourRefinement contourRef = refineHitWithContours(
                         childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
-                        ray.origin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
+                        rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
                     if (contourRef.miss) {
                         continue; // the slab misses the ray inside this leaf
                     }
@@ -1155,7 +1181,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     if (contourRef.t < bestT) {
                         bestT = contourRef.t;
                         bestDidHit = true;
-                        bestHitPoint = ray.origin + ray.direction * contourRef.t;
+                        bestHitPoint = rayOrigin + ray.direction * contourRef.t;
 
                         // Use contour normal if available, otherwise calculate from face
                         if (length(contourRef.normal) > 0.5) {
