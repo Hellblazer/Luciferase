@@ -38,7 +38,7 @@ import java.util.function.Supplier;
  * {@value #DEFAULT_SPEED}, above 0 and at most {@value #MAX_SPEED}): the demo runs that many 50 ms simulation steps per 50 ms of
  * wall-clock time. It changes how often a tick runs and nothing a tick computes, so a run's trajectories are the same at every
  * speed. The page is sent one entity frame for each {@code round(speed)} ticks (every tick below 1.5): 20 frames a second at a
- * whole-number speed, 13.3 to 30 at others from 1 up, and {@code 20 * speed} below 1. It draws entities between frames. When
+ * whole-number speed, 15 to 30 at others from 1 up, and {@code 20 * speed} below 1. It draws entities between frames. When
  * ticks take longer than their share of the wall clock, the demo plays as fast as it can, logs it, and reports the speed
  * reached as {@code playback} in the status.
  * <p>
@@ -75,7 +75,9 @@ public final class PredatorPreyGridDemo {
      * Simulation steps per 50 ms of wall-clock time when {@code predatorprey.speed} is not given. At 2 a tick has 25 ms.
      * Measured on the development machine on 2026-12-21 with the default configuration at speed 3 for ten minutes (thirty
      * simulated minutes): the mean tick rose from 8.8 ms in the first minute to 17 to 18 ms in the last four, with a 99th
-     * percentile of 20 to 23 ms, so 3 holds for about six minutes and then falls behind its 16.7 ms period, and 2 holds.
+     * percentile of 20 to 23 ms, so 3 holds for about six minutes and then falls behind its 16.7 ms period. Nothing was run at 2: those figures fit its
+     * 25 ms. The 22 to 29 ms plateau that {@link PredatorPreyGridSimulation.Config#defaults()} records was measured under
+     * heavier load; at that cost 2 falls behind as well, and the demo then says so (see {@link TickPacer}).
      */
     public static final double DEFAULT_SPEED = 2.0;
 
@@ -356,6 +358,7 @@ public final class PredatorPreyGridDemo {
         var clock = Clock.system();
         var ticker = new Thread(() -> {
             boolean saidBehind = false;
+            long failures = 0;
             while (!stopped.get()) {
                 long wait = pacer.waitNanos(clock.nanoTime());
                 if (wait > 0) {
@@ -365,14 +368,16 @@ public final class PredatorPreyGridDemo {
                 try {
                     simulation.tick();
                 } catch (Throwable t) {
-                    // Keep the demo ticking and say why.
-                    log.error("Tick {} failed", simulation.currentTick(), t);
+                    // Keep the demo ticking and say why: the first failure, then every thousandth, with a count.
+                    if (failures++ % 1000 == 0) {
+                        log.error("Tick {} failed ({} failed tick(s) so far)", simulation.currentTick(), failures, t);
+                    }
                 }
                 if (pacer.ticked(clock.nanoTime()) && pacer.behind() != saidBehind) {
                     saidBehind = pacer.behind();
                     if (saidBehind) {
                         log.warn("Playback is behind: speed {} asked for, {} reached at tick {} (ticks take longer than their {} ms); "
-                                 + "the status reports it as playback.reachedSpeed", speed, String.format("%.2f", pacer.reachedSpeed()),
+                                 + "the status reports it as playback.reachedSpeed", speed, String.format(java.util.Locale.ROOT, "%.2f", pacer.reachedSpeed()),
                                  simulation.currentTick(), tickPeriodNanos(speed) / 1e6);
                     } else {
                         log.info("Playback is back at speed {} at tick {}", speed, simulation.currentTick());

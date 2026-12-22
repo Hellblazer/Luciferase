@@ -131,6 +131,13 @@ class PredatorPreyGridPageMotionTest {
     }
 
     @Test
+    void oneLongGapCountsAsFourIntervals() {
+        frame("[" + prey("a", 0, 0, 0) + "]", 0);
+        frame("[" + prey("a", 0, 0, 0) + "]", 1500);    // a stall under the pause threshold: 50 + 0.2 * (200 - 50)
+        assertEquals(80, motion.getMember("intervalMs").execute().asDouble(), EPS);
+    }
+
+    @Test
     void aLongPauseJumpsToTheNewFrameAndLeavesTheIntervalAlone() {
         frame("[" + prey("a", 0, 0, 0) + "]", 0);
         frame("[" + prey("a", 10, 0, 0) + "]", 50);

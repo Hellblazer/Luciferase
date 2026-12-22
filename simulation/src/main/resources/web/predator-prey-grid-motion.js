@@ -56,7 +56,9 @@ export function createEntityMotion(options = {}) {
             if (gap > maxIntervalMs) {
                 paused = true;
             } else if (gap > 0) {
-                intervalMs = clamp(intervalMs + smoothing * (gap - intervalMs), minIntervalMs, maxIntervalMs);
+                // One long gap (a stall) counts as at most four intervals, so it does not slow the motion for long.
+                const counted = Math.min(gap, 4 * intervalMs);
+                intervalMs = clamp(intervalMs + smoothing * (counted - intervalMs), minIntervalMs, maxIntervalMs);
             }
         }
         serial++;

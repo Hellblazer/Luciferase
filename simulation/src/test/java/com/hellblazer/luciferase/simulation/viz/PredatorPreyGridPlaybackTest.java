@@ -138,14 +138,17 @@ class PredatorPreyGridPlaybackTest {
         };
     }
 
-    /** The ticks of the frames received so far, in order, without the frames of tick 0. */
+    /**
+     * The ticks of the frames received so far, in order, without the frames of tick 0 and with a frame that repeats the
+     * one before it counted once: a client is sent the latest frame when it connects and again at the stream's first send.
+     */
     private static List<Long> ticksAfterZero(ConcurrentLinkedQueue<String> frames) {
         var ticks = new ArrayList<Long>();
         for (var frame : frames) {
             var m = TICK.matcher(frame);
             assertTrue(m.find(), "an entity frame without a tick: " + frame.substring(0, Math.min(80, frame.length())));
             long tick = Long.parseLong(m.group(1));
-            if (tick > 0) {
+            if (tick > 0 && (ticks.isEmpty() || ticks.get(ticks.size() - 1) != tick)) {
                 ticks.add(tick);
             }
         }
@@ -162,26 +165,19 @@ class PredatorPreyGridPlaybackTest {
     }
 
     @Test
-    void aStartedDemoTicksAndFramesAtItsSpeed() throws Exception {
+    void aStartedDemoSendsAFrameForEachStrideOfItsSpeed() throws Exception {
         var frames = new ConcurrentLinkedQueue<String>();
         try (var demo = PredatorPreyGridDemo.start(0, PredatorPreyGridSimulationTest.SMALL, 4.0)) {
             var ws = HttpClient.newHttpClient().newWebSocketBuilder()
                                .buildAsync(URI.create("ws://localhost:" + demo.port() + "/ws/entities"), collector(frames))
                                .get(10, TimeUnit.SECONDS);
             try {
-                long t0 = System.nanoTime();
                 awaitTicks(frames, 5);
                 var ticks = ticksAfterZero(frames);
                 for (long tick : ticks) {
                     assertEquals(0, tick % 4, "at speed 4 a frame is of every fourth tick; ticks seen: " + ticks);
                 }
-                // Twenty ticks at speed 1 take a second. A run that ignored the speed would need more than 20 ticks'
-                // worth of 50 ms periods to reach the fifth frame after the first one seen.
-                long reached = ticks.get(4);
-                long firstSeen = ticks.get(0);
-                assertTrue(reached - firstSeen >= 16, "five frames span at least 16 ticks; ticks seen: " + ticks);
-                assertTrue(demo.simulation().currentTick() >= reached);
-                assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(10));
+                assertTrue(demo.simulation().currentTick() >= ticks.get(4));
             } finally {
                 ws.abort();
             }
@@ -208,7 +204,7 @@ class PredatorPreyGridPlaybackTest {
     }
 
     @Test
-    void aSimulationDrivenByATestHasNoPlaybackInItsStatus() {
+    void theStatusAsksForThePlaybackOnceATick() {
         var server = new MultiBubbleVisualizationServer(0);
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
             var seen = new ArrayList<Map<String, Object>>();
@@ -224,11 +220,47 @@ class PredatorPreyGridPlaybackTest {
             assertEquals(false, seen.get(0).get("behind"));
             assertEquals(0L, seen.get(0).get("periodsGivenUp"));
         }
-        var plain = new MultiBubbleVisualizationServer(0);
+    }
+
+    @Test
+    void aSimulationWiredWithoutAPlaybackPublishesNoneInItsStatus() throws Exception {
+        var server = new MultiBubbleVisualizationServer(0);
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
-            PredatorPreyGridDemo.wire(sim, plain);
-            assertFalse(new PredatorPreyGridDemo.Status().build(sim).containsKey("playback"));
+            PredatorPreyGridDemo.wire(sim, server, 3);
+            server.start();
+            sim.tick();
+            var body = status(server.port());
+            assertTrue(body.contains("\"tick\":1,"), "the status of the tick just run: " + body.substring(0, Math.min(80, body.length())));
+            assertFalse(body.contains("\"playback\""), "no playback was given to wire");
+        } finally {
+            server.stop();
         }
+    }
+
+    /** The ticker keeps to the speed it was started with: the status reports about 4 after a measurement window. */
+    @Test
+    @org.junit.jupiter.api.Tag("performance")
+    void aStartedDemoReachesItsSpeed() throws Exception {
+        try (var demo = PredatorPreyGridDemo.start(0, PredatorPreyGridSimulationTest.SMALL, 4.0)) {
+            var reached = java.util.regex.Pattern.compile("\"reachedSpeed\":([0-9.]+)");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            java.util.regex.Matcher m = null;
+            while (System.nanoTime() < deadline) {
+                m = reached.matcher(status(demo.port()));
+                if (m.find()) {
+                    break;
+                }
+                Thread.sleep(20);
+            }
+            assertTrue(m != null && m.reset().find(), "no reachedSpeed in the status after 20 s");
+            double speed = Double.parseDouble(m.group(1));
+            assertTrue(speed > 3.0 && speed < 4.2, "speed 4 asked for, " + speed + " reached (1 is a ticker that ignores the speed)");
+        }
+    }
+
+    private static String status(int port) throws Exception {
+        var request = java.net.http.HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/status")).build();
+        return HttpClient.newHttpClient().send(request, java.net.http.HttpResponse.BodyHandlers.ofString()).body();
     }
 
     /**
