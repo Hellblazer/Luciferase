@@ -225,4 +225,202 @@ class ESVOOptimizeModeTest {
         data.updateStatistics();
         return data;
     }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // A chain too deep for the format, and the 14-bit pointer's edge
+    // ------------------------------------------------------------------------------------------------------------
+
+    /** A chain of {@code length} nodes, each with one child in slot 0 at the next index; the last is a voxel. */
+    private static ESVOOctreeData chain(int length) {
+        var data = new ESVOOctreeData(1 << 24);
+        for (int i = 0; i < length - 1; i++) {
+            data.setNode(i, new ESVONodeUnified((byte) 0, (byte) 1, false, 1, (byte) 0, 0));
+        }
+        data.setNode(length - 1, new ESVONodeUnified((byte) 0xFF, (byte) 0, false, 0, (byte) 0, 0));
+        data.updateStatistics();
+        return data;
+    }
+
+    @Test
+    void aChainFiftyThousandDeepIsReturnedAsItIsWithTheReasonAndNoStackOverflow(@TempDir Path dir) throws Exception {
+        var input = chain(50_000);
+        assertEquals(49_999, ESVOTreeShape.of(input).depth());
+
+        var printed = captured(() -> {
+            var same = ESVOOptimizeMode.layOutDepthFirst(input);
+            org.junit.jupiter.api.Assertions.assertSame(input, same, "the chain is returned as it is");
+        });
+        assertTrue(printed.contains("not changed") && printed.contains("49999 levels deep"), printed);
+        assertTrue(printed.contains("at most " + ESVOTreeShape.MAX_DEPTH), printed);
+
+        // and through the command, file in and file out
+        var in = dir.resolve("chain.esvo");
+        var out = dir.resolve("chain-out.esvo");
+        new ESVOSerializer().serialize(input, in);
+        run(config(in, out));
+        assertEquals(50_000, new ESVODeserializer().deserialize(out).getNodeCount());
+        assertTrue(lastOutput.contains("levels deep"), lastOutput);
+    }
+
+    private static String captured(org.junit.jupiter.api.function.Executable action) throws Exception {
+        var captured = new ByteArrayOutputStream();
+        var original = System.out;
+        System.setOut(new PrintStream(captured, true));
+        try {
+            action.execute();
+        } catch (Throwable t) {
+            throw t instanceof Exception e ? e : new RuntimeException(t);
+        } finally {
+            System.setOut(original);
+        }
+        return captured.toString();
+    }
+
+    /** A logical tree: only the shape of it matters. */
+    private static final class Logical {
+        final java.util.List<Logical> kids = new java.util.ArrayList<>();
+    }
+
+    /** A tree of at most seven levels with exactly {@code descendants} nodes below its root. */
+    private static Logical subtree(int descendants) {
+        var node = new Logical();
+        if (descendants == 0) {
+            return node;
+        }
+        int kids = Math.min(8, descendants);
+        int rest = descendants - kids;
+        for (int i = 0; i < kids; i++) {
+            node.kids.add(subtree(rest / kids + (i < rest % kids ? 1 : 0)));
+        }
+        return node;
+    }
+
+    /** The root, two children A and B; A has {@code below} descendants and B has three voxels. */
+    private static Logical twoSubtrees(int below) {
+        var root = new Logical();
+        root.kids.add(subtree(below));
+        var b = new Logical();
+        for (int i = 0; i < 3; i++) {
+            b.kids.add(new Logical());
+        }
+        root.kids.add(b);
+        return root;
+    }
+
+    /** The logical tree as nodes, in breadth-first (or depth-first) order, near pointers where they fit, far ones where not. */
+    private static ESVOOctreeData emit(Logical root, boolean depthFirst) {
+        var order = new java.util.ArrayList<Logical>();
+        var firstChild = new java.util.IdentityHashMap<Logical, Integer>();
+        var pending = new ArrayDeque<Logical>();
+        order.add(root);
+        pending.add(root);
+        while (!pending.isEmpty()) {
+            var node = depthFirst ? pending.removeLast() : pending.removeFirst();
+            if (node.kids.isEmpty()) {
+                continue;
+            }
+            firstChild.put(node, order.size());
+            order.addAll(node.kids);
+            if (depthFirst) {
+                for (int i = node.kids.size() - 1; i >= 0; i--) {
+                    pending.addLast(node.kids.get(i));
+                }
+            } else {
+                pending.addAll(node.kids);
+            }
+        }
+        var indexOf = new java.util.IdentityHashMap<Logical, Integer>();
+        for (int i = 0; i < order.size(); i++) {
+            indexOf.put(order.get(i), i);
+        }
+        var data = new ESVOOctreeData(1 << 24);
+        var far = new java.util.ArrayList<Integer>();
+        for (int i = 0; i < order.size(); i++) {
+            var node = order.get(i);
+            if (node.kids.isEmpty()) {
+                data.setNode(i, new ESVONodeUnified((byte) 0xFF, (byte) 0, false, 0, (byte) 0, 0));
+                continue;
+            }
+            int childMask = (1 << node.kids.size()) - 1, leafMask = 0;
+            for (int k = 0; k < node.kids.size(); k++) {
+                leafMask |= node.kids.get(k).kids.isEmpty() ? 1 << k : 0;
+            }
+            int offset = firstChild.get(node) - i;
+            boolean isFar = offset > 16383;
+            int pointer = offset;
+            if (isFar) {
+                pointer = far.size();
+                far.add(offset);
+            }
+            data.setNode(i, new ESVONodeUnified((byte) leafMask, (byte) childMask, isFar, pointer, (byte) 0, 0));
+        }
+        data.setFarPointers(far.stream().mapToInt(Integer::intValue).toArray());
+        data.updateStatistics();
+        return data;
+    }
+
+    /** The tree as the masks met on a depth-first walk, and where each node's children are (a far pointer or not). */
+    private static String signature(ESVOOctreeData data) {
+        var out = new StringBuilder();
+        var stack = new ArrayDeque<Integer>();
+        stack.push(0);
+        while (!stack.isEmpty()) {
+            int at = stack.pop();
+            var node = data.getNode(at);
+            out.append(node.getLeafMask()).append('/').append(node.getChildMask()).append(' ');
+            for (int slot = 7; slot >= 0; slot--) {
+                int child = ESVOTreeShape.childIndex(data, node, at, slot);
+                if (child >= 0) {
+                    stack.push(child);
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    /** The node B of the two-subtree tree is at index 2 in both orders. */
+    private static ESVONodeUnified nodeB(ESVOOctreeData data) {
+        return data.getNode(2);
+    }
+
+    @Test
+    void anOffsetOf16383StaysInTheNodeAndOneOf16384GoesToTheFarTable() {
+        // B's children come after the 16382 (or 16383) nodes below A, so B's offset is below + 1
+        var near = emit(twoSubtrees(16382), false);
+        var far = emit(twoSubtrees(16383), false);
+        var nearOut = ESVOOptimizeMode.layOutDepthFirst(near);
+        var farOut = ESVOOptimizeMode.layOutDepthFirst(far);
+
+        assertEquals(signature(near), signature(nearOut), "the tree is the same");
+        assertEquals(signature(far), signature(farOut), "the tree is the same");
+        assertEquals(16383, nodeB(nearOut).getChildPtr(), "B's first child is 16383 away");
+        assertTrue(!nodeB(nearOut).isFar(), "16383 fits the 14 bits");
+        assertEquals(16384, farOut.getFarPointers()[nodeB(farOut).getChildPtr()], "B's first child is 16384 away");
+        assertTrue(nodeB(farOut).isFar(), "16384 does not");
+    }
+
+    @Test
+    void aFarPointerTreeIsRewrittenAndAFullFarTableIsRefusedWithTheReason() throws Exception {
+        var input = emit(twoSubtrees(40_000), false);
+        int inputFar = input.getFarPointers().length;
+        assertTrue(inputFar > 0);
+
+        var printed = new String[1];
+        ESVOOctreeData output = null;
+        var capture = new ByteArrayOutputStream();
+        var original = System.out;
+        System.setOut(new PrintStream(capture, true));
+        try {
+            output = ESVOOptimizeMode.layOutDepthFirst(input);
+        } finally {
+            System.setOut(original);
+        }
+        printed[0] = capture.toString();
+        assertTrue(printed[0].contains("Laid out"), "the far-pointer tree is rewritten, not 'already depth first':\n" + printed[0]);
+        assertTrue(output != input && output.getFarPointers().length < inputFar, "and needs fewer far pointers than breadth first did");
+        assertEquals(signature(input), signature(output));
+
+        var refused = captured(() -> org.junit.jupiter.api.Assertions.assertSame(input, ESVOOptimizeMode.layOutDepthFirst(input, 0)));
+        assertTrue(refused.contains("not changed") && refused.contains("more than 0 far pointers"), refused);
+    }
 }

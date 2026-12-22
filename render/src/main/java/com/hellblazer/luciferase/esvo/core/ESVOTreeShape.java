@@ -16,9 +16,6 @@
  */
 package com.hellblazer.luciferase.esvo.core;
 
-import java.util.ArrayDeque;
-import java.util.HashSet;
-
 /**
  * What a walk from the root of an {@link ESVOOctreeData} finds, reading the children the way
  * {@link ESVOTraversal} does: the child in slot c of a node is at {@code node + offset + popcount(childMask & ((1 << c)
@@ -42,6 +39,12 @@ import java.util.HashSet;
 public record ESVOTreeShape(int nodes, int reachable, int interior, int terminal, int voxels, int depth, int invalidEdges,
                             int revisits, int farNodes, int childSlots) {
 
+    /**
+     * The deepest tree the format holds: the reader {@link ESVOTraversal} has 23 scales (the root's children are scale 22
+     * and level 1), and the OpenCL kernels keep a stack of 24 frames.
+     */
+    public static final int MAX_DEPTH = 23;
+
     /** Nodes the data holds that a walk from the root does not reach. */
     public int orphaned() {
         return nodes - reachable;
@@ -55,36 +58,45 @@ public record ESVOTreeShape(int nodes, int reachable, int interior, int terminal
         if (!node.hasChild(slot)) {
             return -1;
         }
-        int offset = node.getChildPtr();
-        if (node.isFar()) {
-            var far = data.getFarPointers();
-            if (offset < 0 || offset >= far.length) {
-                return -1;
-            }
-            offset = far[offset];
+        long offset = ESVOOctreeData.firstChildOffset(node, data.getFarPointers());
+        if (offset == Long.MIN_VALUE) {
+            return -1;
         }
         long child = (long) index + offset + node.getChildOffset(slot);
         return child >= 0 && child <= Integer.MAX_VALUE && data.hasNode((int) child) ? (int) child : -1;
     }
 
-    /** Walk {@code data} from node 0. An empty tree has every figure 0. */
+    /**
+     * Walk {@code data} from node 0, or return what its last walk found if it has not changed since. An empty tree has
+     * every figure 0.
+     */
     public static ESVOTreeShape of(ESVOOctreeData data) {
+        return data.shape();
+    }
+
+    /**
+     * The walk itself: breadth first over an int queue with the level of each queued node beside it, and a bit set for
+     * the nodes seen, so a tree of 1.6 million nodes needs two int arrays of its node count and a bit set of its largest
+     * index, where boxed collections took a quarter of a gigabyte.
+     */
+    static ESVOTreeShape walk(ESVOOctreeData data) {
         int count = data.getNodeCount();
         if (count == 0 || !data.hasNode(0)) {
             return new ESVOTreeShape(count, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         }
         int reachable = 0, interior = 0, terminal = 0, voxels = 0, depth = 0, invalid = 0, revisits = 0, far = 0, slots = 0;
-        var seen = new HashSet<Integer>();
-        var level = new java.util.HashMap<Integer, Integer>();
-        var queue = new ArrayDeque<Integer>();
-        seen.add(0);
-        level.put(0, 0);
-        queue.add(0);
-        while (!queue.isEmpty()) {
-            int index = queue.poll();
+        var seen = new java.util.BitSet();
+        var queue = new int[count];
+        var levels = new int[count];
+        int head = 0, tail = 0;
+        seen.set(0);
+        queue[tail++] = 0;
+        while (head < tail) {
+            int index = queue[head];
+            int level = levels[head++];
             var node = data.getNode(index);
             reachable++;
-            depth = Math.max(depth, level.get(index));
+            depth = Math.max(depth, level);
             far += node.isFar() && node.getChildMask() != 0 ? 1 : 0;
             if (node.getChildMask() == 0) {
                 terminal++;
@@ -100,11 +112,12 @@ public record ESVOTreeShape(int nodes, int reachable, int interior, int terminal
                 int child = childIndex(data, node, index, slot);
                 if (child < 0) {
                     invalid++;
-                } else if (!seen.add(child)) {
+                } else if (seen.get(child)) {
                     revisits++;
                 } else {
-                    level.put(child, level.get(index) + 1);
-                    queue.add(child);
+                    seen.set(child);
+                    queue[tail] = child;
+                    levels[tail++] = level + 1;
                 }
             }
         }

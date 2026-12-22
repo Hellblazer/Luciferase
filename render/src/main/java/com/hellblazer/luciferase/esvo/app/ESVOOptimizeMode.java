@@ -151,7 +151,7 @@ public class ESVOOptimizeMode {
         for (int old : reachable) {
             newIndex.put(old, next++);
         }
-        var result = rewrite(data, newIndex);
+        var result = rewrite(data, newIndex, MAX_FAR_POINTERS);
         if (result.reason() != null) {
             System.out.println("    not changed: " + result.reason());
             return data;
@@ -161,6 +161,11 @@ public class ESVOOptimizeMode {
     }
 
     static ESVOOctreeData layOutDepthFirst(ESVOOctreeData data) {
+        return layOutDepthFirst(data, MAX_FAR_POINTERS);
+    }
+
+    /** As {@link #layOutDepthFirst(ESVOOctreeData)}, with the far-pointer table capped at {@code maxFar} entries (a test hook). */
+    static ESVOOctreeData layOutDepthFirst(ESVOOctreeData data, int maxFar) {
         var shape = ESVOTreeShape.of(data);
         var problem = unreadable(shape, data);
         if (problem == null && shape.revisits() > 0) {
@@ -169,14 +174,18 @@ public class ESVOOptimizeMode {
         if (problem == null && shape.orphaned() > 0) {
             problem = shape.orphaned() + " orphaned nodes remain; the layout covers the nodes a walk from the root reaches";
         }
+        if (problem == null && shape.depth() > ESVOTreeShape.MAX_DEPTH) {
+            problem = "the tree is " + shape.depth() + " levels deep, and the format holds at most " + ESVOTreeShape.MAX_DEPTH
+                      + " (the reader's stack and the kernels' stack); a chain that long is not a tree this format can describe";
+        }
         if (problem != null) {
             System.out.println("    not changed: " + problem);
             return data;
         }
         var newIndex = new HashMap<Integer, Integer>();
         newIndex.put(0, 0);
-        place(data, 0, newIndex, 1);
-        var result = rewrite(data, newIndex);
+        place(data, newIndex);
+        var result = rewrite(data, newIndex, maxFar);
         if (result.reason() != null) {
             System.out.println("    not changed: " + result.reason());
             return data;
@@ -206,25 +215,34 @@ public class ESVOOptimizeMode {
         }
     }
 
-    /** The children of {@code parent} take the next consecutive indices, then each child's children in turn. */
-    private static int place(ESVOOctreeData data, int parent, Map<Integer, Integer> newIndex, int next) {
-        var node = data.getNode(parent);
-        if (node.getChildMask() == 0) {
-            return next;
-        }
+    /**
+     * The children of a node take the next consecutive indices, then each child's children in turn, depth first. Done
+     * with a stack of its own: a chain of nodes that is 50,000 deep must not take the call stack with it.
+     */
+    private static void place(ESVOOctreeData data, Map<Integer, Integer> newIndex) {
+        var pending = new java.util.ArrayDeque<Integer>();
+        pending.push(0);
+        int next = 1;
         var group = new int[8];
-        int count = 0;
-        for (int slot = 0; slot < 8; slot++) {
-            int child = ESVOTreeShape.childIndex(data, node, parent, slot);
-            if (child >= 0) {
-                group[count++] = child;
-                newIndex.put(child, next++);
+        while (!pending.isEmpty()) {
+            int parent = pending.pop();
+            var node = data.getNode(parent);
+            if (node.getChildMask() == 0) {
+                continue;
+            }
+            int count = 0;
+            for (int slot = 0; slot < 8; slot++) {
+                int child = ESVOTreeShape.childIndex(data, node, parent, slot);
+                if (child >= 0) {
+                    group[count++] = child;
+                    newIndex.put(child, next++);
+                }
+            }
+            // the first child is the next one placed: push the last one first
+            for (int i = count - 1; i >= 0; i--) {
+                pending.push(group[i]);
             }
         }
-        for (int i = 0; i < count; i++) {
-            next = place(data, group[i], newIndex, next);
-        }
-        return next;
     }
 
     private record Rewritten(ESVOOctreeData data, String reason) {}
@@ -233,7 +251,7 @@ public class ESVOOptimizeMode {
      * The nodes of {@code data} that {@code newIndex} names, each at its new index, with child pointers (and a rebuilt
      * far-pointer table) that lead to the children where they are now.
      */
-    private static Rewritten rewrite(ESVOOctreeData data, Map<Integer, Integer> newIndex) {
+    private static Rewritten rewrite(ESVOOctreeData data, Map<Integer, Integer> newIndex, int maxFar) {
         var out = new ESVOOctreeData(data.getMaxSizeBytes());
         var far = new ArrayList<Integer>();
         for (var entry : newIndex.entrySet()) {
@@ -261,8 +279,8 @@ public class ESVOOptimizeMode {
             boolean isFar = offset > MAX_NEAR_OFFSET || offset < 0;
             int pointer = offset;
             if (isFar) {
-                if (far.size() >= MAX_FAR_POINTERS) {
-                    return new Rewritten(null, "the layout needs more than " + MAX_FAR_POINTERS + " far pointers, the most the builder allows"
+                if (far.size() >= maxFar) {
+                    return new Rewritten(null, "the layout needs more than " + maxFar + " far pointers, the most the builder allows"
                                                + " (" + MAX_FAR_POINTERS + "; the 14-bit far index could address one more)");
                 }
                 pointer = far.size();
