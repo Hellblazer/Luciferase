@@ -394,9 +394,18 @@ public class ESVTBuilder {
         var leafVoxels = new LinkedHashMap<NodeId, int[]>();
         var leafTets = new LinkedHashMap<NodeId, Tet>();
         var placed = new boolean[voxels.size()];
-        var leafTriangleIndices = new HashMap<NodeId, int[]>();
         var tetreeTriangles = triangles == null || triangles.length == 0 ? null : triangleTetreeCoordinates(triangles, frame);
-        enumerateLeaves(voxelBoxes(voxels, frame), voxels.size(), tetreeTriangles, maxDepth, (tet, type, level, meets, tris) -> {
+        ESVTContourProducer contourProducer = null;
+        if (contourError < NO_CONTOURS) {
+            contourProducer = new ESVTContourProducer(voxels, normals, contourError, frame.scale(),
+                                                      frame.offsetX(), frame.offsetY(), frame.offsetZ(),
+                                                      tetreeTriangles);
+        }
+        // The contour of a leaf is computed as the leaf is found, from the leaf's geometry as the readers draw it (the
+        // floats descend works with), and only the encoded value is kept: a leaf's voxels and triangles are not
+        // stored. leafVoxels holds, for each leaf, its first voxel and its contour.
+        final var producer = contourProducer;
+        enumerateLeaves(voxelBoxes(voxels, frame), voxels.size(), tetreeTriangles, maxDepth, (tet, drawn, type, level, meets, tris) -> {
             if (leafTets.size() >= maxLeaves) {
                 throw new TreeTooLargeException(maxDepth, maxLeaves);
             }
@@ -409,10 +418,12 @@ public class ESVTBuilder {
             var leaf = new Tet(ax, ay, az, (byte) level, (byte) type);
             var id = NodeId.of(leaf);
             leafTets.put(id, leaf);
-            leafVoxels.put(id, meets);
-            if (tetreeTriangles != null) {
-                leafTriangleIndices.put(id, tris);
+            int contour = 0;
+            if (producer != null) {
+                contour = producer.contourFor(drawn, id.x() / COORDINATE_RANGE, id.y() / COORDINATE_RANGE,
+                                              id.z() / COORDINATE_RANGE, meets, tris);
             }
+            leafVoxels.put(id, new int[] {meets[0], contour});
             for (int idx : meets) {
                 placed[idx] = true;
             }
@@ -429,26 +440,9 @@ public class ESVTBuilder {
         }
         log.debug("{} voxels meet {} leaf tetrahedra", voxels.size() - unlocated, leafTets.size());
 
-        ESVTContourProducer contourProducer = null;
-        if (contourError < NO_CONTOURS) {
-            contourProducer = new ESVTContourProducer(voxels, normals, contourError, frame.scale(),
-                                                      frame.offsetX(), frame.offsetY(), frame.offsetZ(),
-                                                      tetreeTriangles);
-        }
-        leafTriangles = tetreeTriangles == null ? null : leafTriangleIndices;
-        try {
-            return assemble(new ArrayList<>(leafTets.values()), leafVoxels, contourProducer, frame.gridResolution(),
-                            voxels);
-        } finally {
-            leafTriangles = null;
-        }
+        return assemble(new ArrayList<>(leafTets.values()), leafVoxels, contourProducer, frame.gridResolution(),
+                        voxels);
     }
-
-    /**
-     * The triangles of the source surface that cross each leaf, by leaf, for the build in progress; null when the
-     * build has no triangles.
-     */
-    private Map<NodeId, int[]> leafTriangles;
 
     /**
      * The triangles in Tetree units, nine doubles each: grid coordinate {@code g} maps to {@code g * scale + offset},
@@ -467,12 +461,13 @@ public class ESVTBuilder {
     }
 
     /**
-     * Receives each leaf of {@link #descend}: its vertices (Tetree units), type, level, the voxels that meet it, and
-     * the triangles whose bounding box meets its own (empty when the build has no triangles).
+     * Receives each leaf of {@link #descend}: its vertices in Tetree units and as the readers compute them (unit cube
+     * floats, valid for the call only), type, level, the voxels that meet it, and the triangles whose bounding box
+     * meets its own (empty when the build has no triangles).
      */
     @FunctionalInterface
     private interface LeafVisitor {
-        void leaf(double[] tet, int type, int level, int[] meets, int[] triangles);
+        void leaf(double[] tet, float[] drawn, int type, int level, int[] meets, int[] triangles);
     }
 
     /** The voxel boxes in Tetree units: lo.xyz then hi.xyz per voxel; the same float arithmetic as the frame. */
@@ -581,7 +576,7 @@ public class ESVTBuilder {
             crossing = count == keptTriangles.length ? keptTriangles : Arrays.copyOf(keptTriangles, count);
         }
         if (level == maxDepth) {
-            visitor.leaf(tet, type, level, meets, crossing);
+            visitor.leaf(tet, verts, type, level, meets, crossing);
             return;
         }
         var child = new float[12];
@@ -613,7 +608,7 @@ public class ESVTBuilder {
             var count = new int[1];
             int tried = depth;
             try {
-                enumerateLeaves(boxes, voxels.size(), null, depth, (tet, type, level, meets, tris) -> {
+                enumerateLeaves(boxes, voxels.size(), null, depth, (tet, drawn, type, level, meets, tris) -> {
                     if (++count[0] > maxLeaves) {
                         throw new TreeTooLargeException(tried, maxLeaves);
                     }
@@ -798,8 +793,8 @@ public class ESVTBuilder {
      * Build the data from the leaf tetrahedra.
      *
      * @param leafTets            the leaf tetrahedra
-     * @param voxelIndicesOfLeaf  the indices of the input voxels that meet each leaf (null when the build has no
-     *                            voxels); the first of them is the voxel recorded for the leaf
+     * @param voxelIndicesOfLeaf  for each leaf, the first input voxel that meets it and its contour value (0: none),
+     *                            as {@code {voxel, contour}}; null when the build has no voxels
      * @param contourProducer     computes leaf contours, or null for none
      * @param gridResolution      the original voxel grid resolution (0 when not from voxels)
      * @param voxels              the input voxels, or null
@@ -887,7 +882,7 @@ public class ESVTBuilder {
         leavesDrawnElsewhere = elsewhere;
         int[] contours = new int[0];
         if (contourProducer != null) {
-            contours = attachContours(nodeList, buildResult.nodes, rendered, voxelIndicesOfLeaf, contourProducer,
+            contours = attachContours(nodeList, buildResult.nodes, voxelIndicesOfLeaf, contourProducer,
                                       voxelLeaves, elsewhere);
         } else {
             log.info("Leaves: {} hold voxels; {} of them are drawn as a different tetrahedron than the one their voxels "
@@ -948,12 +943,13 @@ public class ESVTBuilder {
      * the same value share one block of four slots. Internal nodes, interior leaves and leaves whose contour is
      * skipped keep an empty mask.
      *
-     * <p>The contour is computed against the tetrahedron the readers draw for the leaf, which is the leaf's own
-     * tetrahedron: the contour frame is that tetrahedron's anchor and size, and the voxels are placed from its cell.
+     * <p>The contours were computed as the leaves were found, against the tetrahedron the readers draw for the leaf:
+     * the contour frame is that tetrahedron's anchor and size, and the voxels are placed from its cell. Here each
+     * non-zero value is given its block.
      *
      * @return the contour array: four values per distinct contour, in the order the blocks were first used
      */
-    private int[] attachContours(List<NodeEntry> nodeList, ESVTNodeUnified[] nodes, float[][] rendered,
+    private int[] attachContours(List<NodeEntry> nodeList, ESVTNodeUnified[] nodes,
                                  Map<NodeId, int[]> voxelIndicesOfLeaf, ESVTContourProducer producer,
                                  int voxelLeaves, int drawnElsewhere) {
         var values = new ArrayList<Integer>();
@@ -970,10 +966,7 @@ public class ESVTBuilder {
             if (indices == null) {
                 continue;
             }
-            float cellX = entry.id.x() / COORDINATE_RANGE, cellY = entry.id.y() / COORDINATE_RANGE,
-                  cellZ = entry.id.z() / COORDINATE_RANGE;
-            int contour = producer.contourFor(rendered[i], cellX, cellY, cellZ, indices,
-                                              leafTriangles == null ? null : leafTriangles.get(entry.id));
+            int contour = indices[1];
             if (contour == 0) {
                 continue;
             }

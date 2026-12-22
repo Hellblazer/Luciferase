@@ -80,6 +80,13 @@ final class ESVTContourProducer {
     private int skippedByTrim;
     private int skippedOutOfRange;
     private int skippedNoTriangle;
+
+    // Scratch of contourFromTriangles, reused for every leaf. The producer serves one build on one thread.
+    private final double[][] planes = new double[4][4];
+    private final double[][] tetFrame = new double[4][3];
+    private double[] clipIn = new double[3 * 16];
+    private double[] clipOut = new double[3 * 16];
+    private double[] kept = new double[3 * 16 * 8];
     private int fromTriangles;
 
     /** A voxel input: no source triangles, so the slabs are the widened voxel slabs. */
@@ -562,8 +569,7 @@ final class ESVTContourProducer {
         }
         // The four inward planes of the tetrahedron, in the leaf's own frame (anchor, units of h): unit normal and
         // offset, positive inside
-        double[][] planes = new double[4][4];
-        double[][] tv = new double[4][3];
+        var tv = tetFrame;
         for (int v = 0; v < 4; v++) {
             tv[v][0] = (tetVerts[3 * v] - ax) / h;
             tv[v][1] = (tetVerts[3 * v + 1] - ay) / h;
@@ -594,20 +600,26 @@ final class ESVTContourProducer {
             planes[f][3] = d;
         }
 
-        var polys = new java.util.ArrayList<double[]>();
+        // Each triangle is clipped to the four planes in two reused buffers; the vertices of the polygons that
+        // survive are kept in one flat array, for the slab's extent once the normal is known
+        int keptLen = 0;
         double sx = 0, sy = 0, sz = 0;
-        double[] reference = null;
+        boolean haveReference = false;
+        double rx = 0, ry = 0, rz = 0;
         for (int t : triangleIndices) {
-            double[] poly = new double[3 * 12];
-            int count = 3;
+            var in = clipIn;
+            var out = clipOut;
             for (int c = 0; c < 3; c++) {
-                poly[3 * c] = ((triangles[9 * t + 3 * c] / COORDINATE_RANGE) - ax) / h;
-                poly[3 * c + 1] = ((triangles[9 * t + 3 * c + 1] / COORDINATE_RANGE) - ay) / h;
-                poly[3 * c + 2] = ((triangles[9 * t + 3 * c + 2] / COORDINATE_RANGE) - az) / h;
+                in[3 * c] = ((triangles[9 * t + 3 * c] / COORDINATE_RANGE) - ax) / h;
+                in[3 * c + 1] = ((triangles[9 * t + 3 * c + 1] / COORDINATE_RANGE) - ay) / h;
+                in[3 * c + 2] = ((triangles[9 * t + 3 * c + 2] / COORDINATE_RANGE) - az) / h;
             }
+            int count = 3;
             for (int f = 0; f < 4 && count >= 3; f++) {
-                poly = clip(poly, count, planes[f]);
-                count = poly.length / 3;
+                count = clip(in, count, planes[f], out);
+                var swap = in;
+                in = out;
+                out = swap;
             }
             if (count < 3) {
                 continue;
@@ -615,8 +627,8 @@ final class ESVTContourProducer {
             // area vector of the clipped polygon (a fan from vertex 0)
             double nx = 0, ny = 0, nz = 0;
             for (int i = 1; i + 1 < count; i++) {
-                double ux = poly[3 * i] - poly[0], uy = poly[3 * i + 1] - poly[1], uz = poly[3 * i + 2] - poly[2];
-                double vx = poly[3 * i + 3] - poly[0], vy = poly[3 * i + 4] - poly[1], vz = poly[3 * i + 5] - poly[2];
+                double ux = in[3 * i] - in[0], uy = in[3 * i + 1] - in[1], uz = in[3 * i + 2] - in[2];
+                double vx = in[3 * i + 3] - in[0], vy = in[3 * i + 4] - in[1], vz = in[3 * i + 5] - in[2];
                 nx += uy * vz - uz * vy;
                 ny += uz * vx - ux * vz;
                 nz += ux * vy - uy * vx;
@@ -625,16 +637,23 @@ final class ESVTContourProducer {
             if (area2 < 1e-12) {
                 continue; // the triangle only touches the tetrahedron
             }
-            polys.add(poly);
-            if (reference == null) {
-                reference = new double[] {nx, ny, nz};
+            if (keptLen + 3 * count > kept.length) {
+                kept = java.util.Arrays.copyOf(kept, Math.max(2 * kept.length, keptLen + 3 * count));
             }
-            double sign = nx * reference[0] + ny * reference[1] + nz * reference[2] < 0 ? -1 : 1;
+            System.arraycopy(in, 0, kept, keptLen, 3 * count);
+            keptLen += 3 * count;
+            if (!haveReference) {
+                haveReference = true;
+                rx = nx;
+                ry = ny;
+                rz = nz;
+            }
+            double sign = nx * rx + ny * ry + nz * rz < 0 ? -1 : 1;
             sx += sign * nx;
             sy += sign * ny;
             sz += sign * nz;
         }
-        if (polys.isEmpty()) {
+        if (keptLen == 0) {
             skippedNoTriangle++;
             return EMPTY_SLAB;
         }
@@ -656,12 +675,10 @@ final class ESVTContourProducer {
         double nx = decoded.x / magnitude, ny = decoded.y / magnitude, nz = decoded.z / magnitude;
 
         double lo = Double.POSITIVE_INFINITY, hi = Double.NEGATIVE_INFINITY;
-        for (var poly : polys) {
-            for (int i = 0; i + 2 < poly.length; i += 3) {
-                double p = nx * poly[i] + ny * poly[i + 1] + nz * poly[i + 2];
-                lo = Math.min(lo, p);
-                hi = Math.max(hi, p);
-            }
+        for (int i = 0; i + 2 < keptLen; i += 3) {
+            double p = nx * kept[i] + ny * kept[i + 1] + nz * kept[i + 2];
+            lo = Math.min(lo, p);
+            hi = Math.max(hi, p);
         }
         double pad = slabPad(h);
         lo -= pad;
@@ -692,9 +709,11 @@ final class ESVTContourProducer {
         return ESVTContour.encodeBounds(encodedNormal, (float) slabLo, (float) slabHi);
     }
 
-    /** Sutherland-Hodgman against one plane, keeping what lies within {@link #CLIP_SLACK} of the inside. */
-    private static double[] clip(double[] poly, int count, double[] plane) {
-        var out = new double[3 * (count + 1)];
+    /**
+     * Sutherland-Hodgman against one plane, keeping what lies within {@link #CLIP_SLACK} of the inside. Writes the
+     * polygon to {@code out} (room for {@code count + 1} vertices) and returns its vertex count.
+     */
+    private static int clip(double[] poly, int count, double[] plane, double[] out) {
         int n = 0;
         for (int i = 0; i < count; i++) {
             int j = (i + 1) % count;
@@ -714,7 +733,7 @@ final class ESVTContourProducer {
                 n++;
             }
         }
-        return java.util.Arrays.copyOf(out, 3 * n);
+        return n;
     }
 
     private static double dist(double[] poly, int i, double[] plane) {
