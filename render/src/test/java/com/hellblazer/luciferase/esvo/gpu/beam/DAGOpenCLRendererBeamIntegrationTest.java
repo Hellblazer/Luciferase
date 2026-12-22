@@ -41,9 +41,8 @@ class DAGOpenCLRendererBeamIntegrationTest {
         var tree = BeamTreeBuilder.from(rays).build();
         var choice = selector.selectKernel(tree);
 
-        assertNotNull(choice);
-        assertTrue(choice == BeamKernelSelector.KernelChoice.BATCH ||
-                choice == BeamKernelSelector.KernelChoice.SINGLE_RAY);
+        // Parallel rays a hundredth apart
+        assertEquals(BeamKernelSelector.KernelChoice.BATCH, choice);
     }
 
     @Test
@@ -86,16 +85,17 @@ class DAGOpenCLRendererBeamIntegrationTest {
         // High coherence (camera rays)
         var highCoherenceRays = createCameraRays(100);
         var tree1 = BeamTreeBuilder.from(highCoherenceRays).build();
-        var choice1 = selector.selectKernel(tree1);
+        var halfway = new BeamKernelSelector(0.5);
+        var choice1 = halfway.selectKernel(tree1);
 
         // Low coherence (random rays)
         var lowCoherenceRays = createRandomRays(100);
         var tree2 = BeamTreeBuilder.from(lowCoherenceRays).build();
-        var choice2 = selector.selectKernel(tree2);
+        var choice2 = halfway.selectKernel(tree2);
 
-        // At least one should make a decision (though both are valid)
-        assertNotNull(choice1);
-        assertNotNull(choice2);
+        assertTrue(tree2.getStatistics().averageCoherence() < tree1.getStatistics().averageCoherence());
+        assertEquals(BeamKernelSelector.KernelChoice.BATCH, choice1);
+        assertEquals(BeamKernelSelector.KernelChoice.SINGLE_RAY, choice2);
     }
 
     @Test
@@ -136,10 +136,11 @@ class DAGOpenCLRendererBeamIntegrationTest {
 
         var stats = tree.getStatistics();
 
-        assertTrue(stats.totalBeams() > 0);
-        assertTrue(stats.averageCoherence() >= 0.0);
-        assertTrue(stats.averageCoherence() <= 1.0);
-        assertTrue(stats.maxDepth() >= 0);
+        // 100 rays pass the 64-ray limit of the root once: one child for each x and y half of the 10x10 grid
+        assertEquals(5, stats.totalBeams());
+        assertEquals(1, stats.maxDepth());
+        assertTrue(stats.averageCoherence() > 0.9 && stats.averageCoherence() < 1.0,
+                   "parallel rays at most 0.13 apart: " + stats.averageCoherence());
     }
 
     @Test

@@ -46,17 +46,26 @@ class ESVTOpenCLRendererFarPointerTest {
     // Headless CPU-side correctness tests
     // -------------------------------------------------------------------------
 
+    /** Each node's two descriptors in order, and nothing more. */
+    private static void assertHoldsEveryNode(ESVTData data, java.nio.ByteBuffer buffer) {
+        var nodes = data.nodes();
+        assertEquals(nodes.length * ESVTNodeUnified.SIZE_BYTES, buffer.limit());
+        for (int i = 0; i < nodes.length; i++) {
+            assertEquals(nodes[i].getChildDescriptor(), buffer.getInt(i * ESVTNodeUnified.SIZE_BYTES),
+                         "child descriptor of node " + i);
+            assertEquals(nodes[i].getContourDescriptor(),
+                         buffer.getInt(i * ESVTNodeUnified.SIZE_BYTES + Integer.BYTES), "contour descriptor of node " + i);
+        }
+    }
+
     /**
      * A near-only tree (no far pointers) must NOT throw.
      */
     @Test
     void nearOnlyTree_doesNotThrow() {
         var data = buildNearOnlyTree();
-        assertDoesNotThrow(() -> {
-            // ESVTData.nodesToByteBuffer() exercises the serialisation path used by the renderer
-            var buf = data.nodesToByteBuffer();
-            assertNotNull(buf, "ByteBuffer must be non-null for near-only tree");
-        }, "Near-only tree must not throw");
+        // ESVTData.nodesToByteBuffer() is the serialisation the renderer uploads
+        assertHoldsEveryNode(data, data.nodesToByteBuffer());
     }
 
     /**
@@ -65,10 +74,8 @@ class ESVTOpenCLRendererFarPointerTest {
     @Test
     void farPointerTree_doesNotThrow() {
         var data = buildFarPointerTree();
-        assertDoesNotThrow(() -> {
-            var buf = data.nodesToByteBuffer();
-            assertNotNull(buf, "ByteBuffer must be non-null for far-pointer tree");
-        }, "Far-pointer tree must not throw");
+        // ESVTData.nodesToByteBuffer() is the serialisation the renderer uploads
+        assertHoldsEveryNode(data, data.nodesToByteBuffer());
     }
 
     /**

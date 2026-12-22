@@ -50,6 +50,19 @@ class ESVOOpenCLRendererFarPointerTest {
     // Headless CPU-side correctness tests
     // -------------------------------------------------------------------------
 
+    /** Each node of these dense fixtures, its two descriptors in the device's byte order, and nothing more. */
+    private static void assertHoldsEveryNode(ESVOOctreeData data, ByteBuffer buffer) {
+        assertEquals(data.getNodeCount() * ESVONodeUnified.SIZE_BYTES, buffer.limit());
+        buffer.order(ByteOrder.nativeOrder());
+        for (var index : data.getNodeIndices()) {
+            var node = data.getNode(index);
+            assertEquals(node.getChildDescriptor(), buffer.getInt(index * ESVONodeUnified.SIZE_BYTES),
+                         "child descriptor of node " + index);
+            assertEquals(node.getContourDescriptor(), buffer.getInt(index * ESVONodeUnified.SIZE_BYTES + Integer.BYTES),
+                         "contour descriptor of node " + index);
+        }
+    }
+
     /**
      * A near-only octree (no far pointers) must NOT throw.
      */
@@ -61,10 +74,7 @@ class ESVOOpenCLRendererFarPointerTest {
         Method method = ESVOOpenCLRenderer.class.getDeclaredMethod("octreeToByteBuffer", ESVOOctreeData.class);
         method.setAccessible(true);
 
-        assertDoesNotThrow(() -> {
-            var buf = method.invoke(renderer, data);
-            assertNotNull(buf, "ByteBuffer must be non-null for near-only octree");
-        }, "Near-only octree must not throw");
+        assertHoldsEveryNode(data, (ByteBuffer) method.invoke(renderer, data));
     }
 
     /**
@@ -78,10 +88,7 @@ class ESVOOpenCLRendererFarPointerTest {
         Method method = ESVOOpenCLRenderer.class.getDeclaredMethod("octreeToByteBuffer", ESVOOctreeData.class);
         method.setAccessible(true);
 
-        assertDoesNotThrow(() -> {
-            var buf = method.invoke(renderer, data);
-            assertNotNull(buf, "ByteBuffer must be non-null for far-pointer octree");
-        }, "Far-pointer octree must not throw — far pointers are now supported");
+        assertHoldsEveryNode(data, (ByteBuffer) method.invoke(renderer, data));
     }
 
     /**
