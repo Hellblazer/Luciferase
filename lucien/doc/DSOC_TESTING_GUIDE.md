@@ -29,7 +29,8 @@ Classes in `occlusion` (names as in the source tree, 2026-12-16):
 | `DsocEntityStateLifecycleTest` | what DSOC keeps per entity is dropped with the entity |
 | `DsocConcurrentCullTest` | two threads culling two cameras at once |
 | `DsocCullLockOrderTest` | an occlusion cull under the index's read or write lock, with a writer and another cull queued: no cycle |
-| `DsocFramePoolTest` | the Z-buffer frames: how many cull at once, the wait for a frame not charged to the auto-disable valve, camera arguments with DSOC off |
+| `DsocFramePoolTest` | the Z-buffer frames: how many cull at once, a frame returned when a cull fails to set up, the wait for a frame not charged to the auto-disable valve (one time source), memory reported as the sum of the buffers, frames following the buffer's size, the older culler methods not disturbing a frame, camera arguments with DSOC off |
+| `EntityManagerBoundsFlagTest` | every way to give an entity bounds goes through the manager, which sets the flag the standard cull reads |
 | `DsocTraversalOrderTest` | the occlusion walk goes nearest node first on every index type |
 | `StandardCullNarrowFrustumTimingTest` | what the standard cull costs on narrow frustums (`performance`) |
 | `DSOCPerformanceRegressionTest` | regression checks |

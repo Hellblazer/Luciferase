@@ -91,11 +91,11 @@ Two things moved these figures since the figures at PR 412, and they are separat
 entities (below), which changed what is in the result and so the count of hidden entity-frames. And `Prism`'s walk was in
 key order, not nearest first: the Z-buffer is built as the walk goes (an entity is culled only by occluders walked before
 it), so a walk in key order tests an entity before the occluder in front of it. With the Prism walk sorted nearest first
-the Prism rows match Octree and Tetree: orbiting 5.2% to 46.2%, camera inside 18.0% to 39.3%, near-plane 17.9% to 25.6%,
+the Prism rows are close to those of Octree and Tetree (equal in two scenes, within 0.1 to 3.5 points in the others): orbiting 5.2% to 46.2%, camera inside 18.0% to 39.3%, near-plane 17.9% to 25.6%,
 slabs 66.2% to 68.5%, walls 89.1% to 94.4%, moving 61.6% to 63.9% (the sort is the only change between those two Prism
 columns; `DsocTraversalOrderTest` fails on the unsorted Prism walk and passes on the other two). The near-plane scene is
 not the scene of PR 412: its near plane is 0.001 and every other slab straddles it (it was 0.005 with no slab across it,
-because `Frustum3D.createPerspective` threw for 0.001). Figures from that scene (23.7% on Octree and Tetree, 16.9% on Prism,
+because `Frustum3D.createPerspective` threw for 0.001). The gaps that remain are not explained: slabs, Prism 68.5% against 69.9% (Octree) and 72.0% (Tetree), and moving entities, 63.9% against 67.2% and 65.8%. Figures from that scene (23.7% on Octree and Tetree, 16.9% on Prism,
 and the standard-cull misses in it below) are from the earlier scene and are not comparable with the row above.
 
 Without the node test (`withEnableNodeOcclusion(false)`) the Octree figures are 65.7% (slabs), 93.7% (walls), 44.6%
@@ -125,7 +125,8 @@ of the 18 cases before).
 Cost, measured by `StandardCullNarrowFrustumTimingTest` (a `performance` test; Apple M4 Max, Java 25; ms per call, median
 of 7 windows of 20 calls, min to max in brackets; "before" is the cell test alone, run on the same tree with the union test
 switched off and Prism's cell prefilter back; the run-to-run spread of the 10,000-entity rows is about 25%, so a
-difference inside it is not a difference):
+difference inside it is not a difference; the two columns are separate runs, and the paragraphs after the table say what that
+allows):
 
 | Index | Entities | Frustum | Population | Before ms | Now ms | Returned before to now |
 | ----- | -------: | ------: | ---------- | --------: | -----: | ---------------------- |
@@ -166,15 +167,42 @@ difference inside it is not a difference):
 | Prism | 50,000 | 40 deg | boxed | 19.78 [18.17..21.89] | 21.51 [19.87..24.64] | 50004 to 50004 |
 | Prism | 50,000 | 40 deg | points | 17.40 [16.79..20.78] | 18.66 [18.04..19.59] | 50000 to 50000 |
 
-Where the entities have boxes, the union test reads the bounds of every entity in a rejected node, so the 3 degree
-frustum at 50,000 entities costs 29% more on Octree (8.23 to 10.63 ms) and 27% more on Tetree (21.28 to 26.98 ms); at 10,000
-entities and at the wider frustums the difference is inside the spread, apart from Octree at 50,000 entities and 40 degrees
-(+6%) and Tetree at 40 degrees (+10%), which are at its edge. An index of points only costs what it did: the union test is
-skipped (Octree 50,000 entities, 3 degrees: 8.13 to 8.00 ms). Prism's walk sorts, on a primitive key, the nodes the
-frustum can reach and no others: 10,000 boxed entities at 3 degrees 1.04 to 1.06 ms, 50,000 at 3 degrees 6.65 to 5.76 ms
-(points only 6.51 to 3.27 ms), and with a wide frustum, where it sorts most nodes, 50,000 entities cost 18% more at 12
-degrees and 9% more at 40 degrees (18.82 to 22.26 ms and 19.78 to 21.51 ms). The returned counts are higher by the
-entities the cell test missed.
+The "before" and "now" columns are two separate runs, and the machine moved between them: a third run of the same code
+as "now", made after it, was 20% to 40% slower at 50,000 entities on every index (Octree points, 3 degrees: 8.00, then
+11.22 ms; Tetree points, 40 degrees: 31.34, then 35.82 ms). A difference between two separate runs of under about 40% is
+therefore not established by this table. What holds inside one run is the comparison between populations.
+
+Where the entities have boxes, the union test reads the bounds of every entity in a rejected node. Boxed over points at
+50,000 entities and 3 degrees, in the same run: Octree 1.01 before, 1.33 and 1.26 in the two runs of the new code; Tetree
+1.01 before, 1.28 and 1.21. So a narrow frustum on a boxed Octree or Tetree costs 20% to 30% more at 50,000 entities;
+at 10,000 entities, and with the wider frustums, the differences are inside the spread.
+
+An index of points only does not read boxes: the union test is skipped. Its narrow-frustum rows are flat between "before"
+and "now" (Octree 50,000 entities, 3 degrees, 8.13 and 8.00 ms; Tetree 21.08 and 21.02 ms). The wide-frustum points rows
+are not all flat:
+
+| Index | Entities | Frustum | Before ms | Now ms | Change |
+| ----- | -------: | ------: | --------: | -----: | -----: |
+| Prism | 50,000 | 12 deg | 16.95 [16.49..17.50] | 20.84 [20.05..22.73] | +23% (the largest measured) |
+| Prism | 50,000 | 40 deg | 17.40 [16.79..20.78] | 18.66 [18.04..19.59] | +7% |
+| Tetree | 50,000 | 12 deg | 28.52 [28.10..29.75] | 29.71 [29.20..31.52] | +4% |
+| Tetree | 50,000 | 40 deg | 28.79 [27.77..29.02] | 31.34 [30.20..33.25] | +9% |
+| Octree | 50,000 | 12 deg | 14.90 [13.79..15.97] | 14.49 [14.29..16.16] | -3% |
+| Octree | 50,000 | 40 deg | 14.76 [14.30..15.89] | 14.99 [14.35..15.53] | +2% |
+
+The Prism rows have a cause: Prism's walk now sorts the nodes the frustum can reach, and a wide frustum reaches most of
+them, which the key-order walk before did not do. With a narrow frustum few nodes are reached and the walk is cheaper
+than before (10,000 boxed entities at 3 degrees 1.04 to 1.06 ms; 50,000 at 3 degrees, boxed 6.65 to 5.76 ms, points 6.51
+to 3.27 ms). The size of the wide-frustum cost, +23% at 12 degrees, is a between-run figure and so inside the drift above;
+its sign is what the sort predicts. The Tetree points rows (+4% and +9%) have no cause that this change brings: the union
+test is skipped, Tetree's walk was already sorted, and what differs from before is one call and one volatile read per
+rejected cell. They are inside the drift between runs and I take them as drift, not as a cost. Boxed, with a wide
+frustum, Prism is 18% slower at 12 degrees and 9% at 40 degrees (18.82 to 22.26 ms and 19.78 to 21.51 ms), under the same
+caveat. The returned counts are higher than before by the entities the cell test missed.
+
+The "before" columns need a source edit to reproduce, and the edit is not in the tree: `Culler.frustumAdmitsNode` returns
+after the cell test (the union branch removed), and `Prism.getFrustumTraversalOrder` is the body it had on 6b533cdd (the
+nodes in key order, filtered by the cell test, not sorted).
 
 ## Node-level occlusion
 
@@ -243,8 +271,10 @@ The other 67 rows are in the output of the test. Below 10,000 entities the safet
 hundred frames and the shipped path is the standard cull (ratio 1.00; 15 of the 81 rows were auto-disabled at the end of
 their run). The shipped path costs more than the raw path when the valve has not switched DSOC off, because on one frame in 16 it runs
 the standard cull as well to feed the valve. Break-even is under 1 microsecond per entity removed in 71 of the 81 rows
-(2.09 microseconds in the worst, slabs with a moving camera and 4 occluders on 50,000 Prism entities), and negative (a net
-saving, 0.01 to 0.12 microseconds per entity) in the 8 rows where the raw path is faster.
+(2.09 microseconds in the worst, slabs with a moving camera and 4 occluders on 50,000 Prism entities: 31.865 ms raw
+against 22.654 ms standard, 45,601 entities out of 50,004 removed, which is 2.09 microseconds each; read from this run's
+output, and the same figure as the 6b533cdd run's worst row, which was a different row, walls with 48 occluders on 1,000
+entities), and negative (a net saving, 0.01 to 0.12 microseconds per entity) in the 8 rows where the raw path is faster.
 
 The activation scan (the standard cull's result scanned for occluders while the Z-buffer is inactive) on a scene with
 no occluder: shipped over standard 0.96 to 1.03 at the median on all three index types at 1,000, 10,000 and 50,000
@@ -282,7 +312,8 @@ the way the class's earlier documentation claimed.
 - Culls with different cameras at once: use `frustumCullVisible(frustum, cameraPosition, viewMatrix, projectionMatrix)`.
   The camera set by `updateCamera` is one per index, so a thread that sets it and then culls can be overtaken by another
   that sets its own. Each occlusion cull works in a Z-buffer frame of its own from a pool of at most four (the buffer,
-  its camera, its scratch and its occluder count); culls run side by side and a fifth waits. A cull takes the index's read
+  its camera, its scratch and its occluder count; the culler's own buffer, used only by its older methods, makes five
+  buffers held in all, and `getMemoryUsage()` reports their sum); culls run side by side and a fifth waits. A cull takes the index's read
   lock before its frame (so a thread that holds either lock may cull). Standard culls use no frame. First version of this
   change serialised occlusion culls on one lock, taken before the read lock; it could deadlock with a queued writer and a
   thread that held the read lock (`DsocCullLockOrderTest`, 6 of 6 hung on it). Cost of a frame, measured on the Apple M4

@@ -208,9 +208,14 @@ while (rendering) {
 interleave.
 
 An occlusion cull writes a Z-buffer, the camera matrices it projects through and an occluder count. Each cull works in
-a frame of its own: a buffer from a small pool (at most four frames at once, so at most four buffers of memory: 1.4 MB
-each at 512 x 512, 5.5 MB at 1024 x 1024, 22 MB at 2048 x 2048), cleared and set to the cull's camera. Occlusion culls
-therefore run side by side, and a fifth waits for a frame to close. Standard culls use no frame. A cull takes the index's
+a frame of its own: a buffer from a small pool (at most four frames at once), cleared and set to the cull's camera. The
+culler also keeps its own Z-buffer, which only its older methods use (`beginFrame`, `endFrame`, `isNodeOccluded`,
+`isEntityOccluded`, `renderOccluder`, `isTBVVisible`; for one thread at a time, and a begin-to-end span of them does not
+touch an open frame). So at most five buffers are held: 7 MB at 512 x 512 (1.4 MB each), 27 MB at 1024 x 1024, 109 MB at
+2048 x 2048. `HierarchicalOcclusionCuller.getMemoryUsage()` reports the sum of the buffers held, idle or in use. A frame's
+buffer has the size of the culler's own buffer when it is taken; buffers made at another size (after `resizeBuffers` or
+`adaptResolution`) are dropped when next taken. Occlusion culls run side by side, and a fifth waits for a frame to close.
+Standard culls use no frame. A cull takes the index's
 read lock first and then its frame, so a thread that holds the read lock or the write lock may cull, and a writer
 queued behind readers cannot block a cull (`DsocCullLockOrderTest`). The wait for a frame is not counted as the occlusion
 path's time by the auto-disable check.

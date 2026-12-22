@@ -233,6 +233,7 @@ public class DSOCMemoryStressTest {
         }
     }
 
+    /** The culler's memory: its own buffer and those of its frames. No cull runs here, so it is the one buffer. */
     @SuppressWarnings("rawtypes")
     private static long zBufferBytes(AbstractSpatialIndex<?, LongEntityID, String> index) throws Exception {
         var controller = DsocOcclusionCorrectnessTest.controllerOf(index);

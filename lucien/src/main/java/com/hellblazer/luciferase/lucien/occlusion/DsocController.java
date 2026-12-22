@@ -287,6 +287,18 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         return deferredMoves.size();
     }
 
+    /** Called where a cull borrows its working collections; a test sets one that throws. */
+    private volatile Runnable borrowHook = () -> { };
+
+    void setBorrowHookForTest(Runnable hook) {
+        borrowHook = hook != null ? hook : () -> { };
+    }
+
+    /** Z-buffer frames that can be opened now without waiting (tests). */
+    int availableFrames() {
+        return occlusionCuller.availableFrames();
+    }
+
     /** Sets how many occlusion culls may hold a Z-buffer frame at once (tests; none may be running). */
     void setMaxFrames(int maxFrames) {
         if (occlusionCuller != null) {
@@ -691,14 +703,21 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     private List<FrustumIntersection<ID, Content>> cullOnBuffer(Frustum3D frustum, Point3f cameraPosition,
                                                                 Camera camera, long[] waited) {
         core.lock().readLock().lock(); // first: see the threading contract above
+        // Everything the cull holds is released in this one finally, whatever fails and wherever: the working
+        // collections are borrowed before the frame is opened, and the frame is closed whether or not the collections
+        // were borrowed. A frame that is not closed is a slot lost for good (DsocFramePoolTest).
+        ArrayList<FrustumIntersection<ID, Content>> intersections = null;
+        HashSet<ID> visitedEntities = null;
+        HierarchicalOcclusionCuller<Key, ID, Content>.Frame frame = null;
         try {
-            var frame = occlusionCuller.openFrame(camera.view(), camera.projection(), frustum);
-            waited[0] = frame.waitedNanos(); // on the culler's clock, which setClock sets with the time source's
-
-            var intersections = ObjectPools.<FrustumIntersection<ID, Content>>borrowArrayList();
-            var visitedEntities = ObjectPools.<ID>borrowHashSet();
-
             try {
+                borrowHook.run();
+                intersections = ObjectPools.borrowArrayList();
+                borrowHook.run();
+                visitedEntities = ObjectPools.borrowHashSet();
+                frame = occlusionCuller.openFrame(camera.view(), camera.projection(), frustum, nanoTimeSource);
+                waited[0] = frame.waitedNanos(); // timed on nanoTimeSource, which measureDsocFrame times the cull on
+
                 var frustumNodes = callback.getFrustumTraversalOrder(frustum, cameraPosition).collect(Collectors.toList());
                 final boolean anyDeferred = !deferredMoves.isEmpty();
                 // Per-node scratch: the entities of the node that are tested individually, with what was read for
@@ -789,9 +808,15 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                 intersections.sort(Comparator.comparingDouble(FrustumIntersection::distanceFromCamera));
                 return new ArrayList<>(intersections);
             } finally {
-                frame.close();
-                ObjectPools.returnArrayList(intersections);
-                ObjectPools.returnHashSet(visitedEntities);
+                if (frame != null) {
+                    frame.close();
+                }
+                if (visitedEntities != null) {
+                    ObjectPools.returnHashSet(visitedEntities);
+                }
+                if (intersections != null) {
+                    ObjectPools.returnArrayList(intersections);
+                }
             }
         } finally {
             core.lock().readLock().unlock();

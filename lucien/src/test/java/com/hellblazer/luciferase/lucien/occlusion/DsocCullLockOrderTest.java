@@ -74,12 +74,16 @@ class DsocCullLockOrderTest {
         return (ReentrantReadWriteLock) f.get(index);
     }
 
-    private static DsocOcclusionScene sceneWithActiveBuffer(DsocOcclusionScene.Kind kind) {
+    private static DsocOcclusionScene sceneWithActiveBuffer(DsocOcclusionScene.Kind kind, int maxFrames)
+    throws Exception {
         var scene = new DsocOcclusionScene(kind, 400, 14, 20_261_222L, DsocOcclusionScene.Profile.SLABS,
                                            DsocOcclusionScene.Rig.ORBIT);
         scene.setCamera(0f);
         scene.index.enableDSOC(scene.config(), 512, 512);
         scene.index.forceZBufferActivation(); // the cull takes the occlusion path
+        if (maxFrames > 0) {
+            DsocOcclusionCorrectnessTest.controllerOf(scene.index).setMaxFrames(maxFrames);
+        }
         return scene;
     }
 
@@ -113,8 +117,20 @@ class DsocCullLockOrderTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aCullByAThreadHoldingTheReadLockDoesNotWaitForACullQueuedBehindAWriter(DsocOcclusionScene.Kind kind)
     throws Exception {
+        holderCulls(kind, 0);
+    }
+
+    /** The same with one frame for all the culls: the cull that holds the frame is the one that holds the read lock. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("com.hellblazer.luciferase.lucien.occlusion.DsocOcclusionCorrectnessTest#kinds")
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aPoolOfOneFrameDoesNotMakeTheHolderOfTheReadLockWait(DsocOcclusionScene.Kind kind) throws Exception {
+        holderCulls(kind, 1);
+    }
+
+    private static void holderCulls(DsocOcclusionScene.Kind kind, int maxFrames) throws Exception {
         for (int round = 0; round < 3; round++) {
-            var scene = sceneWithActiveBuffer(kind);
+            var scene = sceneWithActiveBuffer(kind, maxFrames);
             var cam = new Cam(scene);
             var truth = scene.truth().visible();
             var lock = lockOf(scene.index);
@@ -169,8 +185,19 @@ class DsocCullLockOrderTest {
     @MethodSource("com.hellblazer.luciferase.lucien.occlusion.DsocOcclusionCorrectnessTest#kinds")
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aWriterThatCullsDoesNotWaitForACullQueuedForTheReadLock(DsocOcclusionScene.Kind kind) throws Exception {
+        writerCulls(kind, 0);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("com.hellblazer.luciferase.lucien.occlusion.DsocOcclusionCorrectnessTest#kinds")
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aPoolOfOneFrameDoesNotMakeAWriterThatCullsWait(DsocOcclusionScene.Kind kind) throws Exception {
+        writerCulls(kind, 1);
+    }
+
+    private static void writerCulls(DsocOcclusionScene.Kind kind, int maxFrames) throws Exception {
         for (int round = 0; round < 3; round++) {
-            var scene = sceneWithActiveBuffer(kind);
+            var scene = sceneWithActiveBuffer(kind, maxFrames);
             var cam = new Cam(scene);
             var truth = scene.truth().visible();
             var lock = lockOf(scene.index);

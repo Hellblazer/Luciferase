@@ -78,7 +78,9 @@ class DsocFramePoolTest {
      * A cull that waits for a free frame is queueing, not the cost of the occlusion path. The valve compares the
      * occlusion path with the standard cull of the same query; a wait that counted against the occlusion path would
      * switch DSOC off for nothing but load. The clock here moves only when the test moves it: the cull waits while the
-     * clock moves ten seconds, and what the valve is given is the time it spent working, which is none.
+     * clock moves ten seconds, and what the valve is given is the time it spent working, which is none. Only the
+     * controller's time source is set: the wait and the elapsed time must be read from the same source, or a test that
+     * sets one of them hides a cost in the other.
      */
     @SuppressWarnings({ "rawtypes", "unchecked" })
     @ParameterizedTest(name = "{0}")
@@ -90,8 +92,7 @@ class DsocFramePoolTest {
         var culler = cullerOf(controller);
         controller.setMaxFrames(1);
         var clock = new TestClock(0L); // moves only when the test moves it
-        controller.setClock(clock);
-        controller.setNanoTimeSource(clock::nanoTime);
+        controller.setNanoTimeSource(clock::nanoTime); // the culler's own clock stays the system one
 
         var held = culler.openFrame(scene.viewMatrix, scene.projectionMatrix, scene.frustum); // the only frame
         var pool = Executors.newSingleThreadExecutor(r -> {
@@ -179,5 +180,152 @@ class DsocFramePoolTest {
         assertThrows(IllegalArgumentException.class,
                      () -> scene.index.frustumCullVisible(scene.frustum, scene.eye, new float[3], scene.projectionMatrix));
         assertFalse(plain.isEmpty(), kind + ": the scene has something in view");
+    }
+
+    private static int footprint(HierarchicalOcclusionCuller<?, ?, ?> culler) {
+        return (int) culler.getZBuffer().getMemoryUsage();
+    }
+
+    /**
+     * Whatever a cull does between opening its frame and closing it, including a failure while it gets its working
+     * collections, the frame goes back: a frame that is not closed is a slot lost for good, and as many lost as there
+     * are slots hangs every occlusion cull.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("com.hellblazer.luciferase.lucien.occlusion.DsocOcclusionCorrectnessTest#kinds")
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aFailureWhileACullSetsUpLeavesTheFrameFree(DsocOcclusionScene.Kind kind) throws Exception {
+        var scene = scene(kind);
+        var controller = controllerOf(scene.index);
+        int slots = controller.availableFrames();
+        for (int failAt = 1; failAt <= 2; failAt++) {
+            final int at = failAt;
+            var calls = new java.util.concurrent.atomic.AtomicInteger();
+            controller.setBorrowHookForTest(() -> {
+                if (calls.incrementAndGet() == at) {
+                    throw new IllegalStateException("borrow " + at);
+                }
+            });
+            for (int round = 0; round < slots + 1; round++) { // more failures than there are frames
+                calls.set(0);
+                assertThrows(IllegalStateException.class, () -> scene.index.frustumCullVisible(scene.frustum, scene.eye),
+                             kind + ": the borrow fails");
+                assertEquals(slots, controller.availableFrames(), kind + ": borrow " + at + " failed in round " + round
+                                                                   + " and a frame was lost");
+            }
+        }
+        controller.setBorrowHookForTest(null);
+        assertFalse(scene.index.frustumCullVisible(scene.frustum, scene.eye).isEmpty(), kind + ": and culls still run");
+        assertEquals(slots, controller.availableFrames(), kind + ": no frame is held after a cull");
+    }
+
+    /** The memory reported is every buffer the culler holds: its own and the ones its frames use, idle or not. */
+    @SuppressWarnings({ "rawtypes", "unchecked" })
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("com.hellblazer.luciferase.lucien.occlusion.DsocOcclusionCorrectnessTest#kinds")
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void theMemoryReportedIsEveryBufferHeld(DsocOcclusionScene.Kind kind) throws Exception {
+        var scene = scene(kind);
+        var culler = cullerOf(controllerOf(scene.index));
+        long one = footprint(culler);
+        assertEquals(one, culler.getMemoryUsage(), kind + ": before any frame, the buffer the culler was activated with");
+        var open = new java.util.ArrayList<AutoCloseable>();
+        for (int i = 0; i < 3; i++) {
+            open.add((AutoCloseable) culler.openFrame(scene.viewMatrix, scene.projectionMatrix, scene.frustum));
+        }
+        assertEquals(4 * one, culler.getMemoryUsage(), kind + ": its own buffer and the three of the open frames");
+        for (var frame : open) {
+            frame.close();
+        }
+        assertEquals(4 * one, culler.getMemoryUsage(), kind + ": idle buffers are still held");
+    }
+
+    /**
+     * A frame's buffer is the size the culler's Z-buffer is now: after the culler's buffer is resized, the buffers of
+     * the frames that were made at the old size are dropped when they are next taken, and the memory reported follows.
+     */
+    @SuppressWarnings({ "rawtypes", "unchecked" })
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("com.hellblazer.luciferase.lucien.occlusion.DsocOcclusionCorrectnessTest#kinds")
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void framesFollowTheCurrentSizeOfTheBuffer(DsocOcclusionScene.Kind kind) throws Exception {
+        var scene = scene(kind);
+        var culler = cullerOf(controllerOf(scene.index));
+        var before = new java.util.ArrayList<AutoCloseable>();
+        for (int i = 0; i < 2; i++) {
+            before.add((AutoCloseable) culler.openFrame(scene.viewMatrix, scene.projectionMatrix, scene.frustum));
+        }
+        for (var frame : before) {
+            frame.close();
+        }
+        var smaller = AdaptiveZBufferConfig.SMALL;
+        culler.getZBuffer().resizeBuffers(smaller);
+        var after = new java.util.ArrayList<HierarchicalOcclusionCuller.Frame>();
+        for (int i = 0; i < 2; i++) {
+            var frame = culler.openFrame(scene.viewMatrix, scene.projectionMatrix, scene.frustum);
+            after.add(frame);
+            var config = frame.bufferConfig();
+            assertEquals(smaller.width, config.width, kind + ": frame " + i + " has the current width");
+            assertEquals(smaller.height, config.height, kind + ": and height");
+            assertEquals(smaller.levels, config.levels, kind + ": and levels");
+        }
+        assertEquals(3 * smaller.memoryFootprint, culler.getMemoryUsage(),
+                     kind + ": the buffers at the old size are not held once their frames are retaken");
+        for (var frame : after) {
+            frame.close();
+        }
+        assertEquals(3 * smaller.memoryFootprint, culler.getMemoryUsage(), kind + ": and stay at the new size");
+    }
+
+    /**
+     * The older methods of the culler act on its own buffer, which no frame uses: a begin-to-end span on one thread
+     * does not clear, move or write into the buffer of a cull that is running (a frame here stands for the cull).
+     */
+    @SuppressWarnings({ "rawtypes", "unchecked" })
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("com.hellblazer.luciferase.lucien.occlusion.DsocOcclusionCorrectnessTest#kinds")
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aBeginToEndSpanOfTheOlderMethodsDoesNotDisturbAFrame(DsocOcclusionScene.Kind kind) throws Exception {
+        var scene = scene(kind);
+        var culler = cullerOf(controllerOf(scene.index));
+        var truth = scene.truth();
+        var hiddenButInView = new java.util.ArrayList<>(truth.inFrustum());
+        hiddenButInView.removeAll(truth.visible());
+        assertFalse(hiddenButInView.isEmpty(), kind + ": the scene hides something that is in view");
+
+        var frame = culler.openFrame(scene.viewMatrix, scene.projectionMatrix, scene.frustum);
+        try {
+            for (var id : scene.occluderIds) {
+                frame.renderOccluder(scene.truthBounds.get(id));
+            }
+            int hiddenBefore = hiddenIn(frame, scene, hiddenButInView);
+            assertTrue(hiddenBefore > 0, kind + ": the frame's occluders hide some of them");
+
+            culler.beginFrame(scene.viewMatrix, scene.projectionMatrix, scene.frustum); // clears the culler's own buffer
+            culler.renderOccluder(scene.truthBounds.get(scene.occluderIds.get(0)));
+            culler.isNodeOccluded(scene.truthBounds.get(scene.occluderIds.get(0)));
+            culler.endFrame();
+
+            assertEquals(hiddenBefore, hiddenIn(frame, scene, hiddenButInView),
+                         kind + ": the frame still hides what it hid");
+        } finally {
+            ((AutoCloseable) frame).close();
+        }
+    }
+
+    @SuppressWarnings({ "rawtypes", "unchecked" })
+    private static int hiddenIn(HierarchicalOcclusionCuller.Frame frame, DsocOcclusionScene scene,
+                                java.util.List<com.hellblazer.luciferase.lucien.entity.LongEntityID> ids) {
+        int hidden = 0;
+        for (var id : ids) {
+            var bounds = scene.truthBounds.get(id);
+            if (bounds == null) {
+                bounds = com.hellblazer.luciferase.lucien.entity.EntityBounds.point(scene.truthPosition.get(id));
+            }
+            if (frame.isEntityOccluded(bounds)) {
+                hidden++;
+            }
+        }
+        return hidden;
     }
 }
