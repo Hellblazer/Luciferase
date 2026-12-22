@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
 /**
@@ -68,6 +69,8 @@ public class DefaultPartitionRecovery implements PartitionRecovery {
     private final PartitionTopology topology;
     private final FaultConfiguration configuration;
     private final GhostLayerValidator validator;
+    /** Where recoveries run; null means the common pool. */
+    private final Executor executor;
 
     private volatile boolean simulatedRecoveryEnabled = false;
     private volatile RecoveryPhase currentPhase = RecoveryPhase.IDLE;
@@ -92,9 +95,38 @@ public class DefaultPartitionRecovery implements PartitionRecovery {
         PartitionTopology topology,
         FaultConfiguration configuration
     ) {
+        this(partitionId, topology, configuration, null);
+    }
+
+    /**
+     * Create recovery coordinator that runs its recoveries on the given executor.
+     * <p>
+     * Without an executor they run on the common pool. An executor of your own gives a recovery a thread of its own,
+     * so an interrupt aimed at it cannot reach unrelated work, and a test can control where it runs.
+     * <p>
+     * Interrupt contract (see {@link RecoveryTask}): the interrupt flag of the thread that runs the recovery ends it as
+     * failed with an "interrupted" message, whether it is set before the recovery starts or while it sleeps between
+     * phases. On a {@link java.util.concurrent.ForkJoinPool} worker, whose flag can outlive a task, a flag found at
+     * entry is dropped (and logged at WARN) and the flag is cleared when the recovery ends. On any other thread the
+     * flag is left alone: an executor that runs the task inline or was stopped with {@code shutdownNow} gets a failed
+     * recovery, and the flag stays set for its owner.
+     *
+     * @param partitionId partition to recover
+     * @param topology partition topology for rank mapping
+     * @param configuration fault tolerance configuration
+     * @param executor where {@link #recover(UUID, FaultHandler)} runs the recovery; null for the common pool
+     * @throws IllegalArgumentException if partitionId, topology or configuration is null
+     */
+    public DefaultPartitionRecovery(
+        UUID partitionId,
+        PartitionTopology topology,
+        FaultConfiguration configuration,
+        Executor executor
+    ) {
         this.partitionId = Objects.requireNonNull(partitionId, "partitionId cannot be null");
         this.topology = Objects.requireNonNull(topology, "topology cannot be null");
         this.configuration = Objects.requireNonNull(configuration, "configuration cannot be null");
+        this.executor = executor;
         this.validator = new GhostLayerValidator();
         this.stateTransitionTime = clock.currentTimeMillis();
     }
@@ -127,6 +159,13 @@ public class DefaultPartitionRecovery implements PartitionRecovery {
         return this;
     }
 
+    /**
+     * Run the simulated recovery asynchronously on this instance's executor.
+     * <p>
+     * Cancelling the returned future does not stop the recovery: the phase machine runs on to COMPLETE or FAILED and
+     * the phase listeners fire. Only an interrupt of the thread that runs it ends it early, and only at one of its
+     * sleeps between phases: an interrupt that arrives elsewhere is not observed until the next sleep.
+     */
     @Override
     public CompletableFuture<RecoveryResult> recover(UUID partitionId, FaultHandler handler) {
         if (partitionId == null) {
@@ -179,7 +218,7 @@ public class DefaultPartitionRecovery implements PartitionRecovery {
         // State machine: IDLE → DETECTING → REDISTRIBUTING → REBALANCING → VALIDATING → COMPLETE
         var startTime = clock.currentTimeMillis();
 
-        return CompletableFuture.supplyAsync(() -> {
+        return RecoveryTask.supplyAsync(executor, () -> {
             try {
                 // Phase 1: Detection
                 transitionPhase(RecoveryPhase.DETECTING);

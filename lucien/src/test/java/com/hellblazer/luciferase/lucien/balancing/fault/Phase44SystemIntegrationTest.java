@@ -26,6 +26,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static com.hellblazer.luciferase.lucien.balancing.fault.RecoveryAssertions.assertRecovered;
 
 /**
  * Phase 4.4: System Integration Testing - Full Fault Tolerance System Validation.
@@ -108,7 +109,7 @@ class Phase44SystemIntegrationTest {
             .get(5, TimeUnit.SECONDS);
 
         // Then: Recovery should complete successfully
-        assertTrue(result.success(), "Recovery should complete successfully");
+        assertRecovered(result, "Recovery should complete successfully");
 
         // And: All recovery phases should be traversed
         var expectedPhases = List.of(
@@ -234,9 +235,9 @@ class Phase44SystemIntegrationTest {
         var result1 = future1.get(5, TimeUnit.SECONDS);
         var result2 = future2.get(5, TimeUnit.SECONDS);
 
-        assertTrue(result0.success(), "Partition 0 recovery should succeed");
-        assertTrue(result1.success(), "Partition 1 recovery should succeed");
-        assertTrue(result2.success(), "Partition 2 recovery should succeed");
+        assertRecovered(result0, "Partition 0 recovery should succeed");
+        assertRecovered(result1, "Partition 1 recovery should succeed");
+        assertRecovered(result2, "Partition 2 recovery should succeed");
 
         // And: All should have completed all phases
         assertTrue(phases0.receivedAllPhases(partition0), "Partition 0 should complete all phases");
@@ -294,7 +295,7 @@ class Phase44SystemIntegrationTest {
             .get(5, TimeUnit.SECONDS);
 
         // Then: Recovery should succeed
-        assertTrue(result.success(), "Partition 0 recovery should succeed");
+        assertRecovered(result, "Partition 0 recovery should succeed");
         assertEquals(RecoveryPhase.COMPLETE, recovery0.getCurrentPhase());
     }
 
@@ -332,7 +333,7 @@ class Phase44SystemIntegrationTest {
         var startTime = System.currentTimeMillis();
         for (var future : futures) {
             var result = future.get(3, TimeUnit.SECONDS);
-            assertTrue(result.success(), "All rapid recoveries should succeed");
+            assertRecovered(result, "All rapid recoveries should succeed");
         }
         var elapsed = System.currentTimeMillis() - startTime;
 
@@ -378,7 +379,7 @@ class Phase44SystemIntegrationTest {
             .get(5, TimeUnit.SECONDS);
 
         // Then: Recovery should succeed on retry
-        assertTrue(result.success(), "Recovery should succeed after retry");
+        assertRecovered(result, "Recovery should succeed after retry");
         assertEquals(RecoveryPhase.COMPLETE, recovery.getCurrentPhase());
         assertTrue(result.attemptsNeeded() > 0, "Should report at least 1 attempt");
     }
@@ -418,7 +419,7 @@ class Phase44SystemIntegrationTest {
 
         // Then: Partition 0 should not be affected by partition 1's retry
         var result0 = future0.get(5, TimeUnit.SECONDS);
-        assertTrue(result0.success(), "Partition 0 should complete normally");
+        assertRecovered(result0, "Partition 0 should complete normally");
 
         // Partition 0 retry count should be 0 (not affected by partition 1)
         assertTrue(recovery0.getRetryCount() == 0 || recovery0.getRetryCount() == 1,
@@ -468,7 +469,7 @@ class Phase44SystemIntegrationTest {
             .get(5, TimeUnit.SECONDS);
 
         // Then: Recovery should succeed
-        assertTrue(result.success(), "Recovery should complete successfully");
+        assertRecovered(result, "Recovery should complete successfully");
 
         // And: All 5 listeners should receive all phase notifications
         for (int i = 0; i < 5; i++) {
@@ -568,7 +569,7 @@ class Phase44SystemIntegrationTest {
             var result = recovery.recover(partition0, fixture.getFaultHandler())
                 .get(5, TimeUnit.SECONDS);
 
-            assertTrue(result.success(), "Recovery should succeed with zero time advance");
+            assertRecovered(result, "Recovery should succeed with zero time advance");
             assertEquals(RecoveryPhase.COMPLETE, recovery.getCurrentPhase());
         }
 

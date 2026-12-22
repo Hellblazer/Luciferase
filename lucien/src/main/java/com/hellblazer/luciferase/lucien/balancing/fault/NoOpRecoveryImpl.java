@@ -77,7 +77,7 @@ public final class NoOpRecoveryImpl implements PartitionRecovery {
 
         // Simulate delay if configured
         if (simulatedDelayMs > 0) {
-            return CompletableFuture.supplyAsync(() -> {
+            return RecoveryTask.supplyAsync(null, () -> {
                 try {
                     Thread.sleep(simulatedDelayMs);
                 } catch (InterruptedException e) {

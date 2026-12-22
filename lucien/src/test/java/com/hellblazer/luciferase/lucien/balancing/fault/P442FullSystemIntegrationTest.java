@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
+import static com.hellblazer.luciferase.lucien.balancing.fault.RecoveryAssertions.assertRecovered;
 
 /**
  * P4.4.2: Full System Integration Tests (A1-A3).
@@ -110,7 +111,7 @@ class P442FullSystemIntegrationTest {
         // NOTE: result.success() here means the SIMULATION ran to completion,
         // not that real entity redistribution or state transfer occurred —
         // those remain unimplemented stubs. This test validates the scaffolding pipeline.
-        assertTrue(result.success(), "Simulation scaffolding should complete");
+        assertRecovered(result, "Simulation scaffolding should complete");
         assertEquals(partition0, result.partitionId());
 
         // Verify event sequence contains key phases
@@ -220,8 +221,8 @@ class P442FullSystemIntegrationTest {
         var result3 = future3.get(10, TimeUnit.SECONDS);
 
         // Then: Both recoveries should succeed
-        assertTrue(result1.success(), "Partition 1 recovery should succeed");
-        assertTrue(result3.success(), "Partition 3 recovery should succeed");
+        assertRecovered(result1, "Partition 1 recovery should succeed");
+        assertRecovered(result3, "Partition 3 recovery should succeed");
 
         // Verify quorum maintained (3 out of 5 partitions active)
         var activePartitions = new HashSet<>(forest.getPartitionIds());
@@ -323,7 +324,7 @@ class P442FullSystemIntegrationTest {
         var result = recoveryFuture.get(10, TimeUnit.SECONDS);
 
         // Then: Recovery should complete despite topology change
-        assertTrue(result.success(), "Recovery should complete despite VON topology change");
+        assertRecovered(result, "Recovery should complete despite VON topology change");
         assertTrue(phases.contains(RecoveryPhase.COMPLETE), "Should reach COMPLETE phase");
 
         // Validate forest integrity (placeholder - real implementation would check ghost layer)
