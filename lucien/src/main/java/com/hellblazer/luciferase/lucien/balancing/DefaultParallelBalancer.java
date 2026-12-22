@@ -16,12 +16,14 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.balancing.fault.InFlightOperationTracker;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
+import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -62,6 +64,10 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
     private final GhostExchangePhase<Key, ID, Content> ghostExchangePhase;
     private final InFlightOperationTracker operationTracker;
 
+    private volatile Clock clock = Clock.system();
+    // What the phases built here read time through, so that setClock reaches them.
+    private final Clock phaseClock = new DelegatingClock(() -> clock);
+
     // Context for current balance cycle (set during balance() execution)
     private volatile Forest<Key, ID, Content> currentForest;
     private volatile DistributedGhostManager<Key, ID, Content> currentGhostManager;
@@ -88,15 +94,38 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
      * @throws NullPointerException if configuration is null
      */
     public DefaultParallelBalancer(BalanceConfiguration configuration, InFlightOperationTracker operationTracker) {
+        this(configuration, operationTracker, Clock.system());
+    }
+
+    /**
+     * Create a new default parallel balancer with the specified configuration, operation tracker and time source.
+     *
+     * @param configuration the balance configuration
+     * @param operationTracker the operation tracker for pause support (null = create new)
+     * @param clock the time source of the balancer and its phases
+     * @throws NullPointerException if configuration or clock is null
+     */
+    public DefaultParallelBalancer(BalanceConfiguration configuration, InFlightOperationTracker operationTracker,
+                                   Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.configuration = Objects.requireNonNull(configuration, "Configuration cannot be null");
         this.metrics = new BalanceMetrics();
         this.operationTracker = operationTracker != null ? operationTracker : new InFlightOperationTracker();
 
         // Create phase executors (skeleton implementations)
-        this.localBalancePhase = new LocalBalancePhase<>(configuration, metrics);
+        this.localBalancePhase = new LocalBalancePhase<>(configuration, metrics, phaseClock);
         this.ghostExchangePhase = new GhostExchangePhase<>(configuration);
 
         log.info("Created DefaultParallelBalancer with config: {}", configuration);
+    }
+
+    /**
+     * Inject a clock for deterministic time (Luciferase-mt7hi). It times this balancer and the phases it builds.
+     *
+     * @param clock the clock to use; must not be null
+     */
+    public void setClock(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     @Override
@@ -170,6 +199,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
                         registry,
                         configuration
                     );
+                    crossPartitionPhase.setClock(phaseClock);
                 }
 
                 // Set forest context for violation detection
@@ -203,7 +233,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
                 log.debug("No forest context available, using skeleton implementation");
             }
 
-            var startTime = java.time.Instant.now();
+            var startTime = clock.nanoTime();
 
             // Simulate one round of cross-partition balance for metrics
             try {
@@ -213,7 +243,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
                 Thread.currentThread().interrupt();
             }
 
-            var roundDuration = java.time.Duration.between(startTime, java.time.Instant.now());
+            var roundDuration = java.time.Duration.ofNanos(clock.nanoTime() - startTime);
             metrics.recordRound(roundDuration);
 
             log.debug("Cross-partition balance skeleton completed: {} rounds", metrics.roundCount());

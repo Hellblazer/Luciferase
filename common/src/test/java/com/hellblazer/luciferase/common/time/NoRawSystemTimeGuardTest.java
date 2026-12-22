@@ -78,12 +78,6 @@ class NoRawSystemTimeGuardTest {
         // lucien: remaining conversion tracked by Luciferase-mt7hi. Lower an entry as a file is converted; delete it at 0.
         ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/FrameManager.java", 2);
         ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/occlusion/DsocController.java", 1);
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/balancing/DefaultParallelBalancer.java", 2);
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/balancing/ButterflyViolationAggregator.java", 2);
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/balancing/LocalBalancePhase.java", 4);
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/balancing/DistributedViolationAggregator.java", 6);
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/balancing/fault/NoOpRecoveryImpl.java", 4);
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/balancing/fault/ForestMonitor.java", 1);
     }
 
     /** Fewest main sources a module must yield; below it the scan is not seeing the module. grpc has none. */

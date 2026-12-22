@@ -411,7 +411,7 @@ public class ForestMonitor {
         private FaultTolerantDistributedForest<?, ?, ?> faultTolerantForest;
         private ForestHealthSnapshot.AlertThresholds alertThresholds;
         private int historySize = 100;
-        private LongSupplier timeSource = System::currentTimeMillis;
+        private LongSupplier timeSource = Clock.system()::currentTimeMillis;
         private final List<Consumer<ForestHealthSnapshot>> alertCallbacks = new ArrayList<>();
 
         /**
