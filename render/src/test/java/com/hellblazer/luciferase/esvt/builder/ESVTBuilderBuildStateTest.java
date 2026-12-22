@@ -141,4 +141,58 @@ class ESVTBuilderBuildStateTest {
         assertEquals(0, process.exitValue(), "the build failed in a 1 GB heap: " + log.substring(Math.max(0, log.length() - 2000)));
         assertTrue(Files.size(out) > 1_000_000, "the file holds the tree");
     }
+
+    /**
+     * A leaf the readers draw as another tetrahedron than the one its contour was computed against has the contour in
+     * the wrong frame: the clip would drop rays that hit the surface. Such a leaf gets no contour and no clip stamp,
+     * so the readers draw it as they draw a leaf with none. The rebuild of a builder tree agrees with the descent, so
+     * the drawn geometry of every seventh voxel leaf is moved through the builder's test seam.
+     */
+    @Test
+    void aLeafDrawnAsAnotherTetrahedronGetsNoContourAndNoStamp() throws Exception {
+        var scene = ContourScenes.sphereMesh(40);
+        var plain = new ESVTBuilder();
+        var baseline = plain.buildFromVoxels(scene.voxels(), 5, scene.grid(), null, scene.triangles());
+        assertEquals(0, plain.leavesDrawnElsewhere());
+        var moved = new java.util.ArrayList<Integer>();
+        var builder = new ESVTBuilder();
+        builder.renderedGeometryHook = (rendered, voxelLeaf) -> {
+            int seen = 0;
+            for (int i = 0; i < rendered.length; i++) {
+                if (voxelLeaf[i] && seen++ % 7 == 3) {
+                    for (int v = 0; v < 12; v++) {
+                        rendered[i][v] += 0.01f;
+                    }
+                    moved.add(i);
+                }
+            }
+        };
+        var data = builder.buildFromVoxels(scene.voxels(), 5, scene.grid(), null, scene.triangles());
+        assertFalse(moved.isEmpty());
+        assertEquals(moved.size(), builder.leavesDrawnElsewhere(), "the seam moved these leaves");
+        assertEquals(baseline.nodeCount(), data.nodeCount());
+        var movedSet = new java.util.HashSet<>(moved);
+        int stampedBaseline = 0, movedAndStampedInBaseline = 0, stampedNow = 0;
+        for (int i = 0; i < data.nodeCount(); i++) {
+            boolean was = baseline.nodes()[i].hasContourClip();
+            if (was) {
+                stampedBaseline++;
+            }
+            if (movedSet.contains(i)) {
+                if (was) {
+                    movedAndStampedInBaseline++;
+                }
+                assertEquals(0, data.nodes()[i].getContourMask(), "node " + i + " is drawn elsewhere and has no contour");
+                assertFalse(data.nodes()[i].hasContourClip(), "node " + i + " is drawn elsewhere and has no stamp");
+            } else {
+                assertEquals(baseline.nodes()[i].getContourMask(), data.nodes()[i].getContourMask(), "node " + i);
+                assertEquals(was, data.nodes()[i].hasContourClip(), "node " + i);
+            }
+            if (data.nodes()[i].hasContourClip()) {
+                stampedNow++;
+            }
+        }
+        assertTrue(movedAndStampedInBaseline > 0, "the moved leaves include contoured ones");
+        assertEquals(stampedBaseline - movedAndStampedInBaseline, stampedNow);
+    }
 }

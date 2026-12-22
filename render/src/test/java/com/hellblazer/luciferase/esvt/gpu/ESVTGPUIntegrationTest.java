@@ -537,7 +537,7 @@ class ESVTGPUIntegrationTest {
                 renderer.renderFrame(memory, cameras[cam], lookAt, fov);
                 var lit = readLitPixels(renderer.getOutputTexture(), size);
                 var rays = lookAtRays(cameras[cam], lookAt, fov, size);
-                int cpuHits = 0, agreed = 0, shaderOnly = 0, litTotal = 0, noClipHits = 0, knifeEdges = 0;
+                int cpuHits = 0, agreed = 0, shaderOnly = 0, litTotal = 0, noClipHits = 0, knifeEdges = 0, knifeEdgeHits = 0;
                 var shown = new ArrayList<String>();
                 for (int i = 0; i < size * size; i++) {
                     boolean cpuHit = cpu.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit;
@@ -553,11 +553,11 @@ class ESVTGPUIntegrationTest {
                     if (cpuHit != lit[i] && isKnifeEdge(cpu, rays[i], data, cpuHit)) {
                         // the CPU reader itself answers the other way for a nudge of the ray of 1e-7 (see isKnifeEdge)
                         knifeEdges++;
+                        if (cpuHit) {
+                            knifeEdgeHits++;
+                        }
                         System.out.println("   knife-edge pixel (" + (i % size) + "," + (i / size) + ") cpu " + cpuHit
                                            + " shader " + lit[i]);
-                        if (cpuHit) {
-                            agreed++;
-                        }
                         continue;
                     }
                     if (cpuHit && lit[i]) {
@@ -586,10 +586,15 @@ class ESVTGPUIntegrationTest {
                 if (cpuHits < 300) {
                     failures.add(tree.getKey() + " camera " + cam + ": only " + cpuHits + " CPU hits, the view shows too little");
                 }
-                maxMissed = Math.max(maxMissed, cpuHits - agreed);
+                maxMissed = Math.max(maxMissed, cpuHits - agreed - knifeEdgeHits);
                 maxShaderOnly = Math.max(maxShaderOnly, shaderOnly);
                 totalKnifeEdges += knifeEdges;
-                if (cpuHits - agreed > NO_DIFFERENCE) {
+                if (knifeEdges > KNIFE_EDGES_PER_VIEW) {
+                    failures.add(tree.getKey() + " camera " + cam + ": " + knifeEdges + " knife-edge pixels, over "
+                                 + KNIFE_EDGES_PER_VIEW + " a view");
+                }
+                // an excused pixel is neither agreed nor missed nor extra: it is left out of all three
+                if (cpuHits - agreed - knifeEdgeHits > NO_DIFFERENCE) {
                     failures.add(tree.getKey() + " camera " + cam + ": the shader lights " + agreed + " of " + cpuHits + " CPU hits");
                 }
                 if (shaderOnly > NO_DIFFERENCE) {
@@ -1857,18 +1862,27 @@ class ESVTGPUIntegrationTest {
         return Math.min(8, (int) Math.ceil(0.05 * compared));
     }
 
-    /** Pixels the shader may light that the reader does not hit, or the reverse: none was seen on Mesa in any view. */
+    /**
+     * Pixels the shader may light that the reader does not hit, or the reverse. 0 for every test but the clipped-mesh
+     * parity one, where a pixel whose answer the reader itself cannot hold is excused ({@link #isKnifeEdge}).
+     */
     private static final int NO_DIFFERENCE = 0;
 
-    /** Pixels over all views of the clipped-mesh parity test that may be knife-edge (see {@link #isKnifeEdge}). */
-    private static final int KNIFE_EDGES_ALLOWED = 4;
+    /**
+     * Knife-edge pixels (see {@link #isKnifeEdge}) the clipped-mesh parity test excuses in one view, and over all of its
+     * views. Measured on Mesa 26.2.4 llvmpipe: 1 pixel over 20 views (the unstamped mesh tree, second camera), 0 in the
+     * other 19; the limits are that count, 1 a view, and one more over the test.
+     */
+    private static final int KNIFE_EDGES_PER_VIEW = 1;
+
+    private static final int KNIFE_EDGES_ALLOWED = 2;
 
     /**
      * Whether the CPU reader's answer for {@code ray} flips when the ray's direction is nudged by up to 1.2e-7 in one
      * component (two ulps of a value near 1, the float error that the shader's own unprojection of a pixel carries):
      * a ray whose answer rests on the last bit has no right answer for the shader to match, and the shader's and the
      * reader's arithmetic round it differently. The test excuses such a pixel only where the two disagree, and only a
-     * few of them ({@link #KNIFE_EDGES_ALLOWED} over the whole test).
+     * few of them ({@link #KNIFE_EDGES_PER_VIEW} a view, {@link #KNIFE_EDGES_ALLOWED} over the whole test); an excused pixel counts as neither agreed, missed nor extra.
      */
     private static boolean isKnifeEdge(ESVTTraversal cpu, ESVTRay ray, ESVTData data, boolean answer) {
         for (int axis = 0; axis < 3; axis++) {

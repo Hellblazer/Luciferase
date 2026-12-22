@@ -104,6 +104,12 @@ class ESVTContourClipTest {
      */
     static Figures measure(String reader, ContourScenes.Scene scene, ESVTData data, boolean contours, boolean clip,
                            double shiftA, double shiftB) {
+        return measure(reader, scene, data, contours, clip, shiftA, shiftB, 1.5);
+    }
+
+    /** As above with every ray starting {@code distance} from the centre of the cube. */
+    static Figures measure(String reader, ContourScenes.Scene scene, ESVTData data, boolean contours, boolean clip,
+                           double shiftA, double shiftB, double distance) {
         var tri = unitTriangles(scene);
         var traversal = new ESVTTraversal();
         traversal.setSlabClip(clip);
@@ -125,8 +131,8 @@ class ESVTContourClipTest {
             for (int i = 0; i < RAYS_PER_SIDE; i++) {
                 for (int j = 0; j < RAYS_PER_SIDE; j++) {
                     double a = ((i + 0.5) / RAYS_PER_SIDE * 2 - 1) * EXTENT + shiftA, b = ((j + 0.5) / RAYS_PER_SIDE * 2 - 1) * EXTENT + shiftB;
-                    var o = new double[] { 0.5 - 1.5 * dd[0] + a * side.x + b * up.x, 0.5 - 1.5 * dd[1] + a * side.y + b * up.y,
-                                           0.5 - 1.5 * dd[2] + a * side.z + b * up.z };
+                    var o = new double[] { 0.5 - distance * dd[0] + a * side.x + b * up.x, 0.5 - distance * dd[1] + a * side.y + b * up.y,
+                                           0.5 - distance * dd[2] + a * side.z + b * up.z };
                     double truth = meshT(tri, o, dd);
                     var r = traversal.castRay(new ESVTRay((float) o[0], (float) o[1], (float) o[2], d.x, d.y, d.z),
                                               data.nodes(), contours ? data.contours() : null, data.farPointers(), 0);
@@ -353,7 +359,9 @@ class ESVTContourClipTest {
         }
         var cases = new Case[] { new Case(ContourScenes.sheetMesh(40), 9), new Case(ContourScenes.sheetMesh(40), 6),
                                  new Case(ContourScenes.sphereMesh(40), 6), new Case(ContourScenes.boxesMesh(40), 6),
-                                 new Case(ContourScenes.tiltedCubeMesh(40), 6) };
+                                 new Case(ContourScenes.tiltedCubeMesh(40), 6),
+                                 // the build command's default: grid 256, depth 8
+                                 new Case(ContourScenes.sphereMesh(256), 8) };
         int total = 0, totalDropped = 0;
         var failures = new java.util.ArrayList<String>();
         for (var cs : cases) {
@@ -394,6 +402,10 @@ class ESVTContourClipTest {
                                   scene.name(), cs.depth(), FAMILIES[family], rays.size(), meshHits, plainMiss, dropped);
                 total += meshHits;
                 totalDropped += dropped;
+                if (plainMiss > 0) {
+                    failures.add(scene.name() + " depth " + cs.depth() + ", rays " + FAMILIES[family] + ": the plain reader misses "
+                                 + plainMiss + " of " + meshHits + " rays the mesh meets");
+                }
                 if (dropped > 0) {
                     failures.add(scene.name() + " depth " + cs.depth() + ", rays " + FAMILIES[family] + ": the clip drops "
                                  + dropped + " of " + meshHits + " rays the mesh meets");
@@ -401,6 +413,44 @@ class ESVTContourClipTest {
             }
         }
         assertTrue(total > 20_000, "the lattice rays must put thousands of hits on the meshes, got " + total);
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    /**
+     * A camera far from the cube. The reader computes the plane distance {@code n . (origin - anchor)} in 32-bit floats,
+     * the producer pads the slab for an origin within 4 of the anchor (a camera within about 3 of the cube), and the
+     * readers' position error grows with the distance. Measured on the depth-9 sheet, whose slabs are the thinnest
+     * (0.002 voxel), at camera distances of 3, 10 and 30 from the centre of the cube over five lattice shifts (about
+     * 3,500 mesh hits each): the clip drops no ray the mesh meets and the plain reader hits. At 100 it drops 3 of 3,504
+     * (0.09 percent). Growing the slab by the extra plane-test error at that distance in the
+     * three readers did not change those drops, so the cause is not the slab test and the reader does not carry
+     * that growth; the bound of the clip is a camera within 30 of the cube, and the test pins 0 drops through 30 and
+     * under 0.3 percent at 100.
+     */
+    @Test
+    void aFarCameraLosesNoHit() throws Exception {
+        var scene = ContourScenes.sheetMesh(40);
+        var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), 9, scene.grid(), null, scene.triangles());
+        var failures = new java.util.ArrayList<String>();
+        int total = 0;
+        for (double distance : new double[] { 3, 10, 30, 100 }) {
+            int hits = 0, dropped = 0;
+            for (double shift : new double[] { 0, 0.000613, -0.000377, 0.00171, 0.0123 }) {
+                var plain = measure("no contours", scene, data, false, true, shift, -shift / 2, distance);
+                var clip = measure("contour, clipped", scene, data, true, true, shift, -shift / 2, distance);
+                print(scene.name() + " camera at " + distance + " shift " + shift, 9, clip);
+                hits += clip.meshHits();
+                dropped += clip.falseNegatives() - plain.falseNegatives();
+            }
+            total += hits;
+            System.out.printf("FARCAMERA distance %.0f: %d mesh hits, the clip drops %d%n", distance, hits, dropped);
+            if (distance <= 30 && dropped > 0) {
+                failures.add("camera at " + distance + ": the clip drops " + dropped + " of " + hits + " rays the mesh meets");
+            } else if (dropped > 0.003 * hits) {
+                failures.add("camera at " + distance + ": the clip drops " + dropped + " of " + hits + ", over 0.3 percent");
+            }
+        }
+        assertTrue(total > 10_000, "the views meet the sheet " + total + " times");
         assertTrue(failures.isEmpty(), String.join("; ", failures));
     }
 

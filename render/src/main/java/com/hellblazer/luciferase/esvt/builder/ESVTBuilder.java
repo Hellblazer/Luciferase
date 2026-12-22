@@ -95,6 +95,19 @@ public class ESVTBuilder {
     /** Leaves of the most recent voxel build that the readers draw as another tetrahedron; see the getter. */
     private volatile int leavesDrawnElsewhere;
 
+    /**
+     * Test seam: called with the geometry the readers draw for each node and the leaves that hold voxels, after the
+     * geometry is rebuilt and before the leaves drawn elsewhere are counted. A test moves the drawn tetrahedron of a
+     * leaf to see the build handle one; the rebuild of a builder tree does not disagree with the descent, so no input
+     * produces such a leaf otherwise.
+     */
+    @FunctionalInterface
+    interface RenderedGeometryHook {
+        void apply(float[][] rendered, boolean[] voxelLeaf);
+    }
+
+    volatile RenderedGeometryHook renderedGeometryHook;
+
     /** A builder with {@link #DEFAULT_CONTOUR_ERROR}. */
     public ESVTBuilder() {
         this(DEFAULT_CONTOUR_ERROR);
@@ -868,14 +881,24 @@ public class ESVTBuilder {
 
         // Phase 7: the geometry the readers draw for each leaf, and the contours
         var rendered = renderedGeometry(nodeList, indexMap);
+        var hook = renderedGeometryHook;
+        if (hook != null) {
+            var voxelLeaf = new boolean[nodeList.size()];
+            for (int i = 0; i < voxelLeaf.length; i++) {
+                voxelLeaf[i] = nodeList.get(i).isLeaf && voxelIndicesOfLeaf.containsKey(nodeList.get(i).id);
+            }
+            hook.apply(rendered, voxelLeaf);
+        }
         int voxelLeaves = 0;
         int elsewhere = 0;
+        var drawnElsewhere = new boolean[nodeList.size()];
         for (int i = 0; i < nodeList.size(); i++) {
             var entry = nodeList.get(i);
             if (entry.isLeaf && voxelIndicesOfLeaf.containsKey(entry.id)) {
                 voxelLeaves++;
                 if (!drawnAsOwnTetrahedron(rendered[i], entry.leafTet)) {
                     elsewhere++;
+                    drawnElsewhere[i] = true;
                 }
             }
         }
@@ -883,7 +906,7 @@ public class ESVTBuilder {
         int[] contours = new int[0];
         if (contourProducer != null) {
             contours = attachContours(nodeList, buildResult.nodes, voxelIndicesOfLeaf, contourProducer,
-                                      voxelLeaves, elsewhere);
+                                      voxelLeaves, elsewhere, drawnElsewhere);
         } else {
             log.info("Leaves: {} hold voxels; {} of them are drawn as a different tetrahedron than the one their voxels "
                      + "are in", voxelLeaves, elsewhere);
@@ -945,13 +968,14 @@ public class ESVTBuilder {
      *
      * <p>The contours were computed as the leaves were found, against the tetrahedron the readers draw for the leaf:
      * the contour frame is that tetrahedron's anchor and size, and the voxels are placed from its cell. Here each
-     * non-zero value is given its block.
+     * non-zero value is given its block. A leaf the readers draw as another tetrahedron than the one the contour was
+     * computed against gets no contour and no stamp.
      *
      * @return the contour array: four values per distinct contour, in the order the blocks were first used
      */
     private int[] attachContours(List<NodeEntry> nodeList, ESVTNodeUnified[] nodes,
                                  Map<NodeId, int[]> voxelIndicesOfLeaf, ESVTContourProducer producer,
-                                 int voxelLeaves, int drawnElsewhere) {
+                                 int voxelLeaves, int drawnElsewhere, boolean[] drawnAsAnotherTetrahedron) {
         var values = new ArrayList<Integer>();
         // A contour fills four identical slots, so leaves with the same value share one block
         var blockOf = new HashMap<Integer, Integer>();
@@ -967,7 +991,8 @@ public class ESVTBuilder {
                 continue;
             }
             int contour = indices[1];
-            if (contour == 0) {
+            if (contour == 0 || drawnAsAnotherTetrahedron[i]) {
+                // a leaf the readers draw as another tetrahedron has its contour in the wrong frame: none, no stamp
                 continue;
             }
             var block = blockOf.get(contour);

@@ -216,11 +216,11 @@ class ESVTCubeRootSourcePinTest {
         assertEquals(cpuError, Float.parseFloat(shaderError.group(1)), 0f, "the shader value");
 
         var cl = squash(clSource);
-        assertTrue(cl.contains("float tol = max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / length(edge1));"));
+        assertTrue(cl.contains("float tol = max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / min(length(edge1), length(edge2)));"));
         assertTrue(cl.contains("u < -tol || u > 1.0f + tol"));
         assertTrue(cl.contains("v < -tol || u + v > 1.0f + tol"));
         var comp = squash(compSource);
-        assertTrue(comp.contains("float tol = max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / length(edge1));"));
+        assertTrue(comp.contains("float tol = max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / min(length(edge1), length(edge2)));"));
         assertTrue(comp.contains("u < -tol || u > 1.0 + tol"));
         assertTrue(comp.contains("v < -tol || u + v > 1.0 + tol"));
     }

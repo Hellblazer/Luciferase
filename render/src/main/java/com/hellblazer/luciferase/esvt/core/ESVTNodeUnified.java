@@ -64,7 +64,7 @@ import java.nio.ByteBuffer;
  *   relative to the voxel centre. The three readers subtract the anchor the same way:
  *   {@code ESVTTraversal} (CPU), {@code raycast_esvt.comp} (GLSL) and {@code esvt_ray_traversal.cl} (OpenCL).
  *   The readers clip the ray to the slab of a leaf stamped with the contour clip stamp (bit 0 of the descriptor,
- *   owner decision 2026-12-22; a leaf without the stamp only has its hit refined, as before): the part of the ray inside the leaf is cut to
+ *   owner decision 2026-12-22; a leaf without the stamp only has its hit refined, as before the clip): the part of the ray inside the leaf is cut to
  *   the part inside the slab, a leaf where nothing is left is not hit and the scan goes on to the next, and the hit is
  *   the slab's centre plane {@code n . u = pos} held to the clipped part. A ray parallel to the slab is inside it or
  *   outside it for its whole length. A leaf with no slot for the entry face is not clipped. Where the builder has

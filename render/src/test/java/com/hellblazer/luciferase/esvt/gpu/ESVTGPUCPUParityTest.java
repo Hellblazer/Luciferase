@@ -486,7 +486,9 @@ class ESVTGPUCPUParityTest {
      * A contour index past the end of the contour buffer is no contour (Luciferase-r8jrw): the leaf is hit at its entry,
      * as the CPU reader does, and the kernel reads nothing past the buffer. The tree keeps its stamped nodes and loses
      * the second half of its contour table, so about half its leaves point past the end; a kernel that read past the
-     * buffer would clip those leaves with whatever lies there. Not run in CI (no GPU).
+     * buffer would clip those leaves with whatever lies there. Not run in CI (no GPU; gated by RUN_GPU_TESTS). It has no
+     * failing-first evidence: with the kernel's bounds check removed it still passed on Apple OpenCL, so it does not show
+     * the check works; it shows the CPU reader and the kernel agree on a truncated table.
      */
     @Test
     @DisplayName("GPU/CPU parity - a contour index past the buffer is no contour")
