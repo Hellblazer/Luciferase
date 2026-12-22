@@ -45,13 +45,13 @@ class DsocDeferredMoveTest {
         return Stream.of(DsocOcclusionScene.KINDS);
     }
 
-    private static Point3f at(DsocOcclusionScene scene, float[] unit) {
+    static Point3f at(DsocOcclusionScene scene, float[] unit) {
         var s = scene.kind.scale();
         return new Point3f(unit[0] * s, unit[1] * s, unit[2] * s);
     }
 
     /** First grid position (unit scale) that the dense oracle classifies as {@code wanted}, from {@code zFrom} on. */
-    private static float[] find(DsocOcclusionScene scene, int wanted, float zFrom, float h) {
+    static float[] find(DsocOcclusionScene scene, int wanted, float zFrom, float h) {
         for (float z = zFrom; z < 0.95f; z += 0.05f) {
             for (float y = 0.07f; y < 0.24f; y += 0.03f) {
                 for (float x = 0.32f; x < 0.69f; x += 0.03f) {
@@ -64,10 +64,10 @@ class DsocDeferredMoveTest {
         throw new AssertionError("no position of class " + wanted + " in the scene");
     }
 
-    private static final float H = 0.004f;
+    static final float H = 0.004f;
 
     /** One scene with entity {@code e} hidden behind an occluder and holding a TBV, and the spots used by the tests. */
-    private static final class Setup {
+    static final class Setup {
         final DsocOcclusionScene scene;
         final AbstractSpatialIndex<?, LongEntityID, String> index;
         final DsocController<?, LongEntityID, String> controller;

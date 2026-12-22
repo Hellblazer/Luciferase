@@ -135,6 +135,15 @@ cannot take the write lock, so a move that ends during a call made under the rea
 is not. The DSOC cull's result records (distance, closest point, visibility type, bounds) are the standard cull's
 records for the same entity.
 
+Limits of deferral. A deferred move does not touch the entity's dynamics, and only the newest destination is kept:
+when the move is applied the dynamics see one step from the stored position to it, so the velocity they estimate is
+the average over the whole deferral. A pending move is applied under the write lock with its check and its update
+inside one critical section, so a newer `updateEntity` is never overtaken by an older destination. The box tested at a
+pending destination is the entity's current box (bounds or collision shape changed while pending) translated by the
+move. `enableDSOC` takes the index's write lock for the swap (it applies the previous controller's pending moves,
+builds and publishes the new one under it) and throws `IllegalStateException` on a thread that holds the read lock; a
+cull or `nextFrame()` on such a thread does not block and leaves the move pending.
+
 ## Statistics
 
 ```java
