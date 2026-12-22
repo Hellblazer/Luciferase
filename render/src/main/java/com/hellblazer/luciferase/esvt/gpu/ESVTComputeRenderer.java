@@ -75,6 +75,7 @@ public final class ESVTComputeRenderer {
     // Render flag bits (must match shader)
     private static final int FLAG_COARSE_PASS = 1;
     private static final int FLAG_USE_COARSE_DATA = 2;
+    private static final int FLAG_DISTANCE_OUTPUT = 4;
 
     // Resource manager for GPU resources
     private final UnifiedResourceManager resourceManager = UnifiedResourceManager.getInstance();
@@ -104,6 +105,7 @@ public final class ESVTComputeRenderer {
 
     // Beam optimization state
     private int coarseSize = DEFAULT_COARSE_SIZE;
+    private boolean distanceOutput;
     private int coarseWidth;
     private int coarseHeight;
     private boolean beamOptimizationEnabled = false;
@@ -270,6 +272,12 @@ public final class ESVTComputeRenderer {
             throw new IllegalStateException("Renderer has been disposed");
         }
 
+        // Opt in: with the beam flag set this call takes the two-pass path (Luciferase-r8jrw); the default is the plain pass
+        if (beamOptimizationEnabled) {
+            renderFrameWithBeamOptimization(esvtMemory, viewMatrix, projMatrix, objectToWorld, tetreeToObject);
+            return;
+        }
+
         // Bind ESVT data
         esvtMemory.bindToShader(ESVT_BUFFER_BINDING);
 
@@ -295,8 +303,8 @@ public final class ESVTComputeRenderer {
         // Update camera uniforms
         updateCameraUniforms(viewMatrix, projMatrix, objectToWorld, tetreeToObject);
 
-        // Set render flags to 0 (no beam optimization)
-        updateRenderFlags(0);
+        // Set render flags (no beam optimization)
+        updateRenderFlags(distanceOutput ? FLAG_DISTANCE_OUTPUT : 0);
 
         // Bind output texture
         glBindImageTexture(OUTPUT_IMAGE_BINDING, outputTexture.getOpenGLId(), 0, false, 0,
@@ -357,6 +365,9 @@ public final class ESVTComputeRenderer {
      * Render a frame using beam optimization (two-pass rendering).
      * First pass renders at coarse resolution to gather t-min values,
      * second pass uses coarse data to skip empty space.
+     * <p>The second pass starts each ray where the coarse rays around it say the first surface is, less a margin (see
+     * {@code getBeamStart} in {@code raycast_esvt.comp}). It is not a bound: a surface thinner than the gap between two
+     * coarse rays can be skipped, and the ray then hits what is behind it.
      *
      * @param esvtMemory GPU memory containing ESVT node data
      * @param viewMatrix Camera view matrix
@@ -427,7 +438,7 @@ public final class ESVTComputeRenderer {
         // =====================================================================
         // PASS 2: Fine pass - full resolution with beam optimization
         // =====================================================================
-        updateRenderFlags(FLAG_USE_COARSE_DATA);
+        updateRenderFlags(FLAG_USE_COARSE_DATA | (distanceOutput ? FLAG_DISTANCE_OUTPUT : 0));
 
         // Bind coarse texture for reading (as sampler)
         glActiveTexture(GL_TEXTURE0 + COARSE_INPUT_BINDING);
@@ -458,7 +469,38 @@ public final class ESVTComputeRenderer {
     }
 
     /**
-     * Enable or disable beam optimization for subsequent render calls
+     * The output texture of the frames after this call holds, for each pixel, the distance of the hit along its ray as the
+     * four bytes of a float (little endian, 0xFFFFFFFF for a miss), where it would hold the colour: the tests compare the
+     * distances of the beam path with those of the plain path.
+     * <p><b>For testing only.</b>
+     */
+    public void setDistanceOutputForTesting(boolean enabled) {
+        this.distanceOutput = enabled;
+    }
+
+    /**
+     * The OpenGL id of the coarse pass's texture (R32F, {@link #getCoarseWidthForTesting()} by
+     * {@link #getCoarseHeightForTesting()}): the first-hit distance of the ray through the middle of each block of
+     * {@link #getCoarseSize()} pixels, 1e30 for a miss.
+     * <p><b>For testing only.</b>
+     */
+    public int getCoarseTextureIdForTesting() {
+        return coarseTexture.getOpenGLId();
+    }
+
+    /** <b>For testing only.</b> */
+    public int getCoarseWidthForTesting() {
+        return coarseWidth;
+    }
+
+    /** <b>For testing only.</b> */
+    public int getCoarseHeightForTesting() {
+        return coarseHeight;
+    }
+
+    /**
+     * Enable or disable beam optimization for subsequent render calls: while it is enabled, {@code renderFrame} takes the
+     * two-pass path of {@link #renderFrameWithBeamOptimization}, which is an approximation (see there). Off by default.
      *
      * @param enabled true to enable beam optimization
      */

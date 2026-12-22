@@ -201,22 +201,24 @@ public class ESVOPerformanceBenchmark {
             );
             checkError(errcode.get(0), "clCreateBuffer results");
             
-            long voxelBuffer = CL10.clCreateBuffer(
-                clContext,
-                CL10.CL_MEM_WRITE_ONLY,
-                rays.length * 4L, // uint per ray
-                errcode
-            );
-            checkError(errcode.get(0), "clCreateBuffer voxels");
+            // the normal and status of each ray (float4), and a far-pointer table that holds nothing (the kernel takes its size)
+            long normalBuffer = CL10.clCreateBuffer(clContext, CL10.CL_MEM_WRITE_ONLY, rays.length * 16L, errcode);
+            checkError(errcode.get(0), "clCreateBuffer normals");
+            long farBuffer = CL10.clCreateBuffer(clContext, CL10.CL_MEM_READ_ONLY, 4L, errcode);
+            checkError(errcode.get(0), "clCreateBuffer far pointers");
             
             // Set kernel arguments
             CL10.clSetKernelArg(clKernel, 0, rayBuffer);
             CL10.clSetKernelArg(clKernel, 1, octreeBuffer);
-            CL10.clSetKernelArg(clKernel, 2, resultBuffer);
-            CL10.clSetKernelArg(clKernel, 3, voxelBuffer);
+            // traverseOctree(rays, octree, farPointers, hitResults, maxDepth, sceneMin, sceneMax, normals, nodeCount, farCount)
+            CL10.clSetKernelArg(clKernel, 2, farBuffer);
+            CL10.clSetKernelArg(clKernel, 3, resultBuffer);
             CL10.clSetKernelArg(clKernel, 4, stack.ints(10)); // max depth
-            CL10.clSetKernelArg(clKernel, 5, stack.floats(0, 0, 0)); // scene min
-            CL10.clSetKernelArg(clKernel, 6, stack.floats(1, 1, 1)); // scene max
+            CL10.clSetKernelArg(clKernel, 5, stack.floats(0, 0, 0, 0)); // scene min (a float3 is 16 bytes)
+            CL10.clSetKernelArg(clKernel, 6, stack.floats(1, 1, 1, 0)); // scene max
+            CL10.clSetKernelArg(clKernel, 7, normalBuffer);
+            CL10.clSetKernelArg(clKernel, 8, stack.ints(Math.max(1, octree.length)));
+            CL10.clSetKernelArg(clKernel, 9, stack.ints(0));
             
             // Warmup
             for (int i = 0; i < WARMUP_ITERATIONS; i++) {
@@ -248,7 +250,8 @@ public class ESVOPerformanceBenchmark {
             CL10.clReleaseMemObject(rayBuffer);
             CL10.clReleaseMemObject(octreeBuffer);
             CL10.clReleaseMemObject(resultBuffer);
-            CL10.clReleaseMemObject(voxelBuffer);
+            CL10.clReleaseMemObject(normalBuffer);
+            CL10.clReleaseMemObject(farBuffer);
             
             return totalTime / BENCHMARK_ITERATIONS;
             

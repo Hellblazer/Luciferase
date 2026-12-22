@@ -69,11 +69,12 @@ class StackDepthOverflowTest {
     }
 
     /**
-     * TDD Test 3: Overflow handling sets hit=1
-     * Validates that stack overflow treats the position as a hit (graceful degradation)
+     * Test 3: an overflowed ray is not a hit.
+     * Luciferase-r8jrw: the kernel took the position for a hit (a made-up distance of tMin), which painted a wrong
+     * pixel and said nothing. The ray is flagged and the host counts it ({@code overflowedRays()}).
      */
     @Test
-    @DisplayName("Overflow handling sets hit=1 for graceful degradation")
+    @DisplayName("Overflow handling reports the ray and is not a hit")
     void testOverflowSetsHit() {
         var renderer = new DAGOpenCLRenderer(512, 512);
         var source = renderer.getKernelSource();
@@ -85,9 +86,8 @@ class StackDepthOverflowTest {
         // Extract the overflow handling block (next ~200 chars)
         var overflowBlock = source.substring(overflowIdx, Math.min(overflowIdx + 200, source.length()));
 
-        // Should set hit = 1
-        assertTrue(overflowBlock.contains("result.hit = 1") || overflowBlock.contains("hit = 1"),
-                "Overflow should set hit=1 for graceful degradation");
+        assertFalse(overflowBlock.contains("hit = 1"), "an overflowed ray is not a hit");
+        assertTrue(overflowBlock.contains("result.hit = 0"), "an overflowed ray has no hit");
     }
 
     /**

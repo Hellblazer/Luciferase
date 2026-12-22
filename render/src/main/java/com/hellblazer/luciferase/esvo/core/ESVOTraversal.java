@@ -50,6 +50,22 @@ public class ESVOTraversal {
             }
             return new Tree(data.nodes(), data.getFarPointers());
         }
+
+        /**
+         * The index of the child in {@code slot} of the node {@code parent}, as {@code OctreeBuilder} lays it out; -1
+         * when the node has no child there, the far-pointer entry is missing, or the index is not a node of the tree.
+         */
+        public int childOf(int parent, int slot) {
+            if (parent < 0 || parent >= nodes.length || slot < 0 || slot > 7 || !nodes[parent].hasChild(slot)) {
+                return -1;
+            }
+            var node = nodes[parent];
+            if (node.isFar() && (farPointers == null || node.getChildPtr() >= farPointers.length)) {
+                return -1;
+            }
+            int child = node.getChildIndex(slot, parent, node.isFar() ? farPointers : null);
+            return child > parent && child < nodes.length ? child : -1;
+        }
     }
 
     /** Cast a ray through {@code tree}, whose root is node 0. */

@@ -279,14 +279,28 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
     }
 
     /**
+     * Refuse data the kernel cannot walk. Called before {@link #uploadDataBuffers}, so a refusal leaves the previous
+     * upload as it was. The default accepts everything.
+     *
+     * @param data The data about to be uploaded
+     * @throws IllegalArgumentException with the reason, if the kernel cannot walk the data
+     */
+    protected void validateData(D data) {
+    }
+
+    /**
      * Upload data to GPU.
      *
      * @param data The sparse voxel data to upload
+     * @throws IllegalArgumentException if the data is one the kernel cannot walk ({@link #validateData})
      */
     public void uploadData(D data) {
         if (!initialized) {
             throw new IllegalStateException("Renderer not initialized");
         }
+
+        // A tree the kernel cannot walk is refused before anything of the last upload is changed
+        validateData(data);
 
         this.nodeCount = data.nodeCount();
         this.maxDepth = data.maxDepth();

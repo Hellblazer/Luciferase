@@ -1,14 +1,14 @@
 // ESVO Ray Traversal Kernel - OpenCL Implementation
 //
 // Stream A Phase 5 Optimization:
-// - MAX_TRAVERSAL_DEPTH: Stack depth [8, 32], default 16
+// - MAX_TRAVERSAL_DEPTH: levels of the tree the stack holds [8, 32], default 24 (one frame per level)
 // - Configurable via: -D MAX_TRAVERSAL_DEPTH=16
 // - Controls occupancy: 4 bytes × depth × threads
 // - Override with: -D MAX_TRAVERSAL_DEPTH=24
 
-// Can be overridden at compile time: -D MAX_TRAVERSAL_DEPTH=16
+// Can be overridden at compile time: -D MAX_TRAVERSAL_DEPTH=24; a tree deeper than this is reported (RAY_OVERFLOW)
 #ifndef MAX_TRAVERSAL_DEPTH
-#define MAX_TRAVERSAL_DEPTH 16    // Default: Stream A optimized for occupancy
+#define MAX_TRAVERSAL_DEPTH 24    // One frame per level, and the format has 23 levels (CAST_STACK_DEPTH) plus the root
 #endif
 
 // Ray data is read from a raw float buffer, NOT a struct pointer.
@@ -65,14 +65,6 @@ typedef struct {
     float3 max;
 } AABB;
 
-typedef struct {
-    uint nodeIdx;
-    float tEntry;
-    float tExit;
-    uint scale;
-    float3 pos;
-} StackEntry;
-
 // Ray-AABB intersection
 bool intersectAABB(Ray ray, AABB box, float* tEntry, float* tExit) {
     float3 invDir = 1.0f / ray.direction;
@@ -97,7 +89,39 @@ uint getChildIndex(float3 pos, float3 center) {
     return idx;
 }
 
+// Status of a ray, written in the w component of the normal buffer
+#define RAY_MISS       0.0f
+#define RAY_HIT        1.0f
+// The traversal stack was too small for the tree: the ray is reported as a miss and flagged. The host counts these.
+#define RAY_OVERFLOW   2.0f
+// The ray met a child index the tree does not have (not a node of octree[], or an entry farPointers[] lacks): the ray is
+// reported as a miss and flagged, and nothing is read from beyond the buffers. The host counts these.
+#define RAY_INVALID    3.0f
+
+// One frame per level of the tree on the path from the root: the node, where its cell is, and the children of it
+// that the ray has not been through yet. The stack is as deep as the tree is, not as wide as it branches.
+typedef struct {
+    uint childBase;    // index of the first child of the node (absolute)
+    uint childMask;    // the children the node has
+    uint pending;      // the children the ray has not tried yet
+    uint scale;        // level of the node, the root being 0
+    float3 pos;        // minimum corner of the cell of the node
+} Frame;
+
+// Is the node a voxel? A node with the leaf mask 0xFF is (the convention OctreeBuilder writes, and it writes contour
+// pointer 0 on every node), and so is a node with a contour pointer (hand-built trees).
+// Luciferase-r8jrw: with the contour pointer as the only test the kernel hit nothing on a builder tree.
+inline bool isVoxel(OctreeNode node) {
+    uint contourPtr = (node.contourData >> 8) & 0xFFFFFF;
+    return ((node.childDescriptor & LEAF_MASK_BITS) == LEAF_MASK_BITS) || contourPtr != 0;
+}
+
 // Main ray traversal kernel
+//
+// Depth first, the children of a node in order of the distance at which the ray enters them: the first voxel the ray
+// reaches is the nearest, so it stops the search of everything that enters behind it. The stack holds one frame per
+// level (Luciferase-r8jrw: it held every pending child, up to 7 per level, so a tree 6 levels deep could overflow a
+// stack of 16 and the children that did not fit were dropped without a word).
 __kernel void traverseOctree(
     __global const float* rays,   // tightly packed, RAY_STRIDE floats per ray
     __global const OctreeNode* octree,
@@ -105,14 +129,18 @@ __kernel void traverseOctree(
     __global float4* hitResults,  // xyz = hit point, w = distance
     const uint maxDepth,
     const float3 sceneMin,
-    const float3 sceneMax)
+    const float3 sceneMax,
+    __global float4* normals,     // xyz = normal of the nearest face of the voxel, w = RAY_MISS / RAY_HIT / RAY_OVERFLOW / RAY_INVALID
+    const uint nodeCount,         // nodes in octree[]
+    const uint farCount)          // entries in farPointers[]
 {
     int gid = get_global_id(0);
     Ray ray = loadRayFromBuffer(rays, gid);
 
     // Initialize result (distance < 0 means no hit)
     hitResults[gid] = (float4)(0.0f, 0.0f, 0.0f, -1.0f);
-    
+    normals[gid] = (float4)(0.0f, 0.0f, 0.0f, RAY_MISS);
+
     // Check scene bounds
     float tEntry, tExit;
     AABB sceneBounds = { sceneMin, sceneMax };
@@ -120,138 +148,136 @@ __kernel void traverseOctree(
         return;
     }
 
-    // Stack for traversal - size configurable via MAX_TRAVERSAL_DEPTH
-    // Reduced from hardcoded 32 for occupancy optimization (Stream A Phase 5)
-    // PRIVATE (per work-item), NOT __local: a __local array here is shared by the
-    // whole workgroup (LOCAL_WORK_SIZE=64) with no per-thread offset — a data race
-    // that corrupts every traversal. Same as esvt_ray_traversal.cl's private stack.
+    // PRIVATE (per work-item), NOT __local: a __local array here is shared by the whole workgroup
+    // (LOCAL_WORK_SIZE=64) with no per-thread offset, a data race that corrupts every traversal.
     // Fix: Luciferase-gva5z (Luciferase-0bn1q).
-    StackEntry stack[MAX_TRAVERSAL_DEPTH];
+    Frame stack[MAX_TRAVERSAL_DEPTH];
     int stackPtr = 0;
+    bool overflowed = false;
+    bool invalid = false;     // an index the tree does not have: nothing is read from beyond octree[] or farPointers[]
 
-    // Track stack overflow (graceful termination on overflow)
-    bool stackOverflowed = false;
-    
-    // Initialize root
-    stack[0].nodeIdx = 0;
-    stack[0].tEntry = tEntry;
-    stack[0].tExit = tExit;
-    stack[0].scale = 0;
-    stack[0].pos = sceneMin;
-    stackPtr = 1;
-    
     float closestHit = ray.tMax;
-    uint hitVoxel = 0;
+    bool found = false;
     float3 hitPoint = (float3)(0.0f);
-    
-    // Traverse octree
-    while (stackPtr > 0) {
-        StackEntry current = stack[--stackPtr];
-        
-        // Skip if beyond closest hit
-        if (current.tEntry > closestHit) {
-            continue;
-        }
-        
-        OctreeNode node = octree[current.nodeIdx];
-        
-        // Extract child mask from packed descriptor
-        uint childMask = (node.childDescriptor >> 8) & 0xFF;
-        
-        // Leaf node - check for voxel
-        if (childMask == 0 || current.scale >= maxDepth) {
-            // A voxel is a node with the leaf mask 0xFF (the convention OctreeBuilder writes, and it writes
-            // contour pointer 0 on every node) or a node with a contour pointer (hand-built trees).
-            // Luciferase-r8jrw: with the contour pointer as the only test the kernel hit nothing on a builder tree.
-            uint contourPtr = (node.contourData >> 8) & 0xFFFFFF;
-            bool isVoxel = ((node.childDescriptor & LEAF_MASK_BITS) == LEAF_MASK_BITS) || contourPtr != 0;
-            if (isVoxel && current.tEntry < closestHit) {
-                closestHit = current.tEntry;
-                hitVoxel = contourPtr != 0 ? contourPtr : 1u;  // Contour pointer as voxel data when there is one
-                hitPoint = ray.origin + ray.direction * closestHit;
+    float3 hitNormal = (float3)(0.0f);
+
+    // The node being entered: the root first, then each child the ray goes into
+    uint nodeIdx = 0;
+    uint scale = 0;
+    float3 cellMin = sceneMin;
+    float3 cellSize3 = sceneMax - sceneMin;
+    float cellTEntry = tEntry;
+    bool entering = true;
+
+    while (true) {
+        if (entering) {
+            entering = false;
+            if (nodeIdx >= nodeCount) {
+                invalid = true;
+                break;
             }
-            continue;
-        }
-        
-        // Internal node - traverse children
-        float nodeSize = (sceneMax.x - sceneMin.x) / (1 << (current.scale + 1));
-        float3 center = current.pos + nodeSize;
-        
-        // Determine traversal order based on ray direction
-        uint firstChild = getChildIndex(
-            ray.origin + ray.direction * current.tEntry, 
-            center);
-        
-        // Extract child pointer from packed descriptor.
-        //
-        // ENCODING CONVENTION (mirrors ESVONodeUnified.getChildIndex / OctreeBuilder):
-        //   Near (far flag clear): childPtr is a RELATIVE offset from the current node index.
-        //     Correct child index = current.nodeIdx + childPtr + popcount(sparse-offset)
-        //   Far (far flag set):    childPtr is an index into farPointers[]; farPointers[childPtr]
-        //     is likewise a RELATIVE offset from the current node index.
-        //     Correct child index = current.nodeIdx + farPointers[childPtr] + popcount(sparse-offset)
-        //
-        // Both paths add current.nodeIdx to convert the stored relative offset to an absolute
-        // array index — matching the CPU reference ESVONodeUnified.getChildIndex.
-        // Fix: Luciferase-04ubq (Luciferase-0bn1q).
-        uint rawChildPtr = (node.childDescriptor >> 17) & 0x3FFF;
-        uint childPtr;
-        if (node.childDescriptor & FAR_FLAG_BIT) {
-            // Far case: dereference the far-pointer table to get the relative offset,
-            // then add the current node index so the result is an absolute array index.
-            // This matches CPU: currentNodeIdx + farPointers[childPtr] + getChildOffset(childIdx)
-            childPtr = current.nodeIdx + (uint) farPointers[rawChildPtr];
-        } else {
-            // Near case: add current.nodeIdx to convert relative offset to absolute index.
-            // This matches CPU: currentNodeIdx + rawChildPtr + getChildOffset(childIdx)
-            childPtr = current.nodeIdx + rawChildPtr;
+            OctreeNode node = octree[nodeIdx];
+            uint childMask = (node.childDescriptor >> 8) & 0xFF;
+
+            if (childMask == 0 || scale >= maxDepth) {
+                // A leaf: a hit when the node is a voxel. The root is the cube itself and is never a voxel: a voxel is a
+                // child of a node, as the reader ESVOTraversal has it.
+                if (scale > 0 && isVoxel(node) && cellTEntry < closestHit) {
+                    closestHit = cellTEntry;
+                    found = true;
+                    hitPoint = ray.origin + ray.direction * cellTEntry;
+                    // The normal of the face of the voxel the hit point is nearest to, by the rule of ESVOTraversal
+                    float3 toHit = hitPoint - (cellMin + cellSize3 * 0.5f);
+                    float3 a = fabs(toHit);
+                    if (a.x > a.y && a.x > a.z) {
+                        hitNormal = (float3)(toHit.x < 0.0f ? -1.0f : 1.0f, 0.0f, 0.0f);
+                    } else if (a.y > a.z) {
+                        hitNormal = (float3)(0.0f, toHit.y < 0.0f ? -1.0f : 1.0f, 0.0f);
+                    } else {
+                        hitNormal = (float3)(0.0f, 0.0f, toHit.z < 0.0f ? -1.0f : 1.0f);
+                    }
+                }
+            } else {
+                if (stackPtr >= MAX_TRAVERSAL_DEPTH) {
+                    overflowed = true;
+                    break;
+                }
+                // Child pointer: relative to the node, through the far-pointer table when the node has the far flag
+                //   Near: childBase = nodeIdx + childPtr
+                //   Far:  childBase = nodeIdx + farPointers[childPtr]
+                // Fix: Luciferase-04ubq (Luciferase-0bn1q).
+                uint rawChildPtr = (node.childDescriptor >> 17) & 0x3FFF;
+                uint base;
+                if (node.childDescriptor & FAR_FLAG_BIT) {
+                    if (rawChildPtr >= farCount) {
+                        invalid = true;
+                        break;
+                    }
+                    base = nodeIdx + (uint) farPointers[rawChildPtr];
+                } else {
+                    base = nodeIdx + rawChildPtr;
+                }
+                stack[stackPtr].childBase = base;
+                stack[stackPtr].childMask = childMask;
+                stack[stackPtr].pending = childMask;
+                stack[stackPtr].scale = scale;
+                stack[stackPtr].pos = cellMin;
+                stackPtr++;
+            }
         }
 
-        // Add children to stack in reverse order for correct traversal
-        for (int i = 7; i >= 0; i--) {
-            if (!(childMask & (1 << i))) {
+        if (stackPtr == 0) {
+            break;
+        }
+
+        // The pending child of the top frame the ray enters first
+        int top = stackPtr - 1;
+        float3 half3 = (sceneMax - sceneMin) / (float) (2u << stack[top].scale);   // size of a child cell
+        int best = -1;
+        float bestEntry = INFINITY;
+        float bestExit = 0.0f;
+        for (int i = 0; i < 8; i++) {
+            if (!(stack[top].pending & (1u << i))) {
                 continue;
             }
-
-            // Calculate child bounds
-            float3 childMin = current.pos;
-            float3 childMax = current.pos + nodeSize * 2.0f;
-
-            if (i & 1) childMin.x += nodeSize;
-            else childMax.x -= nodeSize;
-            if (i & 2) childMin.y += nodeSize;
-            else childMax.y -= nodeSize;
-            if (i & 4) childMin.z += nodeSize;
-            else childMax.z -= nodeSize;
-
-            AABB childBox = { childMin, childMax };
-            float childTEntry, childTExit;
-
-            if (intersectAABB(ray, childBox, &childTEntry, &childTExit)) {
-                if (childTEntry < closestHit) {
-                    // Check for stack overflow - graceful termination if depth exceeded
-                    if (stackPtr >= MAX_TRAVERSAL_DEPTH - 1) {
-                        stackOverflowed = true;
-                        // Continue ray traversal with best hit found so far
-                        // This prevents crashes and allows graceful degradation
-                        continue;
-                    }
-                    // Sparse indexing: base ptr + popcount(child_mask & ((1 << i) - 1))
-                    uint childIdx = childPtr + popcount(childMask & ((1 << i) - 1));
-                    stack[stackPtr].nodeIdx = childIdx;
-                    stack[stackPtr].tEntry = childTEntry;
-                    stack[stackPtr].tExit = childTExit;
-                    stack[stackPtr].scale = current.scale + 1;
-                    stack[stackPtr].pos = childMin;
-                    stackPtr++;
+            float3 childMin = stack[top].pos + (float3)((i & 1) ? half3.x : 0.0f, (i & 2) ? half3.y : 0.0f, (i & 4) ? half3.z : 0.0f);
+            AABB childBox = { childMin, childMin + half3 };
+            float childEntry, childExit;
+            if (intersectAABB(ray, childBox, &childEntry, &childExit) && childEntry < closestHit) {
+                if (childEntry < bestEntry) {
+                    best = i;
+                    bestEntry = childEntry;
+                    bestExit = childExit;
                 }
+            } else {
+                stack[top].pending &= ~(1u << i);   // the ray does not go into it, or goes in behind the hit
             }
         }
+        if (best < 0) {
+            stackPtr--;
+            continue;
+        }
+        stack[top].pending &= ~(1u << best);
+
+        nodeIdx = stack[top].childBase + popcount(stack[top].childMask & ((1u << best) - 1u));
+        scale = stack[top].scale + 1;
+        cellSize3 = half3;
+        cellMin = stack[top].pos + (float3)((best & 1) ? half3.x : 0.0f, (best & 2) ? half3.y : 0.0f, (best & 4) ? half3.z : 0.0f);
+        cellTEntry = bestEntry;
+        entering = true;
     }
-    
-    // Write results (if we hit something, closestHit < ray.tMax)
-    if (hitVoxel != 0 && closestHit < ray.tMax) {
+
+    if (overflowed) {
+        normals[gid] = (float4)(0.0f, 0.0f, 0.0f, RAY_OVERFLOW);
+        return;
+    }
+    if (invalid) {
+        normals[gid] = (float4)(0.0f, 0.0f, 0.0f, RAY_INVALID);
+        return;
+    }
+    if (found) {
         hitResults[gid] = (float4)(hitPoint.x, hitPoint.y, hitPoint.z, closestHit);
+        normals[gid] = (float4)(hitNormal.x, hitNormal.y, hitNormal.z, RAY_HIT);
     }
 }
 
