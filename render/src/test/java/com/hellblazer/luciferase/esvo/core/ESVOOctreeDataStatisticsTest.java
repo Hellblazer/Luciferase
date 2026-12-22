@@ -95,4 +95,24 @@ class ESVOOctreeDataStatisticsTest {
         var thrown = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, data::updateStatistics);
         assertTrue(thrown.getMessage().contains("no node 0"), thrown.getMessage());
     }
+
+    @Test
+    void theShapeIsWalkedOncePerStateOfTheData() {
+        var data = TreeRays.block(8, 24, 5);
+        var first = ESVOTreeShape.of(data);
+        assertTrue(first == ESVOTreeShape.of(data), "the same walk is returned while the data is as it was");
+        assertTrue(first == data.shape());
+        long before = data.modificationCount();
+
+        data.setNode(0, data.getNode(0));
+        assertTrue(data.modificationCount() > before, "setting a node is a change");
+        var second = ESVOTreeShape.of(data);
+        assertTrue(second != first, "and the next walk is a new one");
+        assertEquals(first, second, "of the same tree, so with the same figures");
+
+        data.setFarPointers(data.getFarPointers());
+        assertTrue(ESVOTreeShape.of(data) != second, "the far-pointer table is part of the state");
+        data.clear();
+        assertEquals(0, ESVOTreeShape.of(data).nodes(), "an emptied tree has no nodes");
+    }
 }
