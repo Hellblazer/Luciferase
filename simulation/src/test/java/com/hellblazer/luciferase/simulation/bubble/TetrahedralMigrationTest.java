@@ -70,8 +70,10 @@ class TetrahedralMigrationTest {
 
     @Test
     void testMigrationCreation() {
-        assertNotNull(migration);
-        assertNotNull(migration.getMetrics());
+        var metrics = migration.getMetrics();
+
+        assertEquals(0, metrics.getTotalMigrations());
+        assertEquals(0, metrics.getUniquePairCount());
     }
 
     @Test

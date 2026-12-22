@@ -87,11 +87,10 @@ class VolumeAnimatorCloseTest {
 
     @Test
     void tryWithResourcesCompiles() {
-        // Compile-time proof that VolumeAnimator implements AutoCloseable
         try (var animator = new VolumeAnimator("va-twr-" + System.nanoTime())) {
-            assertNotNull(animator);
+            assertNotNull(Kairos.queryController(), "the animator binds its controller to this thread");
         }
-        // Reaching here without compile error IS the test
+        assertNull(Kairos.queryController(), "leaving the block closes the animator, which unbinds it");
     }
 
     @Test

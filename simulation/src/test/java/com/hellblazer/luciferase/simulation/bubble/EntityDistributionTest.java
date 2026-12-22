@@ -116,12 +116,15 @@ class EntityDistributionTest {
 
         distribution.distribute(entities);
 
-        // Verify bubbles have non-null bounds
+        // Bounds are calculated from the entities each bubble took
+        int held = 0;
         for (var bubble : grid.getAllBubbles()) {
-            if (bubble.entityCount() > 0) {
-                assertNotNull(bubble.bounds(), "Bubble with entities should have bounds");
+            for (var record : bubble.getAllEntityRecords()) {
+                assertTrue(bubble.bounds().contains(record.position()), "bounds must cover " + record.id());
+                held++;
             }
         }
+        assertEquals(2, held, "both entities are placed");
     }
 
     @Test

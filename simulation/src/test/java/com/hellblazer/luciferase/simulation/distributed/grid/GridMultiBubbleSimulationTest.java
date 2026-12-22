@@ -197,7 +197,8 @@ class GridMultiBubbleSimulationTest {
         var sim = new GridMultiBubbleSimulation(config, 50, WorldBounds.DEFAULT);
 
         var metrics = sim.getMetrics();
-        assertNotNull(metrics);
+        assertEquals(0, metrics.getTotalTicks(), "nothing has ticked");
+        assertEquals(0, metrics.getTotalEntitiesProcessed());
 
         sim.close();
     }
@@ -205,12 +206,28 @@ class GridMultiBubbleSimulationTest {
     @Test
     void testCustomBehavior() {
         var config = GridConfiguration.square(2, 100f);
-        var behavior = new FlockingBehavior();
+        var asked = new java.util.concurrent.atomic.AtomicBoolean();
+        var behavior = new FlockingBehavior() {
+            @Override
+            public javax.vecmath.Vector3f computeVelocity(String entityId, javax.vecmath.Point3f position,
+                                                          javax.vecmath.Vector3f velocity,
+                                                          com.hellblazer.luciferase.simulation.bubble.EnhancedBubble bubble,
+                                                          float deltaTime) {
+                asked.set(true);
+                return super.computeVelocity(entityId, position, velocity, bubble, deltaTime);
+            }
+        };
         var sim = new GridMultiBubbleSimulation(config, 50, WorldBounds.DEFAULT, behavior);
-
-        assertNotNull(sim);
-
-        sim.close();
+        try {
+            sim.start();
+            var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+            while (!asked.get() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+        } finally {
+            sim.close();
+        }
+        assertTrue(asked.get(), "the simulation moves its entities with the behaviour it was given");
     }
 
     @Test
