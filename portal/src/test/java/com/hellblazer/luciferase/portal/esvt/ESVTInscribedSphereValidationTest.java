@@ -136,11 +136,18 @@ class ESVTInscribedSphereValidationTest {
         System.out.printf("ESVT: %d nodes, %d leaves, depth %d%n",
             data.nodeCount(), data.leafCount(), data.maxDepth());
 
-        // The key test: leaf count should be proportional to voxel count
-        // (some voxels may share nodes, so leaves <= voxels)
+        // The key test: leaf count should be proportional to voxel count. Each voxel is a box and the builder marks
+        // every leaf tetrahedron it meets. The grid cube fills 0.8 of the unit cube, so a voxel is 0.025 wide and a
+        // depth-5 cell 0.03125: a voxel meets at most 2 cells along each axis, 8 cells of 6 tetrahedra, so at most 48
+        // leaves. That is the bound on the counts, not a tight one: the measured figure is 4,479 leaves for 1,048
+        // voxels, 4.3 per voxel, and no tighter figure follows from the cell geometry without working out which
+        // tetrahedra of the 8 cells a box of this size can meet. In the other direction a leaf lies in one cell, 0.03125
+        // wide, and meets at most 3 voxels per axis, 27 voxels, so there are at least voxels / 27 leaves.
         assertTrue(data.leafCount() > 0, "Should have leaves");
-        assertTrue(data.leafCount() <= voxels.size() * 2,
-            "Leaf count should be reasonable relative to input voxels");
+        assertTrue(data.leafCount() <= voxels.size() * 48,
+            "A voxel meets at most 48 leaves, so the tree has at most 48 per input voxel");
+        assertTrue(data.leafCount() >= voxels.size() / 27,
+            "A leaf meets at most 27 voxels, so the tree has at least one leaf per 27 voxels");
 
         // Compare with building WITHOUT grid resolution (legacy behavior)
         var bridgeLegacy = new ESVTBridge();

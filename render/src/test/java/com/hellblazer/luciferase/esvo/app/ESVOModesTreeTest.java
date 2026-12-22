@@ -167,4 +167,129 @@ class ESVOModesTreeTest {
         // The diagonal at level 3 is sqrt(3) / 8 = 0.2165
         assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, vertex, new Vector3f(1, 0, 0), 4, 0.2165f, 3), 1e-6f);
     }
+
+    /** A plane of voxels one thick at level 3, z in [0.375, 0.5), over the whole of x and y: nothing above it. */
+    private static ESVOTraversal.Tree flatPlane(Vector3f... extra) {
+        var points = new java.util.ArrayList<Vector3f>(List.of(extra));
+        for (int x = 0; x < 8; x++) {
+            for (int y = 0; y < 8; y++) {
+                points.add(new Vector3f((x + 0.5f) / 8, (y + 0.5f) / 8, 0.4f));
+            }
+        }
+        return ESVOAmbientMode.buildTree(points, 3);
+    }
+
+    /**
+     * A vertex on a flat surface with nothing above it is fully lit. It sits at the bottom of its voxel (z = 0.38, the
+     * layer's top is 0.5), where a ray at a low angle (the first of 4 samples rises 0.354 of its length) starts at
+     * z = 0.38 + 0.354 * 0.2165 = 0.457, inside the layer, and met a voxel of the surface the vertex is on: the value was
+     * 0.75 for 4 samples and below 1 for 64.
+     */
+    @Test
+    void aVertexOnAFlatSurfaceWithNothingAboveItReadsOne() {
+        var vertex = new Vector3f(0.5f, 0.5f, 0.38f);
+        var normal = new Vector3f(0, 0, 1);
+        var tree = flatPlane();
+        assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, vertex, normal, 4, 0.5f, 3), 1e-6f);
+        assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, vertex, normal, 64, 0.5f, 3), 1e-6f);
+        // at the top of its voxel, and at the edge of the plane
+        assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, new Vector3f(0.5f, 0.5f, 0.49f), normal, 64, 0.5f, 3), 1e-6f);
+        assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, new Vector3f(0.99f, 0.5f, 0.38f), normal, 64, 0.5f, 3), 1e-6f);
+    }
+
+    /** A wall above the surface still counts: a second plane of voxels 0.3 above the vertex covers every ray that reaches it. */
+    @Test
+    void aCeilingAboveAFlatSurfaceOccludesIt() {
+        var points = new java.util.ArrayList<Vector3f>();
+        for (int x = 0; x < 8; x++) {
+            for (int y = 0; y < 8; y++) {
+                points.add(new Vector3f((x + 0.5f) / 8, (y + 0.5f) / 8, 0.4f));    // the surface, z in [0.375, 0.5)
+                points.add(new Vector3f((x + 0.5f) / 8, (y + 0.5f) / 8, 0.8f));    // the ceiling, z in [0.75, 0.875)
+            }
+        }
+        var tree = ESVOAmbientMode.buildTree(points, 3);
+        var vertex = new Vector3f(0.5f, 0.5f, 0.38f);
+        // The ceiling is 0.37 above the vertex (z = 0.75). A ray of direction z-component x starts 0.2165 x up and has
+        // 0.2835 of length left, so it reaches the ceiling when 0.2165 x + 0.2835 x >= 0.37, x >= 0.74: samples 2 and 3
+        // (0.791, 0.935), not 0 and 1 (0.354, 0.612): 1 - 2/4.
+        assertEquals(0.5f, ESVOAmbientMode.aoValue(tree, vertex, new Vector3f(0, 0, 1), 4, 0.5f, 3), 1e-6f);
+    }
+
+    /**
+     * A crease: the floor of {@link #flatPlane}, and a wall one voxel thick (x in [0.5, 0.625)) from the floor up to z = 1,
+     * at a vertex of the floor 0.12 from the wall. The values are what the rule gives, pinned: the hemisphere above the
+     * floor is half open (rays toward -x leave) and half against the wall (rays with a +x component meet it above the
+     * layer), less the rays that are too low to leave the layer before they meet the wall.
+     */
+    @Test
+    void aCreaseOfAFloorAndAWallAtTheVertexIsPinned() {
+        var points = new java.util.ArrayList<Vector3f>();
+        for (int x = 0; x < 8; x++) {
+            for (int y = 0; y < 8; y++) {
+                points.add(new Vector3f((x + 0.5f) / 8, (y + 0.5f) / 8, 0.4f));    // the floor, z in [0.375, 0.5)
+            }
+        }
+        for (int y = 0; y < 8; y++) {
+            for (int z = 4; z < 8; z++) {
+                points.add(new Vector3f(0.5625f, (y + 0.5f) / 8, (z + 0.5f) / 8)); // the wall, x in [0.5, 0.625), z from 0.5
+            }
+        }
+        var tree = ESVOAmbientMode.buildTree(points, 3);
+        var vertex = new Vector3f(0.38f, 0.5f, 0.38f);
+        var normal = new Vector3f(0, 0, 1);
+        // 0.12 from the wall: 4 samples give 0.75, 64 give 39 of 64 unoccluded
+        assertEquals(0.75f, ESVOAmbientMode.aoValue(tree, vertex, normal, 4, 0.5f, 3), 1e-6f);
+        assertEquals(0.609375f, ESVOAmbientMode.aoValue(tree, vertex, normal, 64, 0.5f, 3), 1e-6f);
+        // 0.05 from the wall reads lighter, 52 of 64, not darker: a hit on the wall less than a diagonal (0.2165) above the
+        // vertex's plane counts as the vertex's own layer and the ray goes on past it, and the nearer the wall, the larger
+        // the share of the rays that meet it that low (the same limit as the README sentence on occluders under 1.73 voxels)
+        assertEquals(0.8125f, ESVOAmbientMode.aoValue(tree, new Vector3f(0.45f, 0.5f, 0.38f), normal, 64, 0.5f, 3), 1e-6f);
+        // 0.4 from the wall is beyond what a ray of radius 0.5 less the start reaches
+        assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, new Vector3f(0.1f, 0.5f, 0.38f), normal, 64, 0.5f, 3), 1e-6f);
+    }
+
+    /**
+     * A plane tilted 45 degrees about y, as the staircase of voxels one thick at level 3 (a voxel per 1/8 step in x and z). A
+     * vertex on it, with the normal of the plane: the value the rule gives is pinned; the staircase's treads are voxels
+     * the layer rule has to skip, and a step is up to one diagonal high.
+     */
+    @Test
+    void aTiltedPlaneIsPinned() {
+        var points = new java.util.ArrayList<Vector3f>();
+        for (int x = 0; x < 8; x++) {
+            for (int y = 0; y < 8; y++) {
+                points.add(new Vector3f((x + 0.5f) / 8, (y + 0.5f) / 8, (x + 0.5f) / 8));   // z = x, one voxel per step
+            }
+        }
+        var tree = ESVOAmbientMode.buildTree(points, 3);
+        var vertex = new Vector3f(0.5f, 0.5f, 0.5f);
+        var normal = new Vector3f(-0.70710678f, 0, 0.70710678f);
+        // the treads of the staircase are within a diagonal of the plane, so the whole plane reads 1
+        assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, vertex, normal, 4, 0.5f, 3), 1e-6f);
+        assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, vertex, normal, 64, 0.5f, 3), 1e-6f);
+        assertEquals(1.0f, ESVOAmbientMode.aoValue(tree, new Vector3f(0.3f, 0.5f, 0.3f), normal, 64, 0.5f, 3), 1e-6f);
+    }
+
+    @Test
+    void zeroOrFewerLevelsAreRefusedWithAMessage() {
+        var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> ESVOAmbientMode.aoLevel(0));
+        assertTrue(e.getMessage().contains("at least 1") && e.getMessage().contains("0"), e.getMessage());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> ESVOAmbientMode.aoLevel(-3));
+        assertEquals(0, ESVOAmbientMode.aoLevel(1));
+        assertEquals(3, ESVOAmbientMode.aoLevel(9));
+    }
+
+    @Test
+    void aFailedVertexFailsTheComputationInsteadOfLeavingAZero() throws Exception {
+        var values = ESVOAmbientMode.computeInParallel(100, 4, i -> i * 0.01f);
+        assertEquals(0.5f, values[50], 1e-6f);
+        assertEquals(0.99f, values[99], 1e-6f);
+        var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> ESVOAmbientMode.computeInParallel(100, 4, i -> {
+            if (i == 37) {
+                throw new ArithmeticException("vertex 37");
+            }
+            return 1.0f;
+        }));
+        assertTrue(e.getMessage().contains("vertex 37"), e.getMessage());
+    }
 }

@@ -71,7 +71,8 @@ public class ESVTStructureValidator {
     }
 
     /**
-     * Validation configuration options.
+     * Validation configuration options. {@code strictMode} no longer changes the verdict: the structure is valid
+     * exactly when no check that is switched on found an error.
      */
     public record Config(
         boolean validatePointers,
@@ -276,7 +277,10 @@ public class ESVTStructureValidator {
 
         int totalErrors = invalidNodes + pointerErrors + typeErrors +
                          countMismatches + farPointerErrors + contourErrors;
-        boolean valid = !config.strictMode || totalErrors == 0;
+        // Every counted error makes the structure invalid, in every mode. This used to read
+        // "!strictMode || totalErrors == 0", which made the default mode report any structure valid, 43 pointer
+        // errors included (Luciferase-r8jrw).
+        boolean valid = totalErrors == 0;
 
         if (totalErrors > 0) {
             log.debug("ESVT validation found {} errors in {} nodes", totalErrors, nodes.length);

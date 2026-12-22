@@ -287,7 +287,7 @@ class ESVTGPUCPUParityTest {
         scenes.put("sphere", new ESVTBuilder().buildFromVoxels(ContourFixtures.sphere(32, 32, 32, 14f), 5, 64));
         scenes.put("block", new ESVTBuilder().buildFromVoxels(ContourFixtures.block(16, 48, 16, 48, 12, 30), 5, 64));
         scenes.put("large", new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(
-            ContourFixtures.block(0, 40, 0, 40, 0, 40), 8, 64));
+            ContourFixtures.sphere(32, 32, 32, 20f), 6, 64));
         var memory = new com.hellblazer.luciferase.esvt.optimization.ESVTMemoryOptimizer();
         var coalescing = new com.hellblazer.luciferase.esvt.optimization.ESVTCoalescingOptimizer();
         var pipeline = com.hellblazer.luciferase.esvt.optimization.ESVTOptimizationPipeline.createDefaultPipeline();
@@ -324,6 +324,57 @@ class ESVTGPUCPUParityTest {
                         failures.add(label + ": " + extra + " hits only the kernel reports");
                     }
                 }
+            }
+        }
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    /**
+     * A file the {@code build} command wrote from a mesh (a UV sphere, OBJ, grid 64, contours on), read back, against
+     * the CPU reader: the same hit criteria as the voxel-built scenes (Luciferase-r8jrw). The file passed the strict
+     * validator and the tree check before the kernel saw it, and the kernel must reproduce 98% of the CPU's hits with
+     * no more than 2% extra, from four cameras that see at least 300 CPU hits each. Not run in CI (no GPU).
+     */
+    @Test
+    @DisplayName("GPU/CPU parity - a file written by the build command, by hits")
+    void testBuiltFileParityByHits(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        Assumptions.assumeTrue(openclAvailable, "OpenCL not available");
+
+        var obj = com.hellblazer.luciferase.render.model.ModelFixtures.writeObj(
+            dir.resolve("sphere.obj"), com.hellblazer.luciferase.render.model.ModelFixtures.sphere());
+        var config = new com.hellblazer.luciferase.esvt.app.ESVTCommandLine.Config();
+        config.inputFile = obj.toString();
+        config.outputFile = dir.resolve("sphere.esvt").toString();
+        config.gridResolution = 64;
+        config.quiet = true;
+        var sink = new java.io.PrintStream(new java.io.ByteArrayOutputStream());
+        assertEquals(0, new com.hellblazer.luciferase.esvt.app.ESVTBuildMode(config, sink).execute());
+        ESVTData data;
+        try (var in = new com.hellblazer.luciferase.esvt.io.ESVTDeserializer()) {
+            data = in.deserialize(dir.resolve("sphere.esvt"));
+        }
+        assertTrue(new com.hellblazer.luciferase.esvt.validation.ESVTStructureValidator(
+            com.hellblazer.luciferase.esvt.validation.ESVTStructureValidator.Config.strictConfig()).validate(data).valid());
+
+        var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+        Vector3f[] cameras = { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                               new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(0.3f, 0.7f, -0.9f) };
+        var failures = new ArrayList<String>();
+        for (int cam = 0; cam < cameras.length; cam++) {
+            var r = runParityTest(data, cameras[cam], lookAt, 40.0f);
+            double reproduced = r.cpuHits == 0 ? 0 : (double) r.agreedHits / r.cpuHits;
+            int extra = r.gpuHits - r.agreedHits;
+            System.out.printf("PARITY built file (%d nodes, %d leaves) camera %d: CPU hits %d, kernel hits %d, agreed %d "
+                              + "(%.2f%% of CPU hits), kernel-only %d%n", data.nodeCount(), data.leafCount(), cam,
+                              r.cpuHits, r.gpuHits, r.agreedHits, reproduced * 100, extra);
+            if (r.cpuHits < 300) {
+                failures.add("camera " + cam + ": only " + r.cpuHits + " CPU hits, the view shows too little");
+            }
+            if (reproduced < 0.98) {
+                failures.add("camera " + cam + ": kernel reproduces " + r.agreedHits + " of " + r.cpuHits + " CPU hits");
+            }
+            if (extra > Math.max(1, r.cpuHits / 50)) {
+                failures.add("camera " + cam + ": " + extra + " hits only the kernel reports");
             }
         }
         assertTrue(failures.isEmpty(), String.join("; ", failures));

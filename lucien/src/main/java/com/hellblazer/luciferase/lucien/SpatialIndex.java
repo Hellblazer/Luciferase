@@ -564,7 +564,13 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     void traverseRegion(TreeVisitor<Key, ID, Content> visitor, Spatial region, TraversalStrategy strategy);
 
     /**
-     * Update an entity's position
+     * Update an entity's position.
+     * <p>
+     * With DSOC enabled on the index, a move of an entity that is hidden behind a valid temporal bounding volume may
+     * be deferred: the call returns, and position queries, k-NN, range, ray and collision queries see the previous
+     * position until the deferral ends (the entity is visible at the new position, the TBV expires, DSOC is switched
+     * off or skipped for a cull, or the entity is updated again), when the move is applied. See
+     * {@code AbstractSpatialIndex#updateEntity}.
      *
      * @param entityId    the entity ID
      * @param newPosition the new position

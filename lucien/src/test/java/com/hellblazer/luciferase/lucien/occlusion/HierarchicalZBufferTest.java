@@ -498,6 +498,76 @@ public class HierarchicalZBufferTest {
                 "rendering a beyond-far occluder must be a clean no-op");
     }
 
+    /**
+     * The pyramid is kept current as occluders are rendered: a rebuild of it from the base level changes nothing, on
+     * a 100 x 60 buffer (not a power of two, not square) with several occluders (Luciferase-8znoq.71).
+     */
+    @Test
+    void renderingKeepsThePyramidCurrentSoARebuildChangesNothing() throws Exception {
+        var buf = new HierarchicalZBuffer(100, 60, 3);
+        buf.updateCamera(createRowMajorTranslationView(10f), createRowMajorPerspective(60f, 100f / 60f, 0.1f, 100f),
+                         0.1f, 100f);
+        buf.renderOccluder(new EntityBounds(new Point3f(-3f, -2f, -2f), new Point3f(1f, 2f, 2f)));
+        buf.renderOccluder(new EntityBounds(new Point3f(0f, -1f, -4f), new Point3f(4f, 3f, -1f)));
+        buf.renderOccluder(new EntityBounds(new Point3f(-1f, 0.5f, 3f), new Point3f(0.5f, 1f, 4f)));
+        buf.renderOccluder(new EntityBounds(new Point3f(2f, -3f, -1f), new Point3f(3f, -2.5f, 0f)));
+        var field = HierarchicalZBuffer.class.getDeclaredField("zBuffers");
+        field.setAccessible(true);
+        var before = snapshot((float[][]) field.get(buf));
+        boolean anyWritten = false;
+        for (float v : before[0]) {
+            anyWritten |= v < 1f;
+        }
+        assertTrue(anyWritten, "the occluders wrote to the base level");
+        buf.updateHierarchy();
+        var after = (float[][]) field.get(buf);
+        assertEquals(before.length, after.length);
+        for (int level = 0; level < before.length; level++) {
+            assertArrayEquals(before[level], after[level], "level " + level + " is as the rendering left it");
+        }
+    }
+
+    /**
+     * A pixel flush with the edge of a face is not claimed: float rounding in the projection can put the edge a few
+     * ulps to either side of the pixel boundary, so the face's coverage is inset by {@code slackFor(...)} and a pixel
+     * that touches the edge is left unwritten (Luciferase-8znoq.71). The camera is orthographic with one world unit
+     * per pixel, so the face's edges land exactly on pixel boundaries: x from 10 to 20, y from 10 to 30.
+     */
+    @Test
+    void aPixelFlushWithTheEdgeOfAFaceIsNotClaimedAndOneInsideIs() throws Exception {
+        var buf = new HierarchicalZBuffer(64, 48, 3);
+        buf.updateCamera(createIdentityMatrix(), createRowMajorOrthographic(-32, 32, -24, 24, 0.1f, 100f), 0.1f, 100f);
+        buf.renderOccluder(new EntityBounds(new Point3f(-22f, -14f, -20f), new Point3f(-12f, 6f, -10f)));
+        var field = HierarchicalZBuffer.class.getDeclaredField("zBuffers");
+        field.setAccessible(true);
+        var base = ((float[][]) field.get(buf))[0];
+        int row = 20 * 64;
+        assertTrue(base[row + 11] < 1f, "a pixel wholly inside the face is claimed");
+        assertTrue(base[row + 18] < 1f, "so is the last one that is clear of the edge");
+        assertEquals(1f, base[row + 19], "a pixel flush with the right edge is not");
+        assertEquals(1f, base[row + 10], "nor one flush with the left edge");
+        assertEquals(1f, base[10 * 64 + 15], "nor a row flush with the bottom edge");
+        assertEquals(1f, base[29 * 64 + 15], "nor a row flush with the top edge");
+    }
+
+    /** The slack grows with the coordinates: a fixed margin is below one ulp of a coordinate of 1e5 pixels. */
+    @Test
+    void theRoundingSlackIsAtLeastAMilliPixelAndAtLeastEightUlps() {
+        assertTrue(HierarchicalZBuffer.slackFor(0f) >= 1e-3f);
+        assertTrue(HierarchicalZBuffer.slackFor(512f) >= 1e-3f);
+        for (float c : new float[] { 1e4f, 1e5f, 5e5f }) {
+            assertTrue(HierarchicalZBuffer.slackFor(c) >= 8f * Math.ulp(c), "slack at " + c);
+        }
+    }
+
+    private static float[][] snapshot(float[][] levels) {
+        var copy = new float[levels.length][];
+        for (int i = 0; i < levels.length; i++) {
+            copy[i] = levels[i].clone();
+        }
+        return copy;
+    }
+
     // Helper methods
 
     /**

@@ -37,6 +37,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * @author hal.hildebrand
  */
 class DsocAutoDisableDeterministicTest {
+    private static final float[] IDENTITY = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+
 
     private static DSOCConfiguration config() {
         return DSOCConfiguration.defaultConfig()
@@ -93,6 +95,7 @@ class DsocAutoDisableDeterministicTest {
         populate(octree, 60); // >= MIN_ENTITIES_FOR_DSOC
         var controller = controllerOf(octree);
         controller.forceZBufferActivation(); // activate the Z-buffer so the DSOC (isDSOC=true) path runs
+        octree.updateCamera(IDENTITY, IDENTITY, new Point3f(0.5f, 0.5f, -1)); // the occlusion path needs a camera
 
         final long delta = 555L;
         var clock = new AtomicLong(0);
@@ -146,6 +149,7 @@ class DsocAutoDisableDeterministicTest {
         populate(octree, 60);
         var controller = controllerOf(octree);
         controller.forceZBufferActivation(); // route culls through the DSOC counters (the original bug site)
+        octree.updateCamera(IDENTITY, IDENTITY, new Point3f(0.5f, 0.5f, -1)); // the occlusion path needs a camera
 
         final int threads = 4, perThread = 500;
         var pool = Executors.newFixedThreadPool(threads);

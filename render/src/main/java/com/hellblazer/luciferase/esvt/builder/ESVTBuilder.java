@@ -82,7 +82,15 @@ public class ESVTBuilder {
     /** Tetree coordinates are integers below 2^21; the readers see the tree in the unit cube. */
     private static final float COORDINATE_RANGE = 1 << 21;
 
+    /**
+     * Default leaf budget of a voxel build. A leaf costs about 250 bytes while building (the maps that hold it) and 8
+     * bytes in the result, so 3 million leaves is about 750 MB while building.
+     */
+    public static final int DEFAULT_MAX_LEAVES = 3_000_000;
+
     private final float contourError;
+
+    private final int maxLeaves;
 
     /** Leaves of the most recent voxel build that the readers draw as another tetrahedron; see the getter. */
     private volatile int leavesDrawnElsewhere;
@@ -98,10 +106,57 @@ public class ESVTBuilder {
      *                     {@link #NO_CONTOURS} (1.0) disables contours.
      */
     public ESVTBuilder(float contourError) {
+        this(contourError, DEFAULT_MAX_LEAVES);
+    }
+
+    /**
+     * @param contourError see {@link #ESVTBuilder(float)}
+     * @param maxLeaves    the most leaves a voxel build may produce; past it the build fails with
+     *                     {@link TreeTooLargeException}
+     */
+    public ESVTBuilder(float contourError, int maxLeaves) {
         if (!(contourError >= 0.0f && contourError <= 1.0f)) {
             throw new IllegalArgumentException("contourError must be in [0, 1], got: " + contourError);
         }
+        if (maxLeaves < 1) {
+            throw new IllegalArgumentException("maxLeaves must be at least 1, got: " + maxLeaves);
+        }
         this.contourError = contourError;
+        this.maxLeaves = maxLeaves;
+    }
+
+    /** The most leaves a voxel build may produce. */
+    public int maxLeaves() {
+        return maxLeaves;
+    }
+
+    /** The deepest tree the Tetree's 21 levels allow. */
+    public static final int MAX_DEPTH = 21;
+
+    /**
+     * A voxel build needs more leaves than the builder's budget: at the requested depth the leaves are small against
+     * the voxels, and every voxel marks all the leaves its box meets, so the leaf count grows about eight-fold with
+     * each level. Lower the depth, or the grid.
+     */
+    public static final class TreeTooLargeException extends IllegalStateException {
+        private final int depth;
+        private final int maxLeaves;
+
+        TreeTooLargeException(int depth, int maxLeaves) {
+            super("a depth of " + depth + " needs more than " + maxLeaves + " leaf tetrahedra; lower the depth");
+            this.depth = depth;
+            this.maxLeaves = maxLeaves;
+        }
+
+        /** The depth that was asked for. */
+        public int depth() {
+            return depth;
+        }
+
+        /** The budget that was passed. */
+        public int maxLeaves() {
+            return maxLeaves;
+        }
     }
 
     /** The minimum trim a contour must reach to be emitted. */
@@ -122,8 +177,9 @@ public class ESVTBuilder {
 
     /**
      * How a voxel list maps into the unit cube the readers see: {@code unit = (voxel * scale + offset) / 2^21}, in
-     * the Tetree's integer coordinates scaled to 2^21. {@code buildFromVoxels} places each voxel at its mapped point
-     * (80 percent of the cube, centred, with the aspect ratio kept).
+     * the Tetree's integer coordinates scaled to 2^21. A voxel {@code i} is the box from its mapped point to the
+     * mapped point of {@code i + 1} on each axis, so the grid {@code [0, g]} fills 80 percent of the cube (the grid cube
+     * is centred; a model shorter than the grid on an axis sits at the low end of that axis, with the aspect ratio kept).
      */
     public record VoxelFrame(float scale, float offsetX, float offsetY, float offsetZ, int gridResolution) {
 
@@ -210,7 +266,7 @@ public class ESVTBuilder {
         for (var key : tetree.getSortedSpatialIndices()) {
             leaves.add(Tet.tetrahedron(key));
         }
-        return assemble(leaves, null, null, null, 0, null);
+        return assemble(leaves, null, null, 0, null);
     }
 
     /**
@@ -239,9 +295,14 @@ public class ESVTBuilder {
      * [0, gridResolution-1] bounds, preserving spatial relationships. When negative,
      * coordinates are scaled to fit the actual voxel bounding box (legacy behavior).
      *
-     * <p>Each voxel is located with {@link Tet#locatePointS0Tree} at {@code maxDepth}: the tetrahedron of that level
-     * that contains the voxel's point, of whatever type (the six types tile the cell, so there is no root of one type
-     * that all voxels must be in). That tetrahedron is the leaf; it is not retyped or moved.
+     * <p>A voxel is a box: voxel {@code i} spans {@code [i * scale + offset, (i + 1) * scale + offset]} on each axis of
+     * the Tetree coordinates (see {@link VoxelFrame}). Every tetrahedron of level {@code maxDepth} whose interior meets
+     * the box of at least one voxel is a leaf (an exact separating-axis test, {@link ESVTVoxelOverlap}; touching is
+     * not meeting), of whatever type: the six types tile the cell, so no one type holds every voxel. The leaves
+     * therefore cover the union of the voxel boxes at every depth, and a depth finer than the voxels keeps the
+     * voxels' resolution instead of leaving holes between them; a depth coarser than the voxels merges them, and the
+     * leaves overhang the model by up to one leaf. The leaf count is bounded by {@link #maxLeaves()}: past it the build
+     * fails with {@link TreeTooLargeException}.
      *
      * @param voxels         List of voxel coordinates (Point3i with x, y, z)
      * @param maxDepth       Maximum tree depth (determines resolution)
@@ -261,14 +322,12 @@ public class ESVTBuilder {
      * entry falls back to the gradient for that voxel. A null list means gradient normals throughout.
      *
      * @param voxels         List of voxel coordinates (Point3i with x, y, z)
-     * @param maxDepth       Maximum tree depth (determines resolution), at least 1: at level 0 the located
-     *                       tetrahedron is the one type-0 root for every voxel, which holds a voxel only in one sixth
-     *                       of the cube
+     * @param maxDepth       The depth of the leaves (determines resolution), at least 1
      * @param gridResolution Full grid size, or -1 for auto
      * @param normals        One surface normal per voxel, or null
      * @return ESVTData ready for GPU transfer, with contours on its surface leaves
      * @throws IllegalArgumentException if {@code normals} is non-null and its size differs from {@code voxels}, or
-     *                                  {@code maxDepth} is below 1
+     *                                  {@code maxDepth} is below 1 or above {@link #MAX_DEPTH}
      */
     public ESVTData buildFromVoxels(List<Point3i> voxels, int maxDepth, int gridResolution,
                                     List<Vector3f> normals) {
@@ -276,8 +335,8 @@ public class ESVTBuilder {
             throw new IllegalArgumentException("normals must run parallel to voxels: " + normals.size()
                                                + " normals for " + voxels.size() + " voxels");
         }
-        if (maxDepth < 1) {
-            throw new IllegalArgumentException("maxDepth must be at least 1, got: " + maxDepth);
+        if (maxDepth < 1 || maxDepth > MAX_DEPTH) {
+            throw new IllegalArgumentException("maxDepth must be between 1 and " + MAX_DEPTH + ", got: " + maxDepth);
         }
         leavesDrawnElsewhere = 0;
         if (voxels == null || voxels.isEmpty()) {
@@ -291,44 +350,153 @@ public class ESVTBuilder {
         var frame = voxelFrame(voxels, gridResolution);
         log.debug("Transforming voxels: scale={}, grid={}", frame.scale(), frame.gridResolution());
 
-        // Each voxel is located in the tetrahedron of the target level that contains its point; the leaf is that
-        // tetrahedron as located (cell, level and type), keyed by all of them.
-        var leaves = new LinkedHashMap<NodeId, Tet>();
-        var voxelOfLeaf = new HashMap<NodeId, Point3i>();
-        var voxelIndicesOfLeaf = new HashMap<NodeId, List<Integer>>();
-        byte level = (byte) maxDepth;
-        int inserted = 0;
+        // Each voxel marks every tetrahedron of the target level whose interior its box meets
+        var leafVoxels = new LinkedHashMap<NodeId, int[]>();
+        var leafTets = new LinkedHashMap<NodeId, Tet>();
+        var placed = new boolean[voxels.size()];
+        enumerateLeaves(voxelBoxes(voxels, frame), voxels.size(), maxDepth, (tet, type, level, meets) -> {
+            if (leafTets.size() >= maxLeaves) {
+                throw new TreeTooLargeException(maxDepth, maxLeaves);
+            }
+            int ax = Integer.MAX_VALUE, ay = Integer.MAX_VALUE, az = Integer.MAX_VALUE;
+            for (int v = 0; v < 4; v++) {
+                ax = Math.min(ax, (int) tet[3 * v]);
+                ay = Math.min(ay, (int) tet[3 * v + 1]);
+                az = Math.min(az, (int) tet[3 * v + 2]);
+            }
+            var leaf = new Tet(ax, ay, az, (byte) level, (byte) type);
+            var id = NodeId.of(leaf);
+            leafTets.put(id, leaf);
+            leafVoxels.put(id, meets);
+            for (int idx : meets) {
+                placed[idx] = true;
+            }
+        });
         int unlocated = 0;
-        int voxelIndex = -1;
-        for (var voxel : voxels) {
-            voxelIndex++;
-            var p = frame.toTetreeCoordinates(voxel);
-            try {
-                var tet = Tet.locatePointS0Tree(p[0], p[1], p[2], level);
-                var id = NodeId.of(tet);
-                leaves.putIfAbsent(id, tet);
-                voxelOfLeaf.put(id, voxel);
-                voxelIndicesOfLeaf.computeIfAbsent(id, k -> new ArrayList<>()).add(voxelIndex);
-                inserted++;
-            } catch (Exception e) {
+        for (boolean p : placed) {
+            if (!p) {
                 unlocated++;
-                log.trace("Skipping voxel at ({},{},{}) -> ({},{},{}): {}",
-                        voxel.x, voxel.y, voxel.z, p[0], p[1], p[2], e.getMessage());
             }
         }
         if (unlocated > 0) {
-            log.warn("{} of {} voxels could not be located in a tetrahedron and are left out of the tree", unlocated,
-                     voxels.size());
+            log.warn("{} of {} voxels lie outside the unit cube or meet no tetrahedron and are left out of the tree",
+                     unlocated, voxels.size());
         }
-        log.debug("Located {} of {} voxels in {} leaf tetrahedra", inserted, voxels.size(), leaves.size());
+        log.debug("{} voxels meet {} leaf tetrahedra", voxels.size() - unlocated, leafTets.size());
 
         ESVTContourProducer contourProducer = null;
         if (contourError < NO_CONTOURS) {
             contourProducer = new ESVTContourProducer(voxels, normals, contourError, frame.scale(),
                                                       frame.offsetX(), frame.offsetY(), frame.offsetZ());
         }
-        return assemble(new ArrayList<>(leaves.values()), voxelOfLeaf, voxelIndicesOfLeaf, contourProducer,
-                        frame.gridResolution(), voxels);
+        return assemble(new ArrayList<>(leafTets.values()), leafVoxels, contourProducer, frame.gridResolution(),
+                        voxels);
+    }
+
+    /** Receives each leaf of {@link #descend}: its vertices (Tetree units), type, level, and the voxels that meet it. */
+    @FunctionalInterface
+    private interface LeafVisitor {
+        void leaf(double[] tet, int type, int level, int[] meets);
+    }
+
+    /** The voxel boxes in Tetree units: lo.xyz then hi.xyz per voxel; the same float arithmetic as the frame. */
+    private static double[] voxelBoxes(List<Point3i> voxels, VoxelFrame frame) {
+        int n = voxels.size();
+        var boxes = new double[6 * n];
+        for (int i = 0; i < n; i++) {
+            var v = voxels.get(i);
+            // Voxel i spans [i * scale + offset, (i + 1) * scale + offset], and neighbours share the boundary value
+            // exactly
+            boxes[6 * i] = v.x * frame.scale() + frame.offsetX();
+            boxes[6 * i + 1] = v.y * frame.scale() + frame.offsetY();
+            boxes[6 * i + 2] = v.z * frame.scale() + frame.offsetZ();
+            boxes[6 * i + 3] = (v.x + 1) * frame.scale() + frame.offsetX();
+            boxes[6 * i + 4] = (v.y + 1) * frame.scale() + frame.offsetY();
+            boxes[6 * i + 5] = (v.z + 1) * frame.scale() + frame.offsetZ();
+        }
+        return boxes;
+    }
+
+    /**
+     * Top-down enumeration of the leaves: the tetrahedra of level {@code maxDepth} whose interior meets at least one
+     * voxel box. Each node carries the voxels that meet it; a child keeps those of them that meet the child. The
+     * geometry of every node is {@link ESVTChildGeometry#childVertices}, the code the readers draw with, so the
+     * tetrahedron tested is the tetrahedron drawn.
+     */
+    private static void enumerateLeaves(double[] boxes, int voxelCount, int maxDepth, LeafVisitor visitor) {
+        var all = new int[voxelCount];
+        for (int i = 0; i < voxelCount; i++) {
+            all[i] = i;
+        }
+        var rootVerts = new float[12];
+        for (int type = 0; type < 6; type++) {
+            ESVTChildGeometry.cubeRootChildVertices(type, rootVerts);
+            descend(rootVerts, type, 0, all, boxes, maxDepth, visitor);
+        }
+    }
+
+    private static void descend(float[] verts, int type, int level, int[] candidates, double[] boxes, int maxDepth,
+                                LeafVisitor visitor) {
+        var tet = new double[12];
+        for (int i = 0; i < 12; i++) {
+            tet[i] = (double) verts[i] * COORDINATE_RANGE;
+        }
+        int kept = 0;
+        var meeting = new int[candidates.length];
+        for (int idx : candidates) {
+            int o = 6 * idx;
+            if (ESVTVoxelOverlap.overlaps(tet, boxes[o], boxes[o + 1], boxes[o + 2], boxes[o + 3], boxes[o + 4],
+                                          boxes[o + 5])) {
+                meeting[kept++] = idx;
+            }
+        }
+        if (kept == 0) {
+            return;
+        }
+        var meets = kept == meeting.length ? meeting : Arrays.copyOf(meeting, kept);
+        if (level == maxDepth) {
+            visitor.leaf(tet, type, level, meets);
+            return;
+        }
+        var child = new float[12];
+        for (int m = 0; m < 8; m++) {
+            ESVTChildGeometry.childVertices(verts, m, type, child);
+            descend(child, ESVTChildGeometry.childType(type, m), level + 1, meets, boxes, maxDepth, visitor);
+        }
+    }
+
+    /**
+     * The deepest depth, at most {@code maxDepth}, at which {@link #buildFromVoxels(List, int, int)} stays within
+     * {@link #maxLeaves()}: the leaf count of a depth is the number of tetrahedra of that level that meet a voxel, and
+     * it grows with the depth, so the depths are counted in turn (each count stops at the budget) until one does not
+     * fit. The work is a little more than that of the build at the depth returned. Returns 0 when not even depth 1
+     * fits (a budget under 48).
+     *
+     * @param voxels         the voxels (not empty)
+     * @param maxDepth       the depth asked for, at least 1
+     * @param gridResolution as for {@code buildFromVoxels}
+     */
+    public int deepestDepthWithinBudget(List<Point3i> voxels, int maxDepth, int gridResolution) {
+        if (maxDepth > MAX_DEPTH) {
+            throw new IllegalArgumentException("maxDepth must be at most " + MAX_DEPTH + ", got: " + maxDepth);
+        }
+        var boxes = voxelBoxes(voxels, voxelFrame(voxels, gridResolution));
+        int fit = 0;
+        for (int depth = 1; depth <= maxDepth; depth++) {
+            var count = new int[1];
+            int tried = depth;
+            try {
+                enumerateLeaves(boxes, voxels.size(), depth, (tet, type, level, meets) -> {
+                    if (++count[0] > maxLeaves) {
+                        throw new TreeTooLargeException(tried, maxLeaves);
+                    }
+                });
+            } catch (TreeTooLargeException e) {
+                break;
+            }
+            fit = depth;
+        }
+        return fit;
     }
 
     /**
@@ -503,14 +671,14 @@ public class ESVTBuilder {
      * Build the data from the leaf tetrahedra.
      *
      * @param leafTets            the leaf tetrahedra
-     * @param voxelOfLeaf         the voxel recorded for each leaf (null when the build has no voxels)
-     * @param voxelIndicesOfLeaf  every input voxel in each leaf (null when the build has no voxels)
+     * @param voxelIndicesOfLeaf  the indices of the input voxels that meet each leaf (null when the build has no
+     *                            voxels); the first of them is the voxel recorded for the leaf
      * @param contourProducer     computes leaf contours, or null for none
      * @param gridResolution      the original voxel grid resolution (0 when not from voxels)
      * @param voxels              the input voxels, or null
      */
-    private ESVTData assemble(List<Tet> leafTets, Map<NodeId, Point3i> voxelOfLeaf,
-                              Map<NodeId, List<Integer>> voxelIndicesOfLeaf, ESVTContourProducer contourProducer,
+    private ESVTData assemble(List<Tet> leafTets, Map<NodeId, int[]> voxelIndicesOfLeaf,
+                              ESVTContourProducer contourProducer,
                               int gridResolution, List<Point3i> voxels) {
         // Phase 1: the node entries
         var allNodes = buildTree(leafTets);
@@ -551,7 +719,7 @@ public class ESVTBuilder {
             }
         }
 
-        if (voxelOfLeaf == null) {
+        if (voxelIndicesOfLeaf == null) {
             log.info("Built ESVT: {} nodes, depth {}, {} leaves, {} internal, {} far pointers",
                     buildResult.nodes.length, maxDepth, leafCount, internalCount, buildResult.farPointers.length);
             return new ESVTData(buildResult.nodes, new int[0], buildResult.farPointers,
@@ -563,7 +731,8 @@ public class ESVTBuilder {
         int leafIdx = 0;
         for (var entry : nodeList) {
             if (entry.isLeaf) {
-                var voxel = voxelOfLeaf.get(entry.id);
+                var indices = voxelIndicesOfLeaf.get(entry.id);
+                var voxel = indices == null ? null : voxels.get(indices[0]);
                 if (voxel != null) {
                     leafVoxelCoords[leafIdx * 3] = voxel.x;
                     leafVoxelCoords[leafIdx * 3 + 1] = voxel.y;
@@ -658,7 +827,7 @@ public class ESVTBuilder {
      * @return the contour array: four values per distinct contour, in the order the blocks were first used
      */
     private int[] attachContours(List<NodeEntry> nodeList, ESVTNodeUnified[] nodes, float[][] rendered,
-                                 Map<NodeId, List<Integer>> voxelIndicesOfLeaf, ESVTContourProducer producer,
+                                 Map<NodeId, int[]> voxelIndicesOfLeaf, ESVTContourProducer producer,
                                  int voxelLeaves, int drawnElsewhere) {
         var values = new ArrayList<Integer>();
         // A contour fills four identical slots, so leaves with the same value share one block
@@ -677,7 +846,7 @@ public class ESVTBuilder {
             float cellX = entry.id.x() / COORDINATE_RANGE, cellY = entry.id.y() / COORDINATE_RANGE,
                   cellZ = entry.id.z() / COORDINATE_RANGE;
             int contour = producer.contourFor(rendered[i], cellX, cellY, cellZ,
-                                              indices.stream().mapToInt(Integer::intValue).toArray());
+                                              indices);
             if (contour == 0) {
                 continue;
             }

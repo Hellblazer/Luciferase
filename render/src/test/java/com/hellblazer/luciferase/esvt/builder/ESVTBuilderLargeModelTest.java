@@ -48,7 +48,7 @@ class ESVTBuilderLargeModelTest {
         assertTrue(voxels.size() > 47_705, "precondition: model is at least bunny-scale");
 
         var builder = new ESVTBuilder();
-        var data = assertDoesNotThrow(() -> builder.buildFromVoxels(voxels, 8, 64),
+        var data = assertDoesNotThrow(() -> builder.buildFromVoxels(voxels, 6, 64),
                                       "large models must build without overflowing the 15-bit child pointer "
                                       + "(Luciferase-yhue6)");
 

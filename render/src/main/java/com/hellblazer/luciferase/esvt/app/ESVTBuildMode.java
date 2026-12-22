@@ -17,10 +17,14 @@
 package com.hellblazer.luciferase.esvt.app;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.esvt.builder.ESVTBuilder;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
-import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import com.hellblazer.luciferase.esvt.io.ESVTSerializer;
 import com.hellblazer.luciferase.esvt.io.ESVTCompressedSerializer;
+import com.hellblazer.luciferase.esvt.optimization.ESVTLayout;
+import com.hellblazer.luciferase.esvt.validation.ESVTStructureValidator;
+import com.hellblazer.luciferase.render.model.ModelFormatException;
+import com.hellblazer.luciferase.render.model.ModelLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,25 +35,32 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
- * Build mode for creating ESVT structures from mesh or voxel input.
+ * Build mode: reads a model file and writes an ESVT file built from it.
  *
- * <p>Supports multiple input formats:
+ * <p>Input formats, by extension (the readers and what each refuses are documented on
+ * {@link com.hellblazer.luciferase.render.model.ModelLoader}):
  * <ul>
- *   <li>.obj - Wavefront OBJ mesh files</li>
- *   <li>.ply - PLY mesh files</li>
- *   <li>.vox - MagicaVoxel format</li>
- *   <li>.binvox - Binvox voxel format</li>
+ *   <li>{@code .obj}, {@code .ply} - triangle meshes, surface-voxelized at {@code -g/--grid} voxels along the
+ *       longest side (a shell: the inside of a closed mesh is not filled)</li>
+ *   <li>{@code .vox}, {@code .binvox} - voxel files, used at their own resolution and solid as stored
+ *       ({@code -g/--grid} does not apply)</li>
  * </ul>
+ * The grid cube (a cube as long as the model's longest side) is scaled to fill 0.1 to 0.9 of the unit cube and the
+ * model sits at its low corner on every axis, so it is scaled by one factor (aspect kept) and not centred on its shorter
+ * axes; no axis conversion is made between the y-up and z-up conventions of the formats.
  *
- * <p>Build phases:
- * <ol>
- *   <li>Load input data</li>
- *   <li>Configure builder</li>
- *   <li>Build ESVT structure</li>
- *   <li>Validate output</li>
- *   <li>Save to file</li>
- *   <li>Report statistics</li>
- * </ol>
+ * <p>Build phases: validate the input path, load the model, build with
+ * {@link ESVTBuilder#buildFromVoxels(java.util.List, int, int)} at {@code -d/--depth} (contours on unless
+ * {@code --no-contours}), validate the result with {@link ESVTStructureValidator} and
+ * {@link ESVTLayout#isTree}, save, report. A failure at any phase, an empty model and an unsupported extension all
+ * return 1 and write no file; the output is written to a temporary file beside it and moved into place, so a failed
+ * write leaves nothing under the output name.
+ *
+ * <p>Depth and grid: every voxel marks all the leaf tetrahedra of the requested depth its box meets, so the leaves
+ * cover the voxels at any depth and {@code -d/--depth} means what was asked. The leaf count grows about 6 times per
+ * level for a sphere shell at grid 40 (5,244 leaves at depth 4, 161,224 at 6, 1,043,672 at 7), and the builder has a leaf budget
+ * ({@link ESVTBuilder#DEFAULT_MAX_LEAVES}). When the depth asked for needs more, the build uses the deepest depth that
+ * fits and says so on the error stream, whatever {@code -q} says.
  *
  * @author hal.hildebrand
  */
@@ -58,7 +69,9 @@ public class ESVTBuildMode {
 
     private final ESVTCommandLine.Config config;
     private final PrintStream out;
+    private final PrintStream err;
     private final Clock clock;
+    private final int maxLeaves;
 
     public ESVTBuildMode(ESVTCommandLine.Config config) {
         this(config, System.out);
@@ -69,9 +82,20 @@ public class ESVTBuildMode {
     }
 
     public ESVTBuildMode(ESVTCommandLine.Config config, PrintStream out, Clock clock) {
+        this(config, out, System.err, clock, ESVTBuilder.DEFAULT_MAX_LEAVES);
+    }
+
+    /**
+     * @param err       receives the notice that the depth was lowered, and is not silenced by {@code -q}
+     * @param maxLeaves the leaf budget of the build ({@link ESVTBuilder#DEFAULT_MAX_LEAVES} on the command line)
+     */
+    public ESVTBuildMode(ESVTCommandLine.Config config, PrintStream out, PrintStream err, Clock clock,
+                         int maxLeaves) {
         this.config = config;
         this.out = out;
+        this.err = Objects.requireNonNull(err, "err cannot be null");
         this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+        this.maxLeaves = maxLeaves;
     }
 
     /**
@@ -99,19 +123,52 @@ public class ESVTBuildMode {
             phase("Configuring builder");
             configureBuilder();
 
-            // Phase 3: Load and process input
+            // Phase 3: Load the model (a mesh is voxelized here)
             phase("Loading input data");
             var inputType = detectInputType(inputPath);
             progress("Input type: " + inputType);
+            var loadStart = clock.nanoTime();
+            var loaded = ModelLoader.load(inputPath, config.gridResolution, ESVTCommandLine.GRID_OPTION);
+            var loadTimeMs = (clock.nanoTime() - loadStart) / 1_000_000.0;
+            var voxels = loaded.model().voxels();
+            if (loaded.fromMesh()) {
+                progress("Mesh: " + loaded.meshStats());
+                progress("Surface-voxelized at grid " + loaded.grid() + " (the inside of the mesh is not filled)");
+            } else {
+                progress("Voxel file: occupied box " + loaded.model().extentX() + " x " + loaded.model().extentY()
+                         + " x " + loaded.model().extentZ() + ", grid " + loaded.grid()
+                         + " (" + ESVTCommandLine.GRID_OPTION + " does not apply to voxel files)");
+            }
+            progress("Voxels: " + voxels.size() + " (" + String.format("%.2f", loadTimeMs) + " ms)");
+            if (voxels.isEmpty()) {
+                error("The model has no voxels: " + (loaded.fromMesh() ? "the mesh has no triangles"
+                                                                       : "the voxel file is empty"));
+                printFooter(false);
+                return 1;
+            }
 
             // Phase 4: Build ESVT
             phase("Building ESVT structure");
             var startTime = clock.nanoTime();
-            var esvtData = buildFromInput(inputPath, inputType);
+            var builder = new ESVTBuilder(config.buildContours ? ESVTBuilder.DEFAULT_CONTOUR_ERROR
+                                                               : ESVTBuilder.NO_CONTOURS, maxLeaves);
+            int depth = builder.deepestDepthWithinBudget(voxels, config.maxDepth, loaded.grid());
+            if (depth < 1) {
+                error("The leaf budget of " + maxLeaves + " is too small for any depth");
+                printFooter(false);
+                return 1;
+            }
+            if (depth < config.maxDepth) {
+                err.println("esvt build: " + ESVTCommandLine.DEPTH_OPTION + " " + config.maxDepth + " needs more than "
+                            + maxLeaves + " leaf tetrahedra at grid " + loaded.grid() + "; built at depth " + depth
+                            + ". A lower " + ESVTCommandLine.GRID_OPTION + " lets a deeper tree fit.");
+            }
+            var esvtData = builder.buildFromVoxels(voxels, depth, loaded.grid());
             var buildTimeMs = (clock.nanoTime() - startTime) / 1_000_000.0;
 
-            if (esvtData == null) {
-                error("Failed to build ESVT structure");
+            if (esvtData == null || esvtData.nodeCount() == 0) {
+                error("Failed to build ESVT structure: no leaf could be placed");
+                printFooter(false);
                 return 1;
             }
 
@@ -120,11 +177,13 @@ public class ESVTBuildMode {
             progress("Leaves: " + esvtData.leafCount());
             progress("Internal: " + esvtData.internalCount());
             progress("Max depth: " + esvtData.maxDepth());
+            progress("Depth: " + depth);
 
             // Phase 5: Validate output
             phase("Validating ESVT structure");
             if (!validateOutput(esvtData)) {
                 error("ESVT validation failed");
+                printFooter(false);
                 return 1;
             }
 
@@ -147,6 +206,15 @@ public class ESVTBuildMode {
             printFooter(true);
             return 0;
 
+        } catch (ModelFormatException e) {
+            error("Cannot read the input: " + e.getMessage());
+            printFooter(false);
+            return 1;
+        } catch (OutOfMemoryError oom) {
+            error("Out of memory at grid " + config.gridResolution + ", depth " + config.maxDepth + "; lower "
+                  + ESVTCommandLine.GRID_OPTION + " or " + ESVTCommandLine.DEPTH_OPTION);
+            printFooter(false);
+            return 1;
         } catch (Exception e) {
             error("Build failed: " + e.getMessage());
             log.error("Build failed", e);
@@ -169,7 +237,7 @@ public class ESVTBuildMode {
         var inputType = detectInputType(inputPath);
         if (inputType == InputType.UNKNOWN) {
             error("Unsupported input format: " + inputPath);
-            error("Supported formats: .obj, .ply, .vox, .binvox, .esvt");
+            error("Supported formats: .obj, .ply, .vox, .binvox");
             return false;
         }
 
@@ -180,128 +248,40 @@ public class ESVTBuildMode {
     }
 
     private void configureBuilder() {
-        progress("Max depth: " + config.maxDepth);
+        progress("Depth: " + config.maxDepth);
         progress("Grid resolution: " + config.gridResolution);
         progress("Build contours: " + config.buildContours);
     }
 
-    private ESVTData buildFromInput(Path inputPath, InputType inputType) throws IOException {
-        return switch (inputType) {
-            case OBJ, PLY -> buildFromMesh(inputPath);
-            case VOX, BINVOX -> buildFromVoxels(inputPath);
-            default -> null;
-        };
-    }
-
-    private ESVTData buildFromMesh(Path inputPath) throws IOException {
-        progress("Loading mesh...");
-        progress("Note: Full mesh→ESVT conversion requires Tetree integration");
-        progress("Creating placeholder ESVT structure for testing...");
-
-        // Create placeholder structure
-        // Full implementation would use Tetree to build from mesh
-        return createPlaceholderESVT();
-    }
-
-    private ESVTData buildFromVoxels(Path inputPath) throws IOException {
-        progress("Loading voxel data...");
-        progress("Note: Full voxel→ESVT conversion requires Tetree integration");
-        progress("Creating placeholder ESVT structure for testing...");
-
-        // Create placeholder structure
-        return createPlaceholderESVT();
-    }
-
-    private ESVTData createPlaceholderESVT() {
-        // Create a minimal valid ESVT structure for testing
-        // Real implementation would build from mesh/voxels via Tetree
-        var nodeCount = Math.min(1000, config.gridResolution);
-        var nodes = new ESVTNodeUnified[nodeCount];
-
-        // Root node (type S0)
-        nodes[0] = new ESVTNodeUnified((byte) 0);
-        nodes[0].setChildMask((byte) 0xFF); // All 8 children
-        nodes[0].setChildPtr(1);
-
-        // Create internal nodes and leaves
-        var leafCount = 0;
-        var internalCount = 1;
-        for (int i = 1; i < nodeCount; i++) {
-            var tetType = (byte) (i % 6);
-            nodes[i] = new ESVTNodeUnified(tetType);
-            if (i < nodeCount / 2) {
-                // Internal node
-                nodes[i].setChildMask((byte) 0x0F);
-                nodes[i].setChildPtr(Math.min(i * 2, nodeCount - 1));
-                internalCount++;
-            } else {
-                // Leaf node
-                nodes[i].setLeafMask((byte) 0xFF);
-                leafCount++;
-            }
-        }
-
-        return new ESVTData(
-            nodes,
-            new int[0], // contours
-            new int[0], // farPointers
-            (byte) 0,   // rootType S0
-            config.maxDepth,
-            leafCount,
-            internalCount,
-            config.gridResolution,
-            null        // leafVoxelCoords
-        );
-    }
-
     private boolean validateOutput(ESVTData data) {
-        if (data == null) {
+        var result = new ESVTStructureValidator().validate(data);
+        if (!ESVTLayout.isTree(data)) {
+            error("The child pointers do not form a tree");
             return false;
         }
-
-        if (data.nodeCount() == 0) {
-            error("ESVT has no nodes");
-            return false;
-        }
-
-        // Basic structural validation
-        var nodes = data.nodes();
-        var invalidCount = 0;
-
-        for (var node : nodes) {
-            if (!node.isValid()) {
-                invalidCount++;
+        if (!result.valid()) {
+            error("Structure check failed: invalid nodes " + result.invalidNodes() + ", pointer errors "
+                  + result.pointerErrors() + ", type errors " + result.typeErrors() + ", count mismatches "
+                  + result.countMismatches() + ", far pointer errors " + result.farPointerErrors()
+                  + ", contour errors " + result.contourErrors());
+            for (int i = 0; i < Math.min(5, result.errors().size()); i++) {
+                error(result.errors().get(i));
             }
+            return false;
         }
-
-        if (invalidCount > 0) {
-            progress("Warning: " + invalidCount + " invalid nodes detected");
-        }
-
-        // Check for reasonable structure
-        var leafRatio = (double) data.leafCount() / data.nodeCount();
-        if (leafRatio < 0.3 || leafRatio > 0.99) {
-            progress("Warning: Unusual leaf ratio: " + String.format("%.2f", leafRatio));
-        }
-
-        progress("Validation passed");
+        progress("Validation passed: a tree of " + result.totalNodes() + " nodes, no errors");
         return true;
     }
 
     private void saveESVT(ESVTData data, Path outputPath) throws IOException {
-        // Create parent directories if needed
-        var parent = outputPath.getParent();
-        if (parent != null && !Files.exists(parent)) {
-            Files.createDirectories(parent);
-        }
-
-        if (config.useCompression) {
-            var serializer = new ESVTCompressedSerializer(clock);
-            serializer.serialize(data, outputPath);
-        } else {
-            var serializer = new ESVTSerializer();
-            serializer.serialize(data, outputPath);
-        }
+        // Write beside the output and move it into place: a failed write leaves no half file under the output name
+        com.hellblazer.luciferase.render.model.AtomicOutput.write(outputPath, temp -> {
+            if (config.useCompression) {
+                new ESVTCompressedSerializer(clock).serialize(data, temp);
+            } else {
+                new ESVTSerializer().serialize(data, temp);
+            }
+        });
     }
 
     private void reportStatistics(ESVTData data, double buildTimeMs, long fileSize) {

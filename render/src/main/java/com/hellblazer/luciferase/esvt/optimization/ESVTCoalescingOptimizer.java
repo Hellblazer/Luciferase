@@ -38,7 +38,7 @@ import java.util.*;
  *   <li><b>No block across a 64 byte line where a later block can take its place.</b> As in
  *       {@link ESVTMemoryOptimizer}. No padding node is added.</li>
  *   <li><b>Far pointers.</b> A breadth-first layout puts a block a whole level width from its parent, so a large tree
- *       needs far pointers (the 219,406-node block went from 16 far pointers to 14,491). The 15 bit far index holds
+ *       needs far pointers (the 134,059-node sphere went from 4 far pointers to 12,617). The 15 bit far index holds
  *       at most 32768 distinct offsets. When a tree is too wide for that, the optimizer uses the depth-first order
  *       instead; when that does not fit either, or the pointers do not form a tree, it returns its input.</li>
  * </ul>
@@ -48,13 +48,13 @@ import java.util.*;
  * that hit, and the far-pointer-table lines per ray:
  * <pre>
  * scene   nodes    builder                      this layout                   far lines/ray (builder, this)
- * sphere    5,511  4.115 / 7.217                3.510 / 7.574                 0 , 0
- * block     8,574  3.502 / 6.804                3.332 / 7.069                 0 , 0
- * large   219,406  18.235 / 32.929              17.135 / 32.171               0.822 , 2.347
+ * sphere    6,871  4.033 / 6.726                3.395 / 7.002                 0 , 0
+ * block    12,503  3.707 / 6.806                3.575 / 7.053                 0 , 0
+ * large   134,059  7.210 / 10.474               6.704 / 10.455                0.672 , 0.190
  * </pre>
- * On the rays that hit it touches more lines than the builder's layout in the two small scenes (4.9% and 3.9%) and
- * fewer in the large one (2.3%), where the far table is read in 2.9 times as many lines. The depth-first layout of
- * {@link ESVTMemoryOptimizer} touches fewer lines on the large tree (31.048 on hits, 0.710 far lines per ray). No
+ * On the rays that hit it touches more lines than the builder's layout in the two small scenes (4.1% and 3.6%) and
+ * fewer in the large one (0.2%), where the far table is read in 0.28 times as many lines. The depth-first layout of
+ * {@link ESVTMemoryOptimizer} touches fewer node lines on hit rays on the large tree (10.140, 0.675 far lines per ray). No
  * GPU measurement of this layout exists; the OpenCL kernel and the GLSL shader read the same nodes as the CPU reader
  * but are not instrumented.
  *
@@ -191,8 +191,9 @@ public class ESVTCoalescingOptimizer implements Optimizer<ESVTData> {
     }
 
     /**
-     * Optimize ESVT data layout for better GPU coalescing: breadth-first sibling blocks, none across a 64 byte line
-     * where a later block can take its place. Every child pointer, far pointer and voxel coordinate follows its node,
+     * Optimize ESVT data layout for better GPU coalescing: breadth-first sibling blocks, moved off a 64 byte line
+     * where a later block can take its place (84 of 18,679 stay across a line on a solid sphere of radius 20 voxels,
+     * 124 of 1,003 on a solid sphere of radius 14 voxels). Every child pointer, far pointer and voxel coordinate follows its node,
      * node 0 stays first and the node count is unchanged.
      *
      * @return the reordered tree; {@code originalData} when it has fewer than two nodes, is not a tree, or no layout fits the pointers

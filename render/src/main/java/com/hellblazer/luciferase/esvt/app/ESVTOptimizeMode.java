@@ -37,9 +37,9 @@ import java.util.*;
  *
  * <p>Reads an ESVT file, runs the optimizers and writes the result. The output casts the same rays as the input:
  * <ul>
- *   <li>Memory layout optimization: depth-first sibling blocks, none across a 64 byte cache line</li>
+ *   <li>Memory layout optimization: depth-first sibling blocks, moved off a 64 byte cache line where a later block can take the place</li>
  *   <li>Bandwidth optimization: leaves the nodes as they are</li>
- *   <li>Coalescing optimization: breadth-first sibling blocks, none across a 64 byte cache line</li>
+ *   <li>Coalescing optimization: breadth-first sibling blocks, moved off a 64 byte cache line where a later block can take the place</li>
  *   <li>Traversal optimization: leaves the nodes as they are (it works on ray coherence)</li>
  * </ul>
  * The memory and coalescing stages rewrite every child pointer, far pointer and voxel coordinate to follow its node;
@@ -135,9 +135,22 @@ public class ESVTOptimizeMode {
                 saveOutput(optimizedData, Path.of(config.outputFile));
             }
 
+            // A stage that threw is reported above and its input went on unchanged; the run still wrote its output,
+            // but it is not a clean run, so the exit code says so.
+            var failed = optimizationResult.report().steps().stream().filter(OptimizationStep::hasError).toList();
+            if (!failed.isEmpty()) {
+                error(failed.size() + " optimization stage(s) failed: "
+                      + failed.stream().map(OptimizationStep::optimizerName).toList());
+                printFooter(false);
+                return 1;
+            }
             printFooter(true);
             return 0;
 
+        } catch (OutOfMemoryError oom) {
+            error("Out of memory optimizing " + config.inputFile + "; the tree is too large for this heap");
+            printFooter(false);
+            return 1;
         } catch (Exception e) {
             error("Optimization failed: " + e.getMessage());
             log.error("Optimization failed", e);
@@ -177,21 +190,40 @@ public class ESVTOptimizeMode {
         var pipeline = new ESVTOptimizationPipeline();
         pipeline.setClock(clock);
 
-        // Add optimizers based on configuration
-        if (config.optimizeMemory) {
-            pipeline.addOptimizer(new ESVTMemoryOptimizer());
-        }
-        if (config.optimizeBandwidth) {
-            pipeline.addOptimizer(new ESVTBandwidthOptimizer());
-        }
-        if (config.optimizeCoalescing) {
-            pipeline.addOptimizer(new ESVTCoalescingOptimizer());
+        // The two layout stages each lay the tree out from its structure, so the one added last decides the layout:
+        // memory (depth first) last by default, coalescing (breadth first) last with --layout breadth-first.
+        if (config.breadthFirst) {
+            addMemory(pipeline);
+            addBandwidth(pipeline);
+            addCoalescing(pipeline);
+        } else {
+            addCoalescing(pipeline);
+            addBandwidth(pipeline);
+            addMemory(pipeline);
         }
 
         // Add traversal optimizer by default
         pipeline.addOptimizer(new ESVTTraversalOptimizer());
 
         return pipeline;
+    }
+
+    private void addMemory(ESVTOptimizationPipeline pipeline) {
+        if (config.optimizeMemory) {
+            pipeline.addOptimizer(new ESVTMemoryOptimizer());
+        }
+    }
+
+    private void addBandwidth(ESVTOptimizationPipeline pipeline) {
+        if (config.optimizeBandwidth) {
+            pipeline.addOptimizer(new ESVTBandwidthOptimizer());
+        }
+    }
+
+    private void addCoalescing(ESVTOptimizationPipeline pipeline) {
+        if (config.optimizeCoalescing) {
+            pipeline.addOptimizer(new ESVTCoalescingOptimizer());
+        }
     }
 
     private void reportPipelineConfig(ESVTOptimizationPipeline pipeline) {
@@ -203,6 +235,27 @@ public class ESVTOptimizeMode {
         progress("Memory optimization:     " + (config.optimizeMemory ? "enabled" : "disabled"));
         progress("Bandwidth optimization:  " + (config.optimizeBandwidth ? "enabled" : "disabled"));
         progress("Coalescing optimization: " + (config.optimizeCoalescing ? "enabled" : "disabled"));
+        progress("Final layout:            " + finalLayout(optimizers)
+                 + " (the layout stage that runs last decides it)");
+    }
+
+    /**
+     * The layout the pipeline ends with, from the stages it holds and not from the option: the last of the memory
+     * optimizer (depth first) and the coalescing optimizer (breadth first) in the order they run. With neither enabled
+     * the tree keeps the layout it was read with.
+     */
+    static String finalLayout(java.util.List<String> optimizerNames) {
+        var memory = new ESVTMemoryOptimizer().getName();
+        var coalescing = new ESVTCoalescingOptimizer().getName();
+        String layout = "as read (no layout stage is enabled)";
+        for (var name : optimizerNames) {
+            if (name.equals(memory)) {
+                layout = "depth first";
+            } else if (name.equals(coalescing)) {
+                layout = "breadth first";
+            }
+        }
+        return layout;
     }
 
     private void reportOptimizationResult(
@@ -320,19 +373,14 @@ public class ESVTOptimizeMode {
     private void saveOutput(ESVTData data, Path outputPath) throws IOException {
         var startTime = clock.nanoTime();
 
-        // Create parent directories if needed
-        var parent = outputPath.getParent();
-        if (parent != null && !Files.exists(parent)) {
-            Files.createDirectories(parent);
-        }
-
-        if (config.useCompression) {
-            var serializer = new ESVTCompressedSerializer(clock);
-            serializer.serialize(data, outputPath);
-        } else {
-            var serializer = new ESVTSerializer();
-            serializer.serialize(data, outputPath);
-        }
+        // Written beside the output and moved into place: a failed write leaves no half file under its name
+        com.hellblazer.luciferase.render.model.AtomicOutput.write(outputPath, temp -> {
+            if (config.useCompression) {
+                new ESVTCompressedSerializer(clock).serialize(data, temp);
+            } else {
+                new ESVTSerializer().serialize(data, temp);
+            }
+        });
 
         var saveTimeMs = (clock.nanoTime() - startTime) / 1_000_000.0;
         var fileSize = Files.size(outputPath);

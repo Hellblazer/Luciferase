@@ -50,7 +50,8 @@ public class ESVOJMHBenchmark {
     private long rayBuffer;
     private long octreeBuffer;
     private long resultBuffer;
-    private long voxelBuffer;
+    private long normalBuffer;
+    private long farBuffer;
     private boolean gpuAvailable;
     
     @Setup(Level.Trial)
@@ -197,21 +198,22 @@ public class ESVOJMHBenchmark {
                 errcode
             );
             
-            voxelBuffer = CL10.clCreateBuffer(
-                clContext,
-                CL10.CL_MEM_WRITE_ONLY,
-                rays.length * 4L,
-                errcode
-            );
-            
+            // the normal and status of each ray (float4), and a far-pointer table that holds nothing (the kernel takes its size)
+            normalBuffer = CL10.clCreateBuffer(clContext, CL10.CL_MEM_WRITE_ONLY, rays.length * 16L, errcode);
+            farBuffer = CL10.clCreateBuffer(clContext, CL10.CL_MEM_READ_ONLY, 4L, errcode);
+
             // Set kernel arguments
             CL10.clSetKernelArg(clKernel, 0, rayBuffer);
             CL10.clSetKernelArg(clKernel, 1, octreeBuffer);
-            CL10.clSetKernelArg(clKernel, 2, resultBuffer);
-            CL10.clSetKernelArg(clKernel, 3, voxelBuffer);
+            // traverseOctree(rays, octree, farPointers, hitResults, maxDepth, sceneMin, sceneMax, normals, nodeCount, farCount)
+            CL10.clSetKernelArg(clKernel, 2, farBuffer);
+            CL10.clSetKernelArg(clKernel, 3, resultBuffer);
             CL10.clSetKernelArg(clKernel, 4, stack.ints(octreeDepth));
-            CL10.clSetKernelArg(clKernel, 5, stack.floats(0, 0, 0));
-            CL10.clSetKernelArg(clKernel, 6, stack.floats(1, 1, 1));
+            CL10.clSetKernelArg(clKernel, 5, stack.floats(0, 0, 0, 0));
+            CL10.clSetKernelArg(clKernel, 6, stack.floats(1, 1, 1, 0));
+            CL10.clSetKernelArg(clKernel, 7, normalBuffer);
+            CL10.clSetKernelArg(clKernel, 8, stack.ints(Math.max(1, octree.length)));
+            CL10.clSetKernelArg(clKernel, 9, stack.ints(0));
         }
     }
     
@@ -219,12 +221,14 @@ public class ESVOJMHBenchmark {
         if (rayBuffer != 0) CL10.clReleaseMemObject(rayBuffer);
         if (octreeBuffer != 0) CL10.clReleaseMemObject(octreeBuffer);
         if (resultBuffer != 0) CL10.clReleaseMemObject(resultBuffer);
-        if (voxelBuffer != 0) CL10.clReleaseMemObject(voxelBuffer);
+        if (normalBuffer != 0) CL10.clReleaseMemObject(normalBuffer);
+        if (farBuffer != 0) CL10.clReleaseMemObject(farBuffer);
         
         rayBuffer = 0;
         octreeBuffer = 0;
         resultBuffer = 0;
-        voxelBuffer = 0;
+        normalBuffer = 0;
+        farBuffer = 0;
     }
     
     private IntersectionResult[] traverseCPU(Ray[] rays, OctreeNode[] octree) {

@@ -131,7 +131,8 @@ public class ESVOCommandLine {
         }
     }
     
-    private static Config parseArguments(String[] args) {
+    /** Parse the command line; a bad one throws {@link IllegalArgumentException} naming the option. */
+    public static Config parseArguments(String[] args) {
         Config config = new Config();
         Mode mode = Mode.fromString(args[0]);
         

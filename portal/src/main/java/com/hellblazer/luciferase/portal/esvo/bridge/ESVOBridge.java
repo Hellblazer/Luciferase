@@ -24,6 +24,7 @@ import com.hellblazer.luciferase.esvo.core.OctreeBuilder;
 import com.hellblazer.luciferase.esvo.traversal.RayTraversalUtils;
 import com.hellblazer.luciferase.esvo.traversal.StackBasedRayTraversal;
 import com.hellblazer.luciferase.esvo.traversal.StackBasedRayTraversal.DeepTraversalResult;
+import com.hellblazer.luciferase.esvo.traversal.StackBasedRayTraversal.MultiLevelOctree;
 import com.hellblazer.luciferase.geometry.Point3i;
 import com.hellblazer.luciferase.portal.inspector.SpatialBridge;
 import org.slf4j.Logger;
@@ -47,6 +48,15 @@ public class ESVOBridge implements SpatialBridge<ESVOOctreeData> {
     private final Clock clock;
     private ESVOOctreeData currentOctree;
     private int currentMaxDepth;
+
+    // The reader's view of the data of the last ray, so a ray does not copy and re-sort the node table: the key is the
+    // data object, the depth, and the data's modification count, which setNode, setFarPointers and clear advance. A node
+    // object that a caller keeps and changes in place is not seen; it is set again.
+    private MultiLevelOctree traversalOctree;
+    private ESVOOctreeData traversalData;
+    private int traversalDepth;
+    private long traversalModifications;
+    private int traversalBuilds;
     
     /**
      * Create a new ESVO bridge with performance monitoring.
@@ -110,8 +120,12 @@ public class ESVOBridge implements SpatialBridge<ESVOOctreeData> {
      * @param octree ESVO octree data
      * @param cameraOrigin Camera position in world space [0,1]
      * @param cameraDirection Camera look direction
-     * @return Traversal result with hit information
-     * @throws IllegalArgumentException if octree is null or directions are invalid
+     * @return Traversal result with hit information. {@code distance} is in the units of the cube, whose side is 1,
+     *         along the normalized direction: a ray that starts 1.25 in front of a face of a box meets it at 1.25.
+     *         {@code leafNode} is the index of the voxel node that stopped the ray and {@code traversalDepth} its level,
+     *         the root's children being level 1.
+     * @throws IllegalArgumentException if octree is null or directions are invalid, or the node indices of the octree
+     *         have gaps
      */
     public DeepTraversalResult castRay(ESVOOctreeData octree, 
                                        Vector3f cameraOrigin,
@@ -133,7 +147,7 @@ public class ESVOBridge implements SpatialBridge<ESVOOctreeData> {
         var ray = RayTraversalUtils.createRayFromCamera(cameraOrigin, cameraDirection);
         
         // Create octree for traversal
-        var multiLevelOctree = RayTraversalUtils.createOctreeFromData(octree, currentMaxDepth);
+        var multiLevelOctree = octreeFor(octree);
         
         // Traverse and return result (static method)
         var result = StackBasedRayTraversal.traverse(ray, multiLevelOctree);
@@ -146,6 +160,24 @@ public class ESVOBridge implements SpatialBridge<ESVOOctreeData> {
         return result;
     }
     
+    private synchronized MultiLevelOctree octreeFor(ESVOOctreeData data) {
+        long modifications = data.modificationCount();
+        if (traversalOctree == null || traversalData != data || traversalDepth != currentMaxDepth
+            || traversalModifications != modifications) {
+            traversalOctree = RayTraversalUtils.createOctreeFromData(data, currentMaxDepth);
+            traversalData = data;
+            traversalDepth = currentMaxDepth;
+            traversalModifications = modifications;
+            traversalBuilds++;
+        }
+        return traversalOctree;
+    }
+
+    /** How many times a ray had to build the reader's view of the data: once per data object, not once per ray. */
+    synchronized int traversalBuilds() {
+        return traversalBuilds;
+    }
+
     /**
      * Cast ray through the current octree.
      * Convenience method using the most recently built octree.
@@ -196,6 +228,10 @@ public class ESVOBridge implements SpatialBridge<ESVOOctreeData> {
     public void clear() {
         currentOctree = null;
         currentMaxDepth = 0;
+        synchronized (this) {
+            traversalOctree = null;
+            traversalData = null;
+        }
         performanceMonitor.reset();
         log.debug("ESVOBridge cleared");
     }

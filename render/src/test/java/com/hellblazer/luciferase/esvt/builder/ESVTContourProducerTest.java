@@ -31,7 +31,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * caller normal wins over the occupancy gradient (Luciferase-r8jrw).
  *
  * <p>The scene is a block of voxels in a 64-voxel grid read at depth 5, where a leaf tetrahedron is about 2.5 voxels
- * across, so several voxels fall in each leaf. The block's top face is the plane {@code z = unit(29) + spacing/2}.
+ * across, so several voxels fall in each leaf. The block's top face is the plane {@code z = unit(29) + spacing}: voxel 29 is the box from {@code unit(29)} up one
+ * spacing.
  */
 class ESVTContourProducerTest {
 
@@ -42,6 +43,16 @@ class ESVTContourProducerTest {
 
     // Block x,y in [16,48), z in [12,30): top layer is z = 29, side faces at x/y = 16 and 47
     private final List<Point3i> block = ContourFixtures.block(16, 48, 16, 48, 12, 30);
+
+    private static java.util.Map<String, ContourFixtures.Group> groups;
+
+    /** The leaves of the level that meet a voxel box, each with the voxels that meet it (built once). */
+    private java.util.Collection<ContourFixtures.Group> leaves() {
+        if (groups == null) {
+            groups = fx.groupMeeting(block, LEVEL);
+        }
+        return groups.values();
+    }
 
     private ESVTContourProducer producer(List<Point3i> voxels, List<Vector3f> normals, float contourError,
                                          float scale) {
@@ -58,27 +69,41 @@ class ESVTContourProducerTest {
     }
 
     /** Leaves holding a top-layer voxel (z = 29), every voxel of which is away from the block's side edges. */
-    private List<int[]> topFaceLeaves() {
-        var leaves = new ArrayList<int[]>();
-        for (var indices : fx.groupByLeaf(block, LEVEL).values()) {
-            var voxels = indices.stream().map(block::get).toList();
+    private List<ContourFixtures.Group> topFaceLeaves() {
+        var leaves = new ArrayList<ContourFixtures.Group>();
+        for (var group : leaves()) {
+            var voxels = group.indices().stream().map(block::get).toList();
             boolean top = voxels.stream().anyMatch(v -> v.z == 29);
             boolean awayFromEdges = voxels.stream().allMatch(v -> v.x >= 22 && v.x <= 41 && v.y >= 22 && v.y <= 41);
             if (top && awayFromEdges) {
-                leaves.add(indices.stream().mapToInt(Integer::intValue).toArray());
+                leaves.add(group);
             }
         }
         return leaves;
     }
 
+    /** True when the height {@code z} (unit cube) is strictly inside the tetrahedron's z extent. */
+    private static boolean crosses(Tet tet, float z) {
+        double lo = Double.MAX_VALUE, hi = -Double.MAX_VALUE;
+        for (var c : tet.coordinates()) {
+            lo = Math.min(lo, c.z);
+            hi = Math.max(hi, c.z);
+        }
+        return lo / ContourFixtures.COORDINATE_RANGE < z - 1e-4 && hi / ContourFixtures.COORDINATE_RANGE > z + 1e-4;
+    }
+
     @Test
     void topFaceLeafGetsUpwardNormalAndSlabOnTheFace() {
         var producer = producer(block, null, ESVTBuilder.DEFAULT_CONTOUR_ERROR);
-        float zTop = fx.unit(29) + fx.spacing() / 2;
+        float zTop = fx.unit(29) + fx.spacing();
 
         int checked = 0;
-        for (var indices : topFaceLeaves()) {
-            var tet = fx.tetOf(block.get(indices[0]), LEVEL);
+        for (var group : topFaceLeaves()) {
+            var tet = group.tet();
+            if (!crosses(tet, zTop)) {
+                continue;  // a tetrahedron wholly under the face meets the top voxels' boxes but not the face
+            }
+            var indices = group.indexArray();
             int contour = contour(producer, tet, indices);
             if (contour == 0) {
                 continue;  // skipped by the trim rule or the encodable range; counted below
@@ -89,11 +114,15 @@ class ESVTContourProducerTest {
             // The plane is quantised with the normal (a 6-bit component per axis), so it tilts a little; judge
             // its height over the centroid of the leaf's voxels. It must be on the top face within a third of a voxel.
             float cx = 0, cy = 0;
+            int surfaceVoxels = 0;
             for (int idx : indices) {
-                cx += fx.unit(block.get(idx).x);
-                cy += fx.unit(block.get(idx).y);
+                if (block.get(idx).z == 29) {
+                    cx += fx.centre(block.get(idx).x);
+                    cy += fx.centre(block.get(idx).y);
+                    surfaceVoxels++;
+                }
             }
-            float height = ContourFixtures.heightAt(plane, cx / indices.length, cy / indices.length);
+            float height = ContourFixtures.heightAt(plane, cx / surfaceVoxels, cy / surfaceVoxels);
             assertEquals(zTop, height, fx.spacing() / 3,
                          "slab centre must be on the block's top face (z=" + zTop + ")");
         }
@@ -103,17 +132,17 @@ class ESVTContourProducerTest {
     @Test
     void sideFaceLeafGetsSidewaysNormal() {
         var producer = producer(block, null, ESVTBuilder.DEFAULT_CONTOUR_ERROR);
-        var groups = fx.groupByLeaf(block, LEVEL);
         int checked = 0;
-        for (var indices : groups.values()) {
+        for (var group : leaves()) {
+            var indices = group.indices();
             var voxels = indices.stream().map(block::get).toList();
             // The x = 16 face, away from the top, bottom and the y edges
             if (voxels.stream().noneMatch(v -> v.x == 16)
                 || !voxels.stream().allMatch(v -> v.x <= 18 && v.y >= 22 && v.y <= 41 && v.z >= 16 && v.z <= 26)) {
                 continue;
             }
-            var tet = fx.tetOf(voxels.get(0), LEVEL);
-            int contour = contour(producer, tet, indices.stream().mapToInt(Integer::intValue).toArray());
+            var tet = group.tet();
+            int contour = contour(producer, tet, group.indexArray());
             if (contour == 0) {
                 continue;
             }
@@ -127,9 +156,9 @@ class ESVTContourProducerTest {
     @Test
     void interiorLeafHasNoContour() {
         var producer = producer(block, null, 0.0f);
-        var groups = fx.groupByLeaf(block, LEVEL);
         int interior = 0;
-        for (var indices : groups.values()) {
+        for (var group : leaves()) {
+            var indices = group.indices();
             // Every voxel of the leaf is at least three voxels inside the block
             boolean deep = indices.stream().map(block::get).allMatch(
             v -> v.x >= 19 && v.x <= 44 && v.y >= 19 && v.y <= 44 && v.z >= 15 && v.z <= 26);
@@ -137,8 +166,7 @@ class ESVTContourProducerTest {
                 continue;
             }
             interior++;
-            var tet = fx.tetOf(block.get(indices.get(0)), LEVEL);
-            assertEquals(0, contour(producer, tet, indices.stream().mapToInt(Integer::intValue).toArray()),
+            assertEquals(0, contour(producer, group.tet(), group.indexArray()),
                          "interior leaf must have no contour even with contourError 0");
         }
         assertTrue(interior > 50, "scene must have interior leaves, got " + interior);
@@ -148,15 +176,16 @@ class ESVTContourProducerTest {
     void slabThatTrimsLessThanContourErrorIsSkipped() {
         // A leaf on the top face, near the middle
         int[] indices = null;
+        Tet tet = null;
         for (var leaf : topFaceLeaves()) {
-            var v = block.get(leaf[0]);
+            var v = block.get(leaf.indices().get(0));
             if (v.x >= 28 && v.x <= 34 && v.y >= 28 && v.y <= 34) {
-                indices = leaf;
+                indices = leaf.indexArray();
+                tet = leaf.tet();
                 break;
             }
         }
         assertNotNull(indices);
-        var tet = fx.tetOf(block.get(indices[0]), LEVEL);
 
         // Fine voxels (the real spacing): the slab is a fraction of the tetrahedron, so it trims a lot
         assertNotEquals(0, contour(producer(block, null, 0.1f), tet, indices), "a thin slab must be kept");
@@ -178,8 +207,9 @@ class ESVTContourProducerTest {
         }
         var producer = producer(block, normals, 0.0f);
         int checked = 0;
-        for (var indices : topFaceLeaves()) {
-            var tet = fx.tetOf(block.get(indices[0]), LEVEL);
+        for (var group : topFaceLeaves()) {
+            var tet = group.tet();
+            var indices = group.indexArray();
             int contour = contour(producer, tet, indices);
             if (contour == 0) {
                 continue;
@@ -227,10 +257,8 @@ class ESVTContourProducerTest {
         var topLeaves = topFaceLeaves();
         // Trim: with contourError 1.0 nothing can be trimmed enough
         var strict = producer(block, null, 1.0f);
-        for (var indices : fx.groupByLeaf(block, LEVEL).entrySet()) {
-            // groupByLeaf is keyed by the leaf; any leaf with a surface voxel counts
-            var tet = fx.tetOf(block.get(indices.getValue().get(0)), LEVEL);
-            contour(strict, tet, indices.getValue().stream().mapToInt(Integer::intValue).toArray());
+        for (var group : leaves()) {
+            contour(strict, group.tet(), group.indexArray());
         }
         assertTrue(strict.skippedByTrim() >= topLeaves.size(), "trim skips: " + strict.skippedByTrim());
         assertEquals(0, strict.skippedOutOfRange());
@@ -243,9 +271,8 @@ class ESVTContourProducerTest {
             normals.add(diagonal);
         }
         var oblique = producer(block, normals, 0.0f);
-        for (var indices : fx.groupByLeaf(block, LEVEL).entrySet()) {
-            var tet = fx.tetOf(block.get(indices.getValue().get(0)), LEVEL);
-            contour(oblique, tet, indices.getValue().stream().mapToInt(Integer::intValue).toArray());
+        for (var group : leaves()) {
+            contour(oblique, group.tet(), group.indexArray());
         }
         assertTrue(oblique.skippedOutOfRange() > 0, "a diagonal normal must put some planes out of range");
     }

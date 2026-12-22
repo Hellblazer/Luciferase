@@ -27,12 +27,17 @@ import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
  * <ol>
  *   <li><b>Coarse pass:</b> Render at reduced resolution (1/4 by default),
  *       storing minimum t-values (first hit distances)</li>
- *   <li><b>Fine pass:</b> For each fine ray, sample surrounding coarse pixels
- *       and use the minimum t-value as a conservative starting point</li>
+ *   <li><b>Fine pass:</b> For each fine ray, read the coarse pixels that bracket it
+ *       and start the ray a little before their nearest hit</li>
  * </ol>
  *
- * <p>This optimization typically reduces traversal by 30-50% by skipping
- * empty space that was already confirmed empty by the coarse pass.
+ * <p>Coarse pixel k holds the ray through the middle of the block of fine pixels k*B .. k*B + B - 1, so a fine pixel
+ * x is bracketed by the coarse pixels floor((x - B/2) / B) and that plus one.
+ *
+ * <p>This is an approximation, not a bound (Luciferase-r8jrw). A surface thinner than the gap between two coarse rays can
+ * lie between them, and then the fine ray starts behind it and hits what is farther, or nothing. The start is moved
+ * back by the depth spread of the window and the gap, and the ray starts at 0 where a coarse ray in the window missed
+ * or the depths in the window differ by more than twice the gap (a step or a steep surface).
  *
  * <p><b>Reference:</b> Adapted from ESVO (Efficient Sparse Voxel Octrees)
  * beam optimization technique.
@@ -43,9 +48,6 @@ public final class ESVTBeamOptimization {
 
     /** Default coarse size (renders at 1/coarseSize resolution) */
     public static final int DEFAULT_COARSE_SIZE = 4;
-
-    /** Safety epsilon for conservative t-min (0.99x) */
-    private static final float SAFETY_EPSILON = 0.99f;
 
     /** Missing t-value marker */
     private static final float NO_HIT = Float.MAX_VALUE;
@@ -114,42 +116,47 @@ public final class ESVTBeamOptimization {
     }
 
     /**
-     * Get conservative t-min for a fine pixel by sampling coarse neighbors.
+     * The distance at which the fine ray of pixel (fineX, fineY) may start, from the three-by-three coarse pixels around
+     * the nearer of the two that bracket it on each axis.
      *
-     * <p>Samples a 2x2 region of coarse pixels and returns the minimum t-value
-     * multiplied by a safety factor (0.99).
+     * <p>Returns 0 (skip nothing) when a bracketing pixel is outside the buffer, when any coarse pixel of the window
+     * missed, or when the window's depths differ by more than {@code 2 * gap}. Otherwise returns the nearest depth in the
+     * window less its spread and less {@code gap}.
      *
      * @param fineX Fine pixel X coordinate
      * @param fineY Fine pixel Y coordinate
-     * @return Conservative t-min value, or 0 if no coarse data available
+     * @param gap   The distance between neighbouring coarse rays at the depth of the hit, in the scene's units
+     * @return The start distance, 0 for none
      */
-    public float getConservativeTmin(int fineX, int fineY) {
-        int coarseX = fineX / coarseSize;
-        int coarseY = fineY / coarseSize;
+    public float getBeamStart(int fineX, int fineY, float gap) {
+        int half = coarseSize / 2;
+        int kx = Math.floorDiv(fineX - half, coarseSize);
+        int ky = Math.floorDiv(fineY - half, coarseSize);
+        if (kx < 0 || ky < 0 || kx + 1 >= coarseWidth || ky + 1 >= coarseHeight) {
+            return 0.0f;
+        }
+        int centreX = kx + (((fineX - half) - kx * coarseSize) * 2 >= coarseSize ? 1 : 0);
+        int centreY = ky + (((fineY - half) - ky * coarseSize) * 2 >= coarseSize ? 1 : 0);
 
-        float minT = NO_HIT;
-
-        // Sample 2x2 coarse pixels
-        for (int dy = 0; dy < 2; dy++) {
-            for (int dx = 0; dx < 2; dx++) {
-                int cx = coarseX + dx;
-                int cy = coarseY + dy;
-
-                if (cx >= 0 && cx < coarseWidth && cy >= 0 && cy < coarseHeight) {
-                    int coarseIdx = cy * coarseWidth + cx;
-                    float t = coarseBuffer[coarseIdx];
-                    if (t < minT) {
-                        minT = t;
-                    }
+        float nearest = Float.MAX_VALUE;
+        float farthest = 0.0f;
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int cx = Math.min(Math.max(centreX + dx, 0), coarseWidth - 1);
+                int cy = Math.min(Math.max(centreY + dy, 0), coarseHeight - 1);
+                float t = coarseBuffer[cy * coarseWidth + cx];
+                if (!(t > 0.0f) || t >= NO_HIT) {
+                    return 0.0f;
                 }
+                nearest = Math.min(nearest, t);
+                farthest = Math.max(farthest, t);
             }
         }
-
-        // Return conservative value (slightly before the coarse hit)
-        if (minT < NO_HIT) {
-            return minT * SAFETY_EPSILON;
+        float spread = farthest - nearest;
+        if (spread > 2.0f * gap) {
+            return 0.0f;
         }
-        return 0.0f; // No coarse data, start from beginning
+        return Math.max(0.0f, nearest - spread - gap);
     }
 
     /**
@@ -158,11 +165,12 @@ public final class ESVTBeamOptimization {
      * @param ray The ray to optimize
      * @param fineX Fine pixel X coordinate
      * @param fineY Fine pixel Y coordinate
+     * @param gap   The distance between neighbouring coarse rays at the depth of the hit
      */
-    public void applyToRay(ESVTRay ray, int fineX, int fineY) {
-        float conservativeTmin = getConservativeTmin(fineX, fineY);
-        if (conservativeTmin > ray.tMin) {
-            ray.tMin = conservativeTmin;
+    public void applyToRay(ESVTRay ray, int fineX, int fineY, float gap) {
+        float start = getBeamStart(fineX, fineY, gap);
+        if (start > ray.tMin) {
+            ray.tMin = start;
         }
     }
 
@@ -173,18 +181,19 @@ public final class ESVTBeamOptimization {
      *
      * @param rays Array of fine rays
      * @param pixelCoords Array of [x,y] pixel coordinates for each ray
+     * @param gap   The distance between neighbouring coarse rays at the depth of the hit
      * @param nodes ESVT nodes
      * @param rootIdx Root node index
      * @return Array of traversal results
      */
-    public ESVTResult[] executeFinePass(ESVTRay[] rays, int[][] pixelCoords,
+    public ESVTResult[] executeFinePass(ESVTRay[] rays, int[][] pixelCoords, float gap,
                                         ESVTNodeUnified[] nodes, int rootIdx) {
         var results = new ESVTResult[rays.length];
 
         for (int i = 0; i < rays.length; i++) {
             var ray = rays[i];
             if (pixelCoords != null && i < pixelCoords.length) {
-                applyToRay(ray, pixelCoords[i][0], pixelCoords[i][1]);
+                applyToRay(ray, pixelCoords[i][0], pixelCoords[i][1], gap);
             }
             results[i] = traversal.castRay(ray, nodes, rootIdx);
         }
@@ -198,19 +207,20 @@ public final class ESVTBeamOptimization {
      * @param coarseRays Rays for coarse pass
      * @param fineRays Rays for fine pass
      * @param finePixelCoords Pixel coordinates for fine rays
+     * @param gap The distance between neighbouring coarse rays at the depth of the hit
      * @param nodes ESVT nodes
      * @param rootIdx Root node index
      * @return Fine pass results
      */
     public ESVTResult[] executeBeamOptimizedRender(
-            ESVTRay[] coarseRays, ESVTRay[] fineRays, int[][] finePixelCoords,
+            ESVTRay[] coarseRays, ESVTRay[] fineRays, int[][] finePixelCoords, float gap,
             ESVTNodeUnified[] nodes, int rootIdx) {
 
         // Coarse pass
         executeCoarsePass(coarseRays, nodes, rootIdx);
 
         // Fine pass with beam optimization
-        return executeFinePass(fineRays, finePixelCoords, nodes, rootIdx);
+        return executeFinePass(fineRays, finePixelCoords, gap, nodes, rootIdx);
     }
 
     /**

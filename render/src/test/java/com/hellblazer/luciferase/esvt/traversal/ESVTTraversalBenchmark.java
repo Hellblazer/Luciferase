@@ -602,7 +602,7 @@ class ESVTTraversalBenchmark {
         for (int y = 0; y < frameHeight; y++) {
             for (int x = 0; x < frameWidth; x++) {
                 int idx = y * frameWidth + x;
-                beamOpt.applyToRay(fineRays[idx], x, y);
+                beamOpt.applyToRay(fineRays[idx], x, y, 0.05f);  // 0.05: about the gap between coarse rays in this frame
                 var result = traversal.castRay(fineRays[idx], nodes, 0);
                 if (result.isHit()) hitsWithBeam++;
                 iterationsWithBeam += result.iterations;

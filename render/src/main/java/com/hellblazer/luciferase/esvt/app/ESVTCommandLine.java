@@ -85,6 +85,12 @@ public class ESVTCommandLine {
         }
     }
 
+    /** How the messages name the grid size option; {@link #parse} accepts both spellings. */
+    public static final String GRID_OPTION = "-g/--grid";
+
+    /** How the messages name the depth option; {@link #parse} accepts both spellings. */
+    public static final String DEPTH_OPTION = "-d/--depth";
+
     /**
      * Configuration holder for all command-line options.
      */
@@ -120,6 +126,10 @@ public class ESVTCommandLine {
         public boolean optimizeMemory = true;
         public boolean optimizeBandwidth = true;
         public boolean optimizeCoalescing = true;
+        /** The layout the optimized tree ends in: depth first (default) or, with {@code --layout breadth-first}, breadth first. */
+        public boolean breadthFirst = false;
+        /** Set by the parser when {@code --layout} had no usable value; {@link #validate} reports it. */
+        public String layoutError;
         public int optimizationPasses = 3;
 
         // Inspect options
@@ -159,6 +169,10 @@ public class ESVTCommandLine {
                 if (inputFile != null && !Files.exists(Path.of(inputFile))) {
                     errors.add("Input file does not exist: " + inputFile);
                 }
+            }
+
+            if (layoutError != null) {
+                errors.add(layoutError);
             }
 
             if (maxDepth < 1 || maxDepth > 21) {
@@ -283,6 +297,18 @@ public class ESVTCommandLine {
                 case "--no-bandwidth" -> config.optimizeBandwidth = false;
                 case "--coalescing" -> config.optimizeCoalescing = true;
                 case "--no-coalescing" -> config.optimizeCoalescing = false;
+                case "--layout" -> {
+                    if (i + 1 < args.length) {
+                        var value = args[++i];
+                        switch (value) {
+                            case "depth-first" -> config.breadthFirst = false;
+                            case "breadth-first" -> config.breadthFirst = true;
+                            default -> config.layoutError = "--layout takes depth-first or breadth-first, not '" + value + "'";
+                        }
+                    } else {
+                        config.layoutError = "--layout needs depth-first or breadth-first";
+                    }
+                }
                 case "-v", "--verbose" -> config.verbose = true;
                 case "-q", "--quiet" -> config.quiet = true;
                 case "--debug" -> config.debug = true;
@@ -316,7 +342,7 @@ public class ESVTCommandLine {
         }
         out.println();
         out.println("Common Options:");
-        out.println("  -i, --input <file>     Input file (mesh, voxels, or .esvt)");
+        out.println("  -i, --input <file>     Input file (build: .obj, .ply, .vox or .binvox; other modes: .esvt)");
         out.println("  -o, --output <file>    Output file");
         out.println("  -v, --verbose          Enable verbose output");
         out.println("  -q, --quiet            Suppress non-essential output");
@@ -324,8 +350,11 @@ public class ESVTCommandLine {
         out.println("  --help                 Show this help message");
         out.println();
         out.println("Build Options:");
-        out.println("  -d, --depth <n>        Maximum tree depth (1-21, default: 12)");
-        out.println("  -g, --grid <n>         Grid resolution (16-4096, default: 256)");
+        out.println("  -d, --depth <n>        Depth of the leaves (1-21, default: 12). A depth that needs more leaves than the");
+        out.println("                         builder's budget (3,000,000) is lowered, with a notice on stderr, so the default");
+        out.println("                         is always lowered at the grids a model is voxelized at (grid 40 builds at 7)");
+        out.println("  -g, --grid <n>         Grid resolution (16-4096, default: 256): voxels along the longest side of an");
+        out.println("                         .obj or .ply mesh; .vox and .binvox files keep their own");
         out.println("  --contours             Build contour data (default)");
         out.println("  --no-contours          Skip contour data");
         out.println("  --compress             Use compression for output");
@@ -352,6 +381,8 @@ public class ESVTCommandLine {
         out.println("  --no-bandwidth         Disable bandwidth optimization");
         out.println("  --coalescing           Enable coalescing optimization (default)");
         out.println("  --no-coalescing        Disable coalescing optimization");
+        out.println("  --layout <order>       depth-first (default) or breadth-first: the order the optimized tree");
+        out.println("                         is laid out in; the stage that runs last decides it");
         out.println();
         out.println("Inspect Options:");
         out.println("  --validate             Validate structure (default)");

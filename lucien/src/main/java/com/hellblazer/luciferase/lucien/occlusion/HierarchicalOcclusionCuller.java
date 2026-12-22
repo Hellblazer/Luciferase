@@ -59,8 +59,8 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
     // and the Z-buffer activation must be thread-safe or two threads can both activate the Z-buffer,
     // the second discarding the first buffer's occluders (Luciferase-b3uz3).
     private final AtomicInteger occluderCount = new AtomicInteger(0);
-    private static final int MIN_OCCLUDERS_FOR_ACTIVATION = 3;
-    private static final int MIN_ENTITIES_FOR_ZBUFFER = 100;
+    /** Occluders (visible entities above the minimum volume) a scene must show before the Z-buffer is allocated. */
+    static final int MIN_OCCLUDERS_FOR_ACTIVATION = 3;
     private volatile boolean zBufferActivated = false;
     
     /**
@@ -185,9 +185,7 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
      * End the current frame
      */
     public void endFrame() {
-        if (isZBufferActive()) {
-            zBuffer.updateHierarchy();
-        }
+        // The pyramid is current: renderOccluder rebuilds the cells its pixels touch as it writes them.
         statistics.endFrame();
     }
     
@@ -261,7 +259,7 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
     /**
      * Marks entity for position update
      */
-    private void markEntityForUpdate(ID entityId) {
+    void markEntityForUpdate(ID entityId) {
         entitiesNeedingUpdate.add(entityId);
     }
     
@@ -292,12 +290,9 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
             return;
         }
         
-        // Calculate optimal dimensions based on current scene characteristics
-        double occluderDensity = Math.min(1.0, occluderCount.get() / 100.0); // Estimate density
-        float sceneBounds = 1000.0f; // Default scene bounds - could be made configurable
-        
-        var optimalConfig = AdaptiveZBufferConfig.calculateOptimalDimensions(
-                MIN_ENTITIES_FOR_ZBUFFER, sceneBounds, occluderDensity);
+        // The size the caller asked for (enableDSOC's width and height), limited to what the adaptive
+        // configuration supports; adaptResolution may still move it later (Luciferase-8znoq.71).
+        var optimalConfig = AdaptiveZBufferConfig.forSize(requestedBufferWidth, requestedBufferHeight);
         
         this.zBuffer = new HierarchicalZBuffer(optimalConfig);
         this.zBuffer.setClock(this.clock);

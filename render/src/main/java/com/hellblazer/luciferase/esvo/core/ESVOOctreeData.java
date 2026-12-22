@@ -9,6 +9,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.HashMap;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * ESVO Octree Data container for file I/O.
@@ -23,11 +25,22 @@ import java.util.Map;
  * @author hal.hildebrand
  */
 public class ESVOOctreeData implements SpatialData, CompressibleOctreeData {
+    private static final Logger log = LoggerFactory.getLogger(ESVOOctreeData.class);
+
     private final Map<Integer, ESVONodeUnified> nodes;
     private final int maxSizeBytes;
     private int maxDepth = 0;
     private int leafCount = 0;
     private int internalCount = 0;
+
+    /**
+     * Counts the changes made through {@link #setNode}, {@link #setFarPointers} and {@link #clear}: whatever is derived
+     * from the nodes (the traversal tree of a reader, the {@link #shape()}) is good for one value of it. A node object
+     * that a caller keeps and changes in place is not seen; set it again (Luciferase-r8jrw).
+     */
+    private long modificationCount = 0;
+    private ESVOTreeShape cachedShape;
+    private long cachedShapeAt = -1;
 
     /**
      * Far pointers array for nodes that need offsets larger than 14 bits.
@@ -50,7 +63,27 @@ public class ESVOOctreeData implements SpatialData, CompressibleOctreeData {
     public void setNode(int index, ESVONodeUnified node) {
         if (node != null) {
             nodes.put(index, node);
+            modificationCount++;
         }
+    }
+
+    /**
+     * The number of changes made to the nodes and the far-pointer table so far: a cache of anything derived from them
+     * is valid while this is unchanged.
+     */
+    public long modificationCount() {
+        return modificationCount;
+    }
+
+    /**
+     * What a walk from the root finds ({@link ESVOTreeShape}), walked once for each state of the data.
+     */
+    public synchronized ESVOTreeShape shape() {
+        if (cachedShape == null || cachedShapeAt != modificationCount) {
+            cachedShape = ESVOTreeShape.walk(this);
+            cachedShapeAt = modificationCount;
+        }
+        return cachedShape;
     }
     
     /**
@@ -86,6 +119,7 @@ public class ESVOOctreeData implements SpatialData, CompressibleOctreeData {
      */
     public void clear() {
         nodes.clear();
+        modificationCount++;
     }
     
     /**
@@ -170,10 +204,25 @@ public class ESVOOctreeData implements SpatialData, CompressibleOctreeData {
             }
         }
 
-        // Estimate depth from node count (log8 of node count)
-        if (!nodes.isEmpty()) {
-            maxDepth = Math.max(1, (int) Math.ceil(Math.log(nodes.size()) / Math.log(8)));
+        // The depth of the tree, read from the tree: the level of the deepest node a walk from node 0 reaches (the
+        // root is level 0). It was estimated as ceil(log8(node count)), which is below the real depth of a sparse
+        // tree, and the OpenCL kernel treats a node at maxDepth as a leaf (Luciferase-r8jrw).
+        if (nodes.isEmpty()) {
+            return;
         }
+        if (!nodes.containsKey(0)) {
+            // A sparse file may hold nodes at other indices and none at 0 (the serializer round-trips one); the loader calls this
+            // method, so it reports and does not throw. The depth stays 0 because it cannot be measured, and the log says so.
+            log.warn("The tree has {} nodes but no node 0: there is no root to measure the depth from, so maxDepth is left at 0", nodes.size());
+            return;
+        }
+        var shape = shape();
+        if (shape.invalidEdges() > 0) {
+            // The walk follows the edges that lead to a node. The depth is that of what it reached; say so.
+            log.warn("The depth {} is that of the part of the tree a walk from the root can follow: {} child slots lead to no node "
+                     + "(of {} reachable nodes)", shape.depth(), shape.invalidEdges(), shape.reachable());
+        }
+        maxDepth = shape.depth();
     }
 
     /**
@@ -194,6 +243,45 @@ public class ESVOOctreeData implements SpatialData, CompressibleOctreeData {
      */
     public void setFarPointers(int[] farPointers) {
         this.farPointers = farPointers != null ? farPointers : new int[0];
+        modificationCount++;
+    }
+
+    /**
+     * The offset from a node to its first child: the child pointer, or the far-pointer table entry it indexes when the
+     * node has the far flag. {@link Long#MIN_VALUE} when the table has no such entry. The one place the far flag is
+     * read, for {@link #resolveChildIndex} and {@link ESVOTreeShape}.
+     */
+    static long firstChildOffset(ESVONodeUnified node, int[] farPointers) {
+        int offset = node.getChildPtr();
+        if (node.isFar()) {
+            if (offset < 0 || offset >= farPointers.length) {
+                return Long.MIN_VALUE;
+            }
+            return farPointers[offset];
+        }
+        return offset;
+    }
+
+    /**
+     * The index of the child in slot {@code octant} of {@code node}, which sits at {@code parentIdx}: the node's offset
+     * to its first child, through the far-pointer table when the node has the far flag, plus the number of children
+     * below the slot. The default of {@link SparseVoxelData} ignores the far flag, which gave a wrong child for every
+     * node of a builder tree that needs one (Luciferase-r8jrw).
+     *
+     * @throws IndexOutOfBoundsException if octant is not in [0, 7]
+     * @throws IllegalStateException     if the node has the far flag and the table has no such entry
+     */
+    @Override
+    public int resolveChildIndex(int parentIdx, ESVONodeUnified node, int octant) {
+        if (octant < 0 || octant > 7) {
+            throw new IndexOutOfBoundsException("Octant must be in [0, 7], got: " + octant);
+        }
+        long offset = firstChildOffset(node, farPointers);
+        if (offset == Long.MIN_VALUE) {
+            throw new IllegalStateException("node " + parentIdx + " has the far flag and far-pointer entry " + node.getChildPtr()
+                                            + ", but the table has " + farPointers.length + " entries");
+        }
+        return (int) (parentIdx + offset + Integer.bitCount(node.getChildMask() & ((1 << octant) - 1)));
     }
 
     // === SparseVoxelData interface implementation ===

@@ -1,6 +1,6 @@
 # DSOC (dynamic scene occlusion culling) API
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-20
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -41,10 +41,25 @@ this document does not repeat them.
 ## Enabling DSOC
 
 ```java
-index.enableDSOC(config, 1280, 720);   // width and height of the Z-buffer
-index.enableDSOC(config);              // uses a 1024 x 1024 buffer
+index.enableDSOC(config, 1280, 720);   // the Z-buffer is 1280 x 720 when it is allocated
+index.enableDSOC(config);              // 1024 x 1024
 boolean on = index.isDSOCEnabled();
 ```
+
+The Z-buffer has the requested size, each side limited to 128 to 2048 (`AdaptiveZBufferConfig.forSize`), with pyramid
+levels taken from the smaller side (one level per halving down to 16 pixels). A size that matches one of the predefined
+configurations (128, 256, 512, 1024, 2048 square) gets that configuration. Once allocated the buffer is not released
+when the entity count falls below 50 or the occluders go away; it stays until DSOC is disabled, and `adaptResolution`
+may resize it. The width and height are the resolution the Z-buffer tests at, so give the resolution of the view the
+cull is for, or less.
+
+Enabling DSOC does not by itself switch the occlusion path on. `frustumCullVisible` runs the standard cull until the
+index holds at least 50 entities and a cull returns three or more entities with explicit bounds whose volume is above
+`config.getMinOccluderVolume()`; the next call after that takes the occlusion path. Entities inserted without bounds are
+never occluders. `minOccluderVolume` is in world units cubed, so the default (100) suits a scene hundreds of units wide
+and a smaller value is needed for a scene in the unit cube. The controller switches DSOC off again when it costs more
+than 1.2 times the standard cull. See [DSOC_CURRENT_STATUS.md](DSOC_CURRENT_STATUS.md) for what this was measured to
+save (nothing).
 
 ## Per-frame calls
 
@@ -53,6 +68,22 @@ index.updateCamera(viewMatrix, projectionMatrix, cameraPosition);  // float[] ma
 long frame = index.nextFrame();      // advances the frame counter and returns it
 long current = index.getCurrentFrame();
 ```
+
+The matrices are row-major with GL clip conventions: `m[row * 4 + col]`, the translation in elements 3, 7 and 11,
+`w > 0` in front of the camera and NDC z in [-1, 1]. A column-major matrix is read as its transpose. Measured
+(`DsocOcclusionCorrectnessTest.aTransposedMatrixIsNotRejectedAndTheResultIsMeasured`, 3 seeds, 12 frames, all three
+index types, 5,815 visible and 5,417 hidden entity-frames): in those test scenes the transposed matrices drop no visible
+entity and cull no hidden one, because there every occluder projects off the screen or behind the eye and the Z-buffer
+proves nothing. That is a property of the scenes, not a guarantee: a transposed matrix is a different camera, and a scene
+whose occluders the wrong camera happens to put in view could be culled by it. The
+frustum passed to `frustumCullVisible` must describe the same camera; DSOC does not check (the test
+`cameraMatricesAgreeWithTheFrustum` checks that the matrices and the frustum of the test scenes agree). The near and far
+distances are those of the projection matrix: `HierarchicalZBuffer.updateCamera` takes `nearPlane` and `farPlane`
+arguments and does not use them.
+
+Until `updateCamera` has been called (no view or no projection matrix), the controller takes the standard path: it does
+not activate the Z-buffer and `frustumCullVisible` returns the standard cull. It used to substitute identity matrices,
+which on a unit-scale index drop visible entities.
 
 Call `updateCamera` before the culling call in each frame. `nextFrame` and `getCurrentFrame` are on `AbstractSpatialIndex`.
 
@@ -69,6 +100,49 @@ List<FrustumIntersection<LongEntityID, String>> visible =
 `frustumCullVisible(Frustum3D, Point3f)` returns `FrustumIntersection` records. Each record has `entityId()`,
 `content()`, `distanceFromCamera()`, `closestPoint()`, `visibilityType()` and `bounds()`.
 The overload `frustumCullVisible(Frustum3D)` returns a `List<ID>` and takes no camera position.
+
+### What the occlusion path does
+
+The occlusion path walks the frustum's nodes front to back. For each node it builds a test volume that covers every
+entity filed in the node: the union of the entities' current bounds, a point for an entity without bounds. It is
+computed on each cull from the entities' bounds as they are then, so there is nothing to invalidate; the cost is one
+bounds lookup per entity of each node the frustum reaches. If the Z-buffer says the volume is hidden, the node's
+entities are skipped. Otherwise each entity is tested on its own: an entity with bounds by its box, an entity without
+bounds by its position, the same as the standard cull tests it, and a visible entity with bounds above
+`minOccluderVolume` is rendered into the Z-buffer as an occluder. A node is never rendered as an occluder (neither its
+cell nor the union of its entities' bounds is solid), and `DSOCConfiguration.renderNodesAsOccluders` has no effect.
+
+Moves of hidden entities can be deferred. An entity found hidden that was visible before gets a temporal bounding
+volume when it has dynamics (a velocity above `velocityThreshold`, or `alwaysCreateTbv`). While it holds a valid TBV
+whose quality is above `tbvRefreshThreshold`, `updateEntity` is not applied: the index keeps the entity at the position
+it had and the controller keeps where it is going. The occlusion path tests such an entity at its new position on every
+cull; when it is visible there, it is returned (with the new position), marked visible and flagged in
+`getEntitiesNeedingUpdate()`.
+
+The deferral ends, and the move is applied through the index's own update path under its write lock, when
+
+- the entity is found visible at its new position (the move is applied right after that cull returns);
+- its TBV expires or its quality falls below `tbvRefreshThreshold` (at `nextFrame()`, or when a cull finds it);
+- DSOC is auto-disabled by the overhead valve, is replaced by another `enableDSOC` call, or a cull takes the standard
+  path (the skip rule, an inactive Z-buffer, no camera matrices);
+- the entity is updated again.
+
+A pending move is dropped, not applied, when the entity is removed, inserted again (also with the same id into
+another tree) or the index is cleared, and a stored position that has changed since the deferral voids it too. The
+rule for every other query: k-NN, range, ray, collision and `getEntityPosition` see the old position of an entity only
+while it is hidden behind a valid TBV and its move is deferred. One limit: a thread that holds the index's read lock
+cannot take the write lock, so a move that ends during a call made under the read lock is applied by the next call that
+is not. The DSOC cull's result records (distance, closest point, visibility type, bounds) are the standard cull's
+records for the same entity.
+
+Limits of deferral. A deferred move does not touch the entity's dynamics, and only the newest destination is kept:
+when the move is applied the dynamics see one step from the stored position to it, so the velocity they estimate is
+the average over the whole deferral. A pending move is applied under the write lock with its check and its update
+inside one critical section, so a newer `updateEntity` is never overtaken by an older destination. The box tested at a
+pending destination is the entity's current box (bounds or collision shape changed while pending) translated by the
+move. `enableDSOC` takes the index's write lock for the swap (it applies the previous controller's pending moves,
+builds and publishes the new one under it) and throws `IllegalStateException` on a thread that holds the read lock; a
+cull or `nextFrame()` on such a thread does not block and leaves the move pending.
 
 ## Statistics
 

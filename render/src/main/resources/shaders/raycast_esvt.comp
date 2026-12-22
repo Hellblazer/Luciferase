@@ -171,7 +171,7 @@ layout(std140, binding = 2) uniform CameraData {
 
 // Render flags (set via uniform)
 layout(std140, binding = 3) uniform RenderFlags {
-    uint flags;          // Bit 0: coarse pass, Bit 1: use coarse data
+    uint flags;          // Bit 0: coarse pass, Bit 1: use coarse data, Bit 2: write distances
     int coarseSize;      // Resolution divisor (typically 4)
     int frameWidth;      // Full resolution width
     int frameHeight;     // Full resolution height
@@ -180,6 +180,7 @@ layout(std140, binding = 3) uniform RenderFlags {
 // Flag constants
 const uint FLAG_COARSE_PASS = 1u;
 const uint FLAG_USE_COARSE_DATA = 2u;
+const uint FLAG_DISTANCE_OUTPUT = 4u;   // fine pass: write the hit distance, not the colour (tests)
 
 // Coarse buffer for beam optimization (stores t-min values)
 // Binding 4: Write in coarse pass
@@ -624,39 +625,61 @@ void getRootVertices(int tetType, out vec3 v0, out vec3 v1, out vec3 v2, out vec
 // BEAM OPTIMIZATION HELPERS
 // ============================================================================
 
-// Get conservative t-min from coarse buffer by sampling 2x2 neighbors
-float getConservativeTmin(ivec2 finePixel) {
-    int coarseSize = max(1, renderFlags.coarseSize);
+// The distance a fine ray may start at, from the coarse pass (Luciferase-r8jrw).
+//
+// Coarse texel k holds the first hit of the ray through the fine pixel k*B + B/2 (main() below maps a coarse pixel to the
+// middle of its block), so a fine pixel x lies between the texels k0 = floor((x - B/2) / B) and k0 + 1. The texels x / B
+// and x / B + 1, which this function read before, are the pair for the right half of a block only: a pixel in the left or
+// top half of its block is bracketed by (k - 1, k).
+//
+// This is not a bound on the first hit. Coarse rays are B pixels apart, and a surface that is thinner than that, between
+// two of them, is hit by the fine ray and by neither coarse ray, however the coarse values are combined. What it does:
+//   - the three-by-three texels around the nearer one of the bracketing pair are read; a pixel whose bracketing pair is
+//     not in the texture, or a window with a texel that is a miss, starts at 0 (nothing is skipped);
+//   - a window whose depths differ by more than twice the gap between two coarse rays at that depth is a step or a
+//     steep surface: nothing is skipped;
+//   - otherwise the ray starts at the nearest depth in the window less the spread of the window and one gap, which is
+//     what a surface that is smooth over the window can lie nearer than the samples by.
+Ray generateRay(ivec2 pixel);
 
-    // Calculate coarse pixel coordinates
-    int coarseX = finePixel.x / coarseSize;
-    int coarseY = finePixel.y / coarseSize;
+float getBeamStart(ivec2 finePixel) {
+    int blockSize = max(1, renderFlags.coarseSize);
+    ivec2 texels = textureSize(coarseInput, 0);
 
-    // Sample 2x2 coarse pixels and take minimum
-    float minT = 1e30;
+    // The bracketing pair of each axis: the pixel x has its centre at x + 0.5 and texel k its ray at k*B + B/2 + 0.5
+    ivec2 shifted = finePixel - ivec2(blockSize / 2);
+    ivec2 k0 = ivec2(floor(vec2(shifted) / float(blockSize)));
+    if (any(lessThan(k0, ivec2(0))) || any(greaterThanEqual(k0 + ivec2(1), texels))) {
+        return 0.0;
+    }
+    ivec2 centre = k0 + ivec2(greaterThanEqual((shifted - k0 * blockSize) * 2, ivec2(blockSize)));
 
-    for (int dy = 0; dy < 2; dy++) {
-        for (int dx = 0; dx < 2; dx++) {
-            // Use texelFetch for exact pixel sampling
-            ivec2 samplePos = ivec2(coarseX + dx, coarseY + dy);
-
-            // Bounds check
-            ivec2 coarseSize2D = textureSize(coarseInput, 0);
-            if (samplePos.x >= 0 && samplePos.x < coarseSize2D.x &&
-                samplePos.y >= 0 && samplePos.y < coarseSize2D.y) {
-                float t = texelFetch(coarseInput, samplePos, 0).r;
-                if (t < minT && t > 0.0) {
-                    minT = t;
-                }
+    float nearest = 1e30;
+    float farthest = 0.0;
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            ivec2 at = clamp(centre + ivec2(dx, dy), ivec2(0), texels - ivec2(1));
+            float t = texelFetch(coarseInput, at, 0).r;
+            if (!(t > 0.0) || t >= 1e29) {
+                return 0.0;
             }
+            nearest = min(nearest, t);
+            farthest = max(farthest, t);
         }
     }
 
-    // Apply safety epsilon (0.99) to ensure we don't skip valid intersections
-    if (minT < 1e29) {
-        return minT * 0.99;
+    // The gap between two coarse rays at the depth of the farthest sample: the rays' directions and origins differ
+    Ray here = generateRay(finePixel);
+    Ray right = generateRay(finePixel + ivec2(blockSize, 0));
+    Ray above = generateRay(finePixel + ivec2(0, blockSize));
+    float gap = max(length(right.direction - here.direction) * farthest + length(right.origin - here.origin),
+                    length(above.direction - here.direction) * farthest + length(above.origin - here.origin));
+
+    float spread = farthest - nearest;
+    if (spread > 2.0 * gap) {
+        return 0.0;
     }
-    return 0.0;
+    return max(0.0, nearest - spread - gap);
 }
 
 // ============================================================================
@@ -741,7 +764,7 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
         return;
     }
 
-    // Beam optimization: skip if root hit is before our conservative tmin
+    // Beam optimization: skip if the root hit is before the start taken from the coarse pass
     if (rootHit.tExit < ray.tmin) {
         return;  // Entire root is before where we expect to find geometry
     }
@@ -1211,9 +1234,9 @@ void main() {
 
     // Apply beam optimization if coarse data is available
     if (useCoarseData) {
-        float conservativeTmin = getConservativeTmin(pixel);
-        if (conservativeTmin > ray.tmin) {
-            ray.tmin = conservativeTmin;
+        float beamStart = getBeamStart(pixel);
+        if (beamStart > ray.tmin) {
+            ray.tmin = beamStart;
         }
     }
 
@@ -1221,6 +1244,14 @@ void main() {
     vec3 hitPoint, hitNormal;
     bool didHit;
     castRayESVT(ray, hitPoint, hitNormal, didHit);
+
+    // Test output: the distance of the hit as the four bytes of its float bits (0xFFFFFFFF, a NaN, for a miss), where the
+    // colour would be. The renderer sets the flag for a frame only on request.
+    if ((renderFlags.flags & FLAG_DISTANCE_OUTPUT) != 0u) {
+        float distance = didHit ? length(hitPoint - ray.origin) : uintBitsToFloat(0xFFFFFFFFu);
+        imageStore(outputImage, pixel, unpackUnorm4x8(floatBitsToUint(distance)));
+        return;
+    }
 
     // Output color
     vec3 color;
