@@ -100,6 +100,18 @@ public class FlockingBehavior implements EntityBehavior {
     }
 
     /**
+     * Create flocking behavior with the default parameters and an explicit random source, so a run is reproducible
+     * from the seed of {@code random}. The parameters are those of {@link #FlockingBehavior()}.
+     *
+     * @param random Random number generator (seed it for a replayable run)
+     * @throws IllegalArgumentException if random is null
+     */
+    public FlockingBehavior(Random random) {
+        this(DEFAULT_AOI_RADIUS, DEFAULT_MAX_SPEED, DEFAULT_MAX_FORCE,
+             1.5f, 1.0f, 1.0f, WorldBounds.DEFAULT, random);
+    }
+
+    /**
      * Create flocking behavior with custom weights.
      *
      * @param separationWeight Weight for separation force (typical: 1.0-2.0)

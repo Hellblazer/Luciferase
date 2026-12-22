@@ -192,6 +192,38 @@ class DuplicateEntityDetectorTest {
         assertTrue(destBubble.getEntities().contains(entityId), "Entity should remain in destination");
     }
 
+    /**
+     * A duplicate copy whose removal throws is logged and reconciliation goes on; the failure is counted in the
+     * simulation's metrics, which is what a caller can read.
+     */
+    @Test
+    void testFailedRemovalOfADuplicateIsCounted() {
+        initializeDetector(2, (byte) 1);
+        var bubbles = new ArrayList<>(bubbleGrid.getAllBubbles());
+        var sourceBubble = bubbles.get(0);
+        var destBubble = bubbles.get(1);
+        var entityId = "stuck-duplicate";
+        sourceBubble.addEntity(entityId, new Point3f(0.1f, 0.1f, 0.1f), null);
+        destBubble.addEntity(entityId, new Point3f(0.1f, 0.1f, 0.1f), null);
+        migrationLog.recordMigration(new StringEntityID(entityId), UUID.randomUUID(), sourceBubble.id(),
+                                     destBubble.id(), 1L);
+
+        // The copy to remove is in sourceBubble (the migration's target is the authoritative one)
+        var stuck = org.mockito.Mockito.spy(sourceBubble);
+        org.mockito.Mockito.doThrow(new RuntimeException("removal forced")).when(stuck).removeEntity(entityId);
+        var spyGrid = org.mockito.Mockito.spy(bubbleGrid);
+        org.mockito.Mockito.doReturn(List.of(stuck, destBubble)).when(spyGrid).getAllBubbles();
+        var counters = new com.hellblazer.luciferase.simulation.config.SimulationMetrics();
+        var failing = new DuplicateEntityDetector(spyGrid, migrationLog, config);
+        failing.setSimulationMetrics(counters);
+
+        var removed = failing.reconcile(new DuplicateEntity(entityId, Set.of(sourceBubble.id(), destBubble.id()),
+                                                            migrationLog.getLatestMigration(new StringEntityID(entityId))));
+
+        assertEquals(0, removed, "nothing was removed");
+        assertEquals(1, counters.getDuplicateReconcileFailures());
+    }
+
     @Test
     void testReconciliationWithoutMigrationLog() {
         // Create 2 bubbles

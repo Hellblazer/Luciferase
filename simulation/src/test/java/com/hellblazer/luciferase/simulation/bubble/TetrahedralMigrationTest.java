@@ -347,6 +347,53 @@ class TetrahedralMigrationTest {
     }
 
     /**
+     * A migration whose take from the source throws is counted in the simulation's metrics (migration failures), and
+     * so is a rollback that then fails (the entity is then in both bubbles). The migration logs each and returns
+     * false, so the tick carries on; the counters are what a caller can read.
+     */
+    @Test
+    void takeFailureAndRollbackFailureAreCountedInSimulationMetrics() {
+        for (boolean rollbackFails : new boolean[]{false, true}) {
+            var grid3 = new TetreeBubbleGrid((byte) 1);
+            grid3.createBubbles(2, (byte) 1, 16);
+            var iter = grid3.getAllBubbles().iterator();
+            var b1 = iter.next();
+            var b2 = iter.next();
+            var srcKey = grid3.getKeyForBubble(b1.id());
+            var dstKey = grid3.getKeyForBubble(b2.id());
+            var pos = new Point3f(5_000_000f, 5_000_000f, 5_000_000f);
+            b1.addEntity("entity-take", new Point3f(0.1f, 0.1f, 0.1f), null);
+            var src = Mockito.spy(b1);
+            var dst = Mockito.spy(b2);
+            doThrow(new RuntimeException("take forced")).when(src).takeRecord("entity-take");
+            if (rollbackFails) {
+                doThrow(new RuntimeException("rollback forced")).when(dst).takeRecord("entity-take");
+            }
+            var spyGrid3 = Mockito.spy(grid3);
+            doReturn(src).when(spyGrid3).getBubble(srcKey);
+            doReturn(dst).when(spyGrid3).getBubble(dstKey);
+
+            var checker3 = Mockito.mock(TetrahedralContainmentChecker.class);
+            when(checker3.checkMigrations(b1)).thenReturn(List.of(
+                new TetrahedralContainmentChecker.MigrationRecord("entity-take", srcKey, dstKey, pos, null)));
+            when(checker3.checkMigrations(b2)).thenReturn(List.of());
+            var router3 = Mockito.mock(TetrahedralMigrationRouter.class);
+            when(router3.routeMigration(any())).thenReturn(
+                new TetrahedralMigrationRouter.MigrationDecision("entity-take", srcKey, dstKey, 1.0f, false));
+
+            var counters = new com.hellblazer.luciferase.simulation.config.SimulationMetrics();
+            var mig3 = new TetrahedralMigration(spyGrid3, checker3, router3);
+            mig3.setSimulationMetrics(counters);
+            mig3.checkMigrations(0L);
+
+            assertEquals(1, counters.getMigrationFailures(), "the failed take is counted (rollbackFails=" + rollbackFails + ")");
+            assertEquals(rollbackFails ? 1 : 0, counters.getMigrationRollbackFailures(),
+                         "the failed rollback is counted (rollbackFails=" + rollbackFails + ")");
+            assertEquals(1, mig3.getMetrics().getFailureCount(), "and the migration metrics still count one failure");
+        }
+    }
+
+    /**
      * No failure path double-counts: a single failed migration (router returns null)
      * records exactly 1 failure regardless of internal control flow.
      */

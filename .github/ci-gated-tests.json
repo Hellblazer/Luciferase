@@ -762,33 +762,6 @@
    ],
    "decision": "accepted: spawns child JVMs; the weekly workflow runs it through failsafe with CI=false (weekly-integration.yml), so it executes once a week instead of on every PR. History: Luciferase-nz5 (closed; a different topic). The open bead for the weekly job and its flakiness is Luciferase-8znoq.54. (owner, 2026-12-22)"
   },
-  "simulation/src/test/java/com/hellblazer/luciferase/simulation/bubble/MultiBubbleSimulationGhostSyncTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 2,
-   "enabled_if_env": 0,
-   "requires_javafx": 0,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [
-    "Long-running memory test - enable manually for performance validation",
-    "Large-scale performance test - enable manually for stress testing"
-   ],
-   "decision": "proposed: two long-running memory and scale tests, run by hand (@Disabled reasons)."
-  },
-  "simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/RegionStreamerValidationTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 1,
-   "enabled_if_env": 0,
-   "requires_javafx": 0,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [
-    "TODO: Investigate session state interaction between tests"
-   ],
-   "decision": "proposed: @Disabled with the source's reason, 'TODO: Investigate session state interaction between tests'; the investigation has not been done."
-  },
   "simulation/src/test/java/com/hellblazer/luciferase/simulation/viz/render/protocol/ViewerReadersTreeTest.java": {
    "annotations": 0,
    "env_reads": 0,
