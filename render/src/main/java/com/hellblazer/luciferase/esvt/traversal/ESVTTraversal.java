@@ -116,6 +116,34 @@ public final class ESVTTraversal {
         }
     }
 
+    /**
+     * Level of detail, off by default and in the kernel: the footprint of a pixel at distance d from the ray origin is
+     * {@code pixelOrigin + d * pixelPerDistance}, and a node smaller than the footprint where the ray meets it is drawn
+     * as a leaf (no contour, no clip) instead of being descended into. The shader's stop is the same
+     * (FLAG_LOD_STOP in raycast_esvt.comp). Both zero, the default, is no stop.
+     */
+    private float pixelOrigin;
+    private float pixelPerDistance;
+
+    /** Turn the level-of-detail stop on with a pixel's footprint at the ray origin and its growth per unit distance; both 0 turns it off. */
+    public void setPixelFootprint(float atOrigin, float perDistance) {
+        if (atOrigin < 0 || perDistance < 0) {
+            throw new IllegalArgumentException("a footprint is not negative");
+        }
+        this.pixelOrigin = atOrigin;
+        this.pixelPerDistance = perDistance;
+    }
+
+    /** True when the stop is on and the tetrahedron's edge (its extent along x) is under a pixel's footprint at the distance. */
+    private boolean smallerThanAPixel(Point3f[] verts, float distance) {
+        if (pixelOrigin == 0f && pixelPerDistance == 0f) {
+            return false;
+        }
+        float lo = Math.min(Math.min(verts[0].x, verts[1].x), Math.min(verts[2].x, verts[3].x));
+        float hi = Math.max(Math.max(verts[0].x, verts[1].x), Math.max(verts[2].x, verts[3].x));
+        return distance * pixelPerDistance + pixelOrigin >= hi - lo;
+    }
+
     /** @see #slabClip */
     public void setSlabClip(boolean clip) {
         this.slabClip = clip;
@@ -360,7 +388,7 @@ public final class ESVTTraversal {
                     }
                     int childEntryFace = tetResult.entryFace;
 
-                    if (currentNode.isChildLeaf(childIdx)) {
+                    if (currentNode.isChildLeaf(childIdx) || smallerThanAPixel(scratchVerts, childTEntry + tShift)) {
                         int childNodeIdx = childIndex(currentNode, childIdx, parentIdx, farPointers);
                         var childNode = (childNodeIdx >= 0 && childNodeIdx < nodes.length)
                             ? read(nodes, childNodeIdx) : null;
@@ -368,7 +396,8 @@ public final class ESVTTraversal {
                         float refinedT = childTEntry;
                         Vector3f refinedNormal = null;
 
-                        if (contours != null && childNode != null && childNode.hasContour()) {
+                        // only a leaf carries a contour: a node the stop draws is the whole tetrahedron, whatever its descriptor holds
+                        if (currentNode.isChildLeaf(childIdx) && contours != null && childNode != null && childNode.hasContour()) {
                             if (!refineWithContour(childNode, contours, childEntryFace, childTEntry,
                                                    tetResult.tExit, rayOrigin, rayDir)) {
                                 continue; // the slab misses the ray inside this leaf
@@ -459,7 +488,7 @@ public final class ESVTTraversal {
                         break; // prune: next tEntry >= bestT, break
                     }
 
-                    if (currentNode.isChildLeaf(childIdx)) {
+                    if (currentNode.isChildLeaf(childIdx) || smallerThanAPixel(scratchVerts, childTEntry + tShift)) {
                         int childNodeIdx = childIndex(currentNode, childIdx, parentIdx, farPointers);
                         var childNode = (childNodeIdx >= 0 && childNodeIdx < nodes.length)
                             ? read(nodes, childNodeIdx) : null;
@@ -467,7 +496,8 @@ public final class ESVTTraversal {
                         float refinedT = childTEntry;
                         Vector3f refinedNormal = null;
 
-                        if (contours != null && childNode != null && childNode.hasContour()) {
+                        // only a leaf carries a contour: a node the stop draws is the whole tetrahedron, whatever its descriptor holds
+                        if (currentNode.isChildLeaf(childIdx) && contours != null && childNode != null && childNode.hasContour()) {
                             if (!refineWithContour(childNode, contours, childEntryFace, childTEntry,
                                                    tetResult.tExit, rayOrigin, rayDir)) {
                                 continue; // the slab misses the ray inside this leaf
