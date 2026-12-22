@@ -165,27 +165,29 @@ public class AdaptiveZBufferConfig {
     }
     
     /**
-     * Get the next smaller configuration
+     * The next smaller configuration: both sides halved, limited to the range of the predefined configurations. For
+     * the predefined ones this is the predefined one below; for a size from {@link #forSize} it keeps the aspect
+     * ratio (640 x 480 gives 320 x 240) instead of jumping to the nearest predefined configuration.
      */
     private static DimensionConfig downgrade(DimensionConfig config) {
-        if (config == MAXIMUM) return LARGE;
-        if (config == LARGE) return MEDIUM;
-        if (config == MEDIUM) return SMALL;
-        if (config == SMALL) return MINIMAL;
-        return MINIMAL; // Already at minimum
+        return forSize(config.width / 2, config.height / 2);
     }
-    
-    /**
-     * Get the next larger configuration
-     */
+
+    /** The next larger configuration: both sides doubled, limited to the range of the predefined configurations. */
     private static DimensionConfig upgrade(DimensionConfig config) {
-        if (config == MINIMAL) return SMALL;
-        if (config == SMALL) return MEDIUM;
-        if (config == MEDIUM) return LARGE;
-        if (config == LARGE) return MAXIMUM;
-        return MAXIMUM; // Already at maximum
+        return forSize(config.width * 2, config.height * 2);
     }
-    
+
+    /** Whether {@link #adaptForEffectiveness} can still propose a smaller buffer for {@code config}. */
+    public static boolean canDowngrade(DimensionConfig config) {
+        return config.width > MINIMAL.width || config.height > MINIMAL.height;
+    }
+
+    /** Whether {@link #adaptForEffectiveness} can still propose a larger buffer for {@code config}. */
+    public static boolean canUpgrade(DimensionConfig config) {
+        return config.width < MAXIMUM.width || config.height < MAXIMUM.height;
+    }
+
     /**
      * Check if a configuration change is worthwhile
      * 

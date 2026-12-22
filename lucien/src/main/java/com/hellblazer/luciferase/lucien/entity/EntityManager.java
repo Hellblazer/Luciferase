@@ -47,6 +47,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     
     // Optional frame manager for consistent time tracking
     private FrameManager frameManager;
+    // Told of every id whose entity is created, replaced or removed (the DSOC controller drops a deferred move that
+    // belonged to the entity as it was). Called under the index's write lock.
+    private volatile java.util.function.Consumer<ID> entityResetListener;
 
     // Clock for wall-clock timestamps fed to EntityDynamics (which divides by 1000 to get seconds).
     // MUST always be milliseconds — never frame numbers (small ints) — to keep velocity math correct.
@@ -126,6 +129,10 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      */
     public Entity<Key, Content> createOrUpdateEntity(ID entityId, Content content, Point3f position,
                                                      EntityBounds bounds) {
+        var listener = entityResetListener;
+        if (listener != null) {
+            listener.accept(entityId);
+        }
         var entity = entities.get(entityId);
         boolean isNew = (entity == null);
         
@@ -282,6 +289,10 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * @return the removed entity, or null if not found
      */
     public Entity<Key, Content> removeEntity(ID entityId) {
+        var listener = entityResetListener;
+        if (listener != null) {
+            listener.accept(entityId);
+        }
         entityDynamics.remove(entityId);
         return entities.remove(entityId);
     }
@@ -390,6 +401,10 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     /**
      * Set the frame manager for consistent time tracking
      */
+    public void setEntityResetListener(java.util.function.Consumer<ID> listener) {
+        this.entityResetListener = listener;
+    }
+
     public void setFrameManager(FrameManager frameManager) {
         this.frameManager = frameManager;
     }

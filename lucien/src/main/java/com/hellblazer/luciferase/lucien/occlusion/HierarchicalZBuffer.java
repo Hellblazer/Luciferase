@@ -635,14 +635,14 @@ public class HierarchicalZBuffer {
      * Check if buffer can be downscaled (has room for optimization)
      */
     public boolean canDownscale() {
-        return currentConfig != AdaptiveZBufferConfig.MINIMAL;
+        return AdaptiveZBufferConfig.canDowngrade(currentConfig);
     }
     
     /**
      * Check if buffer can be upscaled (has room for better quality)
      */
     public boolean canUpscale() {
-        return currentConfig != AdaptiveZBufferConfig.MAXIMUM;
+        return AdaptiveZBufferConfig.canUpgrade(currentConfig);
     }
     
 }

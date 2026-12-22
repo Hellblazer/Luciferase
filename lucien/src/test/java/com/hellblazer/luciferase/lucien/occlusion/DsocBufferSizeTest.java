@@ -68,4 +68,30 @@ class DsocBufferSizeTest {
         scene.index.forceZBufferActivation();
         assertSame(AdaptiveZBufferConfig.LARGE, DsocOcclusionCorrectnessTest.controllerOf(scene.index).zBufferConfig());
     }
+
+    /** Adapting steps from the size the buffer has, not from the nearest predefined configuration. */
+    @Test
+    void adaptingAStepsBySizeNotByIdentity() {
+        var size = AdaptiveZBufferConfig.forSize(640, 480);
+        var down = AdaptiveZBufferConfig.adaptForEffectiveness(size, 0.05, 0.9);
+        assertEquals(320, down.width);
+        assertEquals(240, down.height);
+        var up = AdaptiveZBufferConfig.adaptForEffectiveness(size, 0.9, 0.1);
+        assertEquals(1280, up.width);
+        assertEquals(960, up.height);
+        // The ends of the range stay put, and the predefined chain is the one it was.
+        assertSame(AdaptiveZBufferConfig.MINIMAL, AdaptiveZBufferConfig.adaptForEffectiveness(
+        AdaptiveZBufferConfig.MINIMAL, 0.05, 0.9));
+        assertSame(AdaptiveZBufferConfig.MAXIMUM, AdaptiveZBufferConfig.adaptForEffectiveness(
+        AdaptiveZBufferConfig.MAXIMUM, 0.9, 0.1));
+        assertSame(AdaptiveZBufferConfig.SMALL, AdaptiveZBufferConfig.adaptForEffectiveness(
+        AdaptiveZBufferConfig.MEDIUM, 0.05, 0.9));
+        assertSame(AdaptiveZBufferConfig.LARGE, AdaptiveZBufferConfig.adaptForEffectiveness(
+        AdaptiveZBufferConfig.MEDIUM, 0.9, 0.1));
+        // A wide size at the top of the range still has room below it and none above.
+        var top = AdaptiveZBufferConfig.forSize(2048, 1000);
+        assertEquals(1024, AdaptiveZBufferConfig.adaptForEffectiveness(top, 0.05, 0.9).width);
+        assertEquals(false, AdaptiveZBufferConfig.canUpgrade(AdaptiveZBufferConfig.MAXIMUM));
+        assertEquals(true, AdaptiveZBufferConfig.canUpgrade(top));
+    }
 }

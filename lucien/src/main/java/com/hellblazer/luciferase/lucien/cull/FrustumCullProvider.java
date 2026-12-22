@@ -42,4 +42,14 @@ public interface FrustumCullProvider<Key extends SpatialKey<Key>, ID extends Ent
 
     /** The standard non-DSOC frustum cull. */
     List<FrustumIntersection<ID, Content>> frustumCullVisibleStandard(Frustum3D frustum, Point3f cameraPosition);
+
+    /**
+     * The standard cull's verdict on one entity: the record {@link #frustumCullVisibleStandard} would return for it
+     * (box test with the bounds-centre distance, the closest point on the box and INSIDE or INTERSECTING when the
+     * entity has bounds; point test with INSIDE when it has none), or {@code null} when the frustum does not reach it.
+     * The occlusion path uses it so that what it returns for an entity is what the standard cull returns.
+     */
+    FrustumIntersection<ID, Content> frustumIntersectionOf(Frustum3D frustum, Point3f cameraPosition, ID entityId,
+                                                           Content content, Point3f position,
+                                                           com.hellblazer.luciferase.lucien.entity.EntityBounds bounds);
 }

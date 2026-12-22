@@ -163,6 +163,13 @@ implements FrustumCullProvider<Key, ID, Content> {
         }
     }
 
+    @Override
+    public FrustumIntersection<ID, Content> frustumIntersectionOf(Frustum3D frustum, Point3f cameraPosition,
+                                                                  ID entityId, Content content, Point3f position,
+                                                                  EntityBounds bounds) {
+        return calculateFrustumEntityIntersection(frustum, cameraPosition, entityId, content, position, bounds);
+    }
+
     // ===== Plane intersection =====
 
     /** Find all entities intersecting the plane within {@code tolerance} of it. */

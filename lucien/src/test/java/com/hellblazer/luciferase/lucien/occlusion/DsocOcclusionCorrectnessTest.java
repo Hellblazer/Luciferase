@@ -175,10 +175,14 @@ class DsocOcclusionCorrectnessTest {
                 plain.step(frame, sc.smallMoves(), 1);
                 var truth = scene.truth();
                 deferredSeen = Math.max(deferredSeen, controller.deferredMoveCount());
-                var dsoc = ids(controller.frustumCullVisibleWithDSOC(scene.frustum, scene.eye));
+                var dsocResult = controller.frustumCullVisibleWithDSOC(scene.frustum, scene.eye);
+                var dsoc = ids(dsocResult);
                 deferredSeen = Math.max(deferredSeen, controller.deferredMoveCount());
                 scene.flushRequestedUpdates();
-                var standard = ids(plain.index.frustumCullVisible(plain.frustum, plain.eye));
+                var standardResult = plain.index.frustumCullVisible(plain.frustum, plain.eye);
+                var standard = ids(standardResult);
+                recordsAgree(kind, dsocResult, standardResult,
+                             kind + " / " + sc + " / seed " + seed + " / frame " + frame);
 
                 var where = kind + " / " + sc + " / seed " + seed + " / frame " + frame;
                 assertTrue(standard.containsAll(dsoc), where + ": DSOC returned "
@@ -243,6 +247,80 @@ class DsocOcclusionCorrectnessTest {
             assertTrue(deferredSeen > 0, kind + " / " + sc + ": the scene deferred some moves");
             assertTrue(tbvSeen > 0, kind + " / " + sc + ": hidden entities held TBVs");
         }
+    }
+
+    /**
+     * DSOC returns what the standard cull returns for the same entity, not only the same ids: distance (to the centre
+     * of the box), closest point, visibility type and box. The tolerance is float rounding of coordinates up to the
+     * scale of the scene.
+     */
+    @SuppressWarnings({ "rawtypes", "unchecked" })
+    static void recordsAgree(DsocOcclusionScene.Kind kind, List dsocResult, List standardResult, String where) {
+        var byId = new java.util.HashMap<LongEntityID, FrustumIntersection<LongEntityID, ?>>();
+        for (var r : (List<FrustumIntersection<LongEntityID, ?>>) standardResult) {
+            byId.put(r.entityId(), r);
+        }
+        float tol = 1e-4f * kind.scale();
+        for (var d : (List<FrustumIntersection<LongEntityID, ?>>) dsocResult) {
+            var st = byId.get(d.entityId());
+            if (st == null) {
+                continue; // reported by the caller
+            }
+            assertEquals(st.distanceFromCamera(), d.distanceFromCamera(), tol * 10, where + ": distance of " + d.entityId());
+            assertEquals(st.visibilityType(), d.visibilityType(), where + ": visibility type of " + d.entityId());
+            assertTrue(st.closestPoint().distance(d.closestPoint()) <= tol,
+                       where + ": closest point of " + d.entityId() + " " + d.closestPoint() + " against "
+                       + st.closestPoint());
+            assertEquals(st.bounds() == null, d.bounds() == null, where + ": bounds presence of " + d.entityId());
+            assertEquals(st.content(), d.content(), where + ": content of " + d.entityId());
+        }
+    }
+
+    /**
+     * The shipped entry point, {@code frustumCullVisible}, on the moving scene: activation by the controller itself
+     * (no forced Z-buffer), the shadow cull, the valve, deferred moves and their application after each cull. On every
+     * frame every oracle-visible entity that the standard cull returns is in the result, and the result's records
+     * agree with the standard cull's. DSOC culls something in the scene, so this is not the standard cull compared
+     * with itself.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("kinds")
+    void theShippedCullDropsNothingOnTheMovingScene(DsocOcclusionScene.Kind kind) throws Exception {
+        long culled = 0;
+        int deferredSeen = 0;
+        for (int seed = 0; seed < 3; seed++) {
+            long s = 20_261_220L + 7919L * seed;
+            var sc = MOVING;
+            var scene = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig());
+            var plain = new DsocOcclusionScene(kind, sc.small(), sc.occluders(), s, sc.profile(), sc.rig());
+            scene.index.enableDSOC(scene.configWithDeferral(), 512, 512);
+            var controller = controllerOf(scene.index);
+            for (int frame = 0; frame < sc.frames(); frame++) {
+                scene.step(frame, sc.smallMoves(), 1);
+                plain.step(frame, sc.smallMoves(), 1);
+                var truth = scene.truth();
+                deferredSeen = Math.max(deferredSeen, controller.deferredMoveCount());
+                var result = scene.index.frustumCullVisible(scene.frustum, scene.eye);
+                var dsoc = ids(result);
+                scene.flushRequestedUpdates();
+                var standardResult = plain.index.frustumCullVisible(plain.frustum, plain.eye);
+                var standard = ids(standardResult);
+                var where = kind + " / shipped / seed " + seed + " / frame " + frame;
+                assertTrue(standard.containsAll(dsoc), where + ": DSOC returned an entity the standard cull did not");
+                recordsAgree(kind, result, standardResult, where);
+                var dropped = new HashSet<>(truth.visible());
+                dropped.retainAll(standard);
+                dropped.removeAll(dsoc);
+                assertTrue(dropped.isEmpty(), where + ": the shipped cull dropped " + dropped.size()
+                                              + " entities that the oracle sees, first " + dropped.stream().limit(5).toList());
+                var hidden = truth.hidden();
+                hidden.retainAll(standard);
+                hidden.removeAll(dsoc);
+                culled += hidden.size();
+            }
+        }
+        assertTrue(culled > 0, kind + ": the shipped cull culled some hidden entities: " + culled);
+        assertTrue(deferredSeen > 0, kind + ": the shipped cull deferred some moves");
     }
 
     /** The camera-inside scene really has what it is for: boxes across the eye plane and across the near plane. */

@@ -333,6 +333,34 @@ final class DsocOcclusionScene {
         }
     }
 
+    /** Move {@code count} seeded small entities to seeded places anywhere in the scene box (most hide or show at once). */
+    void teleportSmallEntities(int count) {
+        var s = kind.scale;
+        for (int i = 0; i < count; i++) {
+            var id = smallIds.get(random.nextInt(smallIds.size()));
+            float nx = (X0 + random.nextFloat() * (X1 - X0)) * s;
+            float ny = (Y0 + random.nextFloat() * (Y1 - Y0)) * s;
+            float nz = random.nextFloat() * 0.99f * s;
+            move(id, new Point3f(nx, ny, nz));
+        }
+    }
+
+    /**
+     * Replace the entity in the index: {@code removeFirst} removes it and inserts it again; otherwise the insert goes
+     * over the entity that is there. The new position and box (half size {@code h}, unit scale) are the entity's
+     * truth from then on.
+     */
+    void reinsert(LongEntityID id, Point3f at, float h, boolean removeFirst) {
+        var s = kind.scale;
+        if (removeFirst) {
+            index.removeEntity(id);
+        }
+        var bounds = new EntityBounds(at, h * s, h * s, h * s);
+        index.insert(id, at, kind.level, "e" + id.getValue(), bounds);
+        truthPosition.put(id, at);
+        truthBounds.put(id, bounds);
+    }
+
     /** Move one seeded occluder by up to 0.02 (unit scale) in x and y; one that would swallow the eye stays. */
     void moveOneOccluder() {
         var s = kind.scale;

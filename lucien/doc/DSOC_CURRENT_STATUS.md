@@ -63,8 +63,18 @@ The scenes: slabs and walls with a camera on an arc in front; slabs with a camer
 moving target; occluders and entities all round a camera inside the scene (boxes across the eye plane and the near
 plane); wide slabs a hair beyond a near plane at 0.005 of the scene size; and moving entities with deferred moves. One in
 eight small entities has no explicit bounds. On Octree, Tetree and Prism: no visible entity is dropped in any scene, seed
-or frame. A transposed matrix pair (the column-major layout) drops none and culls none (5,815 visible and 5,417 hidden
-entity-frames per index type).
+or frame. In these scenes a transposed matrix pair (the column-major layout) drops none and culls none (5,815 visible
+and 5,417 hidden entity-frames per index type): every occluder of the test scenes then projects off the screen or behind
+the eye, so nothing is proven hidden. That says nothing about other scenes; a transposed matrix is a different camera.
+
+The dense sampler has a resolution: a visible sliver of an entity narrower than about 1/32 of a face (33 samples across
+a face) is not seen by it, so "no visible point" means no visible part wider than that.
+
+The proof covers two entry points: `frustumCullVisibleWithDSOC` on every scenario (a forced Z-buffer, so every frame is
+a DSOC frame), and the shipped `frustumCullVisible` on the moving scenario (activation by the controller, the shadow
+cull, the overhead valve, deferral and the application of ended deferrals), in `theShippedCullDropsNothingOnTheMovingScene`.
+The other scenarios do not go through the shipped entry point. Both compare the result records with the standard cull's
+(distance, closest point, visibility type, bounds), not only the ids.
 
 Share of the hidden entity-frames DSOC culls, against the dense oracle (seed 0):
 
@@ -107,10 +117,14 @@ entity found hidden that was visible before gets a TBV when it has dynamics (a v
 `alwaysCreateTbv`). While the TBV is valid and its quality is above `tbvRefreshThreshold`, `updateEntity` on the entity is
 deferred: the index keeps the old position and the controller keeps the destination. Each occlusion cull tests every
 pending entity at its destination; one that is visible there is returned with the new position, marked visible and
-flagged in `getEntitiesNeedingUpdate()`, and the next update is applied. The scenario `moving entities, deferred moves`
-moves 120 entities a frame over 40 frames with deferral on; no visible entity is dropped and each entity that holds a TBV
-after a cull is one the oracle does not see. While a move is deferred, other index queries (k-NN, range, ray) see the old
-position. The earlier mixing of frame numbers and wall-clock milliseconds in the entity's dynamics, in code that never
+flagged in `getEntitiesNeedingUpdate()`. The move is applied (through the index's update path, under its write lock) as
+soon as the deferral ends: the entity is visible at its destination, its TBV expires or falls below the quality threshold
+(at `nextFrame()` or in a cull), DSOC is auto-disabled or replaced or a cull takes the standard path, or the entity is
+updated again; a pending move is dropped when the entity is removed or inserted again (a stale deferral used to hide a
+re-inserted entity: it was tested at the old destination) or the index is cleared. The scenario `moving entities,
+deferred moves` moves 120 entities a frame over 40 frames with deferral on; no visible entity is dropped and each entity
+that holds a TBV after a cull is one the oracle does not see. While a move is deferred, and only then, other index queries
+(k-NN, range, ray, collision, `getEntityPosition`) see the old position. The earlier mixing of frame numbers and wall-clock milliseconds in the entity's dynamics, in code that never
 ran, is gone.
 
 ## Does it save time?

@@ -72,8 +72,10 @@ long current = index.getCurrentFrame();
 The matrices are row-major with GL clip conventions: `m[row * 4 + col]`, the translation in elements 3, 7 and 11,
 `w > 0` in front of the camera and NDC z in [-1, 1]. A column-major matrix is read as its transpose. Measured
 (`DsocOcclusionCorrectnessTest.aTransposedMatrixIsNotRejectedAndTheResultIsMeasured`, 3 seeds, 12 frames, all three
-index types, 5,815 visible and 5,417 hidden entity-frames): the transposed matrices drop no visible entity and cull no
-hidden one, because every occluder then projects off the screen or behind the eye and the Z-buffer proves nothing. The
+index types, 5,815 visible and 5,417 hidden entity-frames): in those test scenes the transposed matrices drop no visible
+entity and cull no hidden one, because there every occluder projects off the screen or behind the eye and the Z-buffer
+proves nothing. That is a property of the scenes, not a guarantee: a transposed matrix is a different camera, and a scene
+whose occluders the wrong camera happens to put in view could be culled by it. The
 frustum passed to `frustumCullVisible` must describe the same camera; DSOC does not check (the test
 `cameraMatricesAgreeWithTheFrustum` checks that the matrices and the frustum of the test scenes agree). The near and far
 distances are those of the projection matrix: `HierarchicalZBuffer.updateCamera` takes `nearPlane` and `farPlane`
@@ -115,9 +117,23 @@ volume when it has dynamics (a velocity above `velocityThreshold`, or `alwaysCre
 whose quality is above `tbvRefreshThreshold`, `updateEntity` is not applied: the index keeps the entity at the position
 it had and the controller keeps where it is going. The occlusion path tests such an entity at its new position on every
 cull; when it is visible there, it is returned (with the new position), marked visible and flagged in
-`getEntitiesNeedingUpdate()`, and the next `updateEntity` is applied. Other queries on the index (k-NN, range, ray)
-see the old position of a deferred entity until then. An expired TBV, a quality below the threshold or an entity that
-is visible gets its move applied at once.
+`getEntitiesNeedingUpdate()`.
+
+The deferral ends, and the move is applied through the index's own update path under its write lock, when
+
+- the entity is found visible at its new position (the move is applied right after that cull returns);
+- its TBV expires or its quality falls below `tbvRefreshThreshold` (at `nextFrame()`, or when a cull finds it);
+- DSOC is auto-disabled by the overhead valve, is replaced by another `enableDSOC` call, or a cull takes the standard
+  path (the skip rule, an inactive Z-buffer, no camera matrices);
+- the entity is updated again.
+
+A pending move is dropped, not applied, when the entity is removed, inserted again (also with the same id into
+another tree) or the index is cleared, and a stored position that has changed since the deferral voids it too. The
+rule for every other query: k-NN, range, ray, collision and `getEntityPosition` see the old position of an entity only
+while it is hidden behind a valid TBV and its move is deferred. One limit: a thread that holds the index's read lock
+cannot take the write lock, so a move that ends during a call made under the read lock is applied by the next call that
+is not. The DSOC cull's result records (distance, closest point, visibility type, bounds) are the standard cull's
+records for the same entity.
 
 ## Statistics
 

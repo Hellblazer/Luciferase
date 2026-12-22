@@ -1492,6 +1492,15 @@ implements SpatialIndex<Key, ID, Content>,
      * Update an entity's position. Preserves the P1 DSOC seam through {@code EntityLifecycleManager} (which reads
      * the {@code dsoc} controller via {@code EntityLifecycleHostImpl} at each call). RDR-008 P6: delegates to
      * {@code EntityLifecycleManager}.
+     * <p>
+     * <b>Deferral with DSOC.</b> When DSOC is enabled and the entity is hidden behind a valid temporal bounding
+     * volume, the move may be deferred: this call returns without applying it, and {@code getEntityPosition}, k-NN,
+     * range, ray and collision queries see the entity at its previous position until the deferral ends. It ends, and
+     * the move is applied under the write lock, when the DSOC cull finds the entity visible at the new position, when
+     * the TBV expires ({@link #nextFrame()} or the cull), when DSOC is auto-disabled, replaced or skipped for a cull,
+     * and on the entity's next update. A pending move is dropped when the entity is removed or inserted again or the
+     * index is cleared. A thread that holds the index's read lock cannot trigger the application; the next call
+     * from another context does. See {@code DSOC_API.md}.
      */
     @Override
     public void updateEntity(ID entityId, Point3f newPosition, byte level) {
@@ -3262,15 +3271,27 @@ implements SpatialIndex<Key, ID, Content>,
     }
     
     /**
-     * Enable Dynamic Scene Occlusion Culling (DSOC) for this spatial index
-     * 
+     * Enable Dynamic Scene Occlusion Culling (DSOC) for this spatial index.
+     * <p>
+     * The Z-buffer, once the scene has occluders, is bufferWidth x bufferHeight (each side limited to 128..2048).
+     * With DSOC enabled a move of an entity that is hidden behind a valid temporal bounding volume can be deferred;
+     * see {@link #updateEntity} for what queries see meanwhile and when the move is applied. Calling this again
+     * applies the moves the previous controller deferred and replaces it. {@link #updateCamera} takes row-major
+     * matrices.
+     *
      * @param config DSOC configuration
      * @param bufferWidth Z-buffer width
      * @param bufferHeight Z-buffer height
      */
     public void enableDSOC(DSOCConfiguration config, int bufferWidth, int bufferHeight) {
+        // Moves the previous controller deferred are applied before it goes (it cannot answer for them any more).
+        var previous = this.dsoc;
+        if (previous != null) {
+            previous.applyAllDeferred();
+        }
         // RDR-008 P1: the DSOC cluster is encapsulated in DsocController.
         this.dsoc = new DsocController<>(core, new FrustumGeometryImpl(), culler, config, bufferWidth, bufferHeight);
+        this.dsoc.setMoveApplier((id, position, level) -> entityLifecycle.updateEntity(id, position, level));
         // Forward any pre-installed clock so frame-timing is deterministic (Luciferase-7wzml.144).
         this.dsoc.setClock(this.clock);
     }
@@ -3290,7 +3311,14 @@ implements SpatialIndex<Key, ID, Content>,
     }
     
     /**
-     * Update camera matrices for occlusion culling
+     * Update camera matrices for occlusion culling.
+     * <p>
+     * The matrices are <b>row-major</b> with GL clip conventions: {@code m[row * 4 + col]}, translation in elements
+     * 3, 7 and 11, {@code w > 0} in front of the camera, NDC z in [-1, 1]. A column-major matrix (the usual OpenGL
+     * memory layout) is read as its transpose. In the test scenes that drops no visible entity and culls nothing
+     * (DsocOcclusionCorrectnessTest); that is a property of those scenes, not a guarantee. The frustum given to the
+     * cull must describe the same camera: DSOC does not check. Until this has been called DSOC takes the standard
+     * path.
      */
     public void updateCamera(float[] viewMatrix, float[] projectionMatrix, Point3f cameraPosition) {
         if (dsoc != null) {
