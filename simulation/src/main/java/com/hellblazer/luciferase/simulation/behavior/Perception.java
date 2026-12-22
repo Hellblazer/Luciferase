@@ -15,6 +15,7 @@ import javax.vecmath.Point3f;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Random;
@@ -72,6 +73,16 @@ public final class Perception {
             var found = new ArrayList<>(within(center, radius));
             found.sort(BY_ID);
             return found;
+        }
+
+        /**
+         * Whether everything {@link #within} and {@link #withinInIdOrder} return is within the radius asked, by the
+         * test the perception makes: the squared distance from the point, computed in single precision, is at most the
+         * radius squared. A perception takes such a source's answer as it is and does not test it again. False unless
+         * a source says otherwise.
+         */
+        default boolean filtersByRadius() {
+            return false;
         }
     }
 
@@ -213,7 +224,7 @@ public final class Perception {
     }
 
     /**
-     * The entities within {@code radius} of the entity, in id order.
+     * The entities within {@code radius} of the entity, in id order, in a list that cannot be modified.
      *
      * @param radius greater than zero; at most the declared sensing radius when that is above zero
      * @throws IllegalArgumentException if the radius is not positive, or is wider than the declared radius (the
@@ -221,7 +232,7 @@ public final class Perception {
      */
     public List<EntityRecord> withinRadius(float radius) {
         checkRadius(radius);
-        return List.copyOf(candidates(radius));
+        return Collections.unmodifiableList(candidates(radius));
     }
 
     /**
@@ -264,13 +275,17 @@ public final class Perception {
 
     /**
      * What the source returns in id order, less anything beyond {@code radius} of the anchor. The bound is the perception's
-     * own: it does not rest on the source having filtered by distance (the bubble's store does; a source that merges
-     * ghosts may not).
+     * own: it does not rest on the source having filtered by distance, unless the source says it did by this same test
+     * ({@link Source#filtersByRadius}), and then the source's list, which is the perception's to keep, is the answer.
      */
-    private ArrayList<EntityRecord> candidates(float radius) {
+    private List<EntityRecord> candidates(float radius) {
+        var found = source.withinInIdOrder(position, radius);
+        if (source.filtersByRadius()) {
+            return found;
+        }
         float limit = radius * radius;
         var kept = new ArrayList<EntityRecord>();
-        for (var r : source.withinInIdOrder(position, radius)) {
+        for (var r : found) {
             if (distanceSquared(r) <= limit) {
                 kept.add(r);
             }
