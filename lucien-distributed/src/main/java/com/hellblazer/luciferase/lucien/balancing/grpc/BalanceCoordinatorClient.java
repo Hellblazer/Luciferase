@@ -17,6 +17,8 @@
 
 package com.hellblazer.luciferase.lucien.balancing.grpc;
 
+import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.lucien.distributed.RankBounds;
 import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
 import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
@@ -82,6 +84,8 @@ public class BalanceCoordinatorClient {
 
     // Clock for deterministic timestamps (injectable for testing)
     private volatile Clock clock = Clock.system();
+    // what a channel is built with, so that setClock reaches the channels already cached
+    private final Clock channelClock = new DelegatingClock(() -> clock);
 
     // Shared scheduler for all BatchQueues (avoids per-queue thread leak)
     private final ScheduledExecutorService batchScheduler;
@@ -145,12 +149,14 @@ public class BalanceCoordinatorClient {
     }
 
     /**
-     * Injects a clock for deterministic timestamp generation (testing).
+     * Injects the clock of the request timestamps and of the channels' re-verification of a server, for the channels
+     * already built too.
      *
      * @param clock the clock to use; {@code Clock.system()} by default
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}; nothing changes
      */
     public void setClock(Clock clock) {
-        this.clock = java.util.Objects.requireNonNull(clock, "clock");
+        this.clock = TimingClocks.requireTiming(clock);
     }
 
     /**
@@ -531,7 +537,7 @@ public class BalanceCoordinatorClient {
             // RDR-005: the caller supplies the credentials (mTLS, or the logged plaintext opt-out); there is no
             // default. endpoint is a host:port target; TlsTransport resolves it with the default name resolver, as
             // ManagedChannelBuilder.forTarget does.
-            return TlsTransport.channelBuilder(endpoint, channelCredentials, clock)
+            return TlsTransport.channelBuilder(endpoint, channelCredentials, channelClock)
                 .keepAliveTime(30, TimeUnit.SECONDS)
                 .keepAliveTimeout(5, TimeUnit.SECONDS)
                 .keepAliveWithoutCalls(true)
