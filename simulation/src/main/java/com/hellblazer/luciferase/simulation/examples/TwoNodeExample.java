@@ -27,10 +27,13 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Two-node distributed volumetric animation example.
@@ -75,6 +78,12 @@ public class TwoNodeExample {
     /** How long the shutdown hook may take before the JVM is halted; -Dtwonode.shutdownGraceMs=N. */
     private static final long SHUTDOWN_GRACE_MS = Long.getLong("twonode.shutdownGraceMs", 10_000L);
 
+    /**
+     * How long a node started with peer port 0 waits for "PEER &lt;port&gt;" on stdin before it gives up and exits
+     * with status 1: one minute, or -Dtwonode.peerPortTimeoutMs=N.
+     */
+    private static final long PEER_PORT_TIMEOUT_MS = Long.getLong("twonode.peerPortTimeoutMs", 60_000L);
+
     /** Exit when stdin reaches end of input; set with -Dtwonode.exitOnStdinEof=true (see startCommandReader). */
     private static final boolean EXIT_ON_STDIN_EOF = Boolean.getBoolean("twonode.exitOnStdinEof");
 
@@ -111,7 +120,8 @@ public class TwoNodeExample {
             System.err.println("  nodeName: Node1 or Node2");
             System.err.println("  serverPort: gRPC port for this node");
             System.err.println("  peerPort: gRPC port for peer node; 0 to read \"PEER <port>\" from stdin once this");
-            System.err.println("            node has printed \"LISTENING <port>\"");
+            System.err.println("            node has printed \"LISTENING <port>\"; the node exits with status 1");
+            System.err.println("            if none arrives within a minute");
             System.exit(1);
         }
 
@@ -212,11 +222,38 @@ public class TwoNodeExample {
     /** Report the bound port, then take the peer's from stdin. */
     private static int askForPeerPort(String nodeName, String boundAddress) throws IOException {
         System.out.println("[" + nodeName + "] LISTENING " + boundAddress.substring(boundAddress.indexOf(':') + 1));
-        var line = STDIN.readLine();
+        var line = lineWithin(nodeName, PEER_PORT_TIMEOUT_MS);
         if (line == null || !line.startsWith("PEER ")) {
             throw new IOException("Expected PEER <port> on stdin, got: " + line);
         }
         return Integer.parseInt(line.substring("PEER ".length()).trim());
+    }
+
+    /**
+     * The next line of stdin, null at end of input. A read of stdin cannot be interrupted, so it runs on a daemon
+     * thread that is left behind when the time is up.
+     */
+    private static String lineWithin(String nodeName, long timeoutMs) throws IOException {
+        var read = new CompletableFuture<String>();
+        var reader = new Thread(() -> {
+            try {
+                read.complete(STDIN.readLine());
+            } catch (IOException e) {
+                read.completeExceptionally(e);
+            }
+        }, "peer-port-reader-" + nodeName);
+        reader.setDaemon(true);
+        reader.start();
+        try {
+            return read.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            throw new IOException("No PEER <port> on stdin within " + timeoutMs + " ms");
+        } catch (ExecutionException e) {
+            throw new IOException("Reading stdin failed", e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while waiting for PEER <port>", e);
+        }
     }
 
     /**

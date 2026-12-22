@@ -83,15 +83,31 @@ public class TwoNodeExampleStdinEofTest {
         assertThat(node2.isAlive()).as("Node2 keeps running, its stdin is still open; log:%n%s", log(1)).isTrue();
     }
 
-    private Process startNode(String nodeName) throws IOException {
+    /**
+     * A node started with peer port 0 waits for its parent to write one. A parent that never does must not leave it
+     * waiting for good.
+     */
+    @Test
+    @Timeout(value = 180, unit = TimeUnit.SECONDS)
+    void nodeGivesUpWhenNoPeerPortArrives() throws Exception {
+        var node = startNode("Node1", "-Dtwonode.peerPortTimeoutMs=500");
+
+        assertThat(node.waitFor(EXIT_TIMEOUT.toSeconds(), TimeUnit.SECONDS))
+            .as("the node should exit without a PEER line; log:%n%s", log(0))
+            .isTrue();
+        assertThat(node.exitValue()).as("exit value; log:%n%s", log(0)).isEqualTo(1);
+        assertThat(log(0)).contains("No PEER <port> on stdin within 500 ms");
+    }
+
+    private Process startNode(String nodeName, String... jvmOptions) throws IOException {
         var logFile = Files.createTempFile("two-node-eof-" + nodeName.toLowerCase() + "-", ".log");
         logFiles.add(logFile);
-        var pb = new ProcessBuilder(
-            System.getProperty("java.home") + "/bin/java",
-            "-Dtwonode.exitOnStdinEof=true",
-            "-cp", System.getProperty("java.class.path"),
-            "com.hellblazer.luciferase.simulation.examples.TwoNodeExample",
-            nodeName, "0", "0");
+        var command = new ArrayList<>(List.of(System.getProperty("java.home") + "/bin/java",
+                                              "-Dtwonode.exitOnStdinEof=true"));
+        command.addAll(List.of(jvmOptions));
+        command.addAll(List.of("-cp", System.getProperty("java.class.path"),
+                               "com.hellblazer.luciferase.simulation.examples.TwoNodeExample", nodeName, "0", "0"));
+        var pb = new ProcessBuilder(command);
         pb.redirectErrorStream(true);
         pb.redirectOutput(logFile.toFile());
         var process = pb.start();
