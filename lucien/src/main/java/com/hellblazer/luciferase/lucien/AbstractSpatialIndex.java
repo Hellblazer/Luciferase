@@ -3348,10 +3348,9 @@ implements SpatialIndex<Key, ID, Content>,
                 previous.applyAllDeferred();
             }
             // RDR-008 P1: the DSOC cluster is encapsulated in DsocController.
-            var created = new DsocController<>(core, new FrustumGeometryImpl(), culler, config, bufferWidth, bufferHeight);
+            var created = new DsocController<>(core, new FrustumGeometryImpl(), culler, config, bufferWidth, bufferHeight,
+                                               this.clock);
             created.setMoveApplier((id, position, level) -> entityLifecycle.applyDeferredUpdate(id, position, level));
-            // Forward any pre-installed clock so frame-timing is deterministic (Luciferase-7wzml.144).
-            created.setClock(this.clock);
             this.dsoc = created;
         } finally {
             lock.writeLock().unlock();

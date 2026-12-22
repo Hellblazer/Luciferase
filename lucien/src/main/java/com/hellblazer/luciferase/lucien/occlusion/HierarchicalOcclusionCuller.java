@@ -117,7 +117,7 @@ public class HierarchicalOcclusionCuller<Key extends SpatialKey<Key>, ID extends
      * @param clock the clock to use for frame timing; must support {@code nanoTime()}
      */
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
         this.statistics.setClock(clock);
         if (this.zBuffer != null) {
             this.zBuffer.setClock(clock);

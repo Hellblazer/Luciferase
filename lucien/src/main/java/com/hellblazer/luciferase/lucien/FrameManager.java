@@ -16,6 +16,9 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.common.time.Clock;
+
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -26,7 +29,14 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public class FrameManager {
     private final AtomicLong frameCounter;
-    private final long startTimeNanos;
+    private volatile Origin origin;
+
+    /** The time source and the reading of it that elapsed time counts from, replaced together. */
+    private record Origin(Clock clock, long startNanos) {
+        long elapsedNanos() {
+            return clock.nanoTime() - startNanos;
+        }
+    }
 
     /**
      * Create a new FrameManager with frame counter starting at 0 and current time as start time
@@ -41,8 +51,39 @@ public class FrameManager {
      * @param initialFrame the initial frame count
      */
     public FrameManager(long initialFrame) {
+        this(initialFrame, Clock.system());
+    }
+
+    /**
+     * Create a new FrameManager with frame counter starting at 0, timed by the given clock
+     *
+     * @param clock the time source; must support {@code nanoTime()}
+     */
+    public FrameManager(Clock clock) {
+        this(0L, clock);
+    }
+
+    /**
+     * Create a new FrameManager with specified initial frame count, timed by the given clock
+     *
+     * @param initialFrame the initial frame count
+     * @param clock        the time source; must support {@code nanoTime()}
+     */
+    public FrameManager(long initialFrame, Clock clock) {
         this.frameCounter = new AtomicLong(initialFrame);
-        this.startTimeNanos = System.nanoTime();
+        Objects.requireNonNull(clock, "clock cannot be null");
+        this.origin = new Origin(clock, clock.nanoTime());
+    }
+
+    /**
+     * Replace the time source. The elapsed time so far is kept and continues on the new clock.
+     *
+     * @param clock the time source; must support {@code nanoTime()}
+     */
+    public synchronized void setClock(Clock clock) {
+        Objects.requireNonNull(clock, "clock cannot be null");
+        var elapsed = origin.elapsedNanos();
+        origin = new Origin(clock, clock.nanoTime() - elapsed);
     }
 
     /**
@@ -78,7 +119,7 @@ public class FrameManager {
      * @return elapsed time in seconds as a double
      */
     public double getElapsedTimeSeconds() {
-        long elapsedNanos = System.nanoTime() - startTimeNanos;
+        long elapsedNanos = origin.elapsedNanos();
         return elapsedNanos / 1_000_000_000.0;
     }
 

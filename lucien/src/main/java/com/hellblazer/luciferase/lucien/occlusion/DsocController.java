@@ -133,9 +133,11 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     private final java.util.concurrent.atomic.AtomicLong shadowStandardTotalTime = new java.util.concurrent.atomic.AtomicLong();
     private volatile boolean autoDisabled       = false;
 
+    private volatile Clock clock = Clock.system();
+
     // Injectable time source so the auto-disable path is deterministically testable (Luciferase-cvtaa). Defaults to
-    // the wall clock; tests install a controlled clock via setNanoTimeSource.
-    private volatile java.util.function.LongSupplier nanoTimeSource = System::nanoTime;
+    // the controller's clock; tests can replace it alone via setNanoTimeSource.
+    private volatile java.util.function.LongSupplier nanoTimeSource = () -> clock.nanoTime();
 
     /** Seed the performance counters for tests (Luciferase-cvtaa); avoids reflection coupling to field names. */
     void setCountersForTest(long dsocFrames, long dsocTimeNanos, long standardFrames, long standardTimeNanos) {
@@ -159,14 +161,26 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     public DsocController(SpatialIndexCore<Key, ID, Content> core, FrustumGeometry<Key, ID, Content> callback,
                           FrustumCullProvider<Key, ID, Content> cullProvider, DSOCConfiguration config,
                           int bufferWidth, int bufferHeight) {
+        this(core, callback, cullProvider, config, bufferWidth, bufferHeight, Clock.system());
+    }
+
+    /**
+     * As {@link #DsocController(SpatialIndexCore, FrustumGeometry, FrustumCullProvider, DSOCConfiguration, int, int)},
+     * with the time source of the cull timing, the frame manager and the occlusion culler.
+     */
+    public DsocController(SpatialIndexCore<Key, ID, Content> core, FrustumGeometry<Key, ID, Content> callback,
+                          FrustumCullProvider<Key, ID, Content> cullProvider, DSOCConfiguration config,
+                          int bufferWidth, int bufferHeight, Clock clock) {
+        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
         this.core = core;
         this.callback = callback;
         this.cullProvider = cullProvider;
         this.config = config;
         if (config.isEnabled()) {
-            this.frameManager = new FrameManager();
+            this.frameManager = new FrameManager(clock);
             this.visibilityManager = new VisibilityStateManager<>(config);
             this.occlusionCuller = new HierarchicalOcclusionCuller<>(bufferWidth, bufferHeight, config);
+            occlusionCuller.setClock(clock);
             core.entityManager().setEntityResetListener(this::forgetDeferred);
             if (config.isAutoDynamicsEnabled()) {
                 core.entityManager().setAutoDynamicsEnabled(true);
@@ -266,11 +280,16 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     }
 
     /**
-     * Inject a clock into the occlusion culler for deterministic frame-timing in tests (Luciferase-7wzml.144).
+     * Inject a clock for deterministic time (Luciferase-7wzml.144, mt7hi): it times the culls compared by the
+     * auto-disable ratio, the frame manager and the occlusion culler.
      *
-     * @param clock clock supplying {@code nanoTime()} for begin/endFrame measurements
+     * @param clock clock supplying {@code nanoTime()} for the measurements; must not be null
      */
     public void setClock(Clock clock) {
+        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
+        if (frameManager != null) {
+            frameManager.setClock(clock);
+        }
         if (occlusionCuller != null) {
             occlusionCuller.setClock(clock);
         }

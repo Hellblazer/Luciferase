@@ -60,8 +60,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>{@link #ALLOWED} maps a file to the exact number of reads it may keep. A count above the allowance fails, and so
  * does a count below it (the entry is then stale and must shrink), so an allowance can only go down. Only
- * {@code Clock.java}, which is the system clock, and lucien, whose conversion is bead {@code Luciferase-mt7hi}, appear
- * in it; every other module is held at zero.
+ * {@code Clock.java}, which is the system clock, appears in it; every other file is held at zero.
  *
  * <p>The test also fails when a module in the root pom is missing its sources or yields fewer files than
  * {@link #MIN_FILES}, so a scan that sees nothing cannot pass.
@@ -75,9 +74,6 @@ class NoRawSystemTimeGuardTest {
     static {
         // The system clock itself: it is where the platform's time is read for everyone else.
         ALLOWED.put("common/com/hellblazer/luciferase/common/time/Clock.java", 3);
-        // lucien: remaining conversion tracked by Luciferase-mt7hi. Lower an entry as a file is converted; delete it at 0.
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/FrameManager.java", 2);
-        ALLOWED.put("lucien/com/hellblazer/luciferase/lucien/occlusion/DsocController.java", 1);
     }
 
     /** Fewest main sources a module must yield; below it the scan is not seeing the module. grpc has none. */
