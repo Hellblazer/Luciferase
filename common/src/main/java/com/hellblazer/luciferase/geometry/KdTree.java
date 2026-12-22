@@ -41,8 +41,11 @@ public class KdTree {
             return coords_.toString();
         }
 
-        double distance(Node node) {
-            return coords_.distance(node.coords_);
+        double distanceSquared(Node node) {
+            double dx = (double) coords_.x - node.coords_.x;
+            double dy = (double) coords_.y - node.coords_.y;
+            double dz = (double) coords_.z - node.coords_.z;
+            return dx * dx + dy * dy + dz * dz;
         }
 
         double get(int index) {
@@ -123,8 +126,9 @@ public class KdTree {
         }
     }
 
-    private Node   best_         = null;
-    private double bestDistance_ = 0;
+    private Node   best_                = null;
+    /** Squared, so that it compares directly with the squared distance to a splitting plane. */
+    private double bestDistanceSquared_ = 0;
 
     private int dimensions_;
 
@@ -138,7 +142,7 @@ public class KdTree {
     }
 
     public double distance() {
-        return Math.sqrt(bestDistance_);
+        return Math.sqrt(bestDistanceSquared_);
     }
 
     public Node findNearest(Node target) {
@@ -146,7 +150,7 @@ public class KdTree {
             throw new IllegalStateException("Tree is empty!");
         best_ = null;
         visited_ = 0;
-        bestDistance_ = 0;
+        bestDistanceSquared_ = 0;
         nearest(root_, target, 0);
         return best_;
     }
@@ -170,17 +174,17 @@ public class KdTree {
         if (root == null)
             return;
         ++visited_;
-        double d = root.distance(target);
-        if (best_ == null || d < bestDistance_) {
-            bestDistance_ = d;
+        double d = root.distanceSquared(target);
+        if (best_ == null || d < bestDistanceSquared_) {
+            bestDistanceSquared_ = d;
             best_ = root;
         }
-        if (bestDistance_ == 0)
+        if (bestDistanceSquared_ == 0)
             return;
         double dx = root.get(index) - target.get(index);
         index = (index + 1) % dimensions_;
         nearest(dx > 0 ? root.left_ : root.right_, target, index);
-        if (dx * dx >= bestDistance_)
+        if (dx * dx >= bestDistanceSquared_)
             return;
         nearest(dx > 0 ? root.right_ : root.left_, target, index);
     }

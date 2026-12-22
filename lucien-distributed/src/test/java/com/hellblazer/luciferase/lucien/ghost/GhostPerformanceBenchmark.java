@@ -26,6 +26,7 @@ import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -51,6 +52,7 @@ import java.util.concurrent.TimeUnit;
  * @author Hal Hildebrand
  */
 @Timeout(value = 5, unit = TimeUnit.MINUTES)
+@Tag("performance")
 public class GhostPerformanceBenchmark {
     
     private static final int WARMUP_ITERATIONS = 100;

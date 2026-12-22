@@ -14,6 +14,7 @@
  */
 package com.hellblazer.sentry;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -24,6 +25,7 @@ import java.util.Random;
 /**
  * Performance test for rebuild operations with detailed profiling
  */
+@Tag("performance")
 public class RebuildPerformanceTest {
     
     @Test
