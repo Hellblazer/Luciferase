@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.lucien.entity.EntityID;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.locks.StampedLock;
@@ -40,6 +41,8 @@ import java.util.function.Supplier;
  * @author hal.hildebrand
  */
 public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
+
+    private static final int RETIRED = Integer.MIN_VALUE; // a node lock that cleanup is removing
 
     // Lock storage: index -> NodeLock
     private final ConcurrentHashMap<Long, NodeLock>              nodeLocks = new ConcurrentHashMap<>();
@@ -152,11 +155,12 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
     public void cleanupUnusedLocks(long maxAgeMs) {
         long cutoffTime = clock.currentTimeMillis() - maxAgeMs;
 
-        for (var nodeIndex : nodeLocks.keySet()) {
-            // computeIfPresent excludes pin, so a lock cannot be removed between being handed out and being taken
-            nodeLocks.computeIfPresent(nodeIndex, (k, lock) -> lock.pins == 0
-                                                               && lock.getLastAccessTime() < cutoffTime ? null : lock);
-        }
+        nodeLocks.forEach((nodeIndex, lock) -> {
+            // retiring fails if anyone has the lock pinned, and no one can pin it afterwards
+            if (lock.getLastAccessTime() < cutoffTime && lock.pins.compareAndSet(0, RETIRED)) {
+                nodeLocks.remove(nodeIndex, lock);
+            }
+        });
     }
 
     /**
@@ -372,20 +376,27 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
         }
     }
 
-    /** The node's lock, created if need be, which cleanup leaves alone until the matching {@link #unpin}. */
+    /**
+     * The node's lock, created if need be, which cleanup leaves alone until the matching {@link #unpin}. Without
+     * locking the map: this is on the path of every k-NN and collision query.
+     */
     private NodeLock pin(long nodeIndex) {
-        return nodeLocks.compute(nodeIndex, (k, existing) -> {
-            var lock = existing != null ? existing : new NodeLock(clock);
-            lock.pins++;
-            return lock;
-        });
+        while (true) {
+            var lock = nodeLocks.computeIfAbsent(nodeIndex, k -> new NodeLock(clock));
+            var pins = lock.pins.get();
+            if (pins == RETIRED) {
+                nodeLocks.remove(nodeIndex, lock);
+            } else if (lock.pins.compareAndSet(pins, pins + 1)) {
+                return lock;
+            }
+        }
     }
 
     private void unpin(long nodeIndex) {
-        nodeLocks.computeIfPresent(nodeIndex, (k, lock) -> {
-            lock.pins--;
-            return lock;
-        });
+        var lock = nodeLocks.get(nodeIndex);
+        if (lock != null) {
+            lock.pins.getAndUpdate(pins -> pins > 0 ? pins - 1 : pins);
+        }
     }
 
     private void releaseLockTracking(long nodeIndex) {
@@ -472,7 +483,7 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
         private final    Clock         clock;
         private volatile long          lastAccessTime;
         private volatile int           accessCount    = 0;
-        private          int           pins           = 0; // read and written only inside nodeLocks.compute*
+        private final    AtomicInteger pins           = new AtomicInteger(); // users of this lock, or RETIRED
 
         private NodeLock(Clock clock) {
             this.clock = clock;
