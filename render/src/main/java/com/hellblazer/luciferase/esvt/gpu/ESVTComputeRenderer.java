@@ -422,6 +422,11 @@ public final class ESVTComputeRenderer {
         glBindImageTexture(COARSE_OUTPUT_BINDING, coarseTexture.getOpenGLId(), 0, false, 0,
                           GL_WRITE_ONLY, GL_R32F);
 
+        // Bind the output image for this pass too: the shader declares it, and a renderer whose first call is a beam frame
+        // has nothing bound at its unit, which Mesa's llvmpipe answers with a coarse pass that writes nothing
+        glBindImageTexture(OUTPUT_IMAGE_BINDING, outputTexture.getOpenGLId(), 0, false, 0,
+                          GL_WRITE_ONLY, GL_RGBA8);
+
         // Ensure any prior writes to the ESVT SSBO are visible before the
         // coarse pass reads from it.
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);

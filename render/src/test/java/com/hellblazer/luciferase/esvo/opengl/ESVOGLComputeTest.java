@@ -50,9 +50,12 @@ public class ESVOGLComputeTest extends GLComputeHeadlessTest {
             uint attributes;
         };
         
+        // The host writes rays and reads results packed, as GLRay (32 bytes) and GLIntersectionResult (28 bytes) lay them
+        // out. A vec3 member of a std430 struct is aligned to 16 bytes, which would put "direction" at byte 16 where the host
+        // has its y component (rays of stride 48 against 32, results of 48 against 28), so the members are scalars.
         struct Ray {
-            vec3 origin;
-            vec3 direction;
+            float ox, oy, oz;
+            float dx, dy, dz;
             float tMin;
             float tMax;
         };
@@ -60,7 +63,7 @@ public class ESVOGLComputeTest extends GLComputeHeadlessTest {
         struct IntersectionResult {
             uint hit;
             float t;
-            vec3 normal;
+            float nx, ny, nz;
             uint voxelData;
             uint nodeIndex;
         };
@@ -102,10 +105,12 @@ public class ESVOGLComputeTest extends GLComputeHeadlessTest {
             if (rayId >= rays.length()) return;
             
             Ray ray = rays[rayId];
+            vec3 rayOrigin = vec3(ray.ox, ray.oy, ray.oz);
+            vec3 rayDirection = vec3(ray.dx, ray.dy, ray.dz);
+            vec3 normal = vec3(0.0);
             IntersectionResult result;
             result.hit = 0;
             result.t = 1e30;
-            result.normal = vec3(0.0);
             result.voxelData = 0;
             result.nodeIndex = 0;
             
@@ -114,7 +119,7 @@ public class ESVOGLComputeTest extends GLComputeHeadlessTest {
             vec3 boxMax = rootOrigin + vec3(rootSize);
             float tEntry, tExit;
             
-            if (rayBoxIntersection(ray.origin, ray.direction, boxMin, boxMax, tEntry, tExit)) {
+            if (rayBoxIntersection(rayOrigin, rayDirection, boxMin, boxMax, tEntry, tExit)) {
                 if (nodes[0].attributes > 0) {
                     result.hit = 1;
                     result.t = max(tEntry, ray.tMin);
@@ -122,21 +127,24 @@ public class ESVOGLComputeTest extends GLComputeHeadlessTest {
                     result.voxelData = nodes[0].attributes;
                     
                     // Simple normal calculation
-                    vec3 hitPoint = ray.origin + ray.direction * result.t;
+                    vec3 hitPoint = rayOrigin + rayDirection * result.t;
                     vec3 center = rootOrigin + vec3(rootSize * 0.5);
                     vec3 diff = hitPoint - center;
                     vec3 absDiff = abs(diff);
                     
                     if (absDiff.x > absDiff.y && absDiff.x > absDiff.z) {
-                        result.normal = vec3(sign(diff.x), 0.0, 0.0);
+                        normal = vec3(sign(diff.x), 0.0, 0.0);
                     } else if (absDiff.y > absDiff.z) {
-                        result.normal = vec3(0.0, sign(diff.y), 0.0);
+                        normal = vec3(0.0, sign(diff.y), 0.0);
                     } else {
-                        result.normal = vec3(0.0, 0.0, sign(diff.z));
+                        normal = vec3(0.0, 0.0, sign(diff.z));
                     }
                 }
             }
             
+            result.nx = normal.x;
+            result.ny = normal.y;
+            result.nz = normal.z;
             results[rayId] = result;
         }
         """;
@@ -429,11 +437,15 @@ public class ESVOGLComputeTest extends GLComputeHeadlessTest {
         // First ray should hit
         assertTrue(results[0].hit, "Center ray should hit");
         assertTrue(results[0].t > 0 && results[0].t < 10.0f);
+        // the ray runs along +x from x = -1 into the face x = 0: distance 1, normal -x (read back at the host's offsets)
+        assertEquals(1.0f, results[0].t, 1e-5f, "distance of the center ray");
+        assertArrayEquals(new float[] {-1.0f, 0.0f, 0.0f}, results[0].normal, 1e-6f, "normal of the center ray");
         
         // Second ray should miss
         assertFalse(results[1].hit, "Ray outside cube should miss");
         
         // Third diagonal ray should hit
         assertTrue(results[2].hit, "Diagonal ray should hit");
+        assertEquals((float) Math.sqrt(3.0), results[2].t, 1e-4f, "the diagonal ray enters at the corner (0,0,0)");
     }
 }

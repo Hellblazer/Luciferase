@@ -88,6 +88,13 @@ public class ESVTCommandLine {
     /** How the messages name the grid size option; {@link #parse} accepts both spellings. */
     public static final String GRID_OPTION = "-g/--grid";
 
+    /**
+     * {@link Config#maxDepth} when {@code -d} was not given: {@code esvt build} picks the depth. It is a value no
+     * input can produce ({@link #parse} turns a typed {@code -2147483648} into the next one, which validation
+     * refuses), so an explicit {@code -d 0} or any other number outside 1-21 is an error and never means auto.
+     */
+    public static final int AUTO_DEPTH = Integer.MIN_VALUE;
+
     /** How the messages name the depth option; {@link #parse} accepts both spellings. */
     public static final String DEPTH_OPTION = "-d/--depth";
 
@@ -105,7 +112,8 @@ public class ESVTCommandLine {
         public String reportFile;
 
         // Build options
-        public int maxDepth = 12;
+        /** Depth of the leaves; {@link #AUTO_DEPTH} (the default) lets {@code esvt build} choose it from the grid. */
+        public int maxDepth = AUTO_DEPTH;
         public int gridResolution = 256;
         public boolean buildContours = true;
         public boolean useCompression = false;
@@ -175,7 +183,7 @@ public class ESVTCommandLine {
                 errors.add(layoutError);
             }
 
-            if (maxDepth < 1 || maxDepth > 21) {
+            if (maxDepth != AUTO_DEPTH && (maxDepth < 1 || maxDepth > 21)) {
                 errors.add("Max depth must be between 1 and 21");
             }
 
@@ -246,7 +254,8 @@ public class ESVTCommandLine {
                 }
                 case "-d", "--depth" -> {
                     if (i + 1 < args.length) {
-                        config.maxDepth = Integer.parseInt(args[++i]);
+                        int depth = Integer.parseInt(args[++i]);
+                        config.maxDepth = depth == AUTO_DEPTH ? AUTO_DEPTH + 1 : depth;
                     }
                 }
                 case "-g", "--grid" -> {
@@ -350,9 +359,10 @@ public class ESVTCommandLine {
         out.println("  --help                 Show this help message");
         out.println();
         out.println("Build Options:");
-        out.println("  -d, --depth <n>        Depth of the leaves (1-21, default: 12). A depth that needs more leaves than the");
-        out.println("                         builder's budget (3,000,000) is lowered, with a notice on stderr, so the default");
-        out.println("                         is always lowered at the grids a model is voxelized at (grid 40 builds at 7)");
+        out.println("  -d, --depth <n>        Depth of the leaves (1-21, default: auto). Auto is the shallowest depth at which a");
+        out.println("                         leaf is no wider than one voxel of the grid, and no deeper than the leaf budget");
+        out.println("                         (3,000,000) allows; the output says which limit decided. An explicit depth that");
+        out.println("                         needs more leaves than the budget is lowered, with a notice on stderr");
         out.println("  -g, --grid <n>         Grid resolution (16-4096, default: 256): voxels along the longest side of an");
         out.println("                         .obj or .ply mesh; .vox and .binvox files keep their own");
         out.println("  --contours             Build contour data (default)");
@@ -391,7 +401,8 @@ public class ESVTCommandLine {
         out.println("  --no-analyze           Skip performance analysis");
         out.println();
         out.println("Examples:");
-        out.println("  esvt build -i model.obj -o model.esvt -d 14");
+        out.println("  esvt build -i model.obj -o model.esvt");
+        out.println("  esvt build -i model.obj -o model.esvt -d 6 -g 40");
         out.println("  esvt inspect -i model.esvt -v");
         out.println("  esvt optimize -i model.esvt -o optimized.esvt --passes 5");
         out.println("  esvt benchmark -i model.esvt --iterations 5000 --report perf.csv");
