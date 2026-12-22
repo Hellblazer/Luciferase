@@ -373,25 +373,20 @@ class F324GPUMemoryManagementTest {
         @Test
         @DisplayName("Force eviction frees memory")
         void testForceEviction() {
-            // Allocate and release to populate free pool
+            var manager = GPUMemoryManager.forTesting(100 * 1024 * 1024);  // the quota is 80 MB of it
             var buffers = new ArrayList<GPUMemoryAccountant.PooledBuffer>();
             for (int i = 0; i < 5; i++) {
-                var buffer = manager.allocate(10 * 1024 * 1024);
-                if (buffer != null) {
-                    buffers.add(buffer);
-                }
+                buffers.add(manager.allocate(16 * 1024 * 1024));
             }
-
             for (var buffer : buffers) {
                 manager.release(buffer.id());
             }
 
-            var statsBefore = manager.getStats();
+            // 80 MB in use against a target of 67.5 MB: one idle 16 MB slot goes
             long freed = manager.forceEviction();
 
-            if (statsBefore.allocatedBytes() > 0) {
-                assertTrue(freed >= 0);
-            }
+            assertEquals(16 * 1024 * 1024, freed);
+            assertEquals(64 * 1024 * 1024, manager.getStats().allocatedBytes());
         }
 
         @Test
@@ -543,8 +538,9 @@ class F324GPUMemoryManagementTest {
             }
 
             // Force eviction
+            // 80 MB in use against a target of 67.5 MB: two idle 8 MB slots go
             long freed = manager.forceEviction();
-            assertTrue(freed >= 0);
+            assertEquals(16 * 1024 * 1024, freed);
 
             // Should be able to allocate again
             var newBuffer = manager.allocate(8 * 1024 * 1024);

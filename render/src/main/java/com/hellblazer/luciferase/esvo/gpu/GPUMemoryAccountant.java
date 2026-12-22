@@ -207,7 +207,7 @@ public class GPUMemoryAccountant {
             long totalUsed = totalActiveBytes.get() + totalFreeBytes.get();
             if (totalUsed + sizeClass > maxPoolBytes) {
                 // Try to evict to make room
-                if (!evictToMakeRoom(sizeClass)) {
+                if (evictToMakeRoom(sizeClass) < sizeClass) {
                     return null;  // Cannot allocate
                 }
             }
@@ -287,7 +287,7 @@ public class GPUMemoryAccountant {
     public long evict(long bytesNeeded) {
         lock.writeLock().lock();
         try {
-            return evictToMakeRoom(bytesNeeded) ? bytesNeeded : 0;
+            return evictToMakeRoom(bytesNeeded);
         } finally {
             lock.writeLock().unlock();
         }
@@ -382,9 +382,9 @@ public class GPUMemoryAccountant {
      * never be evicted before an older idle slot, regardless of insertion order.
      *
      * @param bytesNeeded quota bytes to reclaim
-     * @return true if enough quota was reclaimed
+     * @return quota bytes reclaimed; less than {@code bytesNeeded} when the idle slots ran out
      */
-    private boolean evictToMakeRoom(long bytesNeeded) {
+    private long evictToMakeRoom(long bytesNeeded) {
         long freed = 0;
 
         while (freed < bytesNeeded) {
@@ -419,6 +419,6 @@ public class GPUMemoryAccountant {
             evictions.incrementAndGet();
         }
 
-        return freed >= bytesNeeded;
+        return freed;
     }
 }
