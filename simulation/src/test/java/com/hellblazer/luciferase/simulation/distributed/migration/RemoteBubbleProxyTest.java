@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.distributed.migration;
 
+import javax.vecmath.Point3f;
 import com.hellblazer.luciferase.simulation.von.transport.ProcessAddress;
 import com.hellblazer.luciferase.simulation.von.transport.SocketTransport;
 import com.hellblazer.luciferase.simulation.von.Bubble;
@@ -95,9 +96,14 @@ class RemoteBubbleProxyTest {
         transport2.registerMember(bubble2.id(), addr2);
         Thread.sleep(100);
 
+        // A failed query answers with the origin, so the remote bubble has to stand somewhere else
+        bubble2.addEntity("e1", new Point3f(300f, 400f, 500f), "content");
+        var expected = bubble2.position();
+        assertNotEquals(new Point3d(0, 0, 0), expected);
+
         var proxy = new RemoteBubbleProxy(bubble2.id(), transport1, 5000);
         var position = proxy.getPosition();
-        assertNotNull(position, "Position should not be null");
+        assertEquals(0.0, expected.distance(position), 1e-5, "expected " + expected + ", got " + position);
     }
 
     @Test
@@ -145,7 +151,6 @@ class RemoteBubbleProxyTest {
         var proxy = new RemoteBubbleProxy(bubble2.id(), transport1, 5000);
         var neighbors = proxy.getNeighbors();
 
-        assertNotNull(neighbors);
         assertEquals(1, neighbors.size());
         assertTrue(neighbors.contains(bubble3.id()));
     }
@@ -198,15 +203,18 @@ class RemoteBubbleProxyTest {
         transport2.registerMember(bubble1.id(), addr1);
         Thread.sleep(50);
 
+        bubble2.addEntity("e1", new Point3f(300f, 400f, 500f), "content");
+        var expected = bubble2.position();
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
         var proxy = new RemoteBubbleProxy(bubble2.id(), transport1, 500, 10000);
+        proxy.setClock(clock);
         var position1 = proxy.getPosition();
-        assertNotNull(position1, "First query should succeed");
-        var expectedX = position1.getX();
+        assertEquals(0.0, expected.distance(position1), 1e-5, "First query should succeed: " + position1);
 
         transport2.closeAll();
+        clock.advance(10_001);   // past the cache lifetime, so the proxy has to ask again and cannot
 
         var position2 = proxy.getPosition();
-        assertNotNull(position2, "Should fallback to stale cache");
-        assertEquals(expectedX, position2.getX(), 0.001, "Should return same cached value");
+        assertEquals(position1, position2, "Should fall back to the stale cache");
     }
 }

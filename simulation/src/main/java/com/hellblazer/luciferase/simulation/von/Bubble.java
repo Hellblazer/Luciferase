@@ -616,7 +616,8 @@ public class Bubble extends EnhancedBubble implements Node {
             responseData = switch (query.queryType()) {
                 case "position" -> {
                     var pos = position();
-                    yield String.format("%f,%f,%f", pos.getX(), pos.getY(), pos.getZ());
+                    // The proxy splits this on commas, so the decimal separator must not follow the locale
+                    yield String.format(Locale.ROOT, "%f,%f,%f", pos.getX(), pos.getY(), pos.getZ());
                 }
                 case "neighbors" -> {
                     if (neighbors().isEmpty()) {
