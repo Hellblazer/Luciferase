@@ -105,11 +105,10 @@ class TwoBubbleMigrationTest {
         );
 
         // Create integration for target bubble (separate FSM and components)
-        var targetFsm2 = new EntityMigrationStateMachine(viewMonitor);
         var optimisticMigrator2 = new OptimisticMigratorImpl();
         targetIntegration = new EnhancedBubbleMigrationIntegration(
             targetBubble,
-            targetFsm2,
+            targetFsm,
             migrationOracle,
             optimisticMigrator2,
             viewMonitor,
@@ -314,14 +313,15 @@ class TwoBubbleMigrationTest {
     }
 
     @Test
-    @DisplayName("Source and target FSM coordination")
-    void testFsmCoordination() {
+    @DisplayName("A migration begun at the migrator alone reaches neither integration nor state machine")
+    void testMigratorAloneDrivesNoStateMachine() {
         optimisticMigrator.initiateOptimisticMigration(entityId, targetBubbleId);
 
         sourceIntegration.processMigrations();
         targetIntegration.processMigrations();
 
-        // Neither bubble holds the entity, so neither integration starts or finishes anything on its own
+        // The migrator only queues deferred updates and knows no state machine. The integrations drive the machines,
+        // and only for an entity their bubble holds, which neither does here
         var idle = "EnhancedBubbleMigrationIntegration{initiated=0, completed=0, rolledBack=0, timeouts=0, pending=0}";
         assertEquals(idle, sourceIntegration.getMetrics());
         assertEquals(idle, targetIntegration.getMetrics());
