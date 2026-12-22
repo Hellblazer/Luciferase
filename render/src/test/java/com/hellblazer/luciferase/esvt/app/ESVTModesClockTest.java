@@ -165,4 +165,35 @@ class ESVTModesClockTest {
             System.setIn(previousIn);
         }
     }
+    /** The benchmark's CSV report: ten comma-separated fields a row, with a decimal point under any default locale. */
+    @Test
+    void benchmarkReportUsesADecimalPointUnderACommaLocale() throws Exception {
+        var file = traversableEsvtFile();
+        var config = config(file, null);
+        config.warmupIterations = 1;
+        config.benchmarkIterations = 3;
+        config.numRays = 50;
+        var report = java.nio.file.Files.createTempFile("esvt-benchmark", ".csv");
+        config.reportFile = report.toString();
+
+        var previous = java.util.Locale.getDefault();
+        try {
+            java.util.Locale.setDefault(java.util.Locale.GERMANY);
+            capture(out -> new ESVTBenchmarkMode(config, out, SteppingClock.nanos(STEP_NS)).execute(), 0);
+
+            var lines = java.nio.file.Files.readAllLines(report);
+            assertTrue(lines.size() > 1, "no data rows: " + lines);
+            for (var line : lines.subList(1, lines.size())) {
+                var fields = line.split(",");
+                assertEquals(10, fields.length, line);
+                assertTrue(fields[4].matches("[01]\\.\\d{4}"), line);
+                assertEquals("7.00", fields[7], line);
+                assertEquals("7.00", fields[8], line);
+                assertEquals("0.00", fields[9], line);
+            }
+        } finally {
+            java.util.Locale.setDefault(previous);
+            java.nio.file.Files.delete(report);
+        }
+    }
 }

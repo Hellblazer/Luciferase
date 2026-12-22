@@ -408,7 +408,7 @@ public class ESVTBenchmarkMode {
 
             // Data rows
             for (var result : results) {
-                writer.printf("%s,%d,%d,%d,%.4f,%.0f,%.2f,%.2f,%.2f,%.2f%n",
+                writer.printf(Locale.ROOT, "%s,%d,%d,%d,%.4f,%.0f,%.2f,%.2f,%.2f,%.2f%n",
                         result.name,
                         result.totalRays,
                         result.totalHits,

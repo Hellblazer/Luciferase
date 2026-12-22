@@ -6,6 +6,7 @@ import javafx.scene.shape.MeshView;
 import javafx.scene.shape.TriangleMesh;
 
 import javax.vecmath.Vector3f;
+import java.util.Locale;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -507,7 +508,7 @@ public class ESVOAmbientMode {
                 
                 for (int i = 0; i < aoValues.length; i++) {
                     var vertex = meshData.vertices.get(i);
-                    writer.write(String.format("v %.6f %.6f %.6f %.6f\n", 
+                    writer.write(String.format(Locale.ROOT, "v %.6f %.6f %.6f %.6f\n",
                         vertex.x, vertex.y, vertex.z, aoValues[i]));
                 }
             }

@@ -750,4 +750,40 @@ class ESVOModesTreeTest {
         }));
         assertTrue(e.getMessage().contains("vertex 37"), e.getMessage());
     }
+    /** The ambient mode's output is read back as numbers, so it has a decimal point under any default locale. */
+    @Test
+    void ambientOutputUsesADecimalPointUnderACommaLocale(@TempDir Path dir) throws Exception {
+        var obj = dir.resolve("triangle.obj");
+        java.nio.file.Files.writeString(obj, """
+            v 0.25 0.25 0.5
+            v 0.75 0.25 0.5
+            v 0.25 0.75 0.5
+            vt 0 0
+            f 1/1/1 2/1/2 3/1/3
+            """);
+        var out = dir.resolve("triangle_ao.txt");
+        var config = new ESVOCommandLine.Config();
+        config.inputFile = obj.toString();
+        config.outputFile = out.toString();
+        config.aoSamples = 4;
+        config.numLevels = 4;
+        config.maxThreads = 1;
+
+        var previous = java.util.Locale.getDefault();
+        try {
+            java.util.Locale.setDefault(java.util.Locale.GERMANY);
+            ESVOAmbientMode.computeAmbient(config);
+        } finally {
+            java.util.Locale.setDefault(previous);
+        }
+
+        var vertices = java.nio.file.Files.readAllLines(out).stream().filter(line -> line.startsWith("v ")).toList();
+        assertEquals(3, vertices.size());
+        var first = vertices.get(0).split(" ");
+        assertEquals(5, first.length, vertices.get(0));
+        assertEquals("0.250000", first[1]);
+        assertEquals("0.250000", first[2]);
+        assertEquals("0.500000", first[3]);
+        Float.parseFloat(first[4]);
+    }
 }
