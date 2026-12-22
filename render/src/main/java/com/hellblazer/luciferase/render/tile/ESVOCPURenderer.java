@@ -20,8 +20,10 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.cpu.ESVOCPUTraversal;
 import com.hellblazer.luciferase.esvo.cpu.ESVOCPUTraversal.IntersectionResult;
 import com.hellblazer.luciferase.esvo.cpu.ESVOCPUTraversal.OctreeNode;
+import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import com.hellblazer.luciferase.esvo.gpu.beam.Ray;
 
+import java.util.ArrayList;
 import java.util.Objects;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -228,21 +230,68 @@ public class ESVOCPURenderer implements HybridKernelExecutor {
         return new RayResult(hitX, hitY, hitZ, intersection.t);
     }
 
+    /** The most nodes {@link #fromDAG} unfolds a DAG into: the CPU layout holds each node's children next to each other. */
+    static final int MAX_UNFOLDED_NODES = 1 << 22;
+
     /**
-     * Creates a CPU renderer from DAG octree data (for testing).
+     * Creates a CPU renderer from a DAG built by {@code DAGBuilder} (Luciferase-r8jrw).
      *
-     * @param dagNodes  DAG node descriptors
-     * @param sceneMin  scene minimum bounds
-     * @param sceneMax  scene maximum bounds
-     * @param maxDepth  maximum traversal depth
+     * <p>The DAG's words are not the CPU layout. A node has a leaf mask in bits 0-7, a child mask in bits 8-15, the far
+     * flag, a 14-bit pointer and the valid flag, and the pointer is an index into the DAG's child-pointer table, whose
+     * entries are absolute node indices: the children of two parents can be the same node, and a node's children are
+     * not next to each other. The CPU layout has the child mask in bits 0-7 and, in bits 8-31, the distance from the
+     * node to its first child, whose children follow it in slot order, so a shared node has to be copied for each parent
+     * that has it. The DAG is unfolded breadth first into that layout, and a voxel (a node with no children and a leaf
+     * mask) carries a non-zero attribute word.
+     *
+     * @param dag      the DAG
+     * @param sceneMin scene minimum bounds
+     * @param sceneMax scene maximum bounds
+     * @param maxDepth maximum traversal depth
      * @return configured CPU renderer
+     * @throws IllegalArgumentException if the unfolded tree would have more than {@link #MAX_UNFOLDED_NODES} nodes, or
+     *                                  the DAG has no nodes
      */
-    public static ESVOCPURenderer fromDAG(int[] dagNodes, float[] sceneMin, float[] sceneMax, int maxDepth) {
-        // Convert DAG nodes to OctreeNode format
-        var octree = new OctreeNode[dagNodes.length / 2];
-        for (int i = 0; i < octree.length; i++) {
-            octree[i] = new OctreeNode(dagNodes[i * 2], dagNodes[i * 2 + 1]);
+    public static ESVOCPURenderer fromDAG(DAGOctreeData dag, float[] sceneMin, float[] sceneMax, int maxDepth) {
+        return fromDAG(dag, sceneMin, sceneMax, maxDepth, MAX_UNFOLDED_NODES);
+    }
+
+    /** As {@link #fromDAG(DAGOctreeData, float[], float[], int)}, with the unfolded tree held to {@code limit} nodes (a test hook). */
+    static ESVOCPURenderer fromDAG(DAGOctreeData dag, float[] sceneMin, float[] sceneMax, int maxDepth, int limit) {
+        Objects.requireNonNull(dag, "dag cannot be null");
+        if (dag.nodeCount() == 0) {
+            throw new IllegalArgumentException("The DAG has no nodes");
         }
-        return new ESVOCPURenderer(octree, sceneMin, sceneMax, maxDepth);
+        var source = new int[Math.min(limit, 1024)];
+        var octree = new ArrayList<OctreeNode>();
+        int count = 0;
+        source[count++] = 0;
+        octree.add(null);
+        for (int at = 0; at < count; at++) {
+            var node = dag.getNode(source[at]);
+            int mask = node.getChildMask();
+            if (mask == 0) {
+                // a voxel: the word after the child descriptor must not be 0, the traversal reads that as an empty leaf
+                octree.set(at, new OctreeNode(0, node.getLeafMask() != 0 ? 1 : 0));
+                continue;
+            }
+            int first = count;
+            for (int slot = 0; slot < 8; slot++) {
+                if (!node.hasChild(slot)) {
+                    continue;
+                }
+                if (count == limit) {
+                    throw new IllegalArgumentException("The DAG unfolds into more than " + limit
+                                                       + " nodes: the CPU layout cannot share a node between parents");
+                }
+                if (count == source.length) {
+                    source = java.util.Arrays.copyOf(source, Math.min(limit, count * 2));
+                }
+                source[count++] = dag.resolveChildIndex(source[at], node, slot);
+                octree.add(null);
+            }
+            octree.set(at, new OctreeNode(mask | ((first - at) << 8), 0));
+        }
+        return new ESVOCPURenderer(octree.toArray(new OctreeNode[0]), sceneMin, sceneMax, maxDepth);
     }
 }
