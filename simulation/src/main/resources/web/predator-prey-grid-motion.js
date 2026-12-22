@@ -5,7 +5,12 @@
  * <b>Timeline.</b> Frames are placed on the server's tick, not on their arrival times, so a frame that arrives late or
  * early does not change the speed anything is drawn at. The page draws a little in the past (two frame intervals) and
  * interpolates between two received positions; it never extrapolates. The playhead follows the arrivals slowly, holds at
- * the newest frame when frames stop, and jumps only after a gap too long to play through.
+ * the newest frame when frames stop, and jumps only after a gap too long to play through. The wall time of a tick is the
+ * median of the last few arrival gaps, so neither a stall nor the burst of queued frames after it moves it.
+ * <p>
+ * Whatever else a frame carries that is drawn (the entity boxes) is queued with the frame and read back for the same
+ * playhead: {@code attached()}. It may describe the simulation some ticks before its frame does, as the server's boxes
+ * do (they are taken one tick before the moves), and is then read that much later on the frames' timeline.
  * <p>
  * <b>Heading.</b> The velocity over one frame either side of the playhead, followed at a bounded turn rate and held when
  * the entity is nearly still. The entity's up vector is carried along with each turn and then rolled toward upright
@@ -24,6 +29,11 @@ const TWO_PI = 2 * Math.PI;
 /**
  * How each species swims and turns. Speeds are simulation units per simulation second; turn and roll rates are radians
  * per simulation second (at playback speed 2 they look twice as fast); tail beats are per wall second.
+ * <p>
+ * The prey's 3.0 rad/s is just above what the demo's recorded prey do (at speed 1 their paths turn at 1.4 rad/s at the
+ * 99th percentile and 2.9 at the 99.9th), so a heading keeps up with its path but for one step in a thousand, and a slow
+ * fish whose velocity swings round still does not spin. A shark is longer and is held to 2.0, under what its path does
+ * in the sharpest few turns in a hundred (2.4 rad/s at the 99th percentile): it swings wide rather than snapping.
  */
 export const SPECIES = {
     PREY: {
@@ -51,6 +61,17 @@ export const SPECIES = {
 const HISTORY = 16;
 // Behind the newest frame by more than this many intervals, the playhead jumps instead of playing through.
 const MAX_BEHIND = 10;
+// The running frame interval is the median of this many arrival gaps, so one stall, or two, leaves it alone.
+const RATES = 5;
+// A frame that arrives sooner than this after the last one, and sooner than 0.4 of the running interval, had queued up
+// behind a busy page: its gap says nothing about the stream. The demo does not send frames closer than 33 ms apart.
+const QUEUED_MS = 25;
+// Once the interval is known (three gaps), a gap of this many intervals is a pause, if it is also over maxIntervalMs;
+// so a slow stream, whose ordinary gap is seconds long, is not read as one pause after another.
+const PAUSE_FRAMES = 4;
+// The most a heading or a roll turns in one rendered frame, radians (5.7 degrees). The rates in SPECIES are per
+// simulation second, so at a high playback speed one rendered frame covers enough of it to snap a body round.
+const MAX_TURN_PER_DRAW = 0.1;
 
 // Offsets into a track's state array.
 const FX = 0, FY = 1, FZ = 2;            // unit heading
@@ -81,7 +102,12 @@ function hash(id) {
 /**
  * Tracks entities across frames. Options, all optional:
  *   intervalMs       the frame interval assumed until two frames have arrived (50)
- *   maxIntervalMs    a longer gap between frames is a pause: the entities jump to the new frame (2000)
+ *   maxIntervalMs    a gap between frames shorter than this is never a pause; after a pause, which is also
+ *                    four frame intervals long, the entities jump to the new frame (2000)
+ *   silentMs         after this long with no frame (or four intervals, if longer) the stream is
+ *                    silent: the bodies stop swimming (3000)
+ *   attachedLagTicks how many ticks before its own frame the thing attached to a frame describes (1)
+ *   maxTurnPerDraw   the most a heading or a roll turns in one call of write (0.1 rad)
  *   delayIntervals   how many frame intervals behind the newest frame the display runs (2)
  *   secondsPerTick   simulation seconds in one tick of the frame's tick number (0.05)
  *   minSpeed         slower than this, in units per second, an entity keeps its heading (1.5)
@@ -94,6 +120,9 @@ export function createEntityMotion(options = {}) {
     const maxIntervalMs = options.maxIntervalMs ?? 2000;
     const delayIntervals = options.delayIntervals ?? 2;
     const secondsPerTick = options.secondsPerTick ?? 0.05;
+    const silentMs = options.silentMs ?? 3000;
+    const attachedLag = options.attachedLagTicks ?? 1;
+    const maxTurnPerDraw = options.maxTurnPerDraw ?? MAX_TURN_PER_DRAW;
     const minSpeed = options.minSpeed ?? 1.5;
     const scaleInMs = options.scaleInMs ?? 400;
     const species = options.species ?? SPECIES;
@@ -113,6 +142,13 @@ export function createEntityMotion(options = {}) {
     let gaps = 0;
     let msPerUnit = startInterval;
     let unitsPerFrame = 1;
+    const rates = new Float64Array(RATES);      // ms per unit of the last gaps
+    const sorted = new Float64Array(RATES);
+    let measured = 0;               // gaps that went into rates since the last restart
+    let lastGap = 0;                // ms between the last two frames
+    const extras = new Array(HISTORY).fill(null);   // what was attached to each frame
+    const sample = { from: null, to: null, a: 0 };
+    let still = false;              // the stream is silent
 
     let playhead = null;
     let advancedAt = null;
@@ -129,19 +165,40 @@ export function createEntityMotion(options = {}) {
         firstSeq = seq + 1;
         playhead = null;
         gaps = 0;
+        measured = 0;
+        msPerUnit = startInterval;
+    }
+
+    // Moves the running ms per unit toward the median of the last gaps; a change of more than double is taken at once.
+    function measure(rate) {
+        rates[measured % RATES] = rate;
+        measured++;
+        sorted.set(rates);
+        sorted.sort();
+        const median = sorted[RATES >> 1];
+        msPerUnit = median > 2 * msPerUnit || median < 0.5 * msPerUnit ? median : msPerUnit + 0.25 * (median - msPerUnit);
+    }
+
+    // How long with no frame before the stream counts as silent. Until the interval is known, the last gap stands for it.
+    function silentAfter() {
+        const interval = msPerUnit * unitsPerFrame;
+        return Math.max(silentMs, PAUSE_FRAMES * (measured >= 3 ? interval : Math.max(interval, lastGap)));
     }
 
     /**
      * Takes a frame's entities ({id, x, y, z, type}) that arrived at `now` (ms), with the frame's tick number if it has
-     * one. A new entity starts at its position; one not in the frame is forgotten. An entry without an id or with a
-     * coordinate that is not a finite number is left out and counted by skipped().
+     * one and whatever else of the frame is to be drawn on the same clock ({@link attached}). A new entity starts at its
+     * position; one not in the frame is forgotten. An entry without an id or with a coordinate that is not a finite
+     * number is left out and counted by skipped().
      */
-    function frame(entities, now, tick) {
+    function frame(entities, now, tick, attachment = null) {
         const hasTick = isNumber(tick);
         const newest = seq >= firstSeq ? times[seq % HISTORY] : null;
         const time = hasTick ? tick : (newest === null ? 0 : newest + 1);
-        const restart = arrivedAt === null || newest === null || hasTick !== ticked
-            || now - arrivedAt > maxIntervalMs || time < newest;
+        const gap = arrivedAt === null ? 0 : now - arrivedAt;
+        const interval = msPerUnit * unitsPerFrame;
+        const paused = measured >= 3 && gap > Math.max(maxIntervalMs, PAUSE_FRAMES * interval);
+        const restart = arrivedAt === null || newest === null || hasTick !== ticked || paused || time < newest;
         // The same tick again (a server sends its current frame to a client that connects) replaces the newest frame.
         const repeat = !restart && time === newest;
         if (restart) {
@@ -153,21 +210,25 @@ export function createEntityMotion(options = {}) {
             gaps++;
             if (gaps === 1) {
                 unitsPerFrame = gapUnits;
+                // The first gap may be a part of one (a client that joins gets the current frame at once).
                 msPerUnit = startInterval / gapUnits;
+                rates.fill(msPerUnit);
                 playhead = null;        // only now is it known how far behind to run
             } else {
                 unitsPerFrame += 0.2 * (Math.min(gapUnits, 4 * unitsPerFrame) - unitsPerFrame);
+                if (gap >= Math.min(QUEUED_MS, 0.4 * interval)) {
+                    measure(gap / gapUnits);
+                }
             }
-            // A burst or a stall counts as at most half or twice the running rate.
-            const rate = clamp((now - arrivedAt) / gapUnits, 0.5 * msPerUnit, 2 * msPerUnit);
-            msPerUnit += Math.max(1 / (gaps + 1), 0.05) * (rate - msPerUnit);
         }
         if (!repeat) {
             seq++;
             arrivedAt = now;
+            lastGap = gap;
         }
         const slot = seq % HISTORY;
         times[slot] = time;
+        extras[slot] = attachment;
 
         serial++;
         groups = new Map();
@@ -185,9 +246,6 @@ export function createEntityMotion(options = {}) {
                 // The id is in this frame twice: the first entry is drawn.
                 skipped++;
                 continue;
-            }
-            if (restart) {
-                track.born = seq;
             }
             track.serial = serial;
             track.history[3 * slot] = entity.x;
@@ -247,6 +305,7 @@ export function createEntityMotion(options = {}) {
         advancedAt = now;
         step++;
         wallDt = Math.min(elapsed, 100);
+        still = now - arrivedAt > silentAfter();
         let moved = 0;
         if (playhead === null) {
             playhead = Math.min(target, newest);
@@ -275,6 +334,11 @@ export function createEntityMotion(options = {}) {
         backLo = found[0]; backHi = found[1]; backA = found[2];
         locate(aheadTime);
         aheadLo = found[0]; aheadHi = found[1]; aheadA = found[2];
+        // What a frame carries describes `attachedLag` ticks before the frame: read it that much further on.
+        locate(Math.min(newest, playhead + (ticked ? attachedLag : 0)));
+        sample.from = extras[found[0] % HISTORY];
+        sample.to = extras[found[1] % HISTORY];
+        sample.a = found[2];
     }
 
     const work = new Float64Array(SCRATCH_SIZE);
@@ -336,7 +400,7 @@ export function createEntityMotion(options = {}) {
             const sine = Math.sqrt(ax * ax + ay * ay + az * az);
             const cosine = s[FX] * dx + s[FY] * dy + s[FZ] * dz;
             const angle = Math.atan2(sine, cosine);
-            const turn = Math.min(angle * (1 - Math.exp(-simDt / 0.15)), kind.maxTurn * simDt);
+            const turn = Math.min(angle * (1 - Math.exp(-simDt / 0.15)), kind.maxTurn * simDt, maxTurnPerDraw);
             if (sine > 1e-9) {
                 ax /= sine; ay /= sine; az /= sine;
             } else {
@@ -367,7 +431,7 @@ export function createEntityMotion(options = {}) {
             const cosine = s[UX] * tx + s[UY] * ty + s[UZ] * tz;
             const sine = (s[UY] * tz - s[UZ] * ty) * s[FX] + (s[UZ] * tx - s[UX] * tz) * s[FY]
                 + (s[UX] * ty - s[UY] * tx) * s[FZ];
-            const most = kind.maxRoll * weight * simDt;
+            const most = Math.min(kind.maxRoll * weight * simDt, maxTurnPerDraw);
             const roll = clamp(Math.atan2(sine, cosine) * (1 - Math.exp(-simDt / 0.2)), -most, most);
             work[AXIS] = s[FX]; work[AXIS + 1] = s[FY]; work[AXIS + 2] = s[FZ]; work[ANGLE] = roll;
             rotate(s, UX);
@@ -419,9 +483,15 @@ export function createEntityMotion(options = {}) {
 
         // The body: the tail beats faster and wider the faster it swims, and harder for a moment when it speeds up.
         const pace = Math.min(s[SPEED] / kind.cruise, 1.6);
-        s[BURST] = Math.max(s[BURST] * Math.exp(-wallDt / 600), clamp(5 * excess, 0, 1));
+        // The effort comes on over a quarter of a second and wears off more slowly, so the beat rate has no step in it.
+        const effort = clamp(5 * excess, 0, 1);
+        s[BURST] *= Math.exp(-wallDt / 600);
+        if (effort > s[BURST]) {
+            s[BURST] += (effort - s[BURST]) * (1 - Math.exp(-wallDt / 250));
+        }
         const beat = kind.beat + kind.beatPerSpeed * pace + kind.beatBurst * s[BURST];
-        s[PHASE] = (s[PHASE] + TWO_PI * beat * wallDt / 1000) % TWO_PI;
+        // A silent stream stops the swim: the entities hold where they are, as they were.
+        s[PHASE] = (s[PHASE] + (still ? 0 : TWO_PI * beat * wallDt / 1000)) % TWO_PI;
         const amplitude = kind.amplitude + kind.amplitudePerSpeed * pace + kind.amplitudeBurst * s[BURST];
         const ease = 1 - Math.exp(-wallDt / 150);
         s[AMPLITUDE] += (amplitude - s[AMPLITUDE]) * (s[AMPLITUDE] === 0 ? 1 : ease);
@@ -480,6 +550,20 @@ export function createEntityMotion(options = {}) {
         write,
         /** Entities of `type` in the newest frame. */
         count: (type) => groups.get(type)?.length ?? 0,
+        /**
+         * What is to be drawn beside the entities as of the last write(): {from, to, a}, the attachments of the two
+         * frames around that instant and the fraction of the way between them; null before anything is drawn. The same
+         * object each time.
+         */
+        attached: () => playhead === null ? null : sample,
+        /** Forgets what was attached to the frames so far (the stream that sent it has closed). */
+        dropAttached: () => {
+            extras.fill(null);
+            sample.from = null;
+            sample.to = null;
+        },
+        /** True when no frame has come for so long that the stream counts as stopped; false before the first one. */
+        silent: (now) => arrivedAt !== null && now - arrivedAt > silentAfter(),
         /** Where on the timeline the display is (a tick number), or null before anything is drawn. */
         playhead: () => playhead,
         /** The running wall time between frames, ms. */

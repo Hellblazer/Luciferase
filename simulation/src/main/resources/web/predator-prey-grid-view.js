@@ -1,0 +1,99 @@
+/**
+ * What predator-prey-grid.js decides about drawing the entities: how big they are, how many instances each species' mesh
+ * holds, which of its two meshes it uses, and what of the instance buffers to send to the GPU. No import, no DOM and no
+ * Three.js: the meshes are passed in, so the tests run this module under GraalJS.
+ */
+
+/** The most entities of one type that are drawn. Above it the page says how many of them it draws. */
+export const HARD_MAX_PER_TYPE = 20000;
+
+/** The body-size control: a factor on the size the bodies have had so far. */
+export const BODY_SIZE = { min: 0.25, max: 1.5, step: 0.05, initial: 1 };
+
+// A species is drawn with its plain mesh when it has many entities or they are a few pixels long. The second pair of
+// figures is where it goes back, so a camera or a count near the edge does not switch to and fro.
+const LOW_ABOVE_COUNT = 4000, HIGH_BELOW_COUNT = 3500;
+const LOW_BELOW_PIXELS = 40, HIGH_ABOVE_PIXELS = 48;
+
+export function clampBodySize(value) {
+    const size = Number(value);
+    return Number.isFinite(size) && size > 0 ? Math.min(BODY_SIZE.max, Math.max(BODY_SIZE.min, size)) : BODY_SIZE.initial;
+}
+
+/**
+ * The body size to start with: `?bodySize=` of the page's address when it has one, else what was stored last time (null
+ * when nothing was), else 1.
+ */
+export function readBodySize(search, stored) {
+    const given = /[?&]bodySize=([^&#]*)/.exec(search ?? '');
+    return clampBodySize(given ? decodeURIComponent(given[1]) : stored);
+}
+
+/**
+ * How many instances a species' mesh should hold for `needed` entities, having room for `current`: as it is when they
+ * fit, else at least double and a quarter more than needed, and never more than `hardMax`.
+ */
+export function instanceCapacity(current, needed, hardMax = HARD_MAX_PER_TYPE) {
+    if (needed <= current || current >= hardMax) {
+        return current;
+    }
+    return Math.min(hardMax, Math.max(2 * current, Math.ceil(1.25 * needed)));
+}
+
+/** A body's length on screen in pixels: `length` world units, `distance` from a camera with this vertical field of view. */
+export function projectedPixels(length, distance, fovDegrees, viewportHeight) {
+    return length / Math.max(distance, 1) * viewportHeight / (2 * Math.tan(fovDegrees * Math.PI / 360));
+}
+
+/** Whether to draw with the plain mesh, given how it was drawn last. */
+export function lowDetail(count, pixels, wasLow) {
+    if (wasLow) {
+        return count > HIGH_BELOW_COUNT || pixels < HIGH_ABOVE_PIXELS;
+    }
+    return count > LOW_ABOVE_COUNT || pixels < LOW_BELOW_PIXELS;
+}
+
+// Send the first `length` numbers of an instance attribute to the GPU, not the whole buffer.
+function upload(attribute, length) {
+    attribute.clearUpdateRanges();
+    attribute.addUpdateRange(0, length);
+    attribute.needsUpdate = true;
+}
+
+/**
+ * Draws one species as it is at `now`. `species` is {type, mesh, swim, capacity, geometries: {high, low}, low, total}:
+ * `mesh` an instanced mesh with room for `capacity` entities and `swim` its per-instance (phase, amplitude, bend)
+ * attribute. The mesh is grown first, through `grow(species, capacity)` (which replaces `mesh` and `swim` and sets
+ * `capacity`), when the frame has more entities of the type than it holds. `view.pixels` is a body's length on screen.
+ * Nothing is sent to the GPU for a species with no entities. Returns how many were drawn; `species.total` is how many
+ * there are.
+ */
+export function drawSpecies(species, motion, now, scale, grow, view, hardMax = HARD_MAX_PER_TYPE) {
+    species.total = motion.count(species.type);
+    const capacity = instanceCapacity(species.capacity, species.total, hardMax);
+    if (capacity > species.capacity) {
+        grow(species, capacity);
+    }
+    const drawn = motion.write(species.type, now, species.mesh.instanceMatrix.array, species.swim.array, scale,
+                               species.capacity);
+    species.mesh.count = drawn;
+    species.low = lowDetail(drawn, view.pixels, species.low);
+    species.mesh.geometry = species.low ? species.geometries.low : species.geometries.high;
+    if (drawn > 0) {
+        upload(species.mesh.instanceMatrix, 16 * drawn);
+        upload(species.swim, 3 * drawn);
+    }
+    return drawn;
+}
+
+/** 'Drawn 20000 of 25000 prey' for each type with more than are drawn, '' when all are. `species` as drawSpecies keeps them. */
+export function shortfallText(species) {
+    let text = '';
+    for (const { type, mesh, total } of species) {
+        if (total > mesh.count) {
+            const name = type === 'PREY' ? 'prey' : type === 'PREDATOR' ? 'predators' : 'others';
+            text += `${text ? '; ' : ''}drawn ${mesh.count} of ${total} ${name}`;
+        }
+    }
+    return text ? text[0].toUpperCase() + text.substring(1) : '';
+}

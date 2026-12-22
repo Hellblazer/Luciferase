@@ -42,6 +42,8 @@ class PredatorPreyGridPageMotionTest {
      *   arrival(k)       when frame k arrives, ms (default 1000 + 50 k); must not decrease
      *   tick(k)          its tick (default 2 k); null for a server that sends none
      *   until            the last render time, ms (default the last arrival)
+     *   attach(k)        what frame k carries beside its entities (default nothing)
+     *   hidden(now)      true when nothing renders at `now` (a hidden tab); frames still arrive
      * A render's row per entity of a type: {id, x, y, z, fx, fy, fz, ux, uy, uz, size, phase, amp, bend}; size 0 means
      * not visible, and then the direction columns are 0.
      */
@@ -72,11 +74,18 @@ class PredatorPreyGridPageMotionTest {
                     return renders;
                 }
                 while (next < options.frames && arrival(next) <= now + 1e-6) {
-                    motion.frame(options.entities(next), arrival(next), tick === null ? undefined : tick(next));
+                    motion.frame(options.entities(next), arrival(next), tick === null ? undefined : tick(next),
+                                 options.attach?.(next));
                     next++;
                 }
+                if (options.hidden?.(now)) {
+                    continue;
+                }
                 const prey = render(motion, 'PREY', now), predator = render(motion, 'PREDATOR', now);
-                renders.push({ now, head: motion.playhead(), prey, predator });
+                const carried = motion.attached?.();
+                renders.push({ now, head: motion.playhead(), prey, predator, interval: motion.intervalMs(),
+                               silent: motion.silent?.(now) ?? false,
+                               carried: carried ? [carried.from, carried.to, carried.a] : null });
             }
         };
         globalThis.one = (position, type = 'PREY') => (k) => { const p = position(k);
@@ -103,8 +112,12 @@ class PredatorPreyGridPageMotionTest {
         }
     }
 
-    /** One render: the timeline position and the prey and predator rows. */
-    private record Render(double now, double head, double[][] prey, double[][] predator) {}
+    /**
+     * One render: the timeline position, the prey and predator rows, the running frame interval, whether the stream
+     * counts as silent, and {from, to, a} of what the frames carried (null when nothing is drawn or nothing was).
+     */
+    private record Render(double now, double head, double[][] prey, double[][] predator, double interval, boolean silent,
+                          Value carried) {}
 
     private Render[] play(String options) {
         var out = page.eval("globalThis").getMember("play").execute(motion, page.eval("(" + options + ")"));
@@ -113,7 +126,9 @@ class PredatorPreyGridPageMotionTest {
             var r = out.getArrayElement(i);
             var head = r.getMember("head");
             renders[i] = new Render(r.getMember("now").asDouble(), head.isNull() ? Double.NaN : head.asDouble(),
-                                    rows(r.getMember("prey")), rows(r.getMember("predator")));
+                                    rows(r.getMember("prey")), rows(r.getMember("predator")),
+                                    r.getMember("interval").asDouble(), r.getMember("silent").asBoolean(),
+                                    r.getMember("carried"));
         }
         return renders;
     }
@@ -371,7 +386,7 @@ class PredatorPreyGridPageMotionTest {
     }
 
     @Test
-    void theTailKeepsBeatingWhileTheStreamIsSilent() {
+    void theTailKeepsBeatingThroughAShortSilence() {
         var renders = play("{ frames: 40, until: 4500, entities: one((k) => [2 * k, 0, 0]) }");
         var a = renders[renders.length - 2].prey()[0];
         var b = renders[renders.length - 1].prey()[0];
@@ -434,5 +449,245 @@ class PredatorPreyGridPageMotionTest {
         // A frame that is not an array clears the display and throws nothing.
         motion.getMember("frame").execute(null, 50, 2);
         assertEquals(0, motion.getMember("count").execute("PREY").asInt());
+    }
+
+    @Test
+    void aStallAndTheBurstAfterItLeaveNoStutter() {
+        // A frame every 50 ms, then the page is blocked for `stall` ms and the frames that queued up arrive 1 ms apart,
+        // every fourth one 8 ms after its neighbour (a render got in between). One unit a tick.
+        for (int stall : new int[] { 1900, 3000, 10000, 30000 }) {
+            motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
+            var arrival = "(k) => { if (k < 40) return 1000 + 50 * k; let t = 1000 + 50 * 39 + " + stall + "; "
+                          + "for (let i = 40; i < k; i++) t += i % 4 === 0 ? 8 : 1; return Math.max(1000 + 50 * k, t); }";
+            var renders = play("{ frames: " + (140 + stall / 50) + ", arrival: " + arrival
+                               + ", entities: one((k) => [2 * k, 0, 0]) }");
+            double caughtUp = 1000 + 50 * 39 + stall + stall / 50 * 3 + 500;
+            int steady = 0;
+            for (int i = 1; i < renders.length; i++) {
+                assertTrue(renders[i].interval() > 45 && renders[i].interval() < 55,
+                           stall + " ms stall: the frame interval at " + renders[i].now() + " is " + renders[i].interval());
+                if (renders[i].now() > caughtUp) {
+                    double moved = renders[i].prey()[0][X] - renders[i - 1].prey()[0][X];
+                    assertEquals(2.0 / 3, moved, 0.15, stall + " ms stall: the step at " + renders[i].now());
+                    steady++;
+                }
+            }
+            assertTrue(steady > 100, "steady renders after a " + stall + " ms stall: " + steady);
+        }
+    }
+
+    @Test
+    void aSustainedChangeOfTheFrameIntervalIsTakenUp() {
+        // The server falls behind: the same two ticks a frame, but 100 ms apart from frame 40 on.
+        var renders = play("{ frames: 80, arrival: (k) => k < 40 ? 1000 + 50 * k : 3000 + 100 * (k - 40), "
+                           + "entities: one((k) => [2 * k, 0, 0]) }");
+        assertEquals(100, renders[renders.length - 1].interval(), 3);
+        for (int i = renders.length - 60; i < renders.length; i++) {
+            double moved = renders[i].prey()[0][X] - renders[i - 1].prey()[0][X];
+            assertEquals(1.0 / 3, moved, 0.1, "half the speed, steadily, at " + renders[i].now());
+        }
+    }
+
+    @Test
+    void aSlowStreamIsNotReadAsOnePauseAfterAnother() {
+        // Speed 0.02: a tick a frame and 2.5 s between frames, so every gap is over maxIntervalMs.
+        var renders = play("{ frames: 14, arrival: (k) => 1000 + 2500 * k, tick: (k) => k, "
+                           + "entities: one((k) => [1.25 * k, 0, 0]) }");
+        double nominal = 1.25 * RENDER_MS / 2500;
+        int measured = 0;
+        for (int i = 1; i < renders.length; i++) {
+            if (renders[i].now() < 1000 + 2500 * 6) {
+                continue;
+            }
+            double moved = renders[i].prey()[0][X] - renders[i - 1].prey()[0][X];
+            assertTrue(moved >= -1e-5 && moved < 3 * nominal, "no jump at " + renders[i].now() + ": " + moved);
+            assertFalse(renders[i].silent(), "an ordinary gap is not silence, at " + renders[i].now());
+            assertEquals(2500, renders[i].interval(), 100);
+            measured++;
+        }
+        assertTrue(measured > 500, "renders measured: " + measured);
+    }
+
+    @Test
+    void afterAHiddenTabTheDisplayJumpsToNearTheNewestFrame() {
+        // Nothing renders for three seconds while the frames keep coming.
+        var renders = play("{ frames: 200, hidden: (now) => now > 3000 && now < 6000, "
+                           + "entities: one((k) => [2 * k, 0, 0]) }");
+        var back = java.util.Arrays.stream(renders).filter(r -> r.now() >= 6000).findFirst().orElseThrow();
+        double newest = 2 * Math.floor((back.now() - 1000) / 50);
+        assertTrue(newest - back.head() < 7, "the first render back is " + (newest - back.head()) + " ticks behind");
+    }
+
+    @Test
+    void aBurstThatLeavesTheDisplayBehindIsCaughtUpAtUpToTwiceTheSpeed() {
+        // Frames 40 to 45 arrive together with frame 45: 250 ms of the stream at once.
+        var renders = play("{ frames: 80, arrival: (k) => k >= 40 && k <= 45 ? 1000 + 50 * 45 : 1000 + 50 * k, "
+                           + "entities: one((k) => [2 * k, 0, 0]) }");
+        double landed = 1000 + 50 * 45;
+        for (var r : renders) {
+            if (r.now() > landed + 700) {
+                assertEquals((r.now() - 1000) / 25 - 4, r.head(), 2.0, "back on the delay at " + r.now());
+            }
+        }
+    }
+
+    @Test
+    void writeFillsNoMoreInstancesThanAskedFor() {
+        var out = page.eval("""
+            (motion) => {
+                motion.frame(Array.from({ length: 10 }, (_, i) => ({ id: 'e' + i, x: i, y: 0, z: 0, type: 'PREY' })), 0, 0);
+                const matrices = new Float32Array(16 * 10).fill(7), swim = new Float32Array(3 * 10).fill(7);
+                const n = motion.write('PREY', 500, matrices, swim, 1, 4);
+                return [n, motion.count('PREY'), matrices.slice(16 * 4).every((v) => v === 7),
+                        swim.slice(3 * 4).every((v) => v === 7), matrices[15]];
+            }
+            """).execute(motion);
+        assertEquals(4, out.getArrayElement(0).asInt());
+        assertEquals(10, out.getArrayElement(1).asInt(), "the count is of the frame, not of what was drawn");
+        assertTrue(out.getArrayElement(2).asBoolean(), "no matrix past the cap is written");
+        assertTrue(out.getArrayElement(3).asBoolean(), "nor any swim value");
+        assertEquals(1, out.getArrayElement(4).asDouble(), "the first one is");
+    }
+
+    @Test
+    void afterThreeSecondsOfSilenceTheSwimStopsAndAFrameStartsItAgain() {
+        // The last frame arrives at 2950.
+        var renders = play("{ frames: 40, until: 9000, entities: one((k) => [2 * k, 0, 0]) }");
+        for (int i = 1; i < renders.length; i++) {
+            double beat = advance(renders[i - 1].prey()[0], renders[i].prey()[0]);
+            double now = renders[i].now();
+            if (now > 2000 && now < 2950 + 3000) {
+                assertFalse(renders[i].silent(), "not silent yet at " + now);
+                assertTrue(beat > 0.05, "swimming at " + now);
+            } else if (now > 2950 + 3000 + RENDER_MS) {
+                assertTrue(renders[i].silent(), "silent at " + now);
+                assertEquals(0, beat, 1e-6, "still at " + now);
+            }
+        }
+        motion.getMember("frame").execute(page.eval("[{ id: 'a', x: 80, y: 0, z: 0, type: 'PREY' }]"), 9100, 80);
+        var render = page.eval("globalThis").getMember("render");
+        var before = rows(render.execute(motion, "PREY", 9110))[0];
+        var after = rows(render.execute(motion, "PREY", 9127))[0];
+        assertFalse(motion.getMember("silent").execute(9127).asBoolean());
+        assertTrue(advance(before, after) > 0.05, "swimming again");
+    }
+
+    @Test
+    void atAHighPlaybackSpeedOneRenderStillTurnsABodyOnlySoFar() {
+        // Speed 5: five ticks a frame, a unit a tick, along +X and then straight back.
+        var renders = play("{ frames: 80, tick: (k) => 5 * k, entities: one((k) => [k < 30 ? 5 * k : 290 - 5 * k, 0, 0]) }");
+        double largest = 0;
+        for (int i = 20; i < renders.length; i++) {
+            double turned = angle(renders[i - 1].prey()[0], renders[i].prey()[0], FX);
+            assertTrue(turned <= 0.1 + 1e-4, "render " + i + " turned " + turned);
+            largest = Math.max(largest, turned);
+        }
+        assertTrue(largest > 0.09, "it turned as fast as it may: " + largest);
+        assertEquals(-1, renders[renders.length - 1].prey()[0][FX], 1e-2);
+    }
+
+    @Test
+    void theRollIsBoundedByTheRenderToo() {
+        // Speed 8, a unit a tick: level, then a half loop that leaves the fish on its back, then straight and level, so
+        // it has a half turn to roll.
+        var renders = play("{ frames: 70, tick: (k) => 8 * k, entities: one((k) => { const t = 8 * k; "
+                           + "if (t < 100) return [t - 100, 0, 0]; "
+                           + "if (t < 150) return [16 * Math.sin((t - 100) / 16), 16 * (1 - Math.cos((t - 100) / 16)), 0]; "
+                           + "return [16 * Math.sin(3.125) - (t - 150), 16 * (1 - Math.cos(3.125)), 0]; }) }");
+        double largest = 0;
+        for (int i = 20; i < renders.length; i++) {
+            double rolled = roll(renders[i - 1].prey()[0], renders[i].prey()[0]);
+            assertTrue(rolled <= 0.1 + 1e-3, "render " + i + " rolled " + rolled);
+            largest = Math.max(largest, rolled);
+        }
+        assertTrue(largest > 0.09, "it rolled as fast as it may: " + largest);
+        assertEquals(1, renders[renders.length - 1].prey()[0][UX + 1], 0.02, "and ends upright");
+    }
+
+    /**
+     * How far a render rolled a body: the up it had, carried by the smallest rotation from the heading it had to the one
+     * it has, against the up it has.
+     */
+    private static double roll(double[] before, double[] after) {
+        double[] a = { before[FX], before[FX + 1], before[FX + 2] }, b = { after[FX], after[FX + 1], after[FX + 2] };
+        double[] u = { before[UX], before[UX + 1], before[UX + 2] };
+        double[] axis = cross(a, b);
+        double sine = Math.sqrt(dot(axis, axis)), cosine = dot(a, b);
+        if (sine > 1e-7) {
+            for (int k = 0; k < 3; k++) {
+                axis[k] /= sine;
+            }
+            double[] side = cross(axis, u);
+            double along = dot(axis, u) * (1 - cosine);
+            for (int k = 0; k < 3; k++) {
+                u[k] = u[k] * cosine + side[k] * sine + axis[k] * along;
+            }
+        }
+        return Math.acos(Math.max(-1, Math.min(1, u[0] * after[UX] + u[1] * after[UX + 1] + u[2] * after[UX + 2])));
+    }
+
+    private static double[] cross(double[] a, double[] b) {
+        return new double[] { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+    }
+
+    private static double dot(double[] a, double[] b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    }
+
+    @Test
+    void theBeatRateHasNoStepWhenAnEntitySpeedsUp() {
+        // 8 units a second, then 24 from frame 60 on.
+        var renders = play("{ frames: 140, entities: one((k) => [k < 60 ? 0.8 * k : 48 + 2.4 * (k - 60), 0, 0]) }");
+        double largest = 0;
+        for (int i = 62; i < renders.length; i++) {
+            double change = advance(renders[i - 1].prey()[0], renders[i].prey()[0])
+                            - advance(renders[i - 2].prey()[0], renders[i - 1].prey()[0]);
+            largest = Math.max(largest, Math.abs(change));
+        }
+        // 0.04 rad a render is a change of 0.4 Hz from one render to the next; the effort alone is 1.6 Hz.
+        assertTrue(largest < 0.04, "the beat per render changed by " + largest);
+    }
+
+    @Test
+    void whatTheFramesCarryIsReadOneTickBehindItsFrameOnThePlayhead() {
+        // Each frame carries its own tick, so what is read is a place on the timeline: it describes one tick earlier.
+        var renders = play("{ frames: 60, entities: one((k) => [2 * k, 0, 0]), attach: (k) => 2 * k }");
+        int between = 0;
+        for (var r : renders) {
+            if (r.now() < 1500) {
+                continue;
+            }
+            double from = r.carried().getArrayElement(0).asDouble();
+            double to = r.carried().getArrayElement(1).asDouble();
+            double a = r.carried().getArrayElement(2).asDouble();
+            assertEquals(r.head() + 1, from + a * (to - from), 1e-6, "at " + r.now());
+            if (a > 0.01 && a < 0.99) {
+                assertEquals(2, to - from, 1e-9, "the two frames around it");
+                between++;
+            }
+        }
+        assertTrue(between > 30, "renders between two frames: " + between);
+
+        motion.getMember("dropAttached").execute();
+        var dropped = motion.getMember("attached").execute();
+        assertTrue(dropped.getMember("from").isNull() && dropped.getMember("to").isNull(), "forgotten at once");
+        var render = page.eval("globalThis").getMember("render");
+        render.execute(motion, "PREY", 4000);
+        dropped = motion.getMember("attached").execute();
+        assertTrue(dropped.getMember("from").isNull() && dropped.getMember("to").isNull(), "and stays forgotten");
+    }
+
+    @Test
+    void framesWithoutATickCarryWithoutTheLag() {
+        var renders = play("{ frames: 60, tick: null, entities: one((k) => [k, 0, 0]), attach: (k) => k }");
+        for (var r : renders) {
+            if (r.now() < 1500) {
+                continue;
+            }
+            double from = r.carried().getArrayElement(0).asDouble();
+            double to = r.carried().getArrayElement(1).asDouble();
+            double a = r.carried().getArrayElement(2).asDouble();
+            assertEquals(r.head(), from + a * (to - from), 1e-6, "at " + r.now());
+        }
     }
 }

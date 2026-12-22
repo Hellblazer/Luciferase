@@ -193,4 +193,155 @@ class PredatorPreyGridPageBodiesTest {
                                    () -> module.getMember("swimShader").execute("#include <common>\n"));
         assertTrue(missing.getMessage().contains("beginnormal_vertex"), missing.getMessage());
     }
+
+    @Test
+    void thePlainMeshIsAQuarterOfTheTrianglesInTheSameShapeAndStillClosed() {
+        for (var type : SPECIES) {
+            var full = body(type);
+            var out = module.getMember("createBody").execute(type, "low");
+            var positions = doubles(out.getMember("positions"));
+            var indices = doubles(out.getMember("indices"));
+            assertTrue(indices.length / 3 <= 70, type + " triangles " + indices.length / 3);
+            assertTrue(indices.length < 0.25 * full.indices().length, type + " against " + full.indices().length / 3);
+            double front = -1e9, back = 1e9;
+            for (int i = 2; i < positions.length; i += 3) {
+                front = Math.max(front, positions[i]);
+                back = Math.min(back, positions[i]);
+            }
+            assertEquals(full.length() / 2, front, 1e-5, type + " nose");
+            assertEquals(-full.length() / 2, back, 1e-5, type + " tail tip");
+            int bodyVertices = out.getMember("bodyVertices").asInt();
+            var edges = new HashMap<Long, Integer>();
+            for (int f = 0; f < indices.length; f += 3) {
+                int i = (int) indices[f], j = (int) indices[f + 1], k = (int) indices[f + 2];
+                if (i < bodyVertices && j < bodyVertices && k < bodyVertices) {
+                    edges.merge((long) i << 32 | j, 1, Integer::sum);
+                    edges.merge((long) j << 32 | k, 1, Integer::sum);
+                    edges.merge((long) k << 32 | i, 1, Integer::sum);
+                }
+            }
+            for (var edge : edges.keySet()) {
+                assertEquals(1, edges.getOrDefault((edge << 32) | (edge >>> 32), 0), type + " a hole in the body");
+            }
+        }
+    }
+
+    @Test
+    void aFinHasThicknessAtItsRootAndTheColourOfTheBodyThere() {
+        for (var type : new String[] { "PREY", "PREDATOR" }) {
+            var b = body(type);
+            double length = b.length();
+            double top = 0;
+            for (int v = 0; v < b.bodyVertices(); v++) {
+                top = Math.max(top, b.positions()[3 * v + 1]);
+            }
+            var back = module.getMember("linearRgb")
+                             .execute(module.getMember("BODIES").getMember(type).getMember("colours").getMember("back"));
+            double widest = 0, tip = 0;
+            boolean rootInTheBacksColour = false;
+            for (int v = b.bodyVertices(); v < b.positions().length / 3; v++) {
+                double x = b.positions()[3 * v], y = b.positions()[3 * v + 1], z = b.positions()[3 * v + 2];
+                // the dorsal fin: above the body's top or rooted just inside it, ahead of the tail
+                if (Math.abs(x) < 0.05 * length && y > 0.6 * top && z > -0.25 * length) {
+                    widest = Math.max(widest, Math.abs(x));
+                    tip = Math.max(tip, y);
+                    boolean same = true;
+                    for (int c = 0; c < 3; c++) {
+                        same &= Math.abs(b.colors()[3 * v + c] - back.getArrayElement(c).asDouble()) < 1e-3;
+                    }
+                    rootInTheBacksColour |= same && Math.abs(x) > 0.005 * length;
+                }
+            }
+            assertTrue(widest > 0.008 * length, type + " dorsal half thickness " + widest / length);
+            assertTrue(tip > top + 0.05 * length, type + " dorsal stands above the back: " + (tip - top) / length);
+            assertTrue(rootInTheBacksColour, type + " a root in the colour of the back");
+        }
+    }
+
+    /*
+     * The shader's own wave, run as JavaScript: the text of swimAt and of the two statements that use it, taken from what
+     * swimShader returns, with GLSL's declarations and vectors rewritten.
+     */
+    private static final String RUN_WAVE = """
+        (shader, uBody, uWave, aSwim) => {
+            const start = shader.indexOf('vec2 swimAt(float z) {'), end = shader.indexOf('\\n}', start);
+            const body = shader.slice(start + 'vec2 swimAt(float z) {'.length, end)
+                .replace(/\\bfloat /g, 'let ').replace(/return vec2\\(([^;]*)\\);/, 'return [$1];');
+            const line = (name) => shader.split('\\n').find((l) => l.startsWith(name))
+                .replace('swimAt(position.z).y', 'swimAt(position.z)[1]')
+                .replace('swimAt(position.z).x', 'swimAt(position.z)[0]');
+            return new Function('uBody', 'uWave', 'aSwim', `
+                const { sin, cos, pow, max } = Math, clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+                function swimAt(z) {${body}}
+                return {
+                    offset: (z) => swimAt(z)[0],
+                    deform: (position, objectNormal) => {
+                        const transformed = { ...position };
+                        ${line('objectNormal.z -=')}
+                        ${line('transformed.x +=')}
+                        return { position: transformed, normal: objectNormal };
+                    }
+                };`)(uBody, uWave, aSwim);
+        }
+        """;
+
+    @Test
+    void theWaveMovesPointsSidewaysAndTurnsTheirNormalsToMatch() {
+        var source = "#include <common>\nvoid main() {\n#include <beginnormal_vertex>\n#include <begin_vertex>\n}\n";
+        var shader = module.getMember("swimShader").execute(source).asString();
+        var run = page.eval(RUN_WAVE);
+        for (var type : new String[] { "PREY", "PREDATOR" }) {
+            var wave = module.getMember("BODIES").getMember(type).getMember("wave");
+            var b = body(type);
+            var fish = run.execute(shader, page.eval("({ x: " + b.nose() + ", y: " + b.length() + " })"),
+                                   page.eval("({ x: " + wave.getMember("number") + ", y: " + wave.getMember("head")
+                                             + ", z: " + wave.getMember("power") + " })"),
+                                   page.eval("({ x: 1.1, y: 0.08, z: 0.15 })"));
+            double moved = 0;
+            // A surface given as x(y, z) = 0.4 y + 0.3 z: tangents (0.4, 1, 0) and (0.3, 0, 1), normal (1, -0.4, -0.3).
+            for (double z = -0.45 * b.length(); z < 0.45 * b.length(); z += 0.07 * b.length()) {
+                double h = 1e-5 * b.length();
+                double slope = (fish.getMember("offset").execute(z + h).asDouble()
+                                - fish.getMember("offset").execute(z - h).asDouble()) / (2 * h);
+                var out = fish.getMember("deform").execute(page.eval("({ x: 0.5, y: 0.2, z: " + z + " })"),
+                                                           page.eval("({ x: 1, y: -0.4, z: -0.3 })"));
+                var n = out.getMember("normal");
+                double nx = n.getMember("x").asDouble(), ny = n.getMember("y").asDouble(), nz = n.getMember("z").asDouble();
+                // the tangents after x has been moved by offset(z)
+                assertEquals(0, nx * 0.4 + ny, 1e-4, type + " across y at " + z);
+                assertEquals(0, nx * (0.3 + slope) + nz, 1e-3, type + " along z at " + z + ", slope " + slope);
+                double offset = fish.getMember("offset").execute(z).asDouble();
+                assertEquals(0.5 + offset, out.getMember("position").getMember("x").asDouble(), 1e-12);
+                moved = Math.max(moved, Math.abs(offset));
+            }
+            assertTrue(moved > 0.02 * b.length(), type + " the wave moves it: " + moved);
+        }
+    }
+
+    @Test
+    void aShaderWithoutAChunkIsLeftAsItIsAndReportedOnce() {
+        var result = page.eval("""
+            (createSwimPatch) => {
+                const warnings = [];
+                const apply = createSwimPatch((error) => warnings.push(String(error.message)));
+                const odd = { uniforms: {}, vertexShader: '#include <common>\\nvoid main() {}' };
+                const first = apply(odd, { uBody: 1 }), second = apply(odd, { uBody: 1 });
+                const good = { uniforms: { kept: 2 },
+                               vertexShader: '#include <common>\\n#include <beginnormal_vertex>\\n#include <begin_vertex>' };
+                const third = apply(good, { uBody: 1 });
+                return { first, second, third, warnings: warnings.length, about: warnings[0],
+                         odd: odd.vertexShader, oddUniforms: Object.keys(odd.uniforms).length,
+                         patched: good.vertexShader.includes('swimAt'), uniforms: Object.keys(good.uniforms).join() };
+            }
+            """).execute(module.getMember("createSwimPatch"));
+        assertFalse(result.getMember("first").asBoolean());
+        assertFalse(result.getMember("second").asBoolean());
+        assertEquals(1, result.getMember("warnings").asInt(), "reported once");
+        assertTrue(result.getMember("about").asString().contains("beginnormal_vertex"));
+        assertEquals("#include <common>\nvoid main() {}", result.getMember("odd").asString(), "left as it was");
+        assertEquals(0, result.getMember("oddUniforms").asInt());
+        assertTrue(result.getMember("third").asBoolean());
+        assertTrue(result.getMember("patched").asBoolean());
+        assertEquals("kept,uBody", result.getMember("uniforms").asString());
+    }
 }

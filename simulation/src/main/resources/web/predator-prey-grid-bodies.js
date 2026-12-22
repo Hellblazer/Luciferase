@@ -4,6 +4,9 @@
  * <p>
  * A body points along +Z with +Y up, nose at +length/2 and tail tip at -length/2. Colours are countershaded (dark back,
  * species colour on the flank, pale belly) and given in linear RGB, which is what Three.js reads vertex colours as.
+ * <p>
+ * Each species has two meshes: the full one, and a plain one of about a quarter of the triangles for when there are
+ * many of them or they are a few pixels long.
  */
 
 /** Sides of the body's cross-section. */
@@ -13,9 +16,14 @@ const SEGMENTS = 12;
 const STATIONS = [0.04, 0.10, 0.20, 0.32, 0.45, 0.58, 0.70, 0.79, 0.85];
 const NOSE = 0, TAIL_END = 0.87;
 
+// The plain mesh: sides of the cross-section, and where along the body it has one.
+const LOW_SEGMENTS = 6;
+const LOW_STATIONS = [0.10, 0.32, 0.58, 0.80];
+
 /**
  * Per species: length in model units; half height and half width of each cross-section and the outline of each fin, all
- * as fractions of the length (a fin point is [place from the nose, height]); how the swimming wave runs.
+ * as fractions of the length (a fin point is [place from the nose, height, half thickness], the thickness given where the
+ * fin is rooted and left out at a tip); how the swimming wave runs.
  */
 export const BODIES = {
     PREY: {
@@ -24,14 +32,14 @@ export const BODIES = {
         height: [0.050, 0.090, 0.135, 0.160, 0.150, 0.115, 0.068, 0.036, 0.024],
         width: [0.032, 0.056, 0.082, 0.092, 0.083, 0.062, 0.035, 0.017, 0.010],
         fins: [
-            [[0.82, 0.028], [1.00, 0.170], [0.91, 0.000]],                          // tail, upper lobe
-            [[0.82, 0.028], [0.91, 0.000], [0.82, -0.028]],
-            [[0.82, -0.028], [0.91, 0.000], [1.00, -0.170]],                        // tail, lower lobe
-            [[0.30, 0.150], [0.50, 0.250], [0.62, 0.095]],                          // dorsal
-            [[0.62, -0.090], [0.74, -0.135], [0.75, -0.045]]                        // anal
+            [[0.80, 0.030, 0.012], [0.92, 0.100], [1.00, 0.180], [0.95, 0.070], [0.90, 0.000, 0.006]],      // tail, upper
+            [[0.80, 0.030, 0.012], [0.90, 0.000, 0.006], [0.80, -0.030, 0.012]],
+            [[0.80, -0.030, 0.012], [0.90, 0.000, 0.006], [0.95, -0.070], [1.00, -0.180], [0.92, -0.100]],  // tail, lower
+            [[0.29, 0.138, 0.018], [0.44, 0.225], [0.55, 0.245], [0.53, 0.175], [0.66, 0.075, 0.010]],      // dorsal
+            [[0.60, -0.082, 0.012], [0.75, -0.140], [0.70, -0.085], [0.77, -0.036, 0.006]]                  // anal
         ],
-        pectoral: { root: [0.25, 0.38], tip: 0.47, span: 0.13, drop: 0.055 },
-        eye: { at: 0.11, radius: 0.022 },
+        pectoral: { root: [0.25, 0.38], tip: 0.47, span: 0.13, drop: 0.055, thickness: 0.008 },
+        eye: { at: 0.11, radius: 0.028 },
         wave: { number: 5.5, head: 0.12, power: 2.0 }
     },
     PREDATOR: {
@@ -40,15 +48,15 @@ export const BODIES = {
         height: [0.028, 0.052, 0.085, 0.108, 0.104, 0.080, 0.048, 0.026, 0.017],
         width: [0.046, 0.080, 0.112, 0.122, 0.106, 0.076, 0.044, 0.025, 0.014],
         fins: [
-            [[0.83, 0.020], [1.00, 0.200], [0.91, 0.005]],                          // tail, the long upper lobe
-            [[0.83, 0.020], [0.91, 0.005], [0.83, -0.020]],
-            [[0.83, -0.020], [0.91, 0.005], [0.95, -0.095]],                        // tail, lower lobe
-            [[0.33, 0.100], [0.53, 0.270], [0.52, 0.090]],                          // first dorsal
-            [[0.69, 0.052], [0.77, 0.095], [0.77, 0.040]],                          // second dorsal
-            [[0.70, -0.045], [0.79, -0.085], [0.78, -0.034]]                        // anal
+            [[0.79, 0.026, 0.022], [0.90, 0.130], [1.00, 0.290], [0.955, 0.130], [0.90, 0.006, 0.012]],     // tail, long upper lobe
+            [[0.79, 0.026, 0.022], [0.90, 0.006, 0.012], [0.79, -0.026, 0.022]],
+            [[0.79, -0.026, 0.022], [0.90, 0.006, 0.012], [0.93, -0.110], [0.86, -0.065]],                  // tail, lower lobe
+            [[0.31, 0.092, 0.030], [0.44, 0.255], [0.54, 0.335], [0.52, 0.205], [0.58, 0.072, 0.018]],      // first dorsal, tall
+            [[0.67, 0.048, 0.014], [0.77, 0.102], [0.74, 0.060], [0.78, 0.030, 0.008]],                     // second dorsal
+            [[0.68, -0.042, 0.014], [0.80, -0.095], [0.75, -0.055], [0.80, -0.028, 0.008]]                  // anal
         ],
-        pectoral: { root: [0.27, 0.42], tip: 0.53, span: 0.21, drop: 0.075 },
-        eye: { at: 0.10, radius: 0.010 },
+        pectoral: { root: [0.27, 0.44], tip: 0.57, span: 0.25, drop: 0.085, thickness: 0.016 },
+        eye: { at: 0.10, radius: 0.015 },
         wave: { number: 4.2, head: 0.04, power: 2.8 }
     },
     DEFAULT: {
@@ -56,8 +64,8 @@ export const BODIES = {
         colours: { back: '#14684b', flank: '#34d399', belly: '#dcfff1' },
         height: [0.05, 0.08, 0.12, 0.14, 0.13, 0.10, 0.06, 0.035, 0.022],
         width: [0.05, 0.08, 0.12, 0.14, 0.13, 0.10, 0.06, 0.035, 0.022],
-        fins: [[[0.82, 0.02], [1.00, 0.12], [1.00, -0.12]]],
-        pectoral: { root: [0.28, 0.40], tip: 0.46, span: 0.09, drop: 0.04 },
+        fins: [[[0.81, 0.02, 0.01], [1.00, 0.12], [1.00, -0.12]]],
+        pectoral: { root: [0.28, 0.40], tip: 0.46, span: 0.09, drop: 0.04, thickness: 0.006 },
         eye: { at: 0.11, radius: 0.016 },
         wave: { number: 5.0, head: 0.1, power: 2.0 }
     }
@@ -81,11 +89,15 @@ function smoothstep(from, to, value) {
 }
 
 /**
- * The mesh of a species (a key of {@link BODIES}): {positions, normals, colors, indices} as typed arrays, plus `length`,
- * `nose` (the z of the nose) and `bodyVertices` (how many of the first vertices are the closed body, before the fins).
+ * The mesh of a species (a key of {@link BODIES}), the full one or, with `detail` 'low', the plain one: {positions,
+ * normals, colors, indices} as typed arrays, plus `length`, `nose` (the z of the nose) and `bodyVertices` (how many of
+ * the first vertices are the closed body, before the fins).
  */
-export function createBody(type) {
+export function createBody(type, detail = 'high') {
     const body = BODIES[type] ?? BODIES.DEFAULT;
+    const low = detail === 'low';
+    const segments = low ? LOW_SEGMENTS : SEGMENTS;
+    const stations = low ? LOW_STATIONS : STATIONS;
     const L = body.length;
     const positions = [], colors = [], indices = [];
     const back = linearRgb(body.colours.back), flank = linearRgb(body.colours.flank), belly = linearRgb(body.colours.belly);
@@ -98,35 +110,6 @@ export function createBody(type) {
         return positions.length / 3 - 1;
     }
 
-    // The colour at `up`, from 1 along the back to -1 under the belly.
-    const shade = (up) => mix(mix(flank, back, smoothstep(0.1, 0.8, up)), belly, smoothstep(0.0, -0.65, up));
-
-    const nose = vertex(0, 0, z(NOSE), flank);
-    const rings = STATIONS.map((place, i) => {
-        const ring = [];
-        for (let j = 0; j < SEGMENTS; j++) {
-            const angle = 2 * Math.PI * j / SEGMENTS;
-            ring.push(vertex(L * body.width[i] * Math.sin(angle), L * body.height[i] * Math.cos(angle), z(place),
-                             shade(Math.cos(angle))));
-        }
-        return ring;
-    });
-    const tail = vertex(0, 0, z(TAIL_END), fin);
-    for (let j = 0; j < SEGMENTS; j++) {
-        const k = (j + 1) % SEGMENTS;
-        indices.push(nose, rings[0][k], rings[0][j]);
-        for (let i = 0; i + 1 < rings.length; i++) {
-            indices.push(rings[i][j], rings[i][k], rings[i + 1][j], rings[i + 1][j], rings[i][k], rings[i + 1][k]);
-        }
-        indices.push(tail, rings[rings.length - 1][j], rings[rings.length - 1][k]);
-    }
-    const bodyVertices = positions.length / 3;
-
-    // Fins are single sheets (the material draws both sides).
-    for (const points of body.fins) {
-        indices.push(...points.map(([place, height]) => vertex(0, L * height, z(place), fin)));
-    }
-
     // The cross-section at `place`, between the stations either side of it.
     function section(place, values) {
         let i = 1;
@@ -137,21 +120,88 @@ export function createBody(type) {
         return L * (values[i - 1] + (values[i] - values[i - 1]) * a);
     }
 
-    const { root, tip, span, drop } = body.pectoral;
-    for (const side of [1, -1]) {
-        const corner = (place) => vertex(side * 0.85 * section(place, body.width), -0.45 * section(place, body.height),
-                                         z(place), fin);
-        const front = corner(root[0]);
-        const end = vertex(side * (section(root[1], body.width) + L * span), -(section(root[1], body.height) * 0.6 + L * drop),
-                           z(tip), fin);
-        indices.push(front, end, corner(root[1]));
+    // The colour at `up`, from 1 along the back to -1 under the belly.
+    const shade = (up) => mix(mix(flank, back, smoothstep(0.1, 0.8, up)), belly, smoothstep(0.0, -0.65, up));
+
+    const nose = vertex(0, 0, z(NOSE), flank);
+    const rings = stations.map((place) => {
+        const height = section(place, body.height), width = section(place, body.width);
+        const ring = [];
+        for (let j = 0; j < segments; j++) {
+            const angle = 2 * Math.PI * j / segments;
+            ring.push(vertex(width * Math.sin(angle), height * Math.cos(angle), z(place), shade(Math.cos(angle))));
+        }
+        return ring;
+    });
+    const tail = vertex(0, 0, z(TAIL_END), fin);
+    for (let j = 0; j < segments; j++) {
+        const k = (j + 1) % segments;
+        indices.push(nose, rings[0][k], rings[0][j]);
+        for (let i = 0; i + 1 < rings.length; i++) {
+            indices.push(rings[i][j], rings[i][k], rings[i + 1][j], rings[i + 1][j], rings[i][k], rings[i + 1][k]);
+        }
+        indices.push(tail, rings[rings.length - 1][j], rings[rings.length - 1][k]);
+    }
+    const bodyVertices = positions.length / 3;
+
+    // A triangle with vertices of its own, so a fin's faces are flat.
+    function face(a, b, c) {
+        indices.push(vertex(...a.at, a.colour), vertex(...b.at, b.colour), vertex(...c.at, c.colour));
     }
 
-    // Eyes: a low pyramid on each side of the head.
+    // A fin: its outline (a fan from the first point) as two faces that stand `half` either side of it along `axis`
+    // (0 is x, 1 is y), closed round the edges that have thickness. A point with no thickness is a sharp tip in the fin's
+    // colour; a point with thickness is where the fin is rooted, in the colour of the body there, so the fin grows out
+    // of it. The plain mesh has the outline only.
+    function wedge(points, axis) {
+        const sheet = (sign) => points.map(({ at, half, colour }) => {
+            const moved = at.slice();
+            moved[axis] += sign * (low ? 0 : half);
+            return { at: moved, colour };
+        });
+        const a = sheet(1), b = sheet(-1);
+        for (let i = 1; i + 1 < points.length; i++) {
+            face(a[0], a[i], a[i + 1]);
+            if (!low) {
+                face(b[0], b[i + 1], b[i]);
+            }
+        }
+        for (let i = 0; !low && i < points.length; i++) {
+            const j = (i + 1) % points.length;
+            if (points[i].half > 0) {
+                face(a[i], b[i], a[j]);
+            }
+            if (points[j].half > 0) {
+                face(a[j], b[i], b[j]);
+            }
+        }
+    }
+
+    for (const outline of body.fins) {
+        wedge(outline.map(([place, height, half]) => ({
+            at: [0, L * height, z(place)],
+            half: half ? L * half : 0,
+            colour: half ? shade(Math.max(-1, Math.min(1, height / section(place, body.height) * L))) : fin
+        })), 0);
+    }
+
+    const { root, tip, span, drop, thickness } = body.pectoral;
+    for (const side of [1, -1]) {
+        const rooted = (place) => ({
+            at: [side * 0.85 * section(place, body.width), -0.45 * section(place, body.height), z(place)],
+            half: L * thickness,
+            colour: shade(-0.45)
+        });
+        const end = { at: [side * (section(root[1], body.width) + L * span),
+                           -(section(root[1], body.height) * 0.6 + L * drop), z(tip)], half: 0, colour: fin };
+        wedge([rooted(root[0]), end, rooted(root[1])], 1);
+    }
+
+    // Eyes: a low pyramid on each side of the head. The plain mesh has none; they are under a pixel there.
     const dark = linearRgb(EYE_COLOUR);
     const { at, radius } = body.eye;
     const r = L * radius;
-    for (const side of [1, -1]) {
+    for (const side of low ? [] : [1, -1]) {
         const x = side * section(at, body.width) * 0.96, y = section(at, body.height) * 0.25, pz = z(at);
         const peak = vertex(x + side * r * 0.8, y, pz, dark);
         const rim = [vertex(x, y + r, pz, dark), vertex(x, y, pz - r, dark), vertex(x, y - r, pz, dark), vertex(x, y, pz + r, dark)];
@@ -218,8 +268,7 @@ vec2 swimAt(float z) {
 
 /**
  * Adds the swimming to a Three.js vertex shader: takes the source that `onBeforeCompile` hands over and returns it with
- * the wave added to the position and the normal turned to match. Throws if a chunk it hooks into is not there, so a
- * Three.js that renames one fails loudly instead of drawing stiff fish.
+ * the wave added to the position and the normal turned to match. Throws if a chunk it hooks into is not there.
  */
 export function swimShader(source) {
     function after(chunk, code) {
@@ -233,4 +282,29 @@ export function swimShader(source) {
     after('beginnormal_vertex', 'objectNormal.z -= swimAt(position.z).y * objectNormal.x;');
     after('begin_vertex', 'transformed.x += swimAt(position.z).x;');
     return source;
+}
+
+/**
+ * The patch a material's `onBeforeCompile` applies: `apply(shader, uniforms)` adds the swimming to the shader and its
+ * uniforms and returns true. When the shader has not got the chunks ({@link swimShader} throws), the shader is left as
+ * it was, so the bodies are drawn stiff, `warn` is told once, and it returns false. A throw from inside
+ * `onBeforeCompile` would end the whole render, every frame.
+ */
+export function createSwimPatch(warn) {
+    let warned = false;
+    return (shader, uniforms) => {
+        let patched;
+        try {
+            patched = swimShader(shader.vertexShader);
+        } catch (error) {
+            if (!warned) {
+                warned = true;
+                warn(error);
+            }
+            return false;
+        }
+        Object.assign(shader.uniforms, uniforms);
+        shader.vertexShader = patched;
+        return true;
+    };
 }
