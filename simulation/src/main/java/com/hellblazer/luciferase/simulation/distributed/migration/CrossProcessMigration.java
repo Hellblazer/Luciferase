@@ -1632,28 +1632,16 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             // Luciferase-2yer2: the (entity, source, dest) key guards a migration while it is in flight.
             // Release it on success, before the lock, so a legitimate later migration of the same entity
             // between the same pair (A->B, B->A, A->B) is not rejected until the token expires.
-            // A failing release must not skip the unlock or the result (Luciferase-icedt).
+            // A failing release must not skip the unlock or the result (Luciferase-icedt). Luciferase-jv5rh:
+            // that holds for an Error too, so the unlock and the result run in a finally.
             try {
                 if (token != null) {
                     dedup.removeMigration(token);
                 }
             } catch (RuntimeException e) {
                 log.error("Idempotency key release failed for entity {}: {}", entityId, e.getMessage(), e);
-            }
-            // Luciferase-zwyf2: guarantee the result future is completed even if unlock() throws
-            // (e.g. IllegalMonitorStateException when a PrimeMover continuation resumes on a
-            // different thread than the one that locked). The previous single try/catch swallowed
-            // the unlock exception and skipped decrementConcurrent + resultFuture.complete, hanging
-            // any caller blocked on migrate(...).get() forever.
-            try {
-                migrationLock.unlock();
-            } catch (Exception e) {
-                log.error("Error unlocking migration for entity {}: {}", entityId, e.getMessage(), e);
             } finally {
-                if (concurrentCounted) {
-                    decrementConcurrent.run();
-                }
-                resultFuture.complete(MigrationResult.success(entityId, dest.getBubbleId(), latency));
+                releaseAndComplete(MigrationResult.success(entityId, dest.getBubbleId(), latency));
             }
         }
 
@@ -1666,26 +1654,45 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 return;
             }
             completed = true;
-            // Luciferase-zwyf2: guarantee future completion even if unlock() throws (see
-            // succeedAndUnlock). Unlock in its own try; cleanup + completion run in finally so a
-            // blocked caller never hangs.
+            // Remove migration key to allow retry after failure; a failing release must not skip the unlock or the
+            // result, an Error included (Luciferase-jv5rh)
+            try {
+                if (token != null) {
+                    dedup.removeMigration(token);
+                }
+            } catch (RuntimeException e) {
+                log.error("Idempotency key release failed for entity {}: {}", entityId, e.getMessage(), e);
+            } finally {
+                releaseAndComplete(MigrationResult.failure(entityId, reason));
+            }
+        }
+
+        /**
+         * Release the entity lock, decrement the concurrency gauge and complete the future, each step in a finally
+         * of the one before, so a throw from any of them (an unlock on the wrong thread, a failing metrics sink, an
+         * Error) skips none of the others. The gauge is decremented at most once: the flag is cleared before the
+         * decrement runs, so a throwing decrement is not retried by a second completion path.
+         * <p>
+         * Luciferase-zwyf2: guarantee future completion even if unlock() throws (e.g.
+         * IllegalMonitorStateException when a PrimeMover continuation resumes on a different thread than the one
+         * that locked), or a blocked caller of migrate(...).get() hangs forever.
+         */
+        private void releaseAndComplete(MigrationResult result) {
             try {
                 migrationLock.unlock();
             } catch (Exception e) {
                 log.error("Error unlocking migration for entity {}: {}", entityId, e.getMessage(), e);
             } finally {
-                if (concurrentCounted) {
-                    decrementConcurrent.run();
-                }
-                // Remove migration key to allow retry after failure
                 try {
-                    if (token != null) {
-                        dedup.removeMigration(token);
+                    if (concurrentCounted) {
+                        concurrentCounted = false;
+                        decrementConcurrent.run();
                     }
                 } catch (RuntimeException e) {
-                    log.error("Idempotency key release failed for entity {}: {}", entityId, e.getMessage(), e);
+                    log.error("Concurrency gauge decrement failed for entity {}: {}", entityId, e.getMessage(), e);
+                } finally {
+                    resultFuture.complete(result);
                 }
-                resultFuture.complete(MigrationResult.failure(entityId, reason));
             }
         }
 
