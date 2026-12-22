@@ -77,19 +77,43 @@ public record ESVOTreeShape(int nodes, int reachable, int interior, int terminal
     /**
      * The walk itself: breadth first over an int queue with the level of each queued node beside it, and a bit set for
      * the nodes seen, so a tree of 1.6 million nodes needs two int arrays of its node count and a bit set of its largest
-     * index, where boxed collections took a quarter of a gigabyte.
+     * index, where boxed collections took a quarter of a gigabyte. A sparse file can hold a node at an index near 2^31
+     * (a far pointer reaches there), and a bit set of that index is 256 MB for one node: when the largest index is more
+     * than {@value #DENSE_FACTOR} times the node count (and 1024), the nodes seen go in a hash set instead.
      */
     static ESVOTreeShape walk(ESVOOctreeData data) {
+        return walk(data, DENSE_FACTOR);
+    }
+
+    /** The bit set is used when the largest node index is at most this many times the node count (plus 1024). */
+    static final int DENSE_FACTOR = 8;
+
+    /** Whether the walk of {@code data} would use a bit set; a test hook. */
+    static boolean usesBitSet(ESVOOctreeData data, int denseFactor) {
+        int max = Integer.MIN_VALUE;
+        for (int index : data.getNodeIndices()) {
+            max = Math.max(max, index);
+        }
+        return max <= (long) denseFactor * data.getNodeCount() + 1024;
+    }
+
+    static ESVOTreeShape walk(ESVOOctreeData data, int denseFactor) {
         int count = data.getNodeCount();
         if (count == 0 || !data.hasNode(0)) {
             return new ESVOTreeShape(count, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         }
         int reachable = 0, interior = 0, terminal = 0, voxels = 0, depth = 0, invalid = 0, revisits = 0, far = 0, slots = 0;
-        var seen = new java.util.BitSet();
+        boolean dense = usesBitSet(data, denseFactor);
+        var seen = dense ? new java.util.BitSet() : null;
+        var seenSparse = dense ? null : new java.util.HashSet<Integer>();
         var queue = new int[count];
         var levels = new int[count];
         int head = 0, tail = 0;
-        seen.set(0);
+        if (dense) {
+            seen.set(0);
+        } else {
+            seenSparse.add(0);
+        }
         queue[tail++] = 0;
         while (head < tail) {
             int index = queue[head];
@@ -112,10 +136,12 @@ public record ESVOTreeShape(int nodes, int reachable, int interior, int terminal
                 int child = childIndex(data, node, index, slot);
                 if (child < 0) {
                     invalid++;
-                } else if (seen.get(child)) {
+                } else if (dense ? seen.get(child) : !seenSparse.add(child)) {
                     revisits++;
                 } else {
-                    seen.set(child);
+                    if (dense) {
+                        seen.set(child);
+                    }
                     queue[tail] = child;
                     levels[tail++] = level + 1;
                 }

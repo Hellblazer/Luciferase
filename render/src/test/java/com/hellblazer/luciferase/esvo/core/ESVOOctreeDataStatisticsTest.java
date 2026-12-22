@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -126,5 +127,35 @@ class ESVOOctreeDataStatisticsTest {
         assertTrue(ESVOTreeShape.of(data) != second, "the far-pointer table is part of the state");
         data.clear();
         assertEquals(0, ESVOTreeShape.of(data).nodes(), "an emptied tree has no nodes");
+    }
+
+    /**
+     * A sparse file can hold a node at an index near 2^31, which a far pointer reaches; a bit set of that index is 256 MB
+     * for one node. The walk puts the nodes seen in a hash set when the largest index is far above the node count, and
+     * gives the figures it gives with the bit set.
+     */
+    @Test
+    void aFarPointerToAnIndexNearTwoToThe31DoesNotAllocateABitSetOfThatSize() {
+        var data = new ESVOOctreeData(1 << 10);
+        int far = Integer.MAX_VALUE - 5;
+        data.setFarPointers(new int[] { far });
+        data.setNode(0, new ESVONodeUnified((byte) 0, (byte) 1, true, 0, (byte) 0, 0));          // its child is at 0 + far
+        data.setNode(far, new ESVONodeUnified((byte) 0xFF, (byte) 0, false, 0, (byte) 0, 0));
+        assertFalse(ESVOTreeShape.usesBitSet(data, ESVOTreeShape.DENSE_FACTOR), "two nodes, the largest index 2^31 - 6");
+        long before = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
+        var shape = ESVOTreeShape.walk(data);
+        assertEquals(2, shape.reachable(), "the walk reaches both");
+        assertEquals(1, shape.depth());
+        assertEquals(0, shape.invalidEdges());
+        assertEquals(1, shape.terminal());
+        // not a bit set of 2^31 bits (256 MB): the walk of two nodes allocated a small amount
+        long after = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
+        assertTrue(after - before < 64L * 1024 * 1024, "heap grew by " + (after - before));
+
+        // a dense tree still takes the bit set, and both give the same figures
+        var block = TreeRays.block(8, 24, 5);
+        assertTrue(ESVOTreeShape.usesBitSet(block, ESVOTreeShape.DENSE_FACTOR));
+        assertEquals(ESVOTreeShape.walk(block, ESVOTreeShape.DENSE_FACTOR), ESVOTreeShape.walk(block, -1_000_000),
+                     "the hash set (a factor so small that the bit set is refused) gives the same figures as the bit set");
     }
 }

@@ -312,13 +312,13 @@ public class ESVOvsESVTGPUBenchmark {
             // Benchmark ESVO
             if (esvoKernel != 0) {
                 esvoTimeNs = benchmarkKernel(esvoKernel, clRayBuffer, clOctreeBuffer,
-                    clContourBuffer, clResultBuffer, clNormalBuffer, rayCount, depth);
+                    clContourBuffer, clResultBuffer, clNormalBuffer, rayCount, depth, octreeData.length / 2);
             }
 
             // Benchmark ESVT
             if (esvtKernel != 0) {
                 esvtTimeNs = benchmarkKernel(esvtKernel, clRayBuffer, clEsvtBuffer,
-                    clContourBuffer, clResultBuffer, clNormalBuffer, rayCount, depth);
+                    clContourBuffer, clResultBuffer, clNormalBuffer, rayCount, depth, -1);
             }
 
             // Cleanup
@@ -343,15 +343,28 @@ public class ESVOvsESVTGPUBenchmark {
 
     private long benchmarkKernel(long kernel, long rayBuffer, long treeBuffer,
                                   long contourBuffer, long resultBuffer, long normalBuffer,
-                                  int rayCount, int depth) {
+                                  int rayCount, int depth, int esvoNodeCount) {
         try (var stack = MemoryStack.stackPush()) {
             // Set kernel arguments
             clSetKernelArg1p(kernel, 0, rayBuffer);
             clSetKernelArg1p(kernel, 1, treeBuffer);
-            clSetKernelArg1p(kernel, 2, contourBuffer);
-            clSetKernelArg1p(kernel, 3, resultBuffer);
-            clSetKernelArg1p(kernel, 4, normalBuffer);
-            clSetKernelArg1i(kernel, 5, depth);
+            if (esvoNodeCount >= 0) {
+                // traverseOctree(rays, octree, farPointers, hitResults, maxDepth, sceneMin, sceneMax, normals, nodeCount, farCount):
+                // the 4-byte contour buffer stands for an empty far-pointer table; a float3 argument is 16 bytes
+                clSetKernelArg1p(kernel, 2, contourBuffer);
+                clSetKernelArg1p(kernel, 3, resultBuffer);
+                clSetKernelArg1i(kernel, 4, depth);
+                clSetKernelArg(kernel, 5, stack.floats(0, 0, 0, 0));
+                clSetKernelArg(kernel, 6, stack.floats(1, 1, 1, 0));
+                clSetKernelArg1p(kernel, 7, normalBuffer);
+                clSetKernelArg1i(kernel, 8, Math.max(1, esvoNodeCount));
+                clSetKernelArg1i(kernel, 9, 0);
+            } else {
+                clSetKernelArg1p(kernel, 2, contourBuffer);
+                clSetKernelArg1p(kernel, 3, resultBuffer);
+                clSetKernelArg1p(kernel, 4, normalBuffer);
+                clSetKernelArg1i(kernel, 5, depth);
+            }
 
             var globalSize = stack.mallocPointer(1);
             globalSize.put(0, rayCount);

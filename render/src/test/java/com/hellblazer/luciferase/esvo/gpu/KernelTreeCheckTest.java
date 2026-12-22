@@ -122,6 +122,18 @@ class KernelTreeCheckTest {
         assertTrue(problem.contains("node indices are not 0 to 1"), problem);
     }
 
+    /** The indices -1, 1, 2 end at count - 1 = 2, so the contiguity check alone passed them: there is no node 0. */
+    @Test
+    void aTreeWithNoNodeZeroIsRefusedEvenWhenTheLastIndexIsRight() {
+        var data = new ESVOOctreeData(1 << 10);
+        data.setNode(-1, new ESVONodeUnified((byte) 0, (byte) 1, false, 2, (byte) 0, 0));
+        data.setNode(1, new ESVONodeUnified((byte) 0xFF, (byte) 0, false, 0, (byte) 0, 0));
+        data.setNode(2, new ESVONodeUnified((byte) 0xFF, (byte) 0, false, 0, (byte) 0, 0));
+        var problem = KernelTreeCheck.problem(data);
+        assertNotNull(problem);
+        assertTrue(problem.contains("no node 0"), problem);
+    }
+
     // ---- the DAG: a node may have many parents, the child-pointer table holds node indices ----
 
     /** The DAG of {@code source} with its child-pointer table (getFarPointers) replaced by {@code pointers}. */

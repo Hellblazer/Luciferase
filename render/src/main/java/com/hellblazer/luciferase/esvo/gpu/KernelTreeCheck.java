@@ -43,6 +43,9 @@ final class KernelTreeCheck {
             return null;
         }
         var indices = data.getNodeIndices();
+        if (indices[0] != 0) {
+            return "there is no node 0 (the lowest index is " + indices[0] + "): the kernel starts at node 0";
+        }
         if (indices[indices.length - 1] != indices.length - 1) {
             return "the node indices are not 0 to " + (indices.length - 1) + " (the last is " + indices[indices.length - 1]
                    + "): the kernel reads the node at position n as node n";

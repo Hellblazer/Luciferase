@@ -272,6 +272,12 @@ public final class ESVTComputeRenderer {
             throw new IllegalStateException("Renderer has been disposed");
         }
 
+        // Opt in: with the beam flag set this call takes the two-pass path (Luciferase-r8jrw); the default is the plain pass
+        if (beamOptimizationEnabled) {
+            renderFrameWithBeamOptimization(esvtMemory, viewMatrix, projMatrix, objectToWorld, tetreeToObject);
+            return;
+        }
+
         // Bind ESVT data
         esvtMemory.bindToShader(ESVT_BUFFER_BINDING);
 
@@ -493,7 +499,8 @@ public final class ESVTComputeRenderer {
     }
 
     /**
-     * Enable or disable beam optimization for subsequent render calls
+     * Enable or disable beam optimization for subsequent render calls: while it is enabled, {@code renderFrame} takes the
+     * two-pass path of {@link #renderFrameWithBeamOptimization}, which is an approximation (see there). Off by default.
      *
      * @param enabled true to enable beam optimization
      */

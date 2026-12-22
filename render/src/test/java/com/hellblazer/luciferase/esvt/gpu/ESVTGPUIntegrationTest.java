@@ -1107,6 +1107,9 @@ class ESVTGPUIntegrationTest {
                     }
                 };
                 var data = new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(voxels, 5, 32);
+                var wallOnly = scene.equals("rods")
+                               ? new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(ContourFixtures.block(4, 28, 4, 28, 25, 28), 5, 32)
+                               : null;
                 if (memory != null) {
                     memory.dispose();
                 }
@@ -1117,6 +1120,9 @@ class ESVTGPUIntegrationTest {
                     var forward = new Vector3f(lookAt.x - eye.x, lookAt.y - eye.y, lookAt.z - eye.z);
                     forward.normalize();
                     var readerT = readerDistances(data, lookAtRays(eye, lookAt, 40.0f, size), forward, 0.1f, size);
+                    // the rods alone: a pixel the beam path loses to a hole in the wall has no hit here (see the assertions below)
+                    var wallOnlyT = wallOnly == null ? null
+                                                     : readerDistances(wallOnly, lookAtRays(eye, lookAt, 40.0f, size), forward, 0.1f, size);
                     renderer.renderFrame(memory, eye, lookAt, 40.0f);
                     var plain = readDistances(renderer.getOutputTexture(), size);
                     float fov = 40.0f;
@@ -1128,13 +1134,24 @@ class ESVTGPUIntegrationTest {
                     var beam = readDistances(renderer.getOutputTexture(), size);
                     var coarse = readCoarse(renderer);
 
-                    int readerHits = 0, plainWrong = 0, missed = 0, extra = 0, farther = 0, nearer = 0, beamWrong = 0;
+                    int readerHits = 0, plainWrong = 0, ties = 0, missed = 0, extra = 0, farther = 0, nearer = 0, beamWrong = 0, unexplained = 0;
                     var lost = new ArrayList<String>();
                     for (int i = 0; i < size * size; i++) {
                         boolean reader = !Float.isNaN(readerT[i]), pl = !Float.isNaN(plain[i]), bm = !Float.isNaN(beam[i]);
                         readerHits += reader ? 1 : 0;
+                        boolean tie = false;
                         if (reader != pl || reader && Math.abs(readerT[i] - plain[i]) > 2e-4f) {
-                            plainWrong++;
+                            // The shader builds its ray from a float32 inverse of projection x view; a pixel centre that lies a few
+                            // thousandths of a pixel from a grazing voxel edge can land on the next layer. It is a tie when the
+                            // reader, cast through a point 0.01 pixel from the centre, gives the shader's answer.
+                            tie = readerGivesAnswerNearTheCentre(data, eye, lookAt, size, i % size, i / size, forward, plain[i]);
+                            if (tie) {
+                                ties++;
+                                System.out.println("BEAM_TIE " + scene + " eye " + eye + " pixel (" + (i % size) + "," + (i / size)
+                                                   + "): reader " + readerT[i] + ", plain " + plain[i]);
+                            } else {
+                                plainWrong++;
+                            }
                         }
                         boolean different = false;
                         if (pl && !bm) {
@@ -1150,25 +1167,42 @@ class ESVTGPUIntegrationTest {
                                 nearer++;
                             }
                         }
-                        if (reader && (!bm || Math.abs(beam[i] - readerT[i]) > 2e-4f)) {
+                        if (reader && !tie && (!bm || Math.abs(beam[i] - readerT[i]) > 2e-4f)) {
                             beamWrong++;
+                        }
+                        if (wallOnlyT != null && different) {
+                            // The rods scene: a pixel the beam path changes must be one whose ray, past the rod, meets the wall
+                            // where plain would have met the rod (farther: the beam distance is the wall's) or meets no wall at all
+                            // (missed: the wall is made of tetrahedra that leave holes, and the ray goes through one)
+                            boolean wallNothing = Float.isNaN(wallOnlyT[i]);
+                            boolean explained = pl && !bm ? wallNothing : !wallNothing && Math.abs(beam[i] - wallOnlyT[i]) <= 2e-4f;
+                            if (!explained) {
+                                unexplained++;
+                            }
                         }
                         if (different && lost.size() < 6) {
                             lost.add(lostPixel(i % size, i / size, readerT[i], plain[i], beam[i], coarse, renderer));
                         }
                     }
-                    System.out.printf("BEAM_DISTANCE %s eye %s: reader hits %d, plain differs from reader %d, beam: missed %d, extra %d, "
-                                      + "farther %d, nearer %d, differs from reader %d%n", scene, eye, readerHits, plainWrong, missed,
-                                      extra, farther, nearer, beamWrong);
+                    System.out.printf("BEAM_DISTANCE %s eye %s: reader hits %d, plain differs from reader %d (ties %d), beam: missed %d, extra %d, "
+                                      + "farther %d, nearer %d, differs from reader %d, unexplained %d%n", scene, eye, readerHits, plainWrong,
+                                      ties, missed, extra, farther, nearer, beamWrong, unexplained);
                     lost.forEach(l -> System.out.println("BEAM_LOST " + scene + " " + l));
                     if (readerHits < 100) {
                         failures.add(scene + " " + eye + ": only " + readerHits + " reader hits");
                     }
-                    // One pixel (31,97) of the third slabs view differs: the reader says 0.9025 and the shader 0.9341, and the
-                    // rays within 2e-4 of it hit at about 0.906 for the reader. Neither is the pixel the beam path changes (beam
-                    // and plain agree there). It is not explained further; one pixel per view is allowed, so a second is a failure.
-                    if (plainWrong > 1) {
-                        failures.add(scene + " " + eye + ": the plain path differs from the reader at " + plainWrong + " pixels");
+                    // The one tie is pixel (31,97) of the slabs scene from eye (0.55, -0.8, 0.35) (reader 0.9025, shader 0.9341, the
+                    // rays beside it about 0.906): the centre lies 0.001 to 0.002 pixel from a grazing voxel edge and the shader builds
+                    // its ray from a float32 inverse(proj * view), which lands on the next voxel layer (1/32). Not a traversal defect.
+                    // A pixel counts as a tie only when the reader, cast 0.01 pixel from the centre, gives the shader's answer, and
+                    // only in that view; every other view must have none.
+                    int tiesAllowed = scene.equals("slabs") && eye.x == 0.55f && eye.y == -0.8f && eye.z == 0.35f ? 1 : 0;
+                    if (plainWrong != 0 || ties > tiesAllowed) {
+                        failures.add(scene + " " + eye + ": the plain path differs from the reader at " + plainWrong + " pixels and ties at "
+                                     + ties);
+                    }
+                    if (unexplained != 0) {
+                        failures.add(scene + " " + eye + ": " + unexplained + " pixels the beam path changes are not explained by the wall");
                     }
                     if (extra != 0 || nearer != 0) {
                         failures.add(scene + " " + eye + ": the beam path lights " + extra + " pixels the plain path leaves dark and hits "
@@ -1198,6 +1232,113 @@ class ESVTGPUIntegrationTest {
             glfwSetErrorCallback(null);
             errorCallback.free();
         }
+    }
+
+    /**
+     * The beam path is opt-in (Luciferase-r8jrw): with {@code setBeamOptimizationEnabled(true)} the ordinary
+     * {@code renderFrame} call takes the two-pass path and gives the frame {@code renderFrameWithBeamOptimization} gives; with
+     * it off (the default) it gives the plain frame. The scene is the rods in front of a wall, a view in which the two frames
+     * differ, so a flag that did nothing would show.
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    void testBeamFlagSelectsTheBeamPathForTheOrdinaryRenderCall() throws Exception {
+        final int size = 128;
+        var errorCallback = GLFWErrorCallback.createPrint(System.err);
+        glfwSetErrorCallback(errorCallback);
+        boolean glfwInitialized = false;
+        long window = NULL;
+        ESVTGPUMemory memory = null;
+        ESVTComputeRenderer renderer = null;
+        try {
+            if (!glfwInit()) {
+                Assumptions.assumeTrue(false, "GLFW initialization failed");
+                return;
+            }
+            glfwInitialized = true;
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            if (Platform.get() == Platform.MACOSX) {
+                glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+            }
+            window = glfwCreateWindow(size, size, "beam flag", NULL, NULL);
+            if (window == NULL) {
+                Assumptions.assumeTrue(false, "no OpenGL 4.3 context (macOS stops at 4.1)");
+                return;
+            }
+            glfwMakeContextCurrent(window);
+            GL.createCapabilities();
+            renderer = new ESVTComputeRenderer(size, size);
+            renderer.initialize();
+            renderer.setDistanceOutputForTesting(true);
+            assertFalse(renderer.isBeamOptimizationEnabled(), "off by default");
+
+            var all = new ArrayList<>(ContourFixtures.block(4, 28, 4, 28, 25, 28));
+            for (int x = 7; x < 27; x += 3) {
+                all.addAll(ContourFixtures.block(x, x + 1, 5, 27, 15, 16));
+            }
+            memory = new ESVTGPUMemory(new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(all, 5, 32));
+            memory.uploadToGPU();
+            var eye = new Vector3f(0.43f, 0.52f, -1.6f);
+            var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+            float fov = 40.0f;
+            var frame = lookAtFrame(eye, lookAt, fov);
+            var identity = new javax.vecmath.Matrix4f();
+            identity.setIdentity();
+
+            renderer.renderFrame(memory, eye, lookAt, fov);
+            var plain = readRgb(renderer.getOutputTexture(), size);
+            renderer.renderFrameWithBeamOptimization(memory, viewMatrix(frame, eye), projectionMatrix(fov, 0.1f, 100.0f), identity, identity);
+            var beam = readRgb(renderer.getOutputTexture(), size);
+            assertFalse(java.util.Arrays.equals(plain, beam), "this view has pixels the beam path changes, or the test shows nothing");
+
+            renderer.setBeamOptimizationEnabled(true);
+            assertTrue(renderer.isBeamOptimizationEnabled());
+            renderer.renderFrame(memory, eye, lookAt, fov);
+            assertArrayEquals(beam, readRgb(renderer.getOutputTexture(), size), "flag on: renderFrame gives the beam frame");
+
+            renderer.setBeamOptimizationEnabled(false);
+            renderer.renderFrame(memory, eye, lookAt, fov);
+            assertArrayEquals(plain, readRgb(renderer.getOutputTexture(), size), "flag off: renderFrame gives the plain frame");
+        } finally {
+            if (renderer != null) {
+                renderer.dispose();
+            }
+            if (memory != null) {
+                memory.dispose();
+            }
+            if (window != NULL) {
+                glfwDestroyWindow(window);
+            }
+            if (glfwInitialized) {
+                glfwTerminate();
+            }
+            glfwSetErrorCallback(null);
+            errorCallback.free();
+        }
+    }
+
+    /**
+     * Whether the reader, with its ray through a point 0.01 pixel from the centre of the pixel in either axis, gives
+     * {@code shader}: a hit within 2e-4 of it, or a miss when the shader missed.
+     */
+    private static boolean readerGivesAnswerNearTheCentre(ESVTData data, Vector3f eye, Vector3f lookAt, int size, int x, int y,
+                                                          Vector3f forward, float shader) {
+        var cpu = new ESVTTraversal();
+        for (float[] offset : new float[][] { { 0.01f, 0 }, { -0.01f, 0 }, { 0, 0.01f }, { 0, -0.01f }, { 0.01f, 0.01f }, { -0.01f, -0.01f },
+                                              { 0.01f, -0.01f }, { -0.01f, 0.01f } }) {
+            var ray = lookAtRay(eye, lookAt, 40.0f, size, x, y, offset[0], offset[1]);
+            var r = cpu.castRay(ray, data.nodes(), data.contours(), data.farPointers(), 0);
+            float cos = ray.directionX * forward.x + ray.directionY * forward.y + ray.directionZ * forward.z;
+            float t = r.hit ? r.t - 0.1f / cos : Float.NaN;
+            if (Float.isNaN(t) ? Float.isNaN(shader) : !Float.isNaN(shader) && Math.abs(t - shader) <= 2e-4f) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1483,6 +1624,17 @@ class ESVTGPUIntegrationTest {
 
     /** One ray per pixel centre of a size x size look-at camera (up = +y), pixel row 0 at the bottom, as the shader. */
     private static ESVTRay[] lookAtRays(Vector3f eye, Vector3f target, float fovDegrees, int size) {
+        var rays = new ESVTRay[size * size];
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                rays[y * size + x] = lookAtRay(eye, target, fovDegrees, size, x, y, 0.0f, 0.0f);
+            }
+        }
+        return rays;
+    }
+
+    /** The ray of pixel (x, y), through the point {@code dx}, {@code dy} pixels from its centre. */
+    private static ESVTRay lookAtRay(Vector3f eye, Vector3f target, float fovDegrees, int size, int x, int y, float dx, float dy) {
         var forward = new Vector3f(target.x - eye.x, target.y - eye.y, target.z - eye.z);
         forward.normalize();
         var right = new Vector3f();
@@ -1491,19 +1643,13 @@ class ESVTGPUIntegrationTest {
         var up = new Vector3f();
         up.cross(right, forward);
         float tanHalf = (float) Math.tan(Math.toRadians(fovDegrees) / 2.0);
-        var rays = new ESVTRay[size * size];
-        for (int y = 0; y < size; y++) {
-            for (int x = 0; x < size; x++) {
-                float ndcX = (x + 0.5f) / size * 2.0f - 1.0f;
-                float ndcY = (y + 0.5f) / size * 2.0f - 1.0f;
-                var d = new Vector3f(forward);
-                d.scaleAdd(ndcX * tanHalf, right, d);
-                d.scaleAdd(ndcY * tanHalf, up, d);
-                d.normalize();
-                rays[y * size + x] = new ESVTRay(eye.x, eye.y, eye.z, d.x, d.y, d.z);
-            }
-        }
-        return rays;
+        float ndcX = (x + 0.5f + dx) / size * 2.0f - 1.0f;
+        float ndcY = (y + 0.5f + dy) / size * 2.0f - 1.0f;
+        var d = new Vector3f(forward);
+        d.scaleAdd(ndcX * tanHalf, right, d);
+        d.scaleAdd(ndcY * tanHalf, up, d);
+        d.normalize();
+        return new ESVTRay(eye.x, eye.y, eye.z, d.x, d.y, d.z);
     }
 
     /**
