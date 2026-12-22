@@ -50,13 +50,12 @@ public class ESVOBridge implements SpatialBridge<ESVOOctreeData> {
     private int currentMaxDepth;
 
     // The reader's view of the data of the last ray, so a ray does not copy and re-sort the node table: the key is the
-    // data object, the depth, and the node and far-pointer counts. Data handed to the bridge is not changed in place
-    // afterwards; a change that keeps both counts would not be seen.
+    // data object, the depth, and the data's modification count, which setNode, setFarPointers and clear advance. A node
+    // object that a caller keeps and changes in place is not seen; it is set again.
     private MultiLevelOctree traversalOctree;
     private ESVOOctreeData traversalData;
     private int traversalDepth;
-    private int traversalNodeCount;
-    private int traversalFarCount;
+    private long traversalModifications;
     private int traversalBuilds;
     
     /**
@@ -162,14 +161,13 @@ public class ESVOBridge implements SpatialBridge<ESVOOctreeData> {
     }
     
     private synchronized MultiLevelOctree octreeFor(ESVOOctreeData data) {
-        int farCount = data.getFarPointers() == null ? 0 : data.getFarPointers().length;
+        long modifications = data.modificationCount();
         if (traversalOctree == null || traversalData != data || traversalDepth != currentMaxDepth
-            || traversalNodeCount != data.getNodeCount() || traversalFarCount != farCount) {
+            || traversalModifications != modifications) {
             traversalOctree = RayTraversalUtils.createOctreeFromData(data, currentMaxDepth);
             traversalData = data;
             traversalDepth = currentMaxDepth;
-            traversalNodeCount = data.getNodeCount();
-            traversalFarCount = farCount;
+            traversalModifications = modifications;
             traversalBuilds++;
         }
         return traversalOctree;

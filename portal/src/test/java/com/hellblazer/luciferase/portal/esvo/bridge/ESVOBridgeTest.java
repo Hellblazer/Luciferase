@@ -382,6 +382,31 @@ class ESVOBridgeTest {
     }
 
     @Test
+    void testReplacingANodeInPlaceIsSeenByTheNextRay() {
+        var octree = bridge.buildOctree(createSimpleVoxelCube(16), 4);
+        var origin = new Vector3f(0.5073f, 0.4931f, -1.0f);
+        var along = new Vector3f(0.0f, 0.0f, 1.0f);
+        assertTrue(bridge.castRay(origin, along).hit);
+        int nodes = octree.getNodeCount();
+        long before = octree.modificationCount();
+
+        // the root with no children, the same node count and far-pointer table: only the node at 0 is another one
+        var root = octree.getNode(0);
+        octree.setNode(0, new com.hellblazer.luciferase.esvo.core.ESVONodeUnified());
+        assertEquals(nodes, octree.getNodeCount(), "the counts did not change");
+        assertTrue(octree.modificationCount() > before);
+        assertFalse(bridge.castRay(origin, along).hit, "a ray over the changed data reads the changed data, not the old view");
+
+        octree.setNode(0, root);
+        assertTrue(bridge.castRay(origin, along).hit, "and the changed-back data again");
+        assertEquals(3, bridge.traversalBuilds(), "once for the first view and once for each change");
+
+        octree.setFarPointers(new int[] {7});
+        bridge.castRay(origin, along);
+        assertEquals(4, bridge.traversalBuilds(), "a change to the far-pointer table is a change too");
+    }
+
+    @Test
     void testCastRayOnAnEmptyTreeMisses() {
         var octree = bridge.buildOctree(new ArrayList<>(), 3);
         assertFalse(bridge.castRay(octree, new Vector3f(0.5f, 0.5f, -1.0f), new Vector3f(0.0f, 0.0f, 1.0f)).hit);
