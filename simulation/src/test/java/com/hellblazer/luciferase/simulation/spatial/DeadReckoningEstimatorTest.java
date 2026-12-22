@@ -512,7 +512,7 @@ class DeadReckoningEstimatorTest {
         assertEquals(1f / 3, largest, 1e-4f);
     }
 
-    /** An update in the middle of a correction leaves the drawn position where it was and restarts the thirty frames. */
+    /** A larger error in the middle of a correction leaves the drawn position where it was and restarts the count. */
     @Test
     void testUpdateMidCorrectionStartsFromTheDrawnPosition() {
         var still = new Vector3f(0, 0, 0);
@@ -573,6 +573,109 @@ class DeadReckoningEstimatorTest {
             estimator.advanceFrame();
             assertEquals(expected, estimator.predict(update, 1100L).x, 1e-4f);
         }
+    }
+
+    /** Updates that agree with the estimate do not restart the count, however often they come. */
+    @Test
+    void testAgreeingUpdatesDoNotPostponeTheCorrection() {
+        var checks = new ArrayList<Executable>();
+        for (int every : new int[] { 1, 10 }) {
+            checks.add(() -> {
+                var est = new DeadReckoningEstimator();
+                var still = new Vector3f(0, 0, 0);
+                est.onAuthoritativeUpdate(new TestGhostEntity("g", new Point3f(0, 0, 0), still, 1000L),
+                                          new Point3f(0, 0, 0));
+                var update = new TestGhostEntity("g", new Point3f(1, 0, 0), still, 1000L);
+                est.onAuthoritativeUpdate(update, update.position());
+
+                for (int frame = 1; frame <= 30; frame++) {
+                    est.advanceFrame();
+                    if (frame % every == 0) {
+                        var drawn = est.predict(update, update.timestamp()).x;
+                        update = new TestGhostEntity("g", new Point3f(1, 0, 0), still, 1000L + 10L * frame);
+                        est.onAuthoritativeUpdate(update, update.position());
+                        assertEquals(drawn, est.predict(update, update.timestamp()).x, 1e-5f,
+                                     "every " + every + ": no jump at frame " + frame);
+                    }
+                }
+                assertEquals(1f, est.predict(update, update.timestamp()).x, 1e-3f, "every " + every + " frames");
+                assertFalse(est.hasActiveCorrection(update.id()), "every " + every + " frames");
+            });
+        }
+        assertAll(checks);
+    }
+
+    /** Jitter below the millimetre the estimator ignores is not a new error either. */
+    @Test
+    void testSubMillimetreJitterDoesNotPostponeTheCorrection() {
+        var still = new Vector3f(0, 0, 0);
+        estimator.onAuthoritativeUpdate(new TestGhostEntity("g", new Point3f(0, 0, 0), still, 1000L),
+                                        new Point3f(0, 0, 0));
+        var update = new TestGhostEntity("g", new Point3f(1, 0, 0), still, 1000L);
+        estimator.onAuthoritativeUpdate(update, update.position());
+
+        for (int frame = 1; frame <= 30; frame++) {
+            estimator.advanceFrame();
+            var reported = 1f + (frame % 2) * 0.0004f;      // every other update is 0.4 mm further out
+            update = new TestGhostEntity("g", new Point3f(reported, 0, 0), still, 1000L + 10L * frame);
+            estimator.onAuthoritativeUpdate(update, update.position());
+        }
+        assertFalse(estimator.hasActiveCorrection(update.id()));
+        assertEquals(1f, estimator.predict(update, update.timestamp()).x, 1e-3f);
+    }
+
+    /** An error that grows two frames from the end gets thirty frames of its own, and is not taken in those two. */
+    @Test
+    void testALargerErrorLateInACorrectionRestartsTheCount() {
+        var still = new Vector3f(0, 0, 0);
+        estimator.onAuthoritativeUpdate(new TestGhostEntity("g", new Point3f(0, 0, 0), still, 1000L),
+                                        new Point3f(0, 0, 0));
+        var first = new TestGhostEntity("g", new Point3f(1, 0, 0), still, 1100L);
+        estimator.onAuthoritativeUpdate(first, first.position());
+        for (int frame = 1; frame <= 28; frame++) {
+            estimator.advanceFrame();
+        }
+        var drawn = 28f / 30;
+        assertEquals(drawn, estimator.predict(first, 1100L).x, 1e-4f, "two frames left");
+
+        var second = new TestGhostEntity("g", new Point3f(1.5f, 0, 0), still, 1200L);
+        estimator.onAuthoritativeUpdate(second, second.position());
+
+        assertEquals(drawn, estimator.predict(second, 1200L).x, 1e-4f, "no jump on the update");
+        for (int frame = 1; frame <= 30; frame++) {
+            assertTrue(estimator.hasActiveCorrection(second.id()), "frame " + frame);
+            estimator.advanceFrame();
+            assertEquals(drawn + (1.5f - drawn) * frame / 30, estimator.predict(second, 1200L).x, 1e-4f,
+                         "frame " + frame);
+        }
+        assertFalse(estimator.hasActiveCorrection(second.id()));
+    }
+
+    /** An update that leaves less to correct keeps the frames already counted down. */
+    @Test
+    void testASmallerErrorKeepsTheCount() {
+        var still = new Vector3f(0, 0, 0);
+        estimator.onAuthoritativeUpdate(new TestGhostEntity("g", new Point3f(0, 0, 0), still, 1000L),
+                                        new Point3f(0, 0, 0));
+        var first = new TestGhostEntity("g", new Point3f(1, 0, 0), still, 1100L);
+        estimator.onAuthoritativeUpdate(first, first.position());
+        for (int frame = 1; frame <= 10; frame++) {
+            estimator.advanceFrame();
+        }
+        var drawn = 10f / 30;
+        assertEquals(drawn, estimator.predict(first, 1100L).x, 1e-4f);
+
+        var second = new TestGhostEntity("g", new Point3f(0.7f, 0, 0), still, 1200L);
+        estimator.onAuthoritativeUpdate(second, second.position());
+
+        assertEquals(drawn, estimator.predict(second, 1200L).x, 1e-4f, "no jump on the update");
+        for (int frame = 1; frame <= 20; frame++) {
+            assertTrue(estimator.hasActiveCorrection(second.id()), "frame " + frame);
+            estimator.advanceFrame();
+            assertEquals(drawn + (0.7f - drawn) * frame / 20, estimator.predict(second, 1200L).x, 1e-4f,
+                         "frame " + frame);
+        }
+        assertFalse(estimator.hasActiveCorrection(second.id()));
     }
 
     /** Reading moves nothing; only a frame does, once. */

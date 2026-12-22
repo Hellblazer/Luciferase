@@ -22,11 +22,14 @@ import java.util.concurrent.ConcurrentHashMap;
  * becomes pending correction, which frames ({@link #advanceFrame}) consume.
  * <pre>
  * // on an authoritative update
+ * before = pending
  * pending = pending + (authoritativePosition - previousEstimate(updateTime))
+ * if (nothing was pending, or |pending| &gt; |before| + 1 mm)
+ *     framesLeft = MAX_CORRECTION_FRAMES                          // a new or larger error
  *
  * // on each frame, until pending is zero
  * floor = velocity.length() × MAX_CORRECTION_PER_FRAME            // the 5% step
- * share = |pending| / framesLeft                                  // framesLeft starts at MAX_CORRECTION_FRAMES
+ * share = |pending| / framesLeft
  * step = min(|pending|, max(floor, share))                        // toward the estimate
  * pending = pending - step
  * framesLeft = framesLeft - 1
@@ -34,15 +37,16 @@ import java.util.concurrent.ConcurrentHashMap;
  * // on each read
  * drawn = estimate(time) - pending
  * </pre>
- * <b>Every correction is finished within {@link #MAX_CORRECTION_FRAMES} (30) frames of the update that last changed
- * it</b>, whatever the speed, a ghost at rest included. The 5% step is a smoothness target, not a limit: an error
- * larger than {@code 1.5 × speed} units (thirty 5% steps, that is 1.5 seconds of travel) is taken in thirty equal
- * steps, each more than 5% of the velocity. No step is larger than the greater of 5% of the velocity and
- * {@code error / 30}, the error being the one pending after the update. A smaller error is taken in 5% steps and is
- * finished sooner.
+ * <b>Every correction is finished within {@link #MAX_CORRECTION_FRAMES} (30) frames of the last update that
+ * increased the error</b>, whatever the speed, a ghost at rest included. An update that agrees with the estimate, or
+ * leaves less to correct, keeps the count, so frequent updates do not postpone convergence. An increase of 1 mm or
+ * less counts as none (rounding and jitter), so the last steps can carry a few millimetres more than the figures
+ * below.
  * <p>
- * The count restarts at every update, from the drawn position. While updates keep arriving less than 30 frames
- * apart, each frame still takes its step, but the thirty frames run from the newest update.
+ * The 5% step is a smoothness target, not a limit: an error larger than {@code 1.5 × speed} units (thirty 5% steps,
+ * that is 1.5 seconds of travel) is taken in thirty equal steps, each more than 5% of the velocity. No step is larger
+ * than the greater of 5% of the velocity and {@code error / 30}, the error being the one pending after the update that
+ * started the count. An error smaller than 5% of the velocity is applied in a single frame; this is intended.
  * <p>
  * The drawn position is continuous across an update read at the update's own time, and across any later time when
  * the velocity did not change. When it did, a read after the update time also moves by the velocity change times
@@ -63,7 +67,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class DeadReckoningEstimator {
 
     /**
-     * The most frames a correction takes, counted from the update that last changed it.
+     * The most frames a correction takes, counted from the last update that increased the error.
      */
     public static final int MAX_CORRECTION_FRAMES = 30;
 
@@ -95,7 +99,7 @@ public class DeadReckoningEstimator {
      * Tracks ongoing error correction to smooth out prediction mismatches.
      *
      * @param totalError      Remaining error to correct
-     * @param framesRemaining Frames left to finish it in
+     * @param framesRemaining Frames left to finish it in, at least 1
      */
     public record CorrectionState(
         Vector3f totalError,
@@ -172,11 +176,15 @@ public class DeadReckoningEstimator {
             }
             var pending = new Vector3f();
             pending.sub(authoritative, extrapolate(track.prediction(), next.timestamp()));
+            var frames = MAX_CORRECTION_FRAMES;
             if (track.correction() != null) {
-                pending.add(track.correction().totalError());
+                var before = track.correction().totalError();
+                pending.add(before);
+                if (pending.length() <= before.length() + NEGLIGIBLE_ERROR) {
+                    frames = track.correction().framesRemaining();   // no new error: the count carries on
+                }
             }
-            var correction = pending.length() > NEGLIGIBLE_ERROR ? new CorrectionState(pending, MAX_CORRECTION_FRAMES)
-                                                                 : null;
+            var correction = pending.length() > NEGLIGIBLE_ERROR ? new CorrectionState(pending, frames) : null;
             return new Track(next, correction);
         });
     }
