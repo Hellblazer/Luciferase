@@ -284,11 +284,7 @@ class RenderingServerTest {
         assertTrue(server.port() > 0, "Listener should be open after start()");
         var streamer = server.getRegionStreamer();
         assertNotNull(streamer, "RegionStreamer must be non-null after start()");
-        // RegionStreamer.start() sets streaming=true and starts the daemon thread.
-        // connectedClientCount() is only valid on a started streamer; calling it
-        // here exercises the streamer without reaching into its internals.
-        assertTrue(streamer.connectedClientCount() >= 0,
-                   "RegionStreamer must be started before listener accepts connections");
+        assertTrue(streamer.isStreaming(), "RegionStreamer must be started before listener accepts connections");
 
         server.stop();
     }

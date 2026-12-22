@@ -123,9 +123,14 @@ class TetreeNeighborFinderTest {
 
         var boundaryNeighbors = finder.findBoundaryNeighbors(location, 100f, bubblesByKey);
 
-        assertThat(boundaryNeighbors).isNotNull();
-        // Should find some registered neighbors
-        assertThat(boundaryNeighbors.size()).isGreaterThanOrEqualTo(0);
+        // Independently: a registered cell is a neighbour when its closed tetrahedron shares a vertex with ours
+        var own = java.util.Set.of(com.hellblazer.luciferase.lucien.tetree.Tet.tetrahedron(key).coordinates());
+        var expected = java.util.stream.Stream.of(neighborKey1, neighborKey2)
+            .filter(k -> java.util.Arrays.stream(com.hellblazer.luciferase.lucien.tetree.Tet.tetrahedron(k).coordinates())
+                                         .anyMatch(own::contains))
+            .collect(java.util.stream.Collectors.<TetreeKey<?>>toSet());
+        assertThat(expected).as("the fixture has a neighbour to find").isNotEmpty();
+        assertThat(boundaryNeighbors).containsExactlyInAnyOrderElementsOf(expected);
     }
 
     @Test

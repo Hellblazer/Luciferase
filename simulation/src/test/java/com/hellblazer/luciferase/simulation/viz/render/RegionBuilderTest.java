@@ -366,8 +366,8 @@ class RegionBuilderTest {
 
         // Note: To actually test failed builds, we'd need to inject a failing builder
         // For now, verify metrics accessors work
-        assertTrue(regionBuilder.getTotalBuilds() >= 0);
-        assertTrue(regionBuilder.getFailedBuilds() >= 0);
+        assertEquals(0, regionBuilder.getTotalBuilds(), "no build yet");
+        assertEquals(0, initialFailed);
 
         // Submit a successful build
         var positions = List.of(new Point3f(0.5f, 0.5f, 0.5f));
@@ -386,8 +386,7 @@ class RegionBuilderTest {
         var result = future.get();
 
         assertNotNull(result);
-        assertTrue(regionBuilder.getTotalBuilds() > 0,
-                "Total builds should increment");
+        assertEquals(1, regionBuilder.getTotalBuilds(), "Total builds should increment");
         assertEquals(initialFailed, regionBuilder.getFailedBuilds(),
                 "Failed builds should not increment on success");
     }

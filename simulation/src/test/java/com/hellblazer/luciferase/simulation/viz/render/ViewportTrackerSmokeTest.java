@@ -130,7 +130,10 @@ class ViewportTrackerSmokeTest {
         for (var vr : visible) {
             assertTrue(vr.lodLevel() >= 0 && vr.lodLevel() <= streamingConfig.maxLodLevel(),
                 "LOD level should be in valid range");
-            assertTrue(vr.distance() >= 0, "Distance should be non-negative");
+            // the eye is at the origin, so the distance is the length of the region centre
+            var bounds = regionManager.boundsForRegion(vr.regionId());
+            var centre = new Vector3f(bounds.centerX(), bounds.centerY(), bounds.centerZ());
+            assertEquals(centre.length(), vr.distance(), 1e-3f);
         }
     }
 

@@ -356,19 +356,17 @@ class TetreeBubbleGridTest {
 
     @Test
     void testComplexNeighborTopology_DeepTree() {
-        // Create bubbles at deeper levels
         grid.createBubbles(30, (byte) 4, 16L);
 
-        assertThat(grid.getBubbleCount()).isGreaterThan(0);
-
-        // Verify grid operations work at deeper levels
-        var allBubbles = grid.getAllBubbles();
-        assertThat(allBubbles).hasSizeGreaterThan(0);
-
-        // All bubbles should be functional
-        for (var bubble : allBubbles) {
-            assertThat(bubble).isNotNull();
-            assertThat(bubble.entityCount()).isGreaterThanOrEqualTo(0);
+        // Levels 0 to 4 share 30 bubbles, six each, but level 0 has room for one: 1 + 4 * 6
+        var levels = grid.getBubblesWithKeys()
+                         .keySet()
+                         .stream()
+                         .collect(java.util.stream.Collectors.groupingBy(k -> (int) k.getLevel(),
+                                                                         java.util.stream.Collectors.counting()));
+        assertThat(levels).isEqualTo(java.util.Map.of(0, 1L, 1, 6L, 2, 6L, 3, 6L, 4, 6L));
+        for (var entry : grid.getBubblesWithKeys().entrySet()) {
+            assertThat(grid.getNeighbors(entry.getKey())).doesNotContain(entry.getValue());
         }
     }
 }

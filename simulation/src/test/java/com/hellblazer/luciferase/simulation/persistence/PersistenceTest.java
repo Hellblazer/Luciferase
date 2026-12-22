@@ -170,8 +170,8 @@ class PersistenceTest {
         var recovered = recovery.recover(nodeId);
 
         // Assert - should still recover events that were fsynced
-        assertNotNull(recovered, "Should recover state after crash");
-        assertTrue(recovered.checkpoint().sequenceNumber() >= 0, "Should have valid checkpoint");
+        assertEquals(2, recovered.checkpoint().sequenceNumber(), "the checkpoint written before the crash");
+        assertEquals(2, recovered.events().size());
     }
 
     @Test
@@ -195,8 +195,10 @@ class PersistenceTest {
         var recovered = recovery.recover(nodeId);
 
         // Assert - should recover what's valid, skip corrupted
-        assertNotNull(recovered, "Should recover state");
-        assertTrue(recovered.skippedEvents() >= 0, "Should track skipped events");
+        // The cut record is dropped as a torn tail; the whole one before it survives
+        assertEquals(1, recovered.events().size());
+        assertEquals("ENTITY_DEPARTURE", recovered.events().get(0).get("type"));
+        assertEquals(0, recovered.skippedCorrupt(), "a torn tail is not mid-file corruption");
     }
 
     @Test

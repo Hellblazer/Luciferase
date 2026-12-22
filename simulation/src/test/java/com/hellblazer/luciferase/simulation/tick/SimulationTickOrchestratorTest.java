@@ -160,7 +160,7 @@ class SimulationTickOrchestratorTest {
             bubbleGrid,
             behavior,
             metrics,
-            (bubble, deltaTime) -> {}
+            (bubble, deltaTime) -> testClock.advance(5L)   // each of the four bubbles takes 5 ms
         );
 
         // Advance clock for frame time measurement
@@ -171,7 +171,7 @@ class SimulationTickOrchestratorTest {
 
         // Then: Metrics were recorded
         assertEquals(1L, metrics.getTotalTicks(), "Should record 1 tick");
-        assertTrue(metrics.getLastFrameTimeMs() >= 0, "Frame time should be non-negative");
+        assertEquals(20, metrics.getLastFrameTimeMs(), "the frame lasts as long as its four bubbles");
     }
 
     @Test
@@ -234,7 +234,7 @@ class SimulationTickOrchestratorTest {
         // Then: Full sequence executed
         assertEquals(1L, metrics.getTotalTicks());
         assertEquals(4, totalEntitiesProcessed[0], "Should process 4 entities (one per bubble)");
-        assertTrue(metrics.getLastFrameTimeMs() >= 0);
+        assertEquals(0, metrics.getLastFrameTimeMs(), "the clock did not move during the tick");
     }
 
     @Test
