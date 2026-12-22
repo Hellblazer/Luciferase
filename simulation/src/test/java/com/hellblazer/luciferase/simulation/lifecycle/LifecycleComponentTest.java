@@ -96,11 +96,13 @@ class LifecycleComponentTest {
     void testInterfaceContract() {
         var component = new MockLifecycleComponent("test-component", List.of());
 
-        // Verify all required methods are callable
-        assertNotNull(component.name(), "name() should return non-null");
-        assertNotNull(component.dependencies(), "dependencies() should return non-null");
-        assertNotNull(component.getState(), "getState() should return non-null");
-        assertNotNull(component.start(), "start() should return CompletableFuture");
+        assertEquals("test-component", component.name());
+        assertEquals(List.of(), component.dependencies());
+        assertEquals(LifecycleState.CREATED, component.getState());
+
+        component.start().orTimeout(60, TimeUnit.SECONDS).join();
+
+        assertEquals(LifecycleState.RUNNING, component.getState());
     }
 
     @Test

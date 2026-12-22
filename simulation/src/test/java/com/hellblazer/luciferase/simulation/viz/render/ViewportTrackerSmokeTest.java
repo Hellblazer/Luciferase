@@ -130,7 +130,10 @@ class ViewportTrackerSmokeTest {
         for (var vr : visible) {
             assertTrue(vr.lodLevel() >= 0 && vr.lodLevel() <= streamingConfig.maxLodLevel(),
                 "LOD level should be in valid range");
-            assertTrue(vr.distance() >= 0, "Distance should be non-negative");
+            // the eye is at the origin, so the distance is the length of the region centre
+            var bounds = regionManager.boundsForRegion(vr.regionId());
+            var centre = new Vector3f(bounds.centerX(), bounds.centerY(), bounds.centerZ());
+            assertEquals(centre.length(), vr.distance(), 1e-3f);
         }
     }
 
@@ -159,7 +162,9 @@ class ViewportTrackerSmokeTest {
 
         // First diff should have added regions
         var diff1 = tracker.diffViewport("client1");
-        assertNotNull(diff1);
+        var region = regionManager.regionForPosition(128f, 128f, 128f);
+        assertEquals(java.util.List.of(region), diff1.added().stream().map(v -> v.regionId()).toList(),
+                     "the first diff adds what is in view");
 
         // Move camera to different location
         var viewport2 = new ClientViewport(
@@ -175,7 +180,9 @@ class ViewportTrackerSmokeTest {
 
         // Second diff should show changes
         var diff2 = tracker.diffViewport("client1");
-        assertNotNull(diff2);
+        // the second viewport looks back at the same region from the other side
+        assertEquals(java.util.Set.of(), diff2.added());
+        assertEquals(java.util.Set.of(), diff2.removed());
     }
 
     @Test

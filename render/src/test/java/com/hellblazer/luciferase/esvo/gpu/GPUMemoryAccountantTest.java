@@ -289,10 +289,12 @@ class GPUMemoryAccountantTest {
         var errors = new java.util.concurrent.atomic.AtomicInteger(0);
         var threads = new java.util.ArrayList<Thread>();
 
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+
         // Threads that spam touch()
         for (int t = 0; t < 4; t++) {
             final int tid = t;
-            threads.add(Thread.ofVirtual().start(() -> {
+            threads.add(Thread.ofVirtual().uncaughtExceptionHandler((th, e) -> failure.compareAndSet(null, e)).start(() -> {
                 for (int iter = 0; iter < 500; iter++) {
                     accountant.touch(ids[tid % bufCount]);
                 }
@@ -300,15 +302,16 @@ class GPUMemoryAccountantTest {
         }
 
         // Thread that releases all buffers
-        threads.add(Thread.ofVirtual().start(() -> {
+        threads.add(Thread.ofVirtual().uncaughtExceptionHandler((th, e) -> failure.compareAndSet(null, e)).start(() -> {
             for (String id : ids) {
                 accountant.release(id);
             }
         }));
 
         for (var th : threads) {
-            th.join(5_000);
+            assertTrue(th.join(java.time.Duration.ofSeconds(60)), "a touching or releasing thread did not end");
         }
+        assertNull(failure.get(), "no thread may throw");
 
         // After all releases: activeBuffers must have 0 entries (no resurrections)
         var stats = accountant.getStats();

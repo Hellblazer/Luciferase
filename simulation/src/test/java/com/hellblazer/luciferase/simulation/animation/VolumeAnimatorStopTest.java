@@ -12,6 +12,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.util.concurrent.TimeUnit;
+import com.hellblazer.luciferase.common.time.TestClock;
+import com.hellblazer.primeMover.controllers.SimulationController;
+import com.hellblazer.primeMover.runtime.Kairos;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -46,15 +49,17 @@ class VolumeAnimatorStopTest {
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void trackWithRunningFalseReturnsImmediately() {
+    void trackWithRunningFalseReturnsImmediately() throws Exception {
         var animator = new VolumeAnimator("stop-test");
         var frame = animator.getFrame();
+        var controller = dispatcher(45_000_000L);
 
         // running is false by default — track() must not recurse
         frame.track();
         frame.track();
         frame.track();
 
+        controller.eventLoop();   // runs the posted calls
         assertEquals(0, frame.getFrameCount(),
             "frameCount must be 0: track() must return at the running guard without executing frame body");
     }
@@ -65,9 +70,10 @@ class VolumeAnimatorStopTest {
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void stopPreventsFrameBodyExecution() {
+    void stopPreventsFrameBodyExecution() throws Exception {
         var animator = new VolumeAnimator("stop-body-test");
         var frame = animator.getFrame();
+        var controller = dispatcher(45_000_000L);
 
         // Explicitly stop (idempotent on never-started frame)
         frame.stop();
@@ -76,6 +82,7 @@ class VolumeAnimatorStopTest {
         frame.track();
         frame.track();
 
+        controller.eventLoop();   // runs the posted calls
         assertEquals(0, frame.getFrameCount(),
             "frameCount must be 0: stop() must halt track() before any frame body executes");
     }
@@ -108,33 +115,37 @@ class VolumeAnimatorStopTest {
     }
 
     /**
-     * Verify that one allowed frame execution increments frameCount exactly once,
-     * and that subsequent calls with running=false are blocked.
-     * <p>
-     * We enable running, then immediately stop before the re-call can fire, by
-     * exploiting the fact that under untransformed bytecode the "if (running)"
-     * guard at the end of track() checks the flag synchronously.
-     * <p>
-     * Sequence: running=true → track() enters body (count→1) → checks running
-     * before re-calling → running is still true at that point, so the self-call
-     * fires once more → second entry sees running=true → executes body (count→2)
-     * → checks running again → still true → would recurse → this is the REAL
-     * danger under untransformed semantics.
-     * <p>
-     * Therefore we <em>do not</em> test "one frame then stop" against
-     * untransformed bytecode; that would itself infinite-recurse. Instead we
-     * accept that the correct semantics are only observable under PrimeMover
-     * event dispatch (where the self-call is a deferred event, not a stack
-     * call). This test documents that constraint explicitly.
+     * The self-call at the end of track() is a Prime Mover event, not a stack call: the frames run one per frame
+     * period as the controller dispatches them. Virtual time and a frozen frame clock make the count exact.
      */
     @Test
-    void singleFrameSemanticsBoundToEventDispatch() {
-        // This is a documentation test — it asserts the design contract:
-        // the "run N frames then stop" path requires PrimeMover event
-        // transformation. Under direct call semantics, only the running=false
-        // guard (tested above) prevents infinite recursion.
-        // The guard IS the fix; frame counting under live dispatch is covered
-        // by VolumeAnimatorIntegrationTest (which exercises the controller).
-        assertTrue(true, "Design contract documented: N-frame bounded execution requires PrimeMover dispatch");
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void singleFrameSemanticsBoundToEventDispatch() throws Exception {
+        try (var animator = new VolumeAnimator("dispatch-test")) {
+            animator.setClock(new TestClock(1000L));   // frames take no time, so each sleeps the whole 10 ms period
+            var frame = animator.getFrame();
+            var controller = dispatcher(45_000_000L);
+            setRunning(frame);
+
+            frame.track();
+            assertEquals(0, frame.getFrameCount(), "the call posts an event; no frame runs on this stack");
+
+            controller.eventLoop();
+            assertEquals(5, frame.getFrameCount(), "frames at 0, 10, 20, 30 and 40 ms");
+        }
+    }
+
+    /** A virtual time controller bound to this thread, ending at {@code end} nanoseconds. */
+    private static SimulationController dispatcher(long end) {
+        var controller = new SimulationController();
+        controller.setEndTime(end);
+        Kairos.setController(controller);
+        return controller;
+    }
+
+    private static void setRunning(VolumeAnimator.AnimationFrame frame) throws Exception {
+        var running = VolumeAnimator.AnimationFrame.class.getDeclaredField("running");
+        running.setAccessible(true);
+        running.setBoolean(frame, true);
     }
 }

@@ -16,12 +16,14 @@
  */
 package com.hellblazer.luciferase.simulation.bubble;
 
+import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
+import java.util.stream.Collectors;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -47,10 +49,30 @@ class TetreeBubbleGridTest {
     void testCreateBubbles_StandardDistribution() {
         grid.createBubbles(9, (byte) 1, 16L);
 
-        // Note: May create fewer bubbles than requested if duplicate keys occur
-        assertThat(grid.getBubbleCount()).isGreaterThan(0);
-        assertThat(grid.getBubbleCount()).isLessThanOrEqualTo(9);
-        assertThat(grid.getAllBubbles()).hasSizeGreaterThan(0);
+        // One bubble at the root, the other eight are the eight children
+        assertThat(grid.getBubbleCount()).isEqualTo(9);
+        assertThat(grid.getAllBubbles()).hasSize(9);
+        assertThat(bubblesPerLevel()).containsExactly(entry(0, 1), entry(1, 8));
+    }
+
+    @Test
+    void testCreateBubbles_RefusesMoreThanTheLevelsHold() {
+        grid.createBubbles(4, (byte) 1, 16L);
+        var before = grid.getAllBubbles().stream().map(EnhancedBubble::id).collect(Collectors.toSet());
+
+        // count, maxLevel, cells held
+        for (var ask : new int[][] { { 2, 0, 1 }, { 10, 1, 9 }, { 200, 1, 9 }, { 74, 2, 73 } }) {
+            assertThatThrownBy(() -> grid.createBubbles(ask[0], (byte) ask[1], 16L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Cannot create " + ask[0] + " bubbles: levels 0 to " + ask[1] + " hold " + ask[2]);
+        }
+        assertThat(grid.getAllBubbles().stream().map(EnhancedBubble::id)).containsExactlyInAnyOrderElementsOf(before);
+
+        // A level filled to the last cell is not refused
+        grid.createBubbles(1, (byte) 0, 16L);
+        assertThat(bubblesPerLevel()).containsExactly(entry(0, 1));
+        grid.createBubbles(73, (byte) 2, 16L);
+        assertThat(bubblesPerLevel()).containsExactly(entry(0, 1), entry(1, 8), entry(2, 64));
     }
 
     @Test
@@ -104,8 +126,9 @@ class TetreeBubbleGridTest {
 
         var boundaryNeighbors = grid.getBoundaryNeighbors(location);
 
-        assertThat(boundaryNeighbors).isNotNull();
-        // Should return EnhancedBubbles with overlapping bounds
+        var expected = vertexSharing(key).stream().filter(grid::containsBubble).map(grid::getBubble).toList();
+        assertThat(expected).isNotEmpty();
+        assertThat(boundaryNeighbors).containsExactlyInAnyOrderElementsOf(expected);
     }
 
     @Test
@@ -134,8 +157,7 @@ class TetreeBubbleGridTest {
 
         var allBubbles = grid.getAllBubbles();
 
-        assertThat(allBubbles).hasSizeGreaterThan(0);
-        assertThat(allBubbles).hasSizeLessThanOrEqualTo(7);
+        assertThat(allBubbles).hasSize(7);
         assertThat(allBubbles).allMatch(b -> b instanceof EnhancedBubble);
     }
 
@@ -144,12 +166,8 @@ class TetreeBubbleGridTest {
         // Test distribution across multiple levels
         grid.createBubbles(15, (byte) 3, 16L);
 
-        // May create fewer than requested due to duplicate key collisions
-        assertThat(grid.getBubbleCount()).isGreaterThan(0);
-        assertThat(grid.getBubbleCount()).isLessThanOrEqualTo(15);
-
-        var allBubbles = grid.getAllBubbles();
-        assertThat(allBubbles).hasSizeGreaterThan(0);
+        assertThat(grid.getAllBubbles()).hasSize(15);
+        assertThat(bubblesPerLevel()).containsExactly(entry(0, 1), entry(1, 5), entry(2, 5), entry(3, 4));
     }
 
     @Test
@@ -192,16 +210,21 @@ class TetreeBubbleGridTest {
     void testGhostSyncNeighborDiscovery() {
         grid.createBubbles(16, (byte) 2, 16L);
 
-        // For ghost sync, we need to find neighbors with overlapping bounds
-        var key = TetreeKey.create((byte) 2, 5L, 0L);
-        if (grid.containsBubble(key)) {
-            var bubble = grid.getBubble(key);
-            var location = new BubbleLocation(key, bubble.bounds());
+        // For ghost sync, the neighbours are the occupied cells that touch this one
+        var key = grid.getBubblesWithKeys()
+                      .keySet()
+                      .stream()
+                      .filter(k -> k.getLevel() == 2)
+                      .sorted()
+                      .findFirst()
+                      .orElseThrow();
+        var location = new BubbleLocation(key, BubbleBounds.fromTetreeKey(key));
 
-            var boundaryNeighbors = grid.getBoundaryNeighbors(location);
+        var boundaryNeighbors = grid.getBoundaryNeighbors(location);
 
-            assertThat(boundaryNeighbors).isNotNull();
-        }
+        var expected = vertexSharing(key).stream().filter(grid::containsBubble).map(grid::getBubble).toList();
+        assertThat(expected).isNotEmpty();
+        assertThat(boundaryNeighbors).containsExactlyInAnyOrderElementsOf(expected);
     }
 
     @Test
@@ -220,8 +243,7 @@ class TetreeBubbleGridTest {
     void testMemoryCleanup_RemoveBubbles() {
         grid.createBubbles(10, (byte) 2, 16L);
 
-        int initialCount = grid.getBubbleCount();
-        assertThat(initialCount).isGreaterThan(0);
+        assertThat(grid.getBubbleCount()).isEqualTo(10);
 
         // Clear all bubbles
         grid.clear();
@@ -297,8 +319,9 @@ class TetreeBubbleGridTest {
     void testLargeGrid_100Bubbles() {
         grid.createBubbles(100, (byte) 3, 16L);
 
-        // May create fewer than 100 due to duplicate keys at higher densities
-        assertThat(grid.getBubbleCount()).isGreaterThan(0);
+        // Level 1 holds only eight; its share goes to the two deeper levels
+        assertThat(grid.getBubbleCount()).isEqualTo(100);
+        assertThat(bubblesPerLevel()).containsExactly(entry(0, 1), entry(1, 8), entry(2, 46), entry(3, 45));
     }
 
     /** Wall-clock bound for the grid above. Tagged performance (Luciferase-8znoq.56): runs under -Pperformance. */
@@ -321,21 +344,24 @@ class TetreeBubbleGridTest {
 
         // Add entities to bubbles to create specific bounds
         var allBubbles = new ArrayList<>(grid.getAllBubbles());
-        if (allBubbles.size() >= 2) {
-            var bubble1 = allBubbles.get(0);
-            var bubble2 = allBubbles.get(1);
+        assertThat(allBubbles).hasSize(8);
+        var bubble1 = allBubbles.get(0);
+        var bubble2 = allBubbles.get(1);
+        var distant = allBubbles.get(2);
 
-            // Add entities with known positions
-            bubble1.addEntity("e1", new Point3f(100f, 100f, 100f), "c1");
-            bubble1.addEntity("e2", new Point3f(200f, 200f, 200f), "c2");
+        // Add entities with known positions
+        bubble1.addEntity("e1", new Point3f(100f, 100f, 100f), "c1");
+        bubble1.addEntity("e2", new Point3f(200f, 200f, 200f), "c2");
 
-            bubble2.addEntity("e3", new Point3f(150f, 150f, 150f), "c3");
-            bubble2.addEntity("e4", new Point3f(250f, 250f, 250f), "c4");
+        bubble2.addEntity("e3", new Point3f(150f, 150f, 150f), "c3");
+        bubble2.addEntity("e4", new Point3f(250f, 250f, 250f), "c4");
 
-            // Bounds should overlap (150-200 range)
-            assertThat(bubble1.bounds()).isNotNull();
-            assertThat(bubble2.bounds()).isNotNull();
-        }
+        distant.addEntity("e5", new Point3f(5000f, 5000f, 5000f), "c5");
+
+        // The first two share the 150-200 range, the third is far from both
+        assertThat(bubble1.bounds().overlaps(bubble2.bounds())).isTrue();
+        assertThat(bubble1.bounds().overlaps(distant.bounds())).isFalse();
+        assertThat(bubble2.bounds().overlaps(distant.bounds())).isFalse();
     }
 
     @Test
@@ -356,19 +382,51 @@ class TetreeBubbleGridTest {
 
     @Test
     void testComplexNeighborTopology_DeepTree() {
-        // Create bubbles at deeper levels
         grid.createBubbles(30, (byte) 4, 16L);
 
-        assertThat(grid.getBubbleCount()).isGreaterThan(0);
-
-        // Verify grid operations work at deeper levels
-        var allBubbles = grid.getAllBubbles();
-        assertThat(allBubbles).hasSizeGreaterThan(0);
-
-        // All bubbles should be functional
-        for (var bubble : allBubbles) {
-            assertThat(bubble).isNotNull();
-            assertThat(bubble.entityCount()).isGreaterThanOrEqualTo(0);
+        // One at level 0; the other 29 are dealt over levels 1 to 4
+        var levels = grid.getBubblesWithKeys()
+                         .keySet()
+                         .stream()
+                         .collect(java.util.stream.Collectors.groupingBy(k -> (int) k.getLevel(),
+                                                                         java.util.stream.Collectors.counting()));
+        assertThat(levels).isEqualTo(java.util.Map.of(0, 1L, 1, 8L, 2, 7L, 3, 7L, 4, 7L));
+        for (var entry : grid.getBubblesWithKeys().entrySet()) {
+            assertThat(grid.getNeighbors(entry.getKey())).doesNotContain(entry.getValue());
         }
     }
+
+    /** Every tetrahedron of the key's level that shares a vertex with it, found by comparing coordinates. */
+    private static java.util.Set<TetreeKey<?>> vertexSharing(TetreeKey<?> key) {
+        var tet = Tet.tetrahedron(key);
+        var h = com.hellblazer.luciferase.lucien.Constants.lengthAtLevel(tet.l());
+        var limit = com.hellblazer.luciferase.lucien.Constants.lengthAtLevel((byte) 0);
+        var own = java.util.Set.of(tet.coordinates());
+        var expected = new java.util.HashSet<TetreeKey<?>>();
+        for (int dx = -h; dx <= h; dx += h) {
+            for (int dy = -h; dy <= h; dy += h) {
+                for (int dz = -h; dz <= h; dz += h) {
+                    int x = tet.x() + dx, y = tet.y() + dy, z = tet.z() + dz;
+                    if (x < 0 || y < 0 || z < 0 || x >= limit || y >= limit || z >= limit) {
+                        continue;
+                    }
+                    for (byte type = 0; type < 6; type++) {
+                        var other = new Tet(x, y, z, tet.l(), type);
+                        if (!other.equals(tet) && java.util.Arrays.stream(other.coordinates()).anyMatch(own::contains)) {
+                            expected.add(other.tmIndex());
+                        }
+                    }
+                }
+            }
+        }
+        return expected;
+    }
+
+    /** Registered bubbles counted by the level of their cell. */
+    private java.util.SortedMap<Integer, Integer> bubblesPerLevel() {
+        var counts = new java.util.TreeMap<Integer, Integer>();
+        grid.getBubblesWithKeys().keySet().forEach(k -> counts.merge((int) k.getLevel(), 1, Integer::sum));
+        return counts;
+    }
+
 }

@@ -156,9 +156,9 @@ class ESVTPerformanceBenchmarkTest {
         var result = withMemory.runBenchmark(testData);
         var mem = result.memoryMetrics();
 
-        assertNotNull(mem);
-        // Memory metrics should be non-negative
-        assertTrue(mem.heapUsedBefore() >= 0);
-        assertTrue(mem.gcCount() >= 0);
+        assertTrue(mem.heapUsedBefore() > 0, "the heap was sampled");
+        assertEquals(mem.heapUsedAfter() - mem.heapUsedBefore(), mem.heapDelta());
+        // 50 measured iterations of 100 rays
+        assertEquals(mem.heapDelta() / 5000.0, mem.bytesPerRay(), 1e-9);
     }
 }

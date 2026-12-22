@@ -30,8 +30,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link RayCoherenceAnalyzer} and {@link CoherenceProfiler} on a DAG built from the output of {@code OctreeBuilder}, a
  * tree with far pointers (Luciferase-r8jrw). They read the DAG's children through {@code DAGOctreeData.resolveChildIndex}
  * (absolute addressing), so the far flag of the builder's layout is gone by then; the test holds them to the walk of the
- * builder tree itself: the analysis descends to the last child of every node until it meets a node without children, so
- * each ray visits one node a level and the visit count of a batch is its rays times the depth of the tree plus one.
+ * builder tree itself: the analysis follows each ray front to back to the first node without children. In this tree the
+ * ray never has to back out of a node, so it visits one node a level and the visit count of a batch is its rays times the
+ * depth of the tree plus one.
  */
 class CoherenceOnBuilderTreeTest {
 

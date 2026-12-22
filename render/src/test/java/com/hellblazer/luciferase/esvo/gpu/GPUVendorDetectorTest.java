@@ -67,6 +67,7 @@ class GPUVendorDetectorTest {
         var detector = GPUVendorDetector.getInstance();
         var deviceName = detector.getDeviceName();
         assertNotNull(deviceName, "Device name should never be null");
+        assertEquals(detector.getCapabilities().deviceName(), deviceName);
     }
 
     @Test
@@ -77,6 +78,7 @@ class GPUVendorDetectorTest {
         assertNotNull(capabilities, "Capabilities should never be null");
         assertNotNull(capabilities.vendor(), "Vendor in capabilities should not be null");
         assertNotNull(capabilities.deviceName(), "Device name in capabilities should not be null");
+        assertEquals(detector.getVendor(), capabilities.vendor());
     }
 
     @Test
@@ -100,9 +102,11 @@ class GPUVendorDetectorTest {
         var detector = GPUVendorDetector.getInstance();
         var vendor = detector.getVendor();
 
-        // When GPU is available, vendor should not be UNKNOWN
-        // (unless it's truly an unknown vendor)
-        assertNotNull(vendor, "Vendor should be detected");
+        // A GPU is present: its vendor is read from the device name, and from the vendor string if that names none
+        var capabilities = detector.getCapabilities();
+        assertTrue(capabilities.isValid(), "RUN_GPU_TESTS is set and no GPU was detected");
+        var fromName = GPUVendor.fromString(capabilities.deviceName());
+        assertEquals(fromName != GPUVendor.UNKNOWN ? fromName : GPUVendor.fromString(capabilities.vendorString()), vendor);
 
         System.out.println("Detected GPU vendor: " + vendor);
         System.out.println("Device name: " + detector.getDeviceName());

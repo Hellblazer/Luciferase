@@ -110,7 +110,9 @@ public class EntityMigrationLoadGenerator {
         if (executor != null) {
             executor.shutdown();
             try {
-                executor.awaitTermination(1, TimeUnit.SECONDS);
+                if (!executor.awaitTermination(60, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("load generator threads did not end");
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

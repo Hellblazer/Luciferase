@@ -77,8 +77,7 @@ public class GrpcBubbleNetworkChannelTest {
             assertDoesNotThrow(
                 () -> channelViaConstructor.initialize(UUID.randomUUID(), "localhost:0"),
                 "initialize() with boolean constructor opt-in must not throw");
-            assertNotNull(channelViaConstructor.getLocalAddress(),
-                          "channel constructed with allowPlaintext=true must report a local address");
+            assertBoundPort(channelViaConstructor.getLocalAddress(), "channel constructed with allowPlaintext=true must report a local address");
         } finally {
             channelViaConstructor.close();
         }
@@ -90,8 +89,7 @@ public class GrpcBubbleNetworkChannelTest {
             assertDoesNotThrow(
                 () -> channelViaSetter.initialize(UUID.randomUUID(), "localhost:0"),
                 "initialize() with setAllowPlaintext(true) must not throw");
-            assertNotNull(channelViaSetter.getLocalAddress(),
-                          "channel with setAllowPlaintext(true) must report a local address");
+            assertBoundPort(channelViaSetter.getLocalAddress(), "channel with setAllowPlaintext(true) must report a local address");
         } finally {
             channelViaSetter.close();
         }
@@ -140,8 +138,7 @@ public class GrpcBubbleNetworkChannelTest {
         var channelViaConstructor = new GrpcBubbleNetworkChannel(true);
         try {
             channelViaConstructor.initialize(UUID.randomUUID(), "localhost:0");
-            assertNotNull(channelViaConstructor.getLocalAddress(),
-                          "channel constructed with allowPlaintext=true must initialize");
+            assertBoundPort(channelViaConstructor.getLocalAddress(), "channel constructed with allowPlaintext=true must initialize");
         } finally {
             channelViaConstructor.close();
         }
@@ -151,8 +148,7 @@ public class GrpcBubbleNetworkChannelTest {
         channelViaSetter.setAllowPlaintext(true);
         try {
             channelViaSetter.initialize(UUID.randomUUID(), "localhost:0");
-            assertNotNull(channelViaSetter.getLocalAddress(),
-                          "channel with setAllowPlaintext(true) must initialize");
+            assertBoundPort(channelViaSetter.getLocalAddress(), "channel with setAllowPlaintext(true) must initialize");
         } finally {
             channelViaSetter.close();
         }
@@ -628,5 +624,10 @@ public class GrpcBubbleNetworkChannelTest {
         channel.close();
         assertFalse(Runtime.getRuntime().removeShutdownHook(hook2),
                     "second close() must also deregister its hook");
+    }
+
+    /** The channel was asked for port 0, so its address must carry the port the server really got. */
+    private static void assertBoundPort(String address, String message) {
+        assertTrue(address != null && address.matches("localhost:[1-9]\\d*"), message + ": " + address);
     }
 }

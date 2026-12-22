@@ -141,7 +141,7 @@ class GrpcBubbleNetworkChannelMtlsTest {
         } finally {
             if (clientChannel != null) {
                 clientChannel.shutdownNow();
-                clientChannel.awaitTermination(2, TimeUnit.SECONDS);
+                assertTrue(clientChannel.awaitTermination(60, TimeUnit.SECONDS), "timed out");
             }
             target.close();
         }

@@ -89,7 +89,8 @@ class DAGOpenCLRendererBuildOptionsTest {
         var renderer = new DAGOpenCLRenderer(800, 600);
         var options = renderer.buildOptionsForDAGTraversal();
 
-        assertNotNull(options, "Build options should not be null");
+        // Before initialization there is no tuning and no device: the two traversal flags and the default depth
+        assertEquals("-DDAG_TRAVERSAL=1 -DABSOLUTE_ADDRESSING=1 -DMAX_DEPTH=10", options);
     }
 
     @Test

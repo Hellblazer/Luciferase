@@ -260,7 +260,6 @@ class CacheMetricsCollectorTest {
         }
 
         // Reset in the middle
-        Thread.sleep(10);
         collector.reset();
 
         // Continue recording
@@ -273,7 +272,8 @@ class CacheMetricsCollectorTest {
 
         // Should have some misses, but state after reset should be consistent
         var metrics = collector.getMetrics();
-        assertTrue(metrics.missCount() > 0);
-        assertTrue(metrics.hitCount() >= 0); // May have hits before reset
+        // Every miss was submitted after reset() returned; a hit may land either side of it
+        assertEquals(50, metrics.missCount());
+        assertTrue(metrics.hitCount() <= 50, "hits " + metrics.hitCount());
     }
 }

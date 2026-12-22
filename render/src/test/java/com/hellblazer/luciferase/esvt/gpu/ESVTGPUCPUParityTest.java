@@ -662,8 +662,19 @@ class ESVTGPUCPUParityTest {
             }
         }
 
-        // This test is for diagnostics, no assertion failure
-        assertTrue(true, "Diagnostic test completed");
+        // Every ray is in exactly one class, and each mismatch has its detail line
+        assertEquals(FRAME_SIZE * FRAME_SIZE, result.totalRays);
+        assertEquals(result.totalRays, result.matches + result.hitMismatches + result.positionMismatches
+                                       + result.distanceMismatches);
+        assertEquals(result.totalRays - result.matches, result.mismatchDetails.size());
+        // Most rays of this sparse sphere miss, so agreement over all rays says little: hold the hits as well
+        assertTrue(result.cpuHits > 0, "the view shows nothing of the sphere");
+        // Devices differ on grazing rays: the tolerance of the multi-view parity test above
+        assertTrue(result.agreedHits >= 0.98 * result.cpuHits,
+                   "kernel reproduces " + result.agreedHits + " of " + result.cpuHits + " CPU hits");
+        assertTrue(result.gpuHits - result.agreedHits <= Math.max(1, result.cpuHits / 50),
+                   (result.gpuHits - result.agreedHits) + " hits only the kernel reports");
+        assertTrue(result.accuracy >= ACCURACY_THRESHOLD, "accuracy " + result.accuracy);
     }
 
     /**

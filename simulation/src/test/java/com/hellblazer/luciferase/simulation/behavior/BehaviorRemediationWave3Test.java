@@ -35,9 +35,12 @@ class BehaviorRemediationWave3Test {
      * A trivial behavior that returns zero velocity and records dispatch.
      */
     private static final class CountingBehavior implements EntityBehavior {
+        private final java.util.List<String> dispatched = new java.util.ArrayList<>();
+
         @Override
         public Vector3f computeVelocity(String entityId, Point3f position, Vector3f velocity,
                                         EnhancedBubble bubble, float deltaTime) {
+            dispatched.add(entityId);
             return new Vector3f();
         }
 
@@ -90,10 +93,11 @@ class BehaviorRemediationWave3Test {
         bubble.addEntity("untyped", new Point3f(2f, 2f, 2f), "plain-content");
 
         // Resolves without error for both typed and untyped content.
-        assertNotNull(composite.computeVelocity("prey", new Point3f(1f, 1f, 1f),
-                                                new Vector3f(), bubble, 0.016f));
-        assertNotNull(composite.computeVelocity("untyped", new Point3f(2f, 2f, 2f),
-                                                new Vector3f(), bubble, 0.016f));
+        composite.computeVelocity("prey", new Point3f(1f, 1f, 1f), new Vector3f(), bubble, 0.016f);
+        composite.computeVelocity("untyped", new Point3f(2f, 2f, 2f), new Vector3f(), bubble, 0.016f);
+
+        assertEquals(java.util.List.of("prey"), preyBehavior.dispatched, "the PREY entity goes to the PREY behaviour");
+        assertEquals(java.util.List.of("untyped"), defaultBehavior.dispatched, "the rest go to the default");
     }
 
     // ---- Luciferase-0frcy.77: flank direction perpendicular in 3D ----

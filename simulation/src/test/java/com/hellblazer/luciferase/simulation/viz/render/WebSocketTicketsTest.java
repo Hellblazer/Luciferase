@@ -141,6 +141,7 @@ class WebSocketTicketsTest {
             start.countDown();
             for (var thread : pool) {
                 thread.join(60_000);
+                assertFalse(thread.isAlive(), "thread did not finish");
             }
             assertEquals(1, wins.get(), "round " + round + ": a ticket redeems once however many threads try");
         }

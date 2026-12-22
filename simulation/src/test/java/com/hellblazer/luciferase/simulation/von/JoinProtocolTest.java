@@ -266,9 +266,11 @@ public class JoinProtocolTest {
         assertEquals(11, index.size(), "Index should have 11 bubbles after join");
 
         // Verify joiner has at least one neighbor from cluster
-        assertTrue(joinerNode.neighbors().size() > 0 || cluster.stream()
-                       .anyMatch(n -> n.neighbors().contains(joiner.id())),
-                  "Joiner should be connected to cluster");
+        assertFalse(joinerNode.neighbors().isEmpty(), "Joiner should be connected to cluster");
+        for (var node : cluster) {
+            assertEquals(joinerNode.neighbors().contains(node.id()), node.neighbors().contains(joiner.id()),
+                         "the connection is known at both ends: " + node.id());
+        }
     }
 
     /**

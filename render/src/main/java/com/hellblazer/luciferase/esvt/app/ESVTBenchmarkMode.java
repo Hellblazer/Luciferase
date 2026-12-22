@@ -156,7 +156,7 @@ public class ESVTBenchmarkMode {
             progress("Nodes: " + data.nodeCount());
             progress("Leaves: " + data.leafCount());
             progress("Max depth: " + data.maxDepth());
-            progress("Load time: " + String.format("%.2f", loadTimeMs) + " ms");
+            progress("Load time: " + String.format(Locale.ROOT, "%.2f", loadTimeMs) + " ms");
 
             traversal = new ESVTTraversal();
             return true;
@@ -190,7 +190,7 @@ public class ESVTBenchmarkMode {
         var totalRays = config.warmupIterations * warmupRays.size();
         var raysPerSecond = totalRays / (warmupTimeMs / 1000.0);
 
-        progress("Warmup complete: " + String.format("%.2f", warmupTimeMs) + " ms");
+        progress("Warmup complete: " + String.format(Locale.ROOT, "%.2f", warmupTimeMs) + " ms");
         progress("Warmup throughput: " + formatNumber(raysPerSecond) + " rays/sec");
     }
 
@@ -343,13 +343,13 @@ public class ESVTBenchmarkMode {
         out.println("  ─────────────────────────────────────");
         out.println("    Total rays:     " + formatNumber(result.totalRays));
         out.println("    Hits/Misses:    " + result.totalHits + " / " + result.totalMisses);
-        out.println("    Hit rate:       " + String.format("%.1f%%", result.hitRate * 100));
+        out.println("    Hit rate:       " + String.format(Locale.ROOT, "%.1f%%", result.hitRate * 100));
         out.println();
         out.println("    Rays/second:    " + formatNumber(result.raysPerSecond));
-        out.println("    Avg time/ray:   " + String.format("%.2f", result.avgTimePerRayNs) + " ns");
-        out.println("    Min time:       " + String.format("%.2f", result.minTimeMs) + " ms");
-        out.println("    Max time:       " + String.format("%.2f", result.maxTimeMs) + " ms");
-        out.println("    Std dev:        " + String.format("%.2f", result.stdDevMs) + " ms");
+        out.println("    Avg time/ray:   " + String.format(Locale.ROOT, "%.2f", result.avgTimePerRayNs) + " ns");
+        out.println("    Min time:       " + String.format(Locale.ROOT, "%.2f", result.minTimeMs) + " ms");
+        out.println("    Max time:       " + String.format(Locale.ROOT, "%.2f", result.maxTimeMs) + " ms");
+        out.println("    Std dev:        " + String.format(Locale.ROOT, "%.2f", result.stdDevMs) + " ms");
     }
 
     private PerformanceScore analyzePerformance() {
@@ -392,12 +392,12 @@ public class ESVTBenchmarkMode {
     private void reportPerformanceScore(PerformanceScore score) {
         out.println("  Performance Scores:");
         out.println("  ─────────────────────────────────────");
-        out.println("    Throughput:     " + String.format("%.1f", score.throughputScore) + " / 100");
-        out.println("    Latency:        " + String.format("%.1f", score.latencyScore) + " / 100");
-        out.println("    Consistency:    " + String.format("%.1f", score.consistencyScore) + " / 100");
-        out.println("    Hit Rate:       " + String.format("%.1f", score.hitRateScore) + " / 100");
+        out.println("    Throughput:     " + String.format(Locale.ROOT, "%.1f", score.throughputScore) + " / 100");
+        out.println("    Latency:        " + String.format(Locale.ROOT, "%.1f", score.latencyScore) + " / 100");
+        out.println("    Consistency:    " + String.format(Locale.ROOT, "%.1f", score.consistencyScore) + " / 100");
+        out.println("    Hit Rate:       " + String.format(Locale.ROOT, "%.1f", score.hitRateScore) + " / 100");
         out.println("  ─────────────────────────────────────");
-        out.println("    Overall:        " + String.format("%.1f", score.overallScore) + " / 100");
+        out.println("    Overall:        " + String.format(Locale.ROOT, "%.1f", score.overallScore) + " / 100");
         out.println("    Grade:          " + score.grade);
     }
 
@@ -408,7 +408,7 @@ public class ESVTBenchmarkMode {
 
             // Data rows
             for (var result : results) {
-                writer.printf("%s,%d,%d,%d,%.4f,%.0f,%.2f,%.2f,%.2f,%.2f%n",
+                writer.printf(Locale.ROOT, "%s,%d,%d,%d,%.4f,%.0f,%.2f,%.2f,%.2f,%.2f%n",
                         result.name,
                         result.totalRays,
                         result.totalHits,
@@ -654,13 +654,13 @@ public class ESVTBenchmarkMode {
 
     private static String formatNumber(double n) {
         if (n >= 1_000_000_000) {
-            return String.format("%.1f B", n / 1_000_000_000);
+            return String.format(Locale.ROOT, "%.1f B", n / 1_000_000_000);
         } else if (n >= 1_000_000) {
-            return String.format("%.1f M", n / 1_000_000);
+            return String.format(Locale.ROOT, "%.1f M", n / 1_000_000);
         } else if (n >= 1_000) {
-            return String.format("%.1f K", n / 1_000);
+            return String.format(Locale.ROOT, "%.1f K", n / 1_000);
         } else {
-            return String.format("%.0f", n);
+            return String.format(Locale.ROOT, "%.0f", n);
         }
     }
 }

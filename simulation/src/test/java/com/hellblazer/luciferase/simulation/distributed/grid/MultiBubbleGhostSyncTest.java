@@ -464,7 +464,7 @@ class MultiBubbleGhostSyncTest {
                                                           float deltaTime) {
                 inTick.countDown();
                 try {
-                    release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                    assertTrue(release.await(60, java.util.concurrent.TimeUnit.SECONDS), "timed out");
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -545,7 +545,7 @@ class MultiBubbleGhostSyncTest {
         behavior.onCall = () -> {
             inTick.countDown();
             try {
-                release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                assertTrue(release.await(60, java.util.concurrent.TimeUnit.SECONDS), "timed out");
             } catch (InterruptedException e) {
                 behavior.interrupted.set(true);
                 Thread.currentThread().interrupt();

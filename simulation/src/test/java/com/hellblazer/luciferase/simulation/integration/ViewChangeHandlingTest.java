@@ -260,8 +260,9 @@ class ViewChangeHandlingTest {
 
         // After partition, migrate entityP1 in partition A
         var migrateResult = bubble0.stateMachine.transition(entityP1, EntityMigrationState.MIGRATING_OUT);
-        assertTrue(migrateResult.success || !migrateResult.success,
-                  "Transition should attempt (may fail if view unstable)");
+        // Starting a migration needs no stable view; only the hand-over does
+        assertTrue(migrateResult.success, migrateResult.reason);
+        assertEquals(EntityMigrationState.MIGRATING_OUT, bubble0.stateMachine.getState(entityP1));
 
         // Partition lasts for some ticks
         for (int i = 0; i < 3; i++) {

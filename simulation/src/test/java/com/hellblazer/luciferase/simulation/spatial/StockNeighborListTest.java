@@ -415,7 +415,8 @@ class StockNeighborListTest {
         }
         latch.countDown();
         for (var w : workers) {
-            w.join(10_000);
+            w.join(60_000);
+            assertFalse(w.isAlive(), "thread did not finish");
         }
 
         assertTrue(list.getStockNeighborCount() <= cap,

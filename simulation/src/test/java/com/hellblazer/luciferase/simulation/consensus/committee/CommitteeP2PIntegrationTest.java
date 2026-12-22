@@ -101,11 +101,11 @@ public class CommitteeP2PIntegrationTest {
     public void tearDown() throws Exception {
         if (proposerServer != null) {
             proposerServer.shutdown();
-            proposerServer.awaitTermination(2, TimeUnit.SECONDS);
+            assertTrue(proposerServer.awaitTermination(60, TimeUnit.SECONDS), "timed out");
         }
         if (memberServer != null) {
             memberServer.shutdown();
-            memberServer.awaitTermination(2, TimeUnit.SECONDS);
+            assertTrue(memberServer.awaitTermination(60, TimeUnit.SECONDS), "timed out");
         }
     }
 
