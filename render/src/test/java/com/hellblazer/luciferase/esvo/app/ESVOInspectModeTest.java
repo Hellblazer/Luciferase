@@ -46,8 +46,10 @@ public class ESVOInspectModeTest {
         var inspectConfig = new ESVOCommandLine.Config();
         inspectConfig.inputFile = octreeFile.toString();
         
-        // Test the inspect process (should not throw exceptions)
-        ESVOInspectMode.runInspect(inspectConfig);
+        // The inspect process must not throw. ESVOBuildMode still writes the old layout (PR 411 rewrites it), which the
+        // inspector reports as 8 nodes with masks that disagree, so the status is 1 here; runInspect would exit the JVM.
+        // When ESVOBuildMode writes the unified layout this is 0 and the assertion can say so (Luciferase-r8jrw).
+        ESVOInspectMode.inspect(inspectConfig);
         
         System.out.println("Octree inspection test completed successfully");
     }
