@@ -137,11 +137,11 @@ class MultiBubbleSimulationMigrationTest {
     void testMigrationWithMultipleTicks() {
         simulation.start();
 
-        // Let it run for several ticks
-        try {
-            Thread.sleep(50);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        // Wait for the timer's first tick. A fixed 50 ms sleep failed on a stalled CI runner
+        // (main run 50721715019, 2026-12-21), so poll with a long deadline.
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        while (simulation.getTickCount() == 0 && System.nanoTime() < deadline) {
+            java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L);
         }
 
         var tickCount = simulation.getTickCount();
@@ -149,8 +149,7 @@ class MultiBubbleSimulationMigrationTest {
 
         simulation.stop();
 
-        // Should have executed multiple ticks
-        assertTrue(tickCount > 0, "Simulation should have ticked");
+        assertTrue(tickCount > 0, "Simulation should have ticked within 10 seconds of start");
 
         // Metrics should be consistent
         assertTrue(metrics.getTotalMigrations() >= 0);
