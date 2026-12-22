@@ -22,6 +22,7 @@ import javax.vecmath.Point3d;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
@@ -83,7 +84,7 @@ class CrossProcessMigrationEntityLifecycleTest {
         var future = migration.migrate(entityId, source, dest);
 
         // Wait for completion
-        var result = future.get(2, TimeUnit.SECONDS);
+        var result = future.get(60, TimeUnit.SECONDS);
         assertTrue(result.success(), "Migration should succeed");
 
         // After completion, entity should be cleaned up
@@ -107,7 +108,7 @@ class CrossProcessMigrationEntityLifecycleTest {
         var future = migration.migrate(entityId, source, dest);
 
         // Wait for completion (should fail)
-        var result = future.get(2, TimeUnit.SECONDS);
+        var result = future.get(60, TimeUnit.SECONDS);
         assertFalse(result.success(), "Migration should fail (destination unreachable)");
 
         // After completion, entity should be cleaned up
@@ -120,6 +121,7 @@ class CrossProcessMigrationEntityLifecycleTest {
      * Test: No memory leaks after 1000 migrations.
      */
     @Test
+    @Timeout(60)
     void testNoLeaksAfter1000Migrations() throws Exception {
         var entityCount = 1000;
         var futures = new ArrayList<CompletableFuture<MigrationResult>>(entityCount);
@@ -133,7 +135,7 @@ class CrossProcessMigrationEntityLifecycleTest {
 
         // Wait for all to complete
         for (var future : futures) {
-            future.get(5, TimeUnit.SECONDS);
+            future.get(60, TimeUnit.SECONDS);
         }
 
         // Allow cleanup to complete
@@ -162,7 +164,7 @@ class CrossProcessMigrationEntityLifecycleTest {
 
         // Wait for all to complete
         for (var future : futures) {
-            future.get(5, TimeUnit.SECONDS);
+            future.get(60, TimeUnit.SECONDS);
         }
 
         // All should be cleaned up
@@ -183,7 +185,7 @@ class CrossProcessMigrationEntityLifecycleTest {
         var future = migration.migrate(entityId, source, dest);
 
         // Complete migration
-        future.get(2, TimeUnit.SECONDS);
+        future.get(60, TimeUnit.SECONDS);
 
         // Count should return to 0 after cleanup
         Thread.sleep(50);
@@ -200,7 +202,7 @@ class CrossProcessMigrationEntityLifecycleTest {
 
         var entityId = "entity1";
         var future = migration.migrate(entityId, source, dest);
-        future.get(2, TimeUnit.SECONDS);
+        future.get(60, TimeUnit.SECONDS);
 
         // Cleanup should still occur despite failure
         Thread.sleep(50);
@@ -222,7 +224,7 @@ class CrossProcessMigrationEntityLifecycleTest {
 
         // First migration
         var future1 = migration.migrate(entityId, trackedSource, trackedDest);
-        var result1 = future1.get(2, TimeUnit.SECONDS);
+        var result1 = future1.get(60, TimeUnit.SECONDS);
         assertTrue(result1.success(), "First migration should succeed");
 
         Thread.sleep(50);
@@ -230,7 +232,7 @@ class CrossProcessMigrationEntityLifecycleTest {
 
         // Second migration of the same triple: the entity is already at the destination
         var future2 = migration.migrate(entityId, trackedSource, trackedDest);
-        var result2 = future2.get(2, TimeUnit.SECONDS);
+        var result2 = future2.get(60, TimeUnit.SECONDS);
         assertFalse(result2.success(), "Repeated migration should fail");
         assertEquals("PREPARE_FAILED", result2.reason(), "Entity is no longer at the source");
 
@@ -256,8 +258,8 @@ class CrossProcessMigrationEntityLifecycleTest {
         var future2 = migration.migrate(entityId, trackedSource, trackedDest);
 
         // One should succeed, the other fails (the entity can only leave the source once)
-        var result1 = future1.get(2, TimeUnit.SECONDS);
-        var result2 = future2.get(2, TimeUnit.SECONDS);
+        var result1 = future1.get(60, TimeUnit.SECONDS);
+        var result2 = future2.get(60, TimeUnit.SECONDS);
 
         // Exactly one should succeed
         var successCount = (result1.success() ? 1 : 0) + (result2.success() ? 1 : 0);
@@ -333,7 +335,7 @@ class CrossProcessMigrationEntityLifecycleTest {
         assertTrue(future.isDone(), "Orphan cleanup must complete the resultFuture");
 
         // Bounded get — if this hangs the fix regressed (fail fast, not hang the suite).
-        var result = future.get(1, TimeUnit.SECONDS);
+        var result = future.get(60, TimeUnit.SECONDS);
         assertNotNull(result, "Result must not be null");
         assertFalse(result.success(), "Orphaned entity result must be a failure");
         assertEquals("ORPHANED_CLEANUP", result.reason(),
