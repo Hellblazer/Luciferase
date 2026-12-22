@@ -12,19 +12,6 @@
    "reasons": [],
    "decision": "accepted: helper class; it implements the gate that other tests use, and holds no tests of its own. (owner, 2026-12-22)"
   },
-  "lucien/src/test/java/com/hellblazer/luciferase/lucien/balancing/fault/PhaseA2FaultTolerantDistributedForestTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 1,
-   "enabled_if_env": 0,
-   "requires_javafx": 0,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [
-    "Failover coordinator not yet implemented"
-   ],
-   "decision": "proposed: failover coordinator is not implemented (@Disabled reason); the test waits for it."
-  },
   "lucien/src/test/java/com/hellblazer/luciferase/lucien/benchmark/DSOCBenchmarkRunner.java": {
    "annotations": 0,
    "env_reads": 0,

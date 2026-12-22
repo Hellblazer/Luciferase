@@ -50,7 +50,6 @@ On 2026-12-20 there were 22 sites in 15 files; the table below omits the three f
 
 | Module | File | Sites | Reason |
 | --- | --- | --- | --- |
-| lucien | `PhaseA2FaultTolerantDistributedForestTest.java` | 1 | Failover coordinator not yet implemented |
 | lucien | `DSOCBenchmarkRunner.java` | 1 | Manual benchmark - run explicitly when needed |
 | lucien | `DSOCPerformanceBenchmark.java` | 1 | JMH benchmark - run manually |
 | render | `BatchKernelValidationTest.java` | 1 | ByteBuffer epsilon tolerance comparison needs refinement - skipping for now |
