@@ -73,7 +73,7 @@ class RegionBuilderTest {
         var octreeData = regionBuilder.buildESVO(emptyVoxels);
 
         // Verify minimal structure (OctreeBuilder returns minimal structure for empty input)
-        assertNotNull(octreeData, "ESVO octree data should not be null even for empty input");
+        assertEquals(0, octreeData.getNodeCount(), "no voxels, no nodes");
     }
 
     @Test
@@ -718,7 +718,7 @@ class RegionBuilderTest {
     void testConstructor_acceptsMinimumPoolSize() {
         // buildPoolSize=1 should be valid
         try (var builder = new RegionBuilder(1, 100, 10, 64)) {
-            assertNotNull(builder);
+            assertBuilds(builder);
         }
     }
 
@@ -726,7 +726,7 @@ class RegionBuilderTest {
     void testConstructor_acceptsRecommendedPoolSize() {
         // buildPoolSize=4 (within recommended 2-8 range) should be valid
         try (var builder = new RegionBuilder(4, 100, 10, 64)) {
-            assertNotNull(builder);
+            assertBuilds(builder);
         }
     }
 
@@ -737,7 +737,7 @@ class RegionBuilderTest {
         int excessivePoolSize = Runtime.getRuntime().availableProcessors() + 10;
 
         try (var builder = new RegionBuilder(excessivePoolSize, 100, 10, 64)) {
-            assertNotNull(builder);
+            assertBuilds(builder);
             // Construction should succeed despite warning
         }
     }
@@ -881,5 +881,16 @@ class RegionBuilderTest {
         assertEquals(0, builder.queuedTicketCount());
         held.runAll();   // a dropped task that runs late finds its ticket claimed and does nothing
         assertEquals(0, builder.getTotalBuilds());
+    }
+
+    /** The builder's pool takes a request and completes it. */
+    private static void assertBuilds(RegionBuilder builder) {
+        var region = new RegionId(1L, 0);
+        var request = new RegionBuilder.BuildRequest(region, List.of(new Point3f(0.5f, 0.5f, 0.5f)),
+                                                     new RegionBounds(0f, 0f, 0f, 1f, 1f, 1f), 0, true,
+                                                     RegionBuilder.BuildType.ESVO, 0L);
+        var built = assertDoesNotThrow(() -> builder.build(request).get(60, TimeUnit.SECONDS));
+        assertEquals(region, built.regionId());
+        assertTrue(built.serializedData().length > 0, "one position must give data");
     }
 }

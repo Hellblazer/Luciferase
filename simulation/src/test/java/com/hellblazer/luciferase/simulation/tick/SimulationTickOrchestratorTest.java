@@ -72,25 +72,27 @@ class SimulationTickOrchestratorTest {
 
     @Test
     void testVelocityBufferSwapping() {
-        // Given: FlockingBehavior that supports buffer swapping
+        var swaps = new java.util.concurrent.atomic.AtomicInteger();
+        var flocking = new com.hellblazer.luciferase.simulation.behavior.FlockingBehavior() {
+            @Override
+            public void swapVelocityBuffers() {
+                swaps.incrementAndGet();
+                super.swapVelocityBuffers();
+            }
+        };
         var orchestrator = SimulationTickOrchestrator.create(
             testClock,
             gridConfig,
             bubbleGrid,
-            behavior,
+            flocking,
             metrics,
             (bubble, deltaTime) -> {} // No-op entity update
         );
 
-        // Verify initial state
-        assertNotNull(behavior);
-
-        // When: Execute tick
+        orchestrator.executeTick();
         orchestrator.executeTick();
 
-        // Then: Buffer swap was called (verify no exception thrown)
-        // FlockingBehavior.swapVelocityBuffers() creates new ConcurrentHashMap
-        // We can't directly verify internal state, but no exception means success
+        assertEquals(2, swaps.get(), "each tick swaps the velocity buffers once");
     }
 
     @Test

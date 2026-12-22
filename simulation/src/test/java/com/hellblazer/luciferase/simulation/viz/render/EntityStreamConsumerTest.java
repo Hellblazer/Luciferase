@@ -428,8 +428,11 @@ class EntityStreamConsumerTest {
 
     @Test
     void testClockInjection() {
-        var testClock = new TestClock(0L);
-        testClock.setTime(12345L);
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        com.hellblazer.luciferase.common.time.Clock testClock = () -> {
+            reads.incrementAndGet();
+            return 12345L;
+        };
 
         var upstream = new UpstreamConfig(
             URI.create("ws://localhost:99999/ws/entities"),
@@ -439,7 +442,9 @@ class EntityStreamConsumerTest {
         var consumer = new EntityStreamConsumer(List.of(upstream), regionManager, testClock);
 
         // Verify clock is injected (implementation will use clock for lastAttemptMs)
-        assertNotNull(consumer);
+        consumer.start();   // the clock stamps each upstream's connection attempt
+
+        assertTrue(reads.get() >= 1, "the injected clock must be the one that is read");
 
         consumer.close();
     }

@@ -162,7 +162,9 @@ class ViewportTrackerSmokeTest {
 
         // First diff should have added regions
         var diff1 = tracker.diffViewport("client1");
-        assertNotNull(diff1);
+        var region = regionManager.regionForPosition(128f, 128f, 128f);
+        assertEquals(java.util.List.of(region), diff1.added().stream().map(v -> v.regionId()).toList(),
+                     "the first diff adds what is in view");
 
         // Move camera to different location
         var viewport2 = new ClientViewport(
@@ -178,7 +180,9 @@ class ViewportTrackerSmokeTest {
 
         // Second diff should show changes
         var diff2 = tracker.diffViewport("client1");
-        assertNotNull(diff2);
+        // the second viewport looks back at the same region from the other side
+        assertEquals(java.util.Set.of(), diff2.added());
+        assertEquals(java.util.Set.of(), diff2.removed());
     }
 
     @Test

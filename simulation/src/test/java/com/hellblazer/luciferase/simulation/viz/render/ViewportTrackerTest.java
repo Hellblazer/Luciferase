@@ -77,6 +77,7 @@ class ViewportTrackerTest {
 
     @Test
     void testUpdateViewport() {
+        regionManager.updateEntity("e1", 512f, 512f, 300f, "PREY");
         tracker.registerClient("client1");
 
         var viewport = new ClientViewport(
@@ -94,7 +95,8 @@ class ViewportTrackerTest {
 
         // Viewport update should enable visibility queries
         var visible = tracker.visibleRegions("client1");
-        assertNotNull(visible, "Visible regions query should succeed after viewport update");
+        assertEquals(java.util.List.of(regionManager.regionForPosition(512f, 512f, 300f)),
+                     visible.stream().map(v -> v.regionId()).toList(), "the region ahead of the eye is visible");
     }
 
     @Test

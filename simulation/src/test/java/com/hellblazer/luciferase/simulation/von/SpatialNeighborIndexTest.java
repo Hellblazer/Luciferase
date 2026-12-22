@@ -214,7 +214,10 @@ public class SpatialNeighborIndexTest {
 
         // Note: Result depends on BubbleBounds.overlaps() implementation
         // This test validates the delegation, not the overlap algorithm
-        assertNotNull(overlaps, "Should return a boolean result");
+        // Each bubble's entities span 0.9 units, so these two boxes are apart and a bubble 0.5 units off is not
+        assertFalse(overlaps, "boxes 4 units apart do not overlap");
+        var near = wrapBubble(createBubble(new Point3f(10.5f, 10.5f, 10.0f), 100));
+        assertTrue(index.isEnclosingNeighbor(node1, near), "boxes that share space overlap");
     }
 
     /**
