@@ -83,7 +83,7 @@ class SpatialIndexClockInjectionTest {
         var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
         octree.setClock(new SteppingClock());
 
-        // one read at the start, one at the end; this balancer reports nanoseconds
+        // one read at the start, one at the end
         assertEquals(SteppingClock.STEP * 1_000_000, octree.rebalanceTree().timeTaken());
     }
 
@@ -92,8 +92,8 @@ class SpatialIndexClockInjectionTest {
         var pyramid = new PyramidIndex<LongEntityID, String>(new SequentialLongIDGenerator());
         pyramid.setClock(new SteppingClock());
 
-        // one read at the start, one at the end; this balancer reports milliseconds
-        assertEquals(SteppingClock.STEP, pyramid.rebalanceTree().timeTaken());
+        // one read at the start, one at the end; nanoseconds, as the octree's balancer reports
+        assertEquals(SteppingClock.STEP * 1_000_000, pyramid.rebalanceTree().timeTaken());
     }
 
     @Test
@@ -130,6 +130,40 @@ class SpatialIndexClockInjectionTest {
 
         assertEquals(1, result.nodesProcessed);
         assertEquals(3_000_000L, result.processingTimeNanos);
+    }
+
+    @Test
+    void nodeLockCleanupAgesAgainstItsClock() {
+        var clock = new TestClock(1_000);
+        var locking = locking(clock);
+        locking.executeWrite(1L, () -> null);
+        clock.advance(500);
+        locking.executeRead(2L, () -> null);
+        clock.advance(600); // ages: node 1, 1100 ms; node 2, 600 ms
+
+        locking.cleanupUnusedLocks(1_000);
+
+        assertEquals(1, locking.getLockingStatistics().get("totalNodeLocks"));
+    }
+
+    @Test
+    void nodeLockCleanupKeepsALockThatIsHeld() {
+        var clock = new TestClock(1_000);
+        var locking = locking(clock);
+        var held = locking.acquireWriteLock(3L);
+        clock.advance(10_000);
+
+        locking.cleanupUnusedLocks(1_000);
+        assertEquals(1, locking.getLockingStatistics().get("totalNodeLocks"));
+
+        locking.releaseLock(3L, held.getStamp(), held.isOptimistic(), true);
+        locking.cleanupUnusedLocks(1_000);
+        assertEquals(0, locking.getLockingStatistics().get("totalNodeLocks"));
+    }
+
+    private static FineGrainedLockingStrategy<LongEntityID, String> locking(TestClock clock) {
+        return new FineGrainedLockingStrategy<>(new Octree<>(new SequentialLongIDGenerator()),
+                                                FineGrainedLockingStrategy.defaultConfig(), clock);
     }
 
     @Test

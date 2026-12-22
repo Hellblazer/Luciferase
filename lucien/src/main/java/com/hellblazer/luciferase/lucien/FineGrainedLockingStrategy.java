@@ -98,7 +98,7 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
      * Acquire read lock and return lock result for manual management
      */
     public LockResult acquireReadLock(long nodeIndex) {
-        NodeLock nodeLock = getOrCreateNodeLock(nodeIndex);
+        NodeLock nodeLock = pin(nodeIndex); // until releaseLock
 
         if (config.isUseOptimisticReads() && config.getMode() == LockingConfig.LockingMode.OPTIMISTIC) {
             long stamp = nodeLock.tryOptimisticRead();
@@ -111,6 +111,7 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
         try {
             long stamp = nodeLock.tryReadLock(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
             if (stamp == 0) {
+                unpin(nodeIndex);
                 return LockResult.failure(new RuntimeException("Failed to acquire read lock"));
             }
 
@@ -118,6 +119,7 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
             return LockResult.success(stamp, false);
 
         } catch (Exception e) {
+            unpin(nodeIndex);
             return LockResult.failure(e);
         }
     }
@@ -126,11 +128,12 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
      * Acquire write lock and return lock result for manual management
      */
     public LockResult acquireWriteLock(long nodeIndex) {
-        NodeLock nodeLock = getOrCreateNodeLock(nodeIndex);
+        NodeLock nodeLock = pin(nodeIndex); // until releaseLock
 
         try {
             long stamp = nodeLock.tryWriteLock(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
             if (stamp == 0) {
+                unpin(nodeIndex);
                 return LockResult.failure(new RuntimeException("Failed to acquire write lock"));
             }
 
@@ -138,20 +141,22 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
             return LockResult.success(stamp, false);
 
         } catch (Exception e) {
+            unpin(nodeIndex);
             return LockResult.failure(e);
         }
     }
 
     /**
-     * Clean up unused node locks to prevent memory leaks
+     * Remove the node locks that nobody is using and that were last acquired more than {@code maxAgeMs} ago.
      */
     public void cleanupUnusedLocks(long maxAgeMs) {
         long cutoffTime = clock.currentTimeMillis() - maxAgeMs;
 
-        nodeLocks.entrySet().removeIf(entry -> {
-            NodeLock lock = entry.getValue();
-            return lock.getLastAccessTime() < cutoffTime && lock.getAccessCount() == 0;
-        });
+        for (var nodeIndex : nodeLocks.keySet()) {
+            // computeIfPresent excludes pin, so a lock cannot be removed between being handed out and being taken
+            nodeLocks.computeIfPresent(nodeIndex, (k, lock) -> lock.pins == 0
+                                                               && lock.getLastAccessTime() < cutoffTime ? null : lock);
+        }
     }
 
     /**
@@ -230,6 +235,7 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
             }
         } finally {
             releaseLockTracking(nodeIndex);
+            unpin(nodeIndex);
         }
     }
 
@@ -288,78 +294,98 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
     }
 
     private <T> T executeRead(long nodeIndex, Supplier<T> operation, int retriesLeft) {
-        NodeLock nodeLock = getOrCreateNodeLock(nodeIndex);
-
-        if (config.isUseOptimisticReads() && config.getMode() != LockingConfig.LockingMode.CONSERVATIVE) {
-            // Try optimistic read first
-            long stamp = nodeLock.tryOptimisticRead();
-            if (stamp != 0) {
-                T result = operation.get();
-                if (nodeLock.validate(stamp)) {
-                    return result;
-                }
-                // Optimistic read failed, fall back to read lock
-            }
-        }
-
-        // Use read lock
-        long stamp = 0;
+        NodeLock nodeLock = pin(nodeIndex);
         try {
-            stamp = nodeLock.tryReadLock(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
-            if (stamp == 0) {
-                throw new RuntimeException("Failed to acquire read lock for node " + nodeIndex);
+
+            if (config.isUseOptimisticReads() && config.getMode() != LockingConfig.LockingMode.CONSERVATIVE) {
+                // Try optimistic read first
+                long stamp = nodeLock.tryOptimisticRead();
+                if (stamp != 0) {
+                    T result = operation.get();
+                    if (nodeLock.validate(stamp)) {
+                        return result;
+                    }
+                    // Optimistic read failed, fall back to read lock
+                }
             }
 
-            trackLockAcquisition(nodeIndex);
-            return operation.get();
+            // Use read lock
+            long stamp = 0;
+            try {
+                stamp = nodeLock.tryReadLock(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
+                if (stamp == 0) {
+                    throw new RuntimeException("Failed to acquire read lock for node " + nodeIndex);
+                }
 
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException("Interrupted while acquiring read lock", e);
-        } catch (Exception e) {
-            if (retriesLeft > 0) {
-                return executeRead(nodeIndex, operation, retriesLeft - 1);
+                trackLockAcquisition(nodeIndex);
+                return operation.get();
+
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException("Interrupted while acquiring read lock", e);
+            } catch (Exception e) {
+                if (retriesLeft > 0) {
+                    return executeRead(nodeIndex, operation, retriesLeft - 1);
+                }
+                throw new RuntimeException("Read operation failed after retries", e);
+            } finally {
+                if (stamp != 0) {
+                    nodeLock.unlockRead(stamp);
+                    releaseLockTracking(nodeIndex);
+                }
             }
-            throw new RuntimeException("Read operation failed after retries", e);
         } finally {
-            if (stamp != 0) {
-                nodeLock.unlockRead(stamp);
-                releaseLockTracking(nodeIndex);
-            }
+            unpin(nodeIndex);
         }
     }
 
     private <T> T executeWrite(long nodeIndex, Supplier<T> operation, int retriesLeft) {
-        NodeLock nodeLock = getOrCreateNodeLock(nodeIndex);
-        long stamp = 0;
-
+        NodeLock nodeLock = pin(nodeIndex);
         try {
-            stamp = nodeLock.tryWriteLock(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
-            if (stamp == 0) {
-                throw new RuntimeException("Failed to acquire write lock for node " + nodeIndex);
-            }
+            long stamp = 0;
 
-            trackLockAcquisition(nodeIndex);
-            return operation.get();
+            try {
+                stamp = nodeLock.tryWriteLock(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
+                if (stamp == 0) {
+                    throw new RuntimeException("Failed to acquire write lock for node " + nodeIndex);
+                }
 
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RuntimeException("Interrupted while acquiring write lock", e);
-        } catch (Exception e) {
-            if (retriesLeft > 0) {
-                return executeWrite(nodeIndex, operation, retriesLeft - 1);
+                trackLockAcquisition(nodeIndex);
+                return operation.get();
+
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException("Interrupted while acquiring write lock", e);
+            } catch (Exception e) {
+                if (retriesLeft > 0) {
+                    return executeWrite(nodeIndex, operation, retriesLeft - 1);
+                }
+                throw new RuntimeException("Write operation failed after retries", e);
+            } finally {
+                if (stamp != 0) {
+                    nodeLock.unlockWrite(stamp);
+                    releaseLockTracking(nodeIndex);
+                }
             }
-            throw new RuntimeException("Write operation failed after retries", e);
         } finally {
-            if (stamp != 0) {
-                nodeLock.unlockWrite(stamp);
-                releaseLockTracking(nodeIndex);
-            }
+            unpin(nodeIndex);
         }
     }
 
-    private NodeLock getOrCreateNodeLock(long nodeIndex) {
-        return nodeLocks.computeIfAbsent(nodeIndex, k -> new NodeLock(clock));
+    /** The node's lock, created if need be, which cleanup leaves alone until the matching {@link #unpin}. */
+    private NodeLock pin(long nodeIndex) {
+        return nodeLocks.compute(nodeIndex, (k, existing) -> {
+            var lock = existing != null ? existing : new NodeLock(clock);
+            lock.pins++;
+            return lock;
+        });
+    }
+
+    private void unpin(long nodeIndex) {
+        nodeLocks.computeIfPresent(nodeIndex, (k, lock) -> {
+            lock.pins--;
+            return lock;
+        });
     }
 
     private void releaseLockTracking(long nodeIndex) {
@@ -446,6 +472,7 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
         private final    Clock         clock;
         private volatile long          lastAccessTime;
         private volatile int           accessCount    = 0;
+        private          int           pins           = 0; // read and written only inside nodeLocks.compute*
 
         private NodeLock(Clock clock) {
             this.clock = clock;

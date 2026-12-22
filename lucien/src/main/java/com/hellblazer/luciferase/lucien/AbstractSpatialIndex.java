@@ -2899,7 +2899,7 @@ implements SpatialIndex<Key, ID, Content>,
 
         @Override
         public RebalancingResult rebalanceTree() {
-            var startTime = clock.currentTimeMillis();
+            var startTime = clock.nanoTime();
             var nodesCreated = 0;
             var nodesRemoved = 0;
             var nodesMerged = 0;
@@ -2915,11 +2915,11 @@ implements SpatialIndex<Key, ID, Content>,
                     nodesSplit += modifications;
                 }
 
-                long timeTaken = clock.currentTimeMillis() - startTime;
+                long timeTaken = clock.nanoTime() - startTime;
                 return new RebalancingResult(nodesCreated, nodesRemoved, nodesMerged, nodesSplit, entitiesRelocated,
                                              timeTaken, true);
             } catch (Exception e) {
-                long timeTaken = clock.currentTimeMillis() - startTime;
+                long timeTaken = clock.nanoTime() - startTime;
                 return new RebalancingResult(0, 0, 0, 0, 0, timeTaken, false);
             }
         }
