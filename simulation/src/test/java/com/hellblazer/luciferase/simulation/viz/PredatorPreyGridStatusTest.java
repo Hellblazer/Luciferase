@@ -346,8 +346,11 @@ class PredatorPreyGridStatusTest {
             var wiring = new String[] {
                 "import { createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';",
                 "import { createEntityMotion } from './predator-prey-grid-motion.js';",
-                "entityMotion.frame(entities, performance.now());",
-                "entityMotion.draw(type, now, (index, x, y, z, dx, dy, dz) => {",
+                "entityMotion.frame(entities, performance.now(), tick);",
+                "updateEntities(data.entities, data.tick);",
+                "mesh.count = entityMotion.write(type, now, mesh.instanceMatrix.array, swim.array, entityScale, MAX_ENTITIES_PER_TYPE);",
+                "import { BODIES, createBody, swimShader } from './predator-prey-grid-bodies.js';",
+                "shader.vertexShader = swimShader(shader.vertexShader);",
                 "drawEntities(currentTime);",
                 "toggle: document.getElementById('toggle-reach'),",
                 "worldSize: () => worldSize,",

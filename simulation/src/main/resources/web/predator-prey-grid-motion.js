@@ -1,66 +1,174 @@
 /**
- * Entity motion between frames for predator-prey-grid.js. The server sends entity positions about 20 times a second and
- * the browser draws 60 or more, so the page draws each entity on the line from where it was shown when a frame arrived
- * to that frame's position, reaching it one frame interval later. What is shown therefore trails the newest frame by
- * up to one interval. No import, no DOM and no Three.js here, so the module runs under any JavaScript engine (the tests
- * run it under GraalJS; see TEST_FRAMEWORK_GUIDE.md).
+ * Entity motion for predator-prey-grid.js: where each entity is drawn, which way it faces and how its body moves. The
+ * server sends positions about 20 times a second and the browser draws 60 or more.
+ * <p>
+ * <b>Timeline.</b> Frames are placed on the server's tick, not on their arrival times, so a frame that arrives late or
+ * early does not change the speed anything is drawn at. The page draws a little in the past (two frame intervals) and
+ * interpolates between two received positions; it never extrapolates. The playhead follows the arrivals slowly, holds at
+ * the newest frame when frames stop, and jumps only after a gap too long to play through.
+ * <p>
+ * <b>Heading.</b> The velocity over one frame either side of the playhead, followed at a bounded turn rate and held when
+ * the entity is nearly still. The entity's up vector is carried along with each turn and then rolled toward upright
+ * plus a bank, at a bounded rate, so there is no flip when it swims straight up or down.
+ * <p>
+ * No import, no DOM and no Three.js here, so the module runs under any JavaScript engine (the tests run it under
+ * GraalJS; see TEST_FRAMEWORK_GUIDE.md). Drawing allocates nothing: results go into the caller's typed arrays.
  */
 
 const isNumber = (value) => typeof value === 'number' && Number.isFinite(value);
 
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
 
+const TWO_PI = 2 * Math.PI;
+
+/**
+ * How each species swims and turns. Speeds are simulation units per simulation second; turn and roll rates are radians
+ * per simulation second (at playback speed 2 they look twice as fast); tail beats are per wall second.
+ */
+export const SPECIES = {
+    PREY: {
+        cruise: 18, maxTurn: 3.0, maxRoll: 2.0, maxBank: 0.7, bankGain: 0.55,
+        beat: 0.9, beatPerSpeed: 1.5, beatBurst: 1.6,
+        amplitude: 0.045, amplitudePerSpeed: 0.035, amplitudeBurst: 0.035,
+        bendGain: 0.09, maxBend: 0.22
+    },
+    PREDATOR: {
+        cruise: 14, maxTurn: 2.0, maxRoll: 1.2, maxBank: 0.45, bankGain: 0.45,
+        beat: 0.4, beatPerSpeed: 0.65, beatBurst: 0.8,
+        amplitude: 0.028, amplitudePerSpeed: 0.022, amplitudeBurst: 0.022,
+        bendGain: 0.07, maxBend: 0.13
+    },
+    DEFAULT: {
+        cruise: 15, maxTurn: 2.5, maxRoll: 1.5, maxBank: 0.5, bankGain: 0.5,
+        beat: 0.8, beatPerSpeed: 1.0, beatBurst: 1.0,
+        amplitude: 0.02, amplitudePerSpeed: 0.01, amplitudeBurst: 0.01,
+        bendGain: 0.05, maxBend: 0.1
+    }
+};
+
+// Frames kept per entity. The playhead trails the newest by two intervals and reads one more either side; the rest is
+// room to play through a burst of frames without jumping.
+const HISTORY = 16;
+// Behind the newest frame by more than this many intervals, the playhead jumps instead of playing through.
+const MAX_BEHIND = 10;
+
+// Offsets into a track's state array.
+const FX = 0, FY = 1, FZ = 2;            // unit heading
+const UX = 3, UY = 4, UZ = 5;            // unit up, at right angles to the heading
+const HEADING = 6;                       // 1 once a heading has come from motion
+const SPEED = 7;                         // smoothed speed
+const YAW = 8;                           // smoothed yaw rate, positive turning left
+const PHASE = 9, BURST = 10, AMPLITUDE = 11, BEND = 12;
+const AGE = 13;                          // ms the entity has been shown
+const PX = 14, PY = 15, PZ = 16;         // position at the playhead
+const STATE_SIZE = 17;
+
+// Offsets into the scratch array. The draw loop's helpers hand numbers to each other through it: a JavaScript engine
+// may put every fraction passed to or returned from a function it has not inlined on the heap.
+const POSITION = 0, BACK = 3, AHEAD = 6;    // three coordinates each
+const VELOCITY = 9, SPEED_NOW = 12;
+const AXIS = 13, ANGLE = 16;
+const SCRATCH_SIZE = 17;
+
+function hash(id) {
+    let h = 2166136261;
+    for (let i = 0; i < id.length; i++) {
+        h = Math.imul(h ^ id.charCodeAt(i), 16777619);
+    }
+    return (h >>> 0) / 4294967296;
+}
+
 /**
  * Tracks entities across frames. Options, all optional:
- *   intervalMs     the frame interval assumed until two frames have arrived (50)
- *   minIntervalMs  the shortest interval a measured gap can give (10)
- *   maxIntervalMs  the longest; a longer gap between frames is a pause, not a rate: the entities jump to the new
- *                  frame and the interval is left as it was (2000, so frames up to 2 s apart, as at a playback
- *                  speed of 0.025, are still drawn between)
- *   smoothing      weight of the newest gap in the running interval, above 0 and at most 1 (0.2)
- *   minMove        a move shorter than this, in world units, keeps the entity's last heading (0.01)
- *   typeOf         entity -> the name of the group it is drawn in (its `type`, or 'DEFAULT')
+ *   intervalMs       the frame interval assumed until two frames have arrived (50)
+ *   maxIntervalMs    a longer gap between frames is a pause: the entities jump to the new frame (2000)
+ *   delayIntervals   how many frame intervals behind the newest frame the display runs (2)
+ *   secondsPerTick   simulation seconds in one tick of the frame's tick number (0.05)
+ *   minSpeed         slower than this, in units per second, an entity keeps its heading (1.5)
+ *   scaleInMs        how long a new entity takes to grow to full size (400)
+ *   species          per type, how it swims and turns ({@link SPECIES}; DEFAULT for a type it does not name)
+ *   typeOf           entity -> the name of the group it is drawn in (its `type`, or 'DEFAULT')
  */
 export function createEntityMotion(options = {}) {
-    const minIntervalMs = options.minIntervalMs ?? 10;
+    const startInterval = options.intervalMs ?? 50;
     const maxIntervalMs = options.maxIntervalMs ?? 2000;
-    const smoothing = options.smoothing ?? 0.2;
-    const minMove = options.minMove ?? 0.01;
+    const delayIntervals = options.delayIntervals ?? 2;
+    const secondsPerTick = options.secondsPerTick ?? 0.05;
+    const minSpeed = options.minSpeed ?? 1.5;
+    const scaleInMs = options.scaleInMs ?? 400;
+    const species = options.species ?? SPECIES;
     const typeOf = options.typeOf ?? ((entity) => entity.type || 'DEFAULT');
 
-    const tracks = new Map();   // id -> track
-    let groups = new Map();     // type -> tracks in frame order
-    let intervalMs = clamp(options.intervalMs ?? 50, minIntervalMs, maxIntervalMs);
-    let arrivedAt = null;
-    let serial = 0;
+    const tracks = new Map();       // id -> track
+    let groups = new Map();         // type -> tracks in frame order
     let skipped = 0;
 
-    // How far along the way to the newest frame the display is at `now`: 0 when it arrived, 1 an interval later.
-    function progress(now) {
-        if (arrivedAt === null) {
-            return 1;
-        }
-        return clamp((now - arrivedAt) / intervalMs, 0, 1);
+    // The frames: their place on the timeline (ticks, or frame counts when a frame has no tick), newest at `seq`.
+    const times = new Float64Array(HISTORY);
+    let seq = -1;                   // index of the newest frame
+    let firstSeq = 0;               // the oldest frame the history runs back to
+    let serial = 0;                 // one per call of frame()
+    let ticked = false;
+    let arrivedAt = null;
+    let gaps = 0;
+    let msPerUnit = startInterval;
+    let unitsPerFrame = 1;
+
+    let playhead = null;
+    let advancedAt = null;
+    let step = 0;                   // one per advance; a track is integrated once per step
+    let simDt = 0;                  // simulation seconds the last advance moved
+    let wallDt = 0;                 // wall ms the last advance covered
+
+    // The pair of frames the playhead is between, and the pairs either side of it that give the velocity.
+    let atLo = 0, atHi = 0, atA = 0;
+    let backLo = 0, backHi = 0, backA = 0, backTime = 0;
+    let aheadLo = 0, aheadHi = 0, aheadA = 0, aheadTime = 0;
+
+    function reset() {
+        firstSeq = seq + 1;
+        playhead = null;
+        gaps = 0;
     }
 
     /**
-     * Takes a frame's entities ({id, x, y, z, type}) that arrived at `now` (ms). An entity seen before starts from
-     * where it is shown at `now`; a new one starts at its position. Entities not in the frame are forgotten. An entry
-     * without an id or with a coordinate that is not a finite number is left out and counted by skipped().
+     * Takes a frame's entities ({id, x, y, z, type}) that arrived at `now` (ms), with the frame's tick number if it has
+     * one. A new entity starts at its position; one not in the frame is forgotten. An entry without an id or with a
+     * coordinate that is not a finite number is left out and counted by skipped().
      */
-    function frame(entities, now) {
-        const shown = progress(now);
-        let paused = false;
-        if (arrivedAt !== null) {
-            const gap = now - arrivedAt;
-            if (gap > maxIntervalMs) {
-                paused = true;
-            } else if (gap > 0) {
-                // One long gap (a stall) counts as at most four intervals, so it does not slow the motion for long.
-                const counted = Math.min(gap, 4 * intervalMs);
-                intervalMs = clamp(intervalMs + smoothing * (counted - intervalMs), minIntervalMs, maxIntervalMs);
+    function frame(entities, now, tick) {
+        const hasTick = isNumber(tick);
+        const newest = seq >= firstSeq ? times[seq % HISTORY] : null;
+        const time = hasTick ? tick : (newest === null ? 0 : newest + 1);
+        const restart = arrivedAt === null || newest === null || hasTick !== ticked
+            || now - arrivedAt > maxIntervalMs || time < newest;
+        // The same tick again (a server sends its current frame to a client that connects) replaces the newest frame.
+        const repeat = !restart && time === newest;
+        if (restart) {
+            reset();
+            ticked = hasTick;
+            unitsPerFrame = 1;
+        } else if (!repeat) {
+            const gapUnits = time - newest;
+            gaps++;
+            if (gaps === 1) {
+                unitsPerFrame = gapUnits;
+                msPerUnit = startInterval / gapUnits;
+                playhead = null;        // only now is it known how far behind to run
+            } else {
+                unitsPerFrame += 0.2 * (Math.min(gapUnits, 4 * unitsPerFrame) - unitsPerFrame);
             }
+            // A burst or a stall counts as at most half or twice the running rate.
+            const rate = clamp((now - arrivedAt) / gapUnits, 0.5 * msPerUnit, 2 * msPerUnit);
+            msPerUnit += Math.max(1 / (gaps + 1), 0.05) * (rate - msPerUnit);
         }
+        if (!repeat) {
+            seq++;
+            arrivedAt = now;
+        }
+        const slot = seq % HISTORY;
+        times[slot] = time;
+
         serial++;
         groups = new Map();
         for (const entity of Array.isArray(entities) ? entities : []) {
@@ -71,35 +179,20 @@ export function createEntityMotion(options = {}) {
             }
             let track = tracks.get(entity.id);
             if (track === undefined) {
-                track = { fx: entity.x, fy: entity.y, fz: entity.z, tx: entity.x, ty: entity.y, tz: entity.z,
-                          dx: 0, dy: 0, dz: 1, serial: 0 };
+                track = createTrack(String(entity.id));
                 tracks.set(entity.id, track);
             } else if (track.serial === serial) {
                 // The id is in this frame twice: the first entry is drawn.
                 skipped++;
                 continue;
-            } else {
-                const mx = entity.x - track.tx, my = entity.y - track.ty, mz = entity.z - track.tz;
-                const moved = Math.sqrt(mx * mx + my * my + mz * mz);
-                if (moved > minMove) {
-                    track.dx = mx / moved;
-                    track.dy = my / moved;
-                    track.dz = mz / moved;
-                }
-                if (paused) {
-                    track.fx = entity.x;
-                    track.fy = entity.y;
-                    track.fz = entity.z;
-                } else {
-                    track.fx += (track.tx - track.fx) * shown;
-                    track.fy += (track.ty - track.fy) * shown;
-                    track.fz += (track.tz - track.fz) * shown;
-                }
-                track.tx = entity.x;
-                track.ty = entity.y;
-                track.tz = entity.z;
+            }
+            if (restart) {
+                track.born = seq;
             }
             track.serial = serial;
+            track.history[3 * slot] = entity.x;
+            track.history[3 * slot + 1] = entity.y;
+            track.history[3 * slot + 2] = entity.z;
             const type = typeOf(entity);
             let group = groups.get(type);
             if (group === undefined) {
@@ -113,35 +206,284 @@ export function createEntityMotion(options = {}) {
                 tracks.delete(id);
             }
         }
-        arrivedAt = now;
+    }
+
+    function createTrack(id) {
+        const random = hash(id);
+        const state = new Float64Array(STATE_SIZE);
+        // Until it has moved, an entity faces a direction of its own, level.
+        state[FX] = Math.sin(TWO_PI * random);
+        state[FZ] = Math.cos(TWO_PI * random);
+        state[UY] = 1;
+        state[PHASE] = TWO_PI * random;
+        return { state, history: new Float64Array(3 * HISTORY), born: seq, serial: 0, step: 0 };
+    }
+
+    // The newest frame at or before `time`, as frame indices lo, hi and the fraction between them.
+    function locate(time) {
+        const oldest = Math.max(firstSeq, seq - HISTORY + 1);
+        let lo = seq;
+        while (lo > oldest && times[lo % HISTORY] > time) {
+            lo--;
+        }
+        const hi = Math.min(seq, lo + 1);
+        const span = times[hi % HISTORY] - times[lo % HISTORY];
+        found[0] = lo;
+        found[1] = hi;
+        found[2] = span > 0 ? clamp((time - times[lo % HISTORY]) / span, 0, 1) : 0;
+    }
+
+    const found = new Float64Array(3);
+
+    // Moves the playhead to `now`.
+    function advance(now) {
+        if (arrivedAt === null || now === advancedAt) {
+            return;
+        }
+        const newest = times[seq % HISTORY];
+        const delay = delayIntervals * unitsPerFrame;
+        const target = newest + (now - arrivedAt) / msPerUnit - delay;
+        const elapsed = advancedAt === null ? 0 : Math.max(0, now - advancedAt);
+        advancedAt = now;
+        step++;
+        wallDt = Math.min(elapsed, 100);
+        let moved = 0;
+        if (playhead === null) {
+            playhead = Math.min(target, newest);
+        } else {
+            const nominal = elapsed / msPerUnit;
+            const error = target - (playhead + nominal);
+            if (newest - playhead > MAX_BEHIND * unitsPerFrame) {
+                playhead = Math.min(target, newest);    // too far to play through: a hidden tab
+            } else {
+                // A little fast or slow to stay on the delay; up to twice the speed after a burst left it well behind.
+                const most = error > 2 * unitsPerFrame ? nominal : 0.15 * nominal;
+                const correction = clamp(error * (1 - Math.exp(-elapsed / 400)), -0.15 * nominal, most);
+                const next = Math.max(playhead, Math.min(newest, playhead + nominal + correction));
+                moved = next - playhead;
+                playhead = next;
+            }
+        }
+        simDt = moved * (ticked ? secondsPerTick : msPerUnit / 1000);
+
+        locate(playhead);
+        atLo = found[0]; atHi = found[1]; atA = found[2];
+        const oldest = times[Math.max(firstSeq, seq - HISTORY + 1) % HISTORY];
+        backTime = clamp(playhead - unitsPerFrame, oldest, newest);
+        aheadTime = clamp(playhead + unitsPerFrame, oldest, newest);
+        locate(backTime);
+        backLo = found[0]; backHi = found[1]; backA = found[2];
+        locate(aheadTime);
+        aheadLo = found[0]; aheadHi = found[1]; aheadA = found[2];
+    }
+
+    const work = new Float64Array(SCRATCH_SIZE);
+
+    // A track's position between two frames, into the scratch array at `into`. A frame from before the track reads as
+    // its first.
+    function read(track, lo, hi, a, into) {
+        const from = 3 * (Math.max(lo, track.born) % HISTORY);
+        const to = 3 * (Math.max(hi, track.born) % HISTORY);
+        const history = track.history;
+        work[into] = history[from] + (history[to] - history[from]) * a;
+        work[into + 1] = history[from + 1] + (history[to + 1] - history[from + 1]) * a;
+        work[into + 2] = history[from + 2] + (history[to + 2] - history[from + 2]) * a;
+    }
+
+    // Turns the vector at s[offset] about the unit axis at work[AXIS] by the angle at work[ANGLE].
+    function rotate(s, offset) {
+        const x = work[AXIS], y = work[AXIS + 1], z = work[AXIS + 2];
+        const c = Math.cos(work[ANGLE]), n = Math.sin(work[ANGLE]);
+        const vx = s[offset], vy = s[offset + 1], vz = s[offset + 2];
+        const d = (x * vx + y * vy + z * vz) * (1 - c);
+        s[offset] = vx * c + (y * vz - z * vy) * n + x * d;
+        s[offset + 1] = vy * c + (z * vx - x * vz) * n + y * d;
+        s[offset + 2] = vz * c + (x * vy - y * vx) * n + z * d;
+    }
+
+    function normalise(s, offset) {
+        const length = Math.sqrt(s[offset] * s[offset] + s[offset + 1] * s[offset + 1] + s[offset + 2] * s[offset + 2]);
+        s[offset] /= length;
+        s[offset + 1] /= length;
+        s[offset + 2] /= length;
+    }
+
+    // Upright, for a heading that has just been set.
+    function level(s) {
+        const fy = s[FY];
+        if (Math.abs(fy) > 0.999) {
+            s[UX] = 0; s[UY] = 0; s[UZ] = fy > 0 ? -1 : 1;
+        } else {
+            s[UX] = -fy * s[FX]; s[UY] = 1 - fy * fy; s[UZ] = -fy * s[FZ];
+        }
+    }
+
+    // Turns a track toward the velocity at work[VELOCITY] and rolls it.
+    function orient(s, kind) {
+        const vx = work[VELOCITY], vy = work[VELOCITY + 1], vz = work[VELOCITY + 2], speed = work[SPEED_NOW];
+        const yawBefore = Math.atan2(s[FX], s[FZ]);
+        const flatBefore = Math.sqrt(s[FX] * s[FX] + s[FZ] * s[FZ]);
+        if (speed >= minSpeed) {
+            const dx = vx / speed, dy = vy / speed, dz = vz / speed;
+            if (s[HEADING] === 0) {
+                s[FX] = dx; s[FY] = dy; s[FZ] = dz;
+                s[HEADING] = 1;
+                level(s);
+                normalise(s, UX);
+                return;
+            }
+            let ax = s[FY] * dz - s[FZ] * dy, ay = s[FZ] * dx - s[FX] * dz, az = s[FX] * dy - s[FY] * dx;
+            const sine = Math.sqrt(ax * ax + ay * ay + az * az);
+            const cosine = s[FX] * dx + s[FY] * dy + s[FZ] * dz;
+            const angle = Math.atan2(sine, cosine);
+            const turn = Math.min(angle * (1 - Math.exp(-simDt / 0.15)), kind.maxTurn * simDt);
+            if (sine > 1e-9) {
+                ax /= sine; ay /= sine; az /= sine;
+            } else {
+                ax = s[UX]; ay = s[UY]; az = s[UZ];     // dead astern: turn about its own up
+            }
+            if (angle > 1e-9) {
+                work[AXIS] = ax; work[AXIS + 1] = ay; work[AXIS + 2] = az; work[ANGLE] = turn;
+                rotate(s, FX);
+                rotate(s, UX);
+            }
+        }
+        if (simDt > 0) {
+            let yaw = Math.atan2(s[FX], s[FZ]) - yawBefore;
+            yaw -= TWO_PI * Math.round(yaw / TWO_PI);
+            const flat = Math.min(flatBefore, Math.sqrt(s[FX] * s[FX] + s[FZ] * s[FZ]));
+            s[YAW] += (yaw * flat / simDt - s[YAW]) * (1 - Math.exp(-simDt / 0.25));
+        }
+        // Roll toward upright, leaning into the turn. Near vertical "upright" means little, so the roll rate fades out.
+        const fy = s[FY];
+        let tx = -fy * s[FX], ty = 1 - fy * fy, tz = -fy * s[FZ];
+        const weight = Math.sqrt(tx * tx + ty * ty + tz * tz);
+        if (weight > 1e-3) {
+            tx /= weight; ty /= weight; tz /= weight;
+            const lean = Math.tan(clamp(kind.bankGain * s[YAW], -kind.maxBank, kind.maxBank));
+            // left = upright x heading
+            const lx = ty * s[FZ] - tz * s[FY], ly = tz * s[FX] - tx * s[FZ], lz = tx * s[FY] - ty * s[FX];
+            tx += lean * lx; ty += lean * ly; tz += lean * lz;
+            const cosine = s[UX] * tx + s[UY] * ty + s[UZ] * tz;
+            const sine = (s[UY] * tz - s[UZ] * ty) * s[FX] + (s[UZ] * tx - s[UX] * tz) * s[FY]
+                + (s[UX] * ty - s[UY] * tx) * s[FZ];
+            const most = kind.maxRoll * weight * simDt;
+            const roll = clamp(Math.atan2(sine, cosine) * (1 - Math.exp(-simDt / 0.2)), -most, most);
+            work[AXIS] = s[FX]; work[AXIS + 1] = s[FY]; work[AXIS + 2] = s[FZ]; work[ANGLE] = roll;
+            rotate(s, UX);
+        }
+        // Keep the two at right angles as rounding builds up.
+        normalise(s, FX);
+        const along = s[UX] * s[FX] + s[UY] * s[FY] + s[UZ] * s[FZ];
+        s[UX] -= along * s[FX]; s[UY] -= along * s[FY]; s[UZ] -= along * s[FZ];
+        normalise(s, UX);
+    }
+
+    // Brings a track to the playhead.
+    function update(track, kind) {
+        track.step = step;
+        const s = track.state;
+        // A track that began within the history, after the frames the others have: it shows once the playhead gets there.
+        const recent = track.born > firstSeq && seq - track.born < HISTORY;
+        const first = recent ? times[track.born % HISTORY] : -Infinity;
+        if (playhead < first - 1e-9) {
+            return;
+        }
+        s[AGE] += wallDt;
+        read(track, atLo, atHi, atA, POSITION);
+        s[PX] = work[POSITION];
+        s[PY] = work[POSITION + 1];
+        s[PZ] = work[POSITION + 2];
+
+        const from = Math.max(backTime, first);
+        const seconds = (aheadTime - from) * (ticked ? secondsPerTick : msPerUnit / 1000);
+        let vx = 0, vy = 0, vz = 0;
+        if (seconds > 1e-9) {
+            read(track, backLo, backHi, backA, BACK);
+            read(track, aheadLo, aheadHi, aheadA, AHEAD);
+            vx = (work[AHEAD] - work[BACK]) / seconds;
+            vy = (work[AHEAD + 1] - work[BACK + 1]) / seconds;
+            vz = (work[AHEAD + 2] - work[BACK + 2]) / seconds;
+        }
+        const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
+        work[VELOCITY] = vx; work[VELOCITY + 1] = vy; work[VELOCITY + 2] = vz; work[SPEED_NOW] = speed;
+
+        let excess = 0;
+        if (s[HEADING] === 0) {
+            s[SPEED] = speed;
+        } else {
+            excess = (speed - s[SPEED]) / kind.cruise;
+            s[SPEED] += (speed - s[SPEED]) * (1 - Math.exp(-simDt / 0.3));
+        }
+        orient(s, kind);
+
+        // The body: the tail beats faster and wider the faster it swims, and harder for a moment when it speeds up.
+        const pace = Math.min(s[SPEED] / kind.cruise, 1.6);
+        s[BURST] = Math.max(s[BURST] * Math.exp(-wallDt / 600), clamp(5 * excess, 0, 1));
+        const beat = kind.beat + kind.beatPerSpeed * pace + kind.beatBurst * s[BURST];
+        s[PHASE] = (s[PHASE] + TWO_PI * beat * wallDt / 1000) % TWO_PI;
+        const amplitude = kind.amplitude + kind.amplitudePerSpeed * pace + kind.amplitudeBurst * s[BURST];
+        const ease = 1 - Math.exp(-wallDt / 150);
+        s[AMPLITUDE] += (amplitude - s[AMPLITUDE]) * (s[AMPLITUDE] === 0 ? 1 : ease);
+        s[BEND] = clamp(kind.bendGain * s[YAW], -kind.maxBend, kind.maxBend);
     }
 
     /**
-     * Calls visit(index, x, y, z, dx, dy, dz) for each entity of `type`, in the order of the newest frame, with its
-     * position at `now` and its unit heading. Returns how many there are.
+     * Writes the entities of `type` as they are at `now`, in the order of the newest frame: for each, a column-major 4x4
+     * matrix into `matrices` (16 numbers: the body's +Z along its heading, +Y up, scaled by `scale`) and its body motion
+     * into `swim` (3 numbers: tail-beat phase in radians, amplitude and bend as fractions of body length). An entity
+     * that is not visible yet has scale 0. At most `max` are written. Returns how many.
      */
-    function draw(type, now, visit) {
+    function write(type, now, matrices, swim, scale, max = Infinity) {
+        advance(now);
         const group = groups.get(type);
         if (group === undefined) {
             return 0;
         }
-        const a = progress(now);
-        for (let i = 0; i < group.length; i++) {
-            const t = group[i];
-            visit(i, t.fx + (t.tx - t.fx) * a, t.fy + (t.ty - t.fy) * a, t.fz + (t.tz - t.fz) * a, t.dx, t.dy, t.dz);
+        const kind = species[type] ?? species.DEFAULT;
+        const n = Math.min(group.length, max);
+        for (let i = 0; i < n; i++) {
+            const track = group[i];
+            if (track.step !== step) {
+                update(track, kind);
+            }
+            const s = track.state;
+            const grown = Math.min(1, s[AGE] / scaleInMs);
+            const size = scale * grown * grown * (3 - 2 * grown);
+            const m = 16 * i;
+            // Columns: right-handed side (up x heading), up, heading, position.
+            matrices[m] = (s[UY] * s[FZ] - s[UZ] * s[FY]) * size;
+            matrices[m + 1] = (s[UZ] * s[FX] - s[UX] * s[FZ]) * size;
+            matrices[m + 2] = (s[UX] * s[FY] - s[UY] * s[FX]) * size;
+            matrices[m + 3] = 0;
+            matrices[m + 4] = s[UX] * size;
+            matrices[m + 5] = s[UY] * size;
+            matrices[m + 6] = s[UZ] * size;
+            matrices[m + 7] = 0;
+            matrices[m + 8] = s[FX] * size;
+            matrices[m + 9] = s[FY] * size;
+            matrices[m + 10] = s[FZ] * size;
+            matrices[m + 11] = 0;
+            matrices[m + 12] = s[PX];
+            matrices[m + 13] = s[PY];
+            matrices[m + 14] = s[PZ];
+            matrices[m + 15] = 1;
+            swim[3 * i] = s[PHASE];
+            swim[3 * i + 1] = s[AMPLITUDE];
+            swim[3 * i + 2] = s[BEND];
         }
-        return group.length;
+        return n;
     }
 
     return {
         frame,
-        draw,
+        write,
         /** Entities of `type` in the newest frame. */
         count: (type) => groups.get(type)?.length ?? 0,
-        /** True when every entity is drawn at its newest position, so drawing again changes nothing. */
-        settled: (now) => progress(now) >= 1,
-        /** The running frame interval, ms. */
-        intervalMs: () => intervalMs,
+        /** Where on the timeline the display is (a tick number), or null before anything is drawn. */
+        playhead: () => playhead,
+        /** The running wall time between frames, ms. */
+        intervalMs: () => msPerUnit * unitsPerFrame,
         /** Entries left out of frames so far. */
         skipped: () => skipped
     };

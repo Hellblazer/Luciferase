@@ -168,6 +168,20 @@
             box-shadow: 0 0 8px rgba(255, 255, 255, 0.3);
         }
 
+        .legend-color.fish {
+            height: 10px;
+            width: 20px;
+        }
+
+        .legend-color.shark {
+            height: 14px;
+            width: 28px;
+        }
+
+        .legend-color.fish + span {
+            flex: 1;
+        }
+
         #density-panel {
             position: fixed;
             bottom: 20px;
@@ -460,12 +474,12 @@
     <div class="legend">
         <h3>Entity Types</h3>
         <div class="legend-item">
-            <div class="legend-color" style="background: #4A90E2;"></div>
-            <span>Prey (Flocking)</span>
+            <div class="legend-color fish" style="background: linear-gradient(#1d4f8f, #4a90e2 50%, #e4f1ff);"></div>
+            <span>Prey fish (flocking)</span>
         </div>
         <div class="legend-item">
-            <div class="legend-color" style="background: #E74C3C; width: 20px; height: 20px;"></div>
-            <span>Predators (Pack Hunting)</span>
+            <div class="legend-color fish shark" style="background: linear-gradient(#7d1f16, #e74c3c 50%, #ffdcd3);"></div>
+            <span>Predator sharks (pack hunting)</span>
         </div>
         <div class="legend-item" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.1);">
             <span style="font-size: 11px; color: #666;">Faint outlines: leaves. White boxes: each leaf's entity box, one tick behind the moves. Orange boxes: reach, when shown.</span>

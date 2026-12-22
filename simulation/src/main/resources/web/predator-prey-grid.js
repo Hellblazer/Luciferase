@@ -10,15 +10,17 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';
 import { createEntityMotion } from './predator-prey-grid-motion.js';
+import { BODIES, createBody, swimShader } from './predator-prey-grid-bodies.js';
 
 // ============================================================================
 // Constants
 // ============================================================================
 
-const MAX_ENTITIES_PER_TYPE = 2500;
+// Instances each species' mesh holds; entities of a type beyond this are not drawn.
+const MAX_ENTITIES_PER_TYPE = 5000;
 const ENTITY_SIZE = 2.0;
-// A prey is drawn at this fraction of the world edge, so entities look the same size at every world
-// size. The meshes are built at ENTITY_SIZE units and each instance is scaled by entityScale.
+// Entities are drawn at a fixed size against the world edge, so they look the same size at every world
+// size. The bodies are built in model units (predator-prey-grid-bodies.js) and each instance is scaled by entityScale.
 const ENTITY_WORLD_FRACTION = 0.02;
 let entityScale = 1;
 // The simulation world is [0,worldSize]^3 in raw Tetree coordinates. The server sends worldSize in every
@@ -26,17 +28,6 @@ let entityScale = 1;
 // and the world box, grid, camera and fog are sized by applyWorldSize() then.
 let worldSize = 0;
 
-const ENTITY_COLORS = {
-    'PREY': 0x4A90E2,      // Blue
-    'PREDATOR': 0xE74C3C,  // Red
-    'DEFAULT': 0x34d399    // Green
-};
-
-const ENTITY_SIZES = {
-    'PREY': ENTITY_SIZE,
-    'PREDATOR': ENTITY_SIZE * 1.5,
-    'DEFAULT': ENTITY_SIZE
-};
 
 // The leaves (the partition's cells) are drawn faintly so the entity boxes, which are what the ghost rule reads,
 // stand out against them. The outline breathes by LEAF_PULSE around these.
@@ -86,19 +77,21 @@ function resetCamera() {
 // Lighting
 // ============================================================================
 
-const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+// Sky above and deep water below shade the bodies by which way they face; the key light from above and in front gives
+// them form and the blue light from behind and below picks out their edges. Only the entities are lit materials.
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.35);
 scene.add(ambientLight);
 
-const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+const hemisphereLight = new THREE.HemisphereLight(0xcfeaff, 0x101a38, 1.3);
+scene.add(hemisphereLight);
+
+const directionalLight = new THREE.DirectionalLight(0xfff1dc, 2.0);
 directionalLight.position.set(200, 400, 200);
 scene.add(directionalLight);
 
-const directionalLight2 = new THREE.DirectionalLight(0x4A90E2, 0.3);
-directionalLight2.position.set(-200, 200, -200);
+const directionalLight2 = new THREE.DirectionalLight(0x5aa8ff, 1.1);
+directionalLight2.position.set(-300, -120, -200);
 scene.add(directionalLight2);
-
-const hemisphereLight = new THREE.HemisphereLight(0x87ceeb, 0x362312, 0.4);
-scene.add(hemisphereLight);
 
 // ============================================================================
 // Visual Aids
@@ -138,7 +131,6 @@ function applyWorldSize(size) {
     scene.add(worldLine);
 
     entityScale = ENTITY_WORLD_FRACTION * worldSize / ENTITY_SIZE;
-    entitiesDrawnSettled = false;  // redraw at the new scale
 
     // All in proportion to the world, so the view is the same at every world size.
     scene.fog.density = 0.15 / worldSize;
@@ -151,168 +143,51 @@ function applyWorldSize(size) {
 }
 
 // ============================================================================
-// Boid Geometry Creation (Fish/Shark shapes)
+// Entity Rendering (one instanced draw call per species)
 // ============================================================================
 
-/**
- * Create a fish-like geometry for prey boids.
- * Points forward along +Z axis.
- */
-function createPreyGeometry(size) {
-    const geometry = new THREE.BufferGeometry();
-
-    const vertices = new Float32Array([
-        // Nose (front)
-        0, 0, size * 2,
-        // Upper body
-        -size * 0.5, size * 0.3, size * 0.5,
-        size * 0.5, size * 0.3, size * 0.5,
-        // Lower body
-        -size * 0.5, -size * 0.3, size * 0.5,
-        size * 0.5, -size * 0.3, size * 0.5,
-        // Tail
-        0, 0, -size * 1.5,
-        // Top fin
-        0, size * 0.8, size * 0.2,
-        // Side fins
-        -size * 1.2, 0, size * 0.5,
-        size * 1.2, 0, size * 0.5
-    ]);
-
-    const indices = new Uint16Array([
-        // Body triangles
-        0, 1, 2,  // top front
-        0, 3, 4,  // bottom front
-        0, 2, 4,  // right front
-        0, 4, 3,  // right front2
-        0, 3, 1,  // left front
-        // Tail
-        1, 3, 5,
-        1, 5, 2,
-        2, 5, 4,
-        4, 5, 3,
-        // Top fin
-        0, 6, 1,
-        0, 2, 6,
-        // Side fins
-        1, 7, 3,
-        2, 8, 4
-    ]);
-
-    geometry.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
-    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-    geometry.computeVertexNormals();
-
-    return geometry;
-}
-
-/**
- * Create a shark-like geometry for predator boids.
- * Larger, more angular, more aggressive looking.
- */
-function createPredatorGeometry(size) {
-    const geometry = new THREE.BufferGeometry();
-
-    const vertices = new Float32Array([
-        // Sharp nose
-        0, 0, size * 2.5,
-        // Upper jaw
-        -size * 0.4, size * 0.2, size * 1.5,
-        size * 0.4, size * 0.2, size * 1.5,
-        // Lower jaw
-        -size * 0.4, -size * 0.2, size * 1.5,
-        size * 0.4, -size * 0.2, size * 1.5,
-        // Wide body
-        -size * 0.6, size * 0.4, size * 0.3,
-        size * 0.6, size * 0.4, size * 0.3,
-        -size * 0.6, -size * 0.4, size * 0.3,
-        size * 0.6, -size * 0.4, size * 0.3,
-        // Tail
-        0, 0, -size * 2,
-        0, size * 0.6, -size * 2,  // Upper tail fin
-        // Dorsal fin
-        0, size * 1.2, size * 0.5,
-        // Pectoral fins (wider)
-        -size * 1.5, 0, size * 0.8,
-        size * 1.5, 0, size * 0.8
-    ]);
-
-    const indices = new Uint16Array([
-        // Head
-        0, 1, 2,
-        0, 3, 4,
-        // Upper body
-        1, 5, 6,
-        1, 6, 2,
-        2, 6, 8,
-        2, 8, 4,
-        // Lower body
-        3, 7, 5,
-        3, 5, 1,
-        4, 8, 7,
-        4, 7, 3,
-        // Tail
-        5, 7, 9,
-        6, 8, 9,
-        5, 9, 10,
-        6, 10, 9,
-        // Dorsal fin
-        5, 11, 6,
-        // Pectoral fins
-        1, 12, 5,
-        2, 13, 6
-    ]);
-
-    geometry.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
-    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-    geometry.computeVertexNormals();
-
-    return geometry;
-}
-
-// ============================================================================
-// Entity Rendering (InstancedMesh with Velocity-Based Orientation)
-// ============================================================================
-
-const entityMeshes = {};
-// Positions between frames: the server sends about 20 frames a second, the page draws each entity on the way to the
-// newest one (predator-prey-grid-motion.js). An entity of a type with no mesh is drawn as DEFAULT if there is one.
+// Where each entity is, which way it faces and how its body moves (predator-prey-grid-motion.js). An entity of a type
+// with no body is drawn as DEFAULT.
 const entityMotion = createEntityMotion({
-    typeOf: (entity) => (entity.type in ENTITY_COLORS) ? entity.type : 'DEFAULT'
+    typeOf: (entity) => (entity.type in BODIES) ? entity.type : 'DEFAULT'
 });
-let entitiesDrawnSettled = true;
-const dummy = new THREE.Object3D();
 
-function createEntityMesh(type, color, size) {
-    let geometry;
-    if (type === 'PREY') {
-        geometry = createPreyGeometry(size);
-    } else if (type === 'PREDATOR') {
-        geometry = createPredatorGeometry(size);
-    } else {
-        geometry = new THREE.ConeGeometry(size, size * 3, 8);
-        geometry.rotateX(Math.PI / 2);  // Point along Z axis
-    }
+// A species' instanced mesh. The body and its swimming vertex shader come from predator-prey-grid-bodies.js; the
+// motion module writes the instance matrices and the per-instance (phase, amplitude, bend) straight into the buffers.
+function createEntityMesh(type) {
+    const body = createBody(type);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(body.positions, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(body.normals, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(body.colors, 3));
+    geometry.setIndex(new THREE.BufferAttribute(body.indices, 1));
+    const swim = new THREE.InstancedBufferAttribute(new Float32Array(3 * MAX_ENTITIES_PER_TYPE), 3);
+    swim.setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('aSwim', swim);
 
     const material = new THREE.MeshStandardMaterial({
-        color: color,
-        metalness: 0.3,
-        roughness: 0.6,
-        flatShading: true
+        vertexColors: true,
+        metalness: 0.15,
+        roughness: 0.42,
+        side: THREE.DoubleSide     // the fins are single sheets
     });
+    const wave = BODIES[type].wave;
+    material.onBeforeCompile = (shader) => {
+        shader.uniforms.uBody = { value: new THREE.Vector2(body.nose, body.length) };
+        shader.uniforms.uWave = { value: new THREE.Vector3(wave.number, wave.head, wave.power) };
+        shader.vertexShader = swimShader(shader.vertexShader);
+    };
 
     const mesh = new THREE.InstancedMesh(geometry, material, MAX_ENTITIES_PER_TYPE);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     mesh.count = 0;
+    mesh.frustumCulled = false;    // the bounding sphere Three keeps would be that of the first matrices it saw
     scene.add(mesh);
 
-    return mesh;
+    return { type, mesh, swim };
 }
 
-// Create meshes for each entity type
-for (const [type, color] of Object.entries(ENTITY_COLORS)) {
-    entityMeshes[type] = createEntityMesh(type, color, ENTITY_SIZES[type]);
-}
+const entityMeshes = Object.keys(BODIES).map(createEntityMesh);
 
 // ============================================================================
 // Bubble Boundaries
@@ -715,7 +590,7 @@ function connectWebSockets() {
     entityWs.onmessage = (event) => {
         const data = JSON.parse(event.data);
         if (data.entities) {
-            updateEntities(data.entities);
+            updateEntities(data.entities, data.tick);
         }
         entityBoxes.update(data.entityBoxes);
     };
@@ -1020,41 +895,23 @@ function updateBubbleBoundaryColor(bubbleId, densityState) {
 // Entity Updates
 // ============================================================================
 
-const matrix = new THREE.Matrix4();
-const position = new THREE.Vector3();
-const rotation = new THREE.Quaternion();
-const scale = new THREE.Vector3(1, 1, 1);
-
-// Places every entity where it is at `now`, facing its heading (the boid geometry points along +Z). Once the entities
-// have reached the newest frame's positions, nothing is redrawn until the next frame arrives.
+// Every entity as it is at `now`. This runs every rendered frame, also between server frames, because the bodies swim.
 function drawEntities(now) {
-    if (entitiesDrawnSettled) {
-        return;
-    }
-    for (const [type, mesh] of Object.entries(entityMeshes)) {
-        mesh.count = Math.min(MAX_ENTITIES_PER_TYPE, entityMotion.draw(type, now, (index, x, y, z, dx, dy, dz) => {
-            if (index >= MAX_ENTITIES_PER_TYPE) {
-                return;
-            }
-            dummy.position.set(x, y, z);
-            dummy.lookAt(x + dx, y + dy, z + dz);
-            dummy.scale.setScalar(entityScale);
-            dummy.updateMatrix();
-            mesh.setMatrixAt(index, dummy.matrix);
-        }));
+    for (let i = 0; i < entityMeshes.length; i++) {
+        const { type, mesh, swim } = entityMeshes[i];
+        mesh.count = entityMotion.write(type, now, mesh.instanceMatrix.array, swim.array, entityScale, MAX_ENTITIES_PER_TYPE);
         mesh.instanceMatrix.needsUpdate = true;
+        swim.needsUpdate = true;
     }
-    entitiesDrawnSettled = entityMotion.settled(now);
 }
 
-function updateEntities(entities) {
-    entityMotion.frame(entities, performance.now());
-    entitiesDrawnSettled = false;
+function updateEntities(entities, tick) {
+    entityMotion.frame(entities, performance.now(), tick);
 
     // Update stats
     const preyCount = entityMotion.count('PREY');
     const predatorCount = entityMotion.count('PREDATOR');
-    const totalCount = Object.keys(ENTITY_COLORS).reduce((sum, type) => sum + entityMotion.count(type), 0);
+    const totalCount = preyCount + predatorCount + entityMotion.count('DEFAULT');
 
     document.getElementById('stat-total').textContent = totalCount;
     document.getElementById('stat-prey').textContent = preyCount;
@@ -1468,6 +1325,6 @@ setTimeout(() => {
 }, 4000);
 
 console.log('Grand Vision Demo initialized');
-console.log('Prey: Blue spheres | Predators: Red spheres (larger)');
+console.log('Prey: blue fish | Predators: red sharks');
 console.log('Camera: Left mouse to rotate, right mouse to pan, scroll to zoom');
 console.log('Keyboard: Press \'S\' to toggle inscribed spheres, \'B\' to toggle boundaries');
