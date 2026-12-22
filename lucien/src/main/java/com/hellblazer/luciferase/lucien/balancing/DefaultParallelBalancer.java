@@ -395,12 +395,13 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
      * Create a domain RefinementExchange for cross-partition refinement communication.
      *
      * <p>Returns null (stub) until gRPC integration is complete (RDR-007 P1).
-     * The concrete adapter ({@code GrpcBalanceExchange}) lives in the grpc adapter package.
+     * The concrete adapter ({@code GrpcBalanceExchange}) lives in the grpc adapter package. Package-private so that a
+     * test can supply an exchange and reach the cross-partition phase.
      *
      * @param registry the partition registry for client configuration
      * @return a domain RefinementExchange, or null if not yet available
      */
-    private RefinementExchange<Key, ID, Content> createRefinementExchange(PartitionRegistry registry) {
+    RefinementExchange<Key, ID, Content> createRefinementExchange(PartitionRegistry registry) {
         // TODO: return the grpc adapter wrapping the coordinator client (RDR-007 P1)
         log.debug("RefinementExchange not yet available for partition {}", registry.getCurrentPartitionId());
         return null;
