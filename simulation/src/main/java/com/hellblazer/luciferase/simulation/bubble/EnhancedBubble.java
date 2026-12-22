@@ -2,6 +2,7 @@ package com.hellblazer.luciferase.simulation.bubble;
 
 import com.hellblazer.luciferase.lucien.entity.EntityData;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.ghost.EntityBox;
@@ -480,7 +481,8 @@ public class EnhancedBubble implements AutoCloseable {
     public void putRecord(EntityRecord record) {
         entityStore.putRecord(new BubbleEntityStore.BubbleEntityRecord(record.id(), record.position(), record.content(),
                                                                        record.addedBucket(), record.velocity(),
-                                                                       record.type(), record.sensingRadius()));
+                                                                       record.type(), record.sensingRadius(),
+                                                                       record.memory()));
         // Taking ownership and dropping the ghost of the same id are one operation on the tick thread (RDR-024 step 3b).
         // A ghost of an id this bubble already owns is refused when the batch arrives, not here.
         ghostStore.purge(record.id());
@@ -530,6 +532,17 @@ public class EnhancedBubble implements AutoCloseable {
      */
     public void updateEntityPosition(String entityId, Point3f newPosition, Vector3f newVelocity) {
         entityStore.updateEntityPosition(entityId, newPosition, newVelocity);
+    }
+
+    /**
+     * As {@link #updateEntityPosition(String, Point3f, Vector3f)}, replacing what the entity remembers in the same
+     * write.
+     *
+     * @param newMemory what the entity remembers from now, or {@code null} to keep what it has
+     */
+    public void updateEntityPosition(String entityId, Point3f newPosition, Vector3f newVelocity,
+                                     BehaviourMemory newMemory) {
+        entityStore.updateEntityPosition(entityId, newPosition, newVelocity, newMemory);
     }
 
     /**
@@ -630,7 +643,7 @@ public class EnhancedBubble implements AutoCloseable {
 
     private static EntityRecord toEntityRecord(BubbleEntityStore.BubbleEntityRecord record) {
         return new EntityRecord(record.id(), record.position(), record.content(), record.addedBucket(),
-                                record.velocity(), record.type(), record.sensingRadius());
+                                record.velocity(), record.type(), record.sensingRadius(), record.memory());
     }
 
     /**
@@ -648,14 +661,23 @@ public class EnhancedBubble implements AutoCloseable {
      * @param type          entity type, or {@code null} when none is known
      * @param sensingRadius the largest distance at which another entity can change this entity's next move; zero
      *                      for an entity that senses its own bubble only; negative or NaN is refused
+     * @param memory        what the entity's behaviour carries between ticks; it moves with the record.
+     *                      {@code null} is {@link BehaviourMemory#NONE}
      */
     public record EntityRecord(String id, Point3f position, Object content, long addedBucket, Vector3f velocity,
-                               EntityType type, float sensingRadius) {
+                               EntityType type, float sensingRadius, BehaviourMemory memory) {
 
         public EntityRecord {
             if (!(sensingRadius >= 0f)) {
                 throw new IllegalArgumentException("sensingRadius must be zero or positive, got " + sensingRadius);
             }
+            memory = memory == null ? BehaviourMemory.NONE : memory;
+        }
+
+        /** A record that remembers nothing. */
+        public EntityRecord(String id, Point3f position, Object content, long addedBucket, Vector3f velocity,
+                            EntityType type, float sensingRadius) {
+            this(id, position, content, addedBucket, velocity, type, sensingRadius, BehaviourMemory.NONE);
         }
 
         /** A record with zero velocity, a type taken from the content when it is an {@link EntityType}, and radius zero. */
@@ -665,7 +687,7 @@ public class EnhancedBubble implements AutoCloseable {
 
         /** The same record with a new position and velocity. */
         public EntityRecord withMotion(Point3f newPosition, Vector3f newVelocity) {
-            return new EntityRecord(id, newPosition, content, addedBucket, newVelocity, type, sensingRadius);
+            return new EntityRecord(id, newPosition, content, addedBucket, newVelocity, type, sensingRadius, memory);
         }
     }
 }

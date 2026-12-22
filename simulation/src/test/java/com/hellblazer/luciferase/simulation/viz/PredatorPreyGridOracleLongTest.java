@@ -61,10 +61,10 @@ class PredatorPreyGridOracleLongTest {
         OracleHarness.assertCoverage(result);
     }
 
-    /** The browser demo's configuration: 2,000 entities, 900 ticks, which pass the first collapse (tick 780). */
+    /** The browser demo's configuration: 2,000 entities, 1500 ticks, which pass the first collapse (tick 1340). */
     @Test
     void theDefaultConfiguration() {
-        var result = OracleHarness.compare("default, 2,000 entities", PredatorPreyGridSimulation.Config.defaults(), 900);
+        var result = OracleHarness.compare("default, 2,000 entities", PredatorPreyGridSimulation.Config.defaults(), 1500);
         System.out.println("ORACLE " + result);
         OracleHarness.assertCoverage(result);
     }

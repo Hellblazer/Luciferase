@@ -32,16 +32,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * <p>
  * <b>What a failure means.</b> The trajectory changed. If that was intended (a behaviour, the seed, the spawn, the tick order),
  * recompute the digest by running this test, check that the oracle test still passes, and replace the constant, saying why in the
- * commit. If it was not intended, the change is a defect. The run covers the first split (tick 10) and the first collapse (tick 110).
+ * commit. If it was not intended, the change is a defect. The run covers the first split (tick 10) and the first collapse (tick 80).
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)  // a hang guard, not a performance bound
 class PredatorPreyGridTrajectoryDigestTest {
 
-    /** Long enough to pass the first split (tick 10) and the first collapse (tick 110) of the small configuration. */
+    /** Long enough to pass the first split (tick 10) and the first collapse (tick 80) of the small configuration. */
     private static final int TICKS = 200;
 
     /** SHA-256 over {@link #TICKS} ticks of {@link PredatorPreyGridSimulationTest#SMALL} with ghosts on. */
-    private static final String SMALL_GHOSTS_ON_200 = "f368fe953fed76055cd96c5ba10eab3b41bd576410bb05381da499b4966f53db";
+    private static final String SMALL_GHOSTS_ON_200 = "48803690bdc8ebc77813742a7ec16f38d022584c5535c97380b3120277e60398";
 
     @Test
     void theSmallConfigurationTrajectoryDigestIsPinned() throws Exception {
@@ -60,7 +60,7 @@ class PredatorPreyGridTrajectoryDigestTest {
                 update(digest, sim, t);
             }
             assertEquals(10L, firstSplit, "the run passes the first split, or the digest says nothing about topology changes");
-            assertEquals(110L, firstCollapse, "and the first collapse");
+            assertEquals(80L, firstCollapse, "and the first collapse");
             assertEquals(SMALL_GHOSTS_ON_200, HexFormat.of().formatHex(digest.digest()),
                          "the trajectory changed; see the class comment");
         }

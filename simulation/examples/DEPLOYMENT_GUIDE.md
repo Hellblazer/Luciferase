@@ -71,7 +71,7 @@ The shutdown hook stops the controller and closes the network channel. If that t
 3. The node prints `READY`. Node 1 spawns its entities and prints `ENTITIES_SPAWNED`.
 4. The simulation ticks every 50 ms (20 TPS). Each tick, an entity that crosses x = 50 is sent to the peer. The peer prints `ENTITY_ARRIVED` when an entity lands.
 
-The velocity of each entity has a random direction and a magnitude up to `PreyBehavior`'s maximum speed (18.0 by default, `DEFAULT_MAX_SPEED` in `behavior/PreyBehavior.java`).
+The velocity of each entity has a random direction and a magnitude up to `PreyBehavior`'s maximum speed (16.0 by default, `DEFAULT_MAX_SPEED` in `behavior/PreyBehavior.java`).
 
 Over time entities spread across both nodes. The example does not record a distribution or a timing; run it to see one.
 

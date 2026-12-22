@@ -12,6 +12,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
@@ -257,6 +258,12 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      */
     static final float R_MAX = 45.0f;
 
+    /** Speeds of the demo's animals, in world units per simulated second. */
+    static final float PREY_CRUISE_SPEED     = 16.0f;
+    static final float PREY_SPRINT_SPEED     = 30.0f;
+    static final float PREDATOR_CRUISE_SPEED = 12.0f;
+    static final float PREDATOR_CHASE_SPEED  = 26.0f;
+
     /**
      * True when a cell of a world of {@code worldSize} can be split {@code levels} times with a clearance above {@link #R_MAX}
      * in the smallest leaf (RDR-024 step 4). Below it the simulation still runs, and every crowded leaf is refused a split.
@@ -305,8 +312,12 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         TetreeKey<?> key() { return key; }
     }
 
-    /** What the sense phase decided for one entity: its record as the tick began, and the velocity it computed. */
-    private record Decision(EnhancedBubble bubble, EnhancedBubble.EntityRecord record, Vector3f velocity) {}
+    /**
+     * What the sense phase decided for one entity: its record as the tick began, the velocity it computed and what it
+     * remembers for the next tick.
+     */
+    private record Decision(EnhancedBubble bubble, EnhancedBubble.EntityRecord record, Vector3f velocity,
+                            BehaviourMemory memory) {}
 
     /** The phases of a tick, in order. */
     enum Phase { SNAPSHOT, ADVERTISE, SEND, SENSE, APPLY, TOPOLOGY }
@@ -391,9 +402,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         grid.createOneCubeBubbles(config.worldSize(), 10L);
 
         // The behaviours do not depend on the grid or the executor, so R_max is known before the executor is built.
-        preyBehavior = new PreyBehavior(35.0f, 18.0f, 25.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world,
+        // Prey cruise faster than hunters and sprint faster still; a hunter's chase speed beats the prey's sustained
+        // flight, so a chase outlasting the burst closes.
+        preyBehavior = new PreyBehavior(35.0f, PREY_CRUISE_SPEED, PREY_SPRINT_SPEED, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world,
                                         new Random(config.seed() + 1));
-        predatorBehavior = new PackHuntingBehavior(R_MAX, 13.0f, 18.0f, 0.8f, world,
+        predatorBehavior = new PackHuntingBehavior(R_MAX, PREDATOR_CRUISE_SPEED, PREDATOR_CHASE_SPEED, 0.8f, world,
                                                    new Random(config.seed() + 2));
         behaviorOf.put(EntityType.PREY, preyBehavior);
         behaviorOf.put(EntityType.PREDATOR, predatorBehavior);
@@ -929,12 +942,14 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
         // What the entity senses: its own bubble as it was when the tick began, out to the radius its record
         // carries, with a random stream that depends on the run seed, its id and this tick only.
-        // An entity that declares a radius of zero senses its own bubble only and never reads a ghost.
+        // An entity that declares a radius of zero senses its own bubble only and never reads a ghost. What it
+        // remembers is its own record's, so it comes with the entity whichever bubble owns it.
         var source = record.sensingRadius() > 0f ? snapshot.sensed : snapshot.frozen();
-        var perception = Perception.of(source, id, position, record.sensingRadius(), tick, config.seed());
+        var perception = Perception.of(source, id, position, record.sensingRadius(), tick, config.seed(),
+                                       record.memory());
         // The behaviour gets its own copy of the velocity: the record is the snapshot's, shared by every query.
         var newVelocity = behavior.computeVelocity(perception, new Vector3f(record.velocity()), DELTA_TIME);
-        return new Decision(snapshot.bubble(), record, newVelocity);
+        return new Decision(snapshot.bubble(), record, newVelocity, perception.remembered());
     }
 
     /** Writes one decision: the new position and velocity, in the same leaf or, if the entity left it, in the leaf that owns it. */
@@ -944,6 +959,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         var id          = record.id();
         var position    = record.position();
         var newVelocity = decision.velocity();
+        var memory      = decision.memory();
 
         var newPosition = new Point3f(position.x + newVelocity.x * DELTA_TIME,
                                       position.y + newVelocity.y * DELTA_TIME,
@@ -968,14 +984,14 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             // reflect() keeps every position below the world's edge, where a leaf always owns it; stay
             // put rather than lose the entity if that is ever broken.
             log.warn("No leaf owns {} (entity {}); keeping it at {}", newPosition, id, position);
-            bubble.updateEntityPosition(id, position, newVelocity);
+            bubble.updateEntityPosition(id, position, newVelocity, memory);
             return;
         }
 
         if (owner.id().equals(bubble.id())) {
-            bubble.updateEntityPosition(id, newPosition, newVelocity);
+            bubble.updateEntityPosition(id, newPosition, newVelocity, memory);
         } else {
-            changeOwner(bubble, owner, record, newPosition, newVelocity);
+            changeOwner(bubble, owner, record, newPosition, newVelocity, memory);
         }
     }
 
@@ -985,13 +1001,15 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /** Moves an entity's record into the leaf that owns its new position, asking the accountant first. */
     private void changeOwner(EnhancedBubble bubble, EnhancedBubble owner, EnhancedBubble.EntityRecord record,
-                             Point3f newPosition, Vector3f newVelocity) {
+                             Point3f newPosition, Vector3f newVelocity, BehaviourMemory memory) {
         var id = record.id();
         if (accountant.moveBetweenBubbles(UUID.fromString(id), bubble.id(), owner.id())) {
             // The accountant agreed: the record leaves one bubble and arrives in the other whole, with its
             // new position and velocity. A refusal (below) has taken nothing out of the source.
             var taken = bubble.takeRecord(id);
-            var arriving = (taken != null ? taken : record).withMotion(newPosition, newVelocity);
+            var moving = taken != null ? taken : record;
+            var arriving = new EnhancedBubble.EntityRecord(moving.id(), newPosition, moving.content(), moving.addedBucket(),
+                                                           newVelocity, moving.type(), moving.sensingRadius(), memory);
             try {
                 owner.putRecord(arriving);
                 clearRefusals(id);

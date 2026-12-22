@@ -36,27 +36,27 @@ import static org.junit.jupiter.api.Assertions.*;
  * The two tick numbers below were measured by running the shipped configuration (2026-12-20); nothing else pins them.
  * {@link PredatorPreyGridTrajectoryDigestTest} pins only {@code SMALL}, not the shipped configuration, so a change to
  * the trajectory can move these ticks without moving any digest. The first split is at tick 20 (the first topology
- * check) and the first collapse at tick 780. The minimum-age hold-off (300 ticks by default) does not move the first
- * collapse: with 20 ticks it is at 780 too, so the shipped hold-off is run as shipped.
+ * check) and the first collapse at tick 1340. The minimum-age hold-off (300 ticks by default) does not move the first
+ * collapse: with 20 ticks it is at 1340 too, so the shipped hold-off is run as shipped.
  * <p>
  * After a deliberate trajectory change: run the first-collapse test, read the tick it reports in its failure message
  * ("the first collapse is at tick N"), and set {@code FIRST_SPLIT_TICK} and {@code FIRST_COLLAPSE_TICK} to the ticks in
  * the messages. If no collapse is found inside the search window the message says so and gives the counts; widen
  * {@code SEARCH_TICKS} to look further.
  * <p>
- * The first-collapse test runs 780 ticks of 2,000 entities. It took 8 to 25 seconds in the author's runs on a loaded
- * laptop (2026-12-20), and the reviewers measured 19 to 45 seconds under heavy load. Its 180-second
+ * The first-collapse test runs 1340 ticks of 2,000 entities (780 before Luciferase-rfxk9's movement-quality change, when
+ * it took 8 to 45 seconds on a loaded laptop, 2026-12-20). Its 180-second
  * hang guard is the one exception to the 60-second standard (see {@code TEST_FRAMEWORK_GUIDE.md}); it is not a bound
  * on the speed. The determinism test needs about 60 ticks past the first split and has the standard guard.
  */
 class PredatorPreyGridDefaultsTest {
 
     private static final int FIRST_SPLIT_TICK    = 20;
-    private static final int FIRST_COLLAPSE_TICK = 780;
+    private static final int FIRST_COLLAPSE_TICK = 1340;
     private static final int SEARCH_TICKS        = FIRST_COLLAPSE_TICK + 100;
 
     @Test
-    @Timeout(value = 180, unit = TimeUnit.SECONDS)  // 60 s is too tight for 780 ticks of 2,000 entities on a loaded runner
+    @Timeout(value = 180, unit = TimeUnit.SECONDS)  // 60 s is too tight for 1340 ticks of 2,000 entities on a loaded runner
     void theShippedThresholdsSplitAtTheFirstCheckAndCollapseAtTheMeasuredTick() {
         var config = PredatorPreyGridSimulation.Config.defaults();
         try (var sim = new PredatorPreyGridSimulation(config)) {

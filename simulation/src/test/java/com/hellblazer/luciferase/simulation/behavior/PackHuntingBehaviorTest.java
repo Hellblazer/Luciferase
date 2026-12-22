@@ -97,10 +97,9 @@ class PackHuntingBehaviorTest {
      * recomputed as {@code targetPrey != null} alone — so a pack member patrolling toward a far prey burst at
      * pursuitSpeed. Mirrors the PredatorBehavior fix (BehaviorRemediationWave3Test.predatorDoesNotWander...).
      *
-     * <p>The scenario uses the pack-cohesion patrol path (a second predator inside packRadius) with a high
-     * initial velocity: {@code computeWander} self-caps to maxSpeed, so a SOLO scenario would be vacuous, but
-     * {@code computePackCohesion} adds to the input velocity, leaving the pre-clamp speed above pursuitSpeed so
-     * the speed-limit clamp is genuinely exercised.
+     * <p>The scenario patrols with a second predator inside packRadius and starts above pursuitSpeed. Speed changes
+     * by at most the maximum force each tick (Luciferase-rfxk9), so the output is fed back until the hunter has had time
+     * to slow: it must get down to maxSpeed and stay there.
      */
     @Test
     void packDoesNotWanderAtPursuitSpeedWhenPreyOutsideChaseRange() {
@@ -120,11 +119,17 @@ class PackHuntingBehaviorTest {
         bubble.addEntity("prey", new Point3f(50f, 50f, 50f + (aoi * 0.96f)), EntityType.PREY);
 
         // High initial speed (> pursuitSpeed) so the pre-clamp velocity exceeds both limits and the clamp bites.
-        var result = pack.computeVelocity("pred", focalPos, new Vector3f(25f, 0f, 0f), bubble, 0.016f);
-
-        assertThat(result.length())
-            .as("patrol velocity with prey out of chaseRange must be capped at maxSpeed (%s), not pursuitSpeed (%s)",
-                maxSpeed, pursuitSpeed)
-            .isLessThanOrEqualTo(maxSpeed + 1e-3f);
+        var result = new Vector3f(25f, 0f, 0f);
+        for (int tick = 1; tick <= 200; tick++) {
+            float before = result.length();
+            result = pack.computeVelocity("pred", focalPos, result, bubble, 0.05f);
+            assertThat(result.length()).as("it only slows, tick %s", tick).isLessThanOrEqualTo(before + 1e-3f);
+            if (tick > 100) {
+                assertThat(result.length())
+                    .as("patrol velocity with prey out of chaseRange must be capped at maxSpeed (%s), not pursuitSpeed (%s)",
+                        maxSpeed, pursuitSpeed)
+                    .isLessThanOrEqualTo(maxSpeed + 1e-3f);
+            }
+        }
     }
 }

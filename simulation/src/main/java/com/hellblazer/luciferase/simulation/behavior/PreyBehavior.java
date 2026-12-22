@@ -14,23 +14,28 @@ import com.hellblazer.luciferase.simulation.entity.EntityType;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
-import java.util.ArrayList;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Prey behavior combining flocking with predator avoidance.
+ * Prey behavior: boids-style schooling with flight from predators (Luciferase-rfxk9).
  * <p>
- * Prey entities exhibit:
+ * Every tick a prey adds up a wanted heading from what it senses, and {@link Steering} bends its velocity toward it:
+ * no faster than {@link #TURN_RATE} and no faster a change of speed than its thrust, so a heading never snaps.
  * <ul>
- *   <li><b>Flocking</b>: Group cohesion with other prey (safety in numbers)</li>
- *   <li><b>Flee</b>: Strong avoidance response to nearby predators</li>
- *   <li><b>Panic</b>: Increased speed when predators are close</li>
+ *   <li><b>Separation</b> from prey closer than {@link #getSeparationRadius()}, stronger the closer.</li>
+ *   <li><b>Alignment</b> with the headings and speed of prey within three quarters of the area of interest.</li>
+ *   <li><b>Cohesion</b> toward the centre of the prey it senses, stronger the further off the centre is.</li>
+ *   <li><b>Flight</b> from predators within the detection radius. It outweighs the school.</li>
+ *   <li><b>Startle burst</b>: a predator closer than {@link #getStartleRadius()} sets off a sprint of
+ *       {@link #BURST_TICKS} ticks, after which the prey tires for {@link #BURST_RECOVERY_TICKS} ticks and flees at
+ *       a sustained speed between cruise and sprint. The burst is the only thing a prey remembers
+ *       ({@link BehaviourMemory}).</li>
+ *   <li><b>Walls</b> turn it away before it reaches them.</li>
  * </ul>
- * <p>
- * The flee response has higher priority than flocking, causing prey to
- * break formation when threatened. This creates emergent herding behaviors.
+ * Each neighbour's weight falls smoothly to nothing at its rule's radius, so a neighbour that enters or leaves a
+ * radius does not jolt the heading.
  *
  * @author hal.hildebrand
  */
@@ -38,14 +43,30 @@ public class PreyBehavior implements EntityBehavior {
 
     // Default parameters
     private static final float DEFAULT_AOI_RADIUS = 35.0f;
-    private static final float DEFAULT_MAX_SPEED = 18.0f;      // Faster than predators
-    private static final float DEFAULT_PANIC_SPEED = 25.0f;    // When threatened
+    private static final float DEFAULT_MAX_SPEED = 16.0f;      // Cruising
+    private static final float DEFAULT_PANIC_SPEED = 30.0f;    // Startle burst
     private static final float DEFAULT_MAX_FORCE = 0.6f;
 
-    /**
-     * Separation radius for prey flocking (fraction of AOI).
-     */
-    private static final float SEPARATION_RADIUS_FACTOR = 0.35f;
+    /** The tick the maximum force is given for: a force of 0.6 is a change of 0.6 units per second every 50 ms. */
+    static final float NOMINAL_TICK = 0.05f;
+
+    /** The fastest a prey turns, in radians per second. */
+    public static final float TURN_RATE = 4.0f;
+
+    /** Thrust of a startle burst, as a multiple of the cruising thrust. */
+    public static final float BURST_THRUST = 4.0f;
+
+    /** Ticks a startle burst lasts. */
+    public static final int BURST_TICKS = 20;
+
+    /** Ticks after a burst before a prey can burst again. */
+    public static final int BURST_RECOVERY_TICKS = 100;
+
+    /** Separation radius for prey flocking (fraction of AOI). */
+    private static final float SEPARATION_RADIUS_FACTOR = 0.32f;
+
+    /** Alignment radius (fraction of AOI). */
+    private static final float ALIGNMENT_RADIUS_FACTOR = 0.75f;
 
     /**
      * Predator detection radius (fraction of AOI).
@@ -53,10 +74,29 @@ public class PreyBehavior implements EntityBehavior {
      */
     private static final float PREDATOR_DETECTION_FACTOR = 1.2f;
 
-    /**
-     * Panic threshold - distance at which prey enter panic mode.
-     */
-    private static final float PANIC_THRESHOLD_FACTOR = 0.5f;
+    /** A predator closer than this (fraction of AOI) sets off a startle burst. */
+    private static final float STARTLE_RADIUS_FACTOR = 0.4f;
+
+    /** How far up from cruise to sprint a prey flees once its burst is spent. */
+    private static final float SUSTAINED_FLEE_FRACTION = 0.2f;
+
+    /** The slowest a prey swims, as a fraction of its cruising speed. */
+    private static final float MIN_SPEED_FRACTION = 0.4f;
+
+    /** Ticks over which a prey's idle meander changes. */
+    private static final int DRIFT_PERIOD_TICKS = 40;
+
+    /** Seconds ahead a predator is looked for when fleeing from it. */
+    private static final float PREDATOR_LEAD_SECONDS = 0.3f;
+
+    /** Distance from a wall at which a prey starts to turn away. */
+    private static final float WALL_MARGIN = 60.0f;
+
+    // Weights of the wanted heading that the constructor does not set
+    private static final float HEADING_WEIGHT = 1.0f;
+    private static final float DRIFT_WEIGHT = 0.35f;
+    private static final float ALIGNMENT_GAIN = 1.5f;
+    private static final float COHESION_GAIN = 1.2f;
 
     // Behavior weights
     private final float separationWeight;
@@ -69,8 +109,9 @@ public class PreyBehavior implements EntityBehavior {
     private final float panicSpeed;
     private final float maxForce;
     private final float separationRadius;
+    private final float alignmentRadius;
     private final float predatorDetectionRadius;
-    private final float panicThreshold;
+    private final float startleRadius;
     private final WorldBounds worldBounds;
     private final Random random;
 
@@ -101,7 +142,7 @@ public class PreyBehavior implements EntityBehavior {
      * @param aoiRadius        Area of interest radius
      * @param maxSpeed         Maximum cruising speed
      * @param panicSpeed       Maximum speed when fleeing
-     * @param maxForce         Maximum steering force
+     * @param maxForce         Largest change of speed per 50 ms tick while cruising
      * @param separationWeight Weight for separation from other prey
      * @param alignmentWeight  Weight for alignment with other prey
      * @param cohesionWeight   Weight for cohesion with other prey
@@ -128,8 +169,9 @@ public class PreyBehavior implements EntityBehavior {
         this.cohesionWeight = cohesionWeight;
         this.fleeWeight = fleeWeight;
         this.separationRadius = aoiRadius * SEPARATION_RADIUS_FACTOR;
+        this.alignmentRadius = aoiRadius * ALIGNMENT_RADIUS_FACTOR;
         this.predatorDetectionRadius = aoiRadius * PREDATOR_DETECTION_FACTOR;
-        this.panicThreshold = aoiRadius * PANIC_THRESHOLD_FACTOR;
+        this.startleRadius = aoiRadius * STARTLE_RADIUS_FACTOR;
         this.worldBounds = worldBounds;
         this.random = random;
     }
@@ -167,239 +209,177 @@ public class PreyBehavior implements EntityBehavior {
             buffers.current().put(entityId, new Vector3f(velocity));
         }
 
-        // Neighbours within the extended predator detection range, in id order: every sum below runs in that order
+        // Neighbours within the predator detection range, in id order: every sum below runs in that order. One pass,
+        // and nothing is allocated for a neighbour.
         var neighbors = perception.withinRadius(predatorDetectionRadius);
 
-        // Separate prey and predators in one pass, each list keeping the neighbours' id order. The entity itself is
-        // left out of the prey only.
-        var prey = new ArrayList<EnhancedBubble.EntityRecord>(neighbors.size());
-        var predators = new ArrayList<EnhancedBubble.EntityRecord>();
-        for (var n : neighbors) {
-            var content = n.content();
+        float separationSq = separationRadius * separationRadius;
+        float alignmentSq = alignmentRadius * alignmentRadius;
+        float sensingSq = predatorDetectionRadius * predatorDetectionRadius;
+
+        float sepX = 0, sepY = 0, sepZ = 0;
+        float aliX = 0, aliY = 0, aliZ = 0, aliSpeed = 0, aliWeight = 0;
+        float cohX = 0, cohY = 0, cohZ = 0, cohWeight = 0;
+        float fleeX = 0, fleeY = 0, fleeZ = 0, danger = 0;
+        float nearestPredatorSq = Float.MAX_VALUE;
+
+        for (int i = 0, n = neighbors.size(); i < n; i++) {
+            var other = neighbors.get(i);
+            var content = other.content();
+            var at = other.position();
+            float dx = position.x - at.x;
+            float dy = position.y - at.y;
+            float dz = position.z - at.z;
+            float distSq = dx * dx + dy * dy + dz * dz;
             if (content == EntityType.PREY) {
-                if (!n.id().equals(entityId)) {
-                    prey.add(n);
+                if (distSq >= sensingSq || other.id().equals(entityId)) {
+                    continue;
                 }
-            } else if (content == EntityType.PREDATOR) {
-                predators.add(n);
+                float weight = 1.0f - distSq / sensingSq;
+                cohX -= dx * weight;
+                cohY -= dy * weight;
+                cohZ -= dz * weight;
+                cohWeight += weight;
+                if (distSq < alignmentSq) {
+                    // From a snapshot: the velocity the neighbour had when the tick began. Otherwise the one cached last tick.
+                    var theirs = fromRecords ? other.velocity() : buffers.previous().get(other.id());
+                    if (theirs != null) {
+                        float speed = theirs.length();
+                        if (speed > 1e-3f) {
+                            float near = 1.0f - distSq / alignmentSq;
+                            aliX += theirs.x / speed * near;
+                            aliY += theirs.y / speed * near;
+                            aliZ += theirs.z / speed * near;
+                            aliSpeed += speed * near;
+                            aliWeight += near;
+                        }
+                    }
+                }
+                if (distSq < separationSq && distSq > 0) {
+                    float dist = (float) Math.sqrt(distSq);
+                    float push = (separationRadius - dist) / (separationRadius * dist);
+                    sepX += dx * push;
+                    sepY += dy * push;
+                    sepZ += dz * push;
+                }
+            } else if (content == EntityType.PREDATOR && distSq < sensingSq) {
+                nearestPredatorSq = Math.min(nearestPredatorSq, distSq);
+                // Away from where the predator is about to be, more urgently the closer it is now.
+                var theirs = other.velocity();
+                float ax = dx - theirs.x * PREDATOR_LEAD_SECONDS;
+                float ay = dy - theirs.y * PREDATOR_LEAD_SECONDS;
+                float az = dz - theirs.z * PREDATOR_LEAD_SECONDS;
+                float away = (float) Math.sqrt(ax * ax + ay * ay + az * az);
+                if (away > 1e-4f) {
+                    float urgency = 1.0f - (float) Math.sqrt(distSq) / predatorDetectionRadius;
+                    float weight = urgency * (0.2f + urgency) / away;
+                    fleeX += ax * weight;
+                    fleeY += ay * weight;
+                    fleeZ += az * weight;
+                    danger = Math.max(danger, urgency);
+                }
             }
         }
 
-        // Compute flee force from predators (highest priority)
-        var flee = computeFlee(position, predators);
-        var isPanicking = !predators.isEmpty() && flee.length() > 0.01f;
-
-        // Compute flocking forces with other prey
-        var separation = computeSeparation(entityId, position, prey);
-        var alignment = computeAlignment(entityId, prey, fromRecords);
-        var cohesion = computeCohesion(entityId, position, prey);
-
-        // Weight and combine forces
-        flee.scale(fleeWeight);
-        separation.scale(separationWeight);
-        alignment.scale(alignmentWeight);
-        cohesion.scale(cohesionWeight);
-
-        // Apply forces
-        var newVelocity = new Vector3f(velocity);
-        newVelocity.add(flee);
-        newVelocity.add(separation);
-        newVelocity.add(alignment);
-        newVelocity.add(cohesion);
-
-        // Boundary avoidance
-        applyBoundaryAvoidance(position, newVelocity);
-
-        // Speed limits (panic mode if predators nearby)
-        float speedLimit = isPanicking ? panicSpeed : maxSpeed;
-        float speed = newVelocity.length();
-        if (speed > speedLimit) {
-            newVelocity.scale(speedLimit / speed);
+        float speed = velocity.length();
+        float headingX = 0, headingY = 0, headingZ = 0;
+        if (speed > 1e-4f) {
+            headingX = velocity.x / speed;
+            headingY = velocity.y / speed;
+            headingZ = velocity.z / speed;
         }
 
-        // Minimum speed to keep moving
-        float minSpeed = maxSpeed * 0.3f;
-        if (speed < minSpeed) {
-            if (speed > 0.001f) {
-                newVelocity.scale(minSpeed / speed);
-            } else {
-                // Random direction if stopped
-                var stream = perception.random();
-                newVelocity.set(
-                    (stream.nextFloat() - 0.5f) * maxSpeed,
-                    (stream.nextFloat() - 0.5f) * maxSpeed,
-                    (stream.nextFloat() - 0.5f) * maxSpeed
-                );
+        var want = perception.drift(DRIFT_PERIOD_TICKS);
+        want.scale(DRIFT_WEIGHT);
+        want.x += headingX * HEADING_WEIGHT;
+        want.y += headingY * HEADING_WEIGHT;
+        want.z += headingZ * HEADING_WEIGHT;
+
+        float wantSpeed = maxSpeed;
+        if (aliWeight > 0) {
+            // The mean of the unit headings: long when the neighbours agree, short when they do not.
+            float k = alignmentWeight * ALIGNMENT_GAIN / Math.max(1.0f, aliWeight);
+            want.x += aliX * k;
+            want.y += aliY * k;
+            want.z += aliZ * k;
+            wantSpeed = 0.5f * maxSpeed + 0.5f * aliSpeed / aliWeight;
+        }
+
+        float separationLength = (float) Math.sqrt(sepX * sepX + sepY * sepY + sepZ * sepZ);
+        if (separationLength > 0) {
+            float k = separationWeight * Math.min(2.0f, separationLength) / separationLength;
+            want.x += sepX * k;
+            want.y += sepY * k;
+            want.z += sepZ * k;
+        }
+
+        boolean fleeing = danger > 0;
+        if (cohWeight > 0) {
+            float k = cohesionWeight * COHESION_GAIN * (fleeing ? 0.3f : 1.0f) / (cohWeight * predatorDetectionRadius);
+            want.x += cohX * k;
+            want.y += cohY * k;
+            want.z += cohZ * k;
+            // A straggler puts on speed to catch the school up, a fish out in front eases off.
+            wantSpeed += maxSpeed * 0.4f * (cohX * headingX + cohY * headingY + cohZ * headingZ)
+                         / (cohWeight * predatorDetectionRadius);
+        }
+
+        var memory = perception.memory();
+        int burst = memory.effort();
+        int recovery = memory.recovery();
+        if (burst == 0 && recovery == 0 && nearestPredatorSq < startleRadius * startleRadius) {
+            burst = BURST_TICKS;
+        }
+
+        float thrust = maxForce * (deltaTime / NOMINAL_TICK);
+        if (fleeing) {
+            float length = (float) Math.sqrt(fleeX * fleeX + fleeY * fleeY + fleeZ * fleeZ);
+            if (length > 0) {
+                float k = fleeWeight * (0.4f + 1.2f * danger) / length;
+                want.x += fleeX * k;
+                want.y += fleeY * k;
+                want.z += fleeZ * k;
             }
+            wantSpeed = maxSpeed + SUSTAINED_FLEE_FRACTION * (panicSpeed - maxSpeed);
         }
-
-        return newVelocity;
-    }
-
-    /**
-     * Flee from nearby predators with urgency based on distance.
-     */
-    private Vector3f computeFlee(Point3f position, java.util.List<EnhancedBubble.EntityRecord> predators) {
-        var fleeForce = new Vector3f();
-
-        for (var predator : predators) {
-            float dx = position.x - predator.position().x;
-            float dy = position.y - predator.position().y;
-            float dz = position.z - predator.position().z;
-            float distSq = dx * dx + dy * dy + dz * dz;
-
-            if (distSq > 0 && distSq < predatorDetectionRadius * predatorDetectionRadius) {
-                float dist = (float) Math.sqrt(distSq);
-                var diff = new Vector3f(dx, dy, dz);
-                diff.normalize();
-
-                // Urgency inversely proportional to distance
-                // Closer predators produce stronger flee response
-                float urgency = 1.0f - (dist / predatorDetectionRadius);
-                diff.scale(urgency * urgency); // Square for more dramatic falloff
-
-                fleeForce.add(diff);
+        if (burst > 0) {
+            wantSpeed = panicSpeed;
+            thrust *= BURST_THRUST;
+            burst--;
+            if (burst == 0) {
+                recovery = BURST_RECOVERY_TICKS;
             }
+        } else if (recovery > 0) {
+            recovery--;
+        }
+        perception.remember(BehaviourMemory.of(null, 0, burst, recovery));
+
+        Steering.avoidWalls(want, position, velocity, worldBounds, WALL_MARGIN);
+
+        wantSpeed = Math.max(maxSpeed * MIN_SPEED_FRACTION, Math.min(panicSpeed, wantSpeed));
+        if (speed <= 1e-4f && want.lengthSquared() < 1e-12f) {
+            // At rest with nothing to go by: any direction.
+            var stream = perception.random();
+            want.set(stream.nextFloat() - 0.5f, stream.nextFloat() - 0.5f, stream.nextFloat() - 0.5f);
         }
 
-        if (fleeForce.length() > 0) {
-            fleeForce.normalize();
-            fleeForce.scale(maxSpeed);
-            limitForce(fleeForce);
-        }
-
-        return fleeForce;
-    }
-
-    /**
-     * Separation from other prey to avoid crowding.
-     */
-    private Vector3f computeSeparation(String entityId, Point3f position,
-                                       java.util.List<EnhancedBubble.EntityRecord> prey) {
-        var steer = new Vector3f();
-        int count = 0;
-
-        for (var other : prey) {
-            float dx = position.x - other.position().x;
-            float dy = position.y - other.position().y;
-            float dz = position.z - other.position().z;
-            float distSq = dx * dx + dy * dy + dz * dz;
-
-            if (distSq > 0 && distSq < separationRadius * separationRadius) {
-                float dist = (float) Math.sqrt(distSq);
-                var diff = new Vector3f(dx, dy, dz);
-                diff.normalize();
-                diff.scale(1.0f / dist);
-                steer.add(diff);
-                count++;
-            }
-        }
-
-        if (count > 0) {
-            steer.scale(1.0f / count);
-            if (steer.length() > 0) {
-                steer.normalize();
-                steer.scale(maxSpeed);
-                limitForce(steer);
-            }
-        }
-
-        return steer;
-    }
-
-    /**
-     * Alignment with other prey.
-     */
-    private Vector3f computeAlignment(String entityId, java.util.List<EnhancedBubble.EntityRecord> prey,
-                                     boolean fromRecords) {
-        var avgVelocity = new Vector3f();
-        int count = 0;
-
-        for (var other : prey) {
-            // From a snapshot: the velocity the neighbour had when the tick began. Otherwise the one cached last tick.
-            var neighborVel = fromRecords ? other.velocity() : buffers.previous().get(other.id());
-            if (neighborVel != null) {
-                avgVelocity.add(neighborVel);
-                count++;
-            }
-        }
-
-        if (count > 0) {
-            avgVelocity.scale(1.0f / count);
-            if (avgVelocity.length() > 0) {
-                avgVelocity.normalize();
-                avgVelocity.scale(maxSpeed);
-                limitForce(avgVelocity);
-            }
-        }
-
-        return avgVelocity;
-    }
-
-    /**
-     * Cohesion towards center of prey group.
-     */
-    private Vector3f computeCohesion(String entityId, Point3f position,
-                                     java.util.List<EnhancedBubble.EntityRecord> prey) {
-        var centerOfMass = new Vector3f();
-        int count = 0;
-
-        for (var other : prey) {
-            centerOfMass.x += other.position().x;
-            centerOfMass.y += other.position().y;
-            centerOfMass.z += other.position().z;
-            count++;
-        }
-
-        if (count > 0) {
-            centerOfMass.scale(1.0f / count);
-
-            var desired = new Vector3f(
-                centerOfMass.x - position.x,
-                centerOfMass.y - position.y,
-                centerOfMass.z - position.z
-            );
-
-            if (desired.length() > 0) {
-                desired.normalize();
-                desired.scale(maxSpeed);
-                limitForce(desired);
-            }
-
-            return desired;
-        }
-
-        return new Vector3f();
-    }
-
-    /**
-     * Boundary avoidance near world edges.
-     */
-    private void applyBoundaryAvoidance(Point3f position, Vector3f velocity) {
-        float boundaryMargin = aoiRadius * 0.67f;
-        float turnForce = maxForce * 2;
-
-        if (position.x < worldBounds.min() + boundaryMargin) velocity.x += turnForce;
-        if (position.x > worldBounds.max() - boundaryMargin) velocity.x -= turnForce;
-        if (position.y < worldBounds.min() + boundaryMargin) velocity.y += turnForce;
-        if (position.y > worldBounds.max() - boundaryMargin) velocity.y -= turnForce;
-        if (position.z < worldBounds.min() + boundaryMargin) velocity.z += turnForce;
-        if (position.z > worldBounds.max() - boundaryMargin) velocity.z -= turnForce;
-    }
-
-    /**
-     * Limit force to max magnitude.
-     */
-    private void limitForce(Vector3f force) {
-        if (force.length() > maxForce) {
-            force.normalize();
-            force.scale(maxForce);
-        }
+        return Steering.steer(velocity, want, wantSpeed, (float) StrictMath.tan(TURN_RATE * deltaTime), thrust,
+                              panicSpeed);
     }
 
     @Override
     public float getAoiRadius() {
         return aoiRadius;
+    }
+
+    /** Prey closer than this push each other apart. */
+    public float getSeparationRadius() {
+        return separationRadius;
+    }
+
+    /** A predator closer than this sets off a startle burst. */
+    public float getStartleRadius() {
+        return startleRadius;
     }
 
     /** The radius prey query with: {@code 1.2 x aoi} (42 for an area of interest of 35), not the area of interest. */

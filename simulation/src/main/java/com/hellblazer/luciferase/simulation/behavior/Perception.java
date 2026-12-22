@@ -12,6 +12,7 @@ import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -34,7 +35,10 @@ import java.util.Random;
  *       does not depend on the order the store holds them in;</li>
  *   <li><b>supplies the tick and a random stream</b> derived from the run seed, the entity's id and the tick, and
  *       from nothing else, so the same entity draws the same values whichever bubble owns it and whichever
- *       order the bubbles are visited in.</li>
+ *       order the bubbles are visited in;</li>
+ *   <li><b>carries the entity's {@link BehaviourMemory}</b>: what the entity remembered when the tick began
+ *       ({@link #memory()}), and what it leaves for the next ({@link #remember}). Only the entity's own is
+ *       here; a neighbour's is never read.</li>
  * </ul>
  * <p>
  * <b>A declared radius of zero</b> is the default and means the behaviour senses its own bubble only, as every
@@ -88,6 +92,9 @@ public final class Perception {
 
     private static final Comparator<EntityRecord> BY_ID = Comparator.comparing(EntityRecord::id);
 
+    /** Separates the seed of {@link #drift} from the seed of {@link #random()}. */
+    private static final long DRIFT_SALT = 0x5851F42D4C957F2DL;
+
     private final Source source;
     private final String entityId;
     private final Point3f position;
@@ -98,6 +105,9 @@ public final class Perception {
     private final boolean seeded;
     private final boolean recordVelocities;
     private Random stream;
+    private long runSeed;
+    private BehaviourMemory memory = BehaviourMemory.NONE;
+    private BehaviourMemory remembered = BehaviourMemory.NONE;
 
     private Perception(Source source, String entityId, Point3f position, float sensingRadius, long tick,
                        long streamSeed, Random legacyStream, boolean seeded, boolean recordVelocities) {
@@ -144,7 +154,22 @@ public final class Perception {
     /** As {@link #of(EnhancedBubble, String, Point3f, float, long, long)}, over any candidate source. */
     public static Perception of(Source source, String entityId, Point3f position, float sensingRadius, long tick,
                                 long seed) {
-        return new Perception(source, entityId, position, sensingRadius, tick, streamSeed(seed, entityId, tick), null, true, true);
+        var perception = new Perception(source, entityId, position, sensingRadius, tick,
+                                        streamSeed(seed, entityId, tick), null, true, true);
+        perception.runSeed = seed;
+        return perception;
+    }
+
+    /**
+     * As {@link #of(Source, String, Point3f, float, long, long)}, for an entity that remembers {@code memory} from
+     * the tick before. Until the behaviour calls {@link #remember}, what it leaves is what it was given.
+     */
+    public static Perception of(Source source, String entityId, Point3f position, float sensingRadius, long tick,
+                                long seed, BehaviourMemory memory) {
+        var perception = of(source, entityId, position, sensingRadius, tick, seed);
+        perception.memory = memory == null ? BehaviourMemory.NONE : memory;
+        perception.remembered = perception.memory;
+        return perception;
     }
 
     /**
@@ -167,6 +192,55 @@ public final class Perception {
             throw new IllegalArgumentException("stream cannot be null");
         }
         return new Perception(bubble::queryRange, entityId, position, sensingRadius, 0L, 0L, stream, false, false);
+    }
+
+    /**
+     * What the entity remembered when the tick began; {@link BehaviourMemory#NONE} for a perception built without
+     * one, which includes every {@link #ownBubble} perception.
+     */
+    public BehaviourMemory memory() {
+        return memory;
+    }
+
+    /** Leaves {@code next} for the entity's next tick. The caller of the behaviour decides whether to keep it. */
+    public void remember(BehaviourMemory next) {
+        remembered = next == null ? BehaviourMemory.NONE : next;
+    }
+
+    /** What the behaviour left for the next tick. */
+    public BehaviourMemory remembered() {
+        return remembered;
+    }
+
+    /**
+     * A slowly changing random heading for the entity, each component in {@code [-1, 1]}: it eases from one random
+     * value to the next over {@code periodTicks} ticks, so an idle animal meanders and does not twitch. It is a
+     * function of the run seed, the entity id and the tick only. On a perception with no seed it is drawn from the
+     * stream given to it, or is zero when there is none.
+     */
+    public Vector3f drift(int periodTicks) {
+        if (!seeded) {
+            if (legacyStream == null) {
+                return new Vector3f();
+            }
+            return new Vector3f(2f * legacyStream.nextFloat() - 1f, 2f * legacyStream.nextFloat() - 1f,
+                                2f * legacyStream.nextFloat() - 1f);
+        }
+        // Each entity starts its periods at its own offset, so they do not all turn at once.
+        long at = tick + Math.floorMod(fnv1a64(entityId), (long) periodTicks);
+        long period = at / periodTicks;
+        float f = (at % periodTicks) / (float) periodTicks;
+        float eased = f * f * (3f - 2f * f);
+        long from = streamSeed(runSeed ^ DRIFT_SALT, entityId, period);
+        long to = streamSeed(runSeed ^ DRIFT_SALT, entityId, period + 1);
+        return new Vector3f(ease(from, to, 0, eased), ease(from, to, 21, eased), ease(from, to, 42, eased));
+    }
+
+    /** The 21 bits at {@code shift} of each value, as numbers in {@code [-1, 1]}, mixed by {@code f}. */
+    private static float ease(long from, long to, int shift, float f) {
+        float a = ((from >>> shift) & 0x1FFFFF) / (float) 0x100000 - 1f;
+        float b = ((to >>> shift) & 0x1FFFFF) / (float) 0x100000 - 1f;
+        return a + (b - a) * f;
     }
 
     /** The entity this perception is for. */

@@ -28,9 +28,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * centres, and nothing in the simulation pulls them toward a fixed point.
  * <p>
  * The pull test ({@link #aLonePreyIsMovedByItsBehaviourAndNothingElse}) shows that the simulation adds nothing to the
- * velocity the behaviour returns: a lone prey senses nothing, so the behaviour returns its velocity at the speed it had
- * (or scaled up to the minimum speed), and any force the simulation added after the behaviour would turn it. What it does
- * not show is a pull that depends on other entities, or one that acts only near a wall; those are covered by the bit-for-bit
+ * velocity the behaviour returns: a lone prey senses nothing, so what the behaviour returns depends on the prey's own
+ * state and its seeded meander alone, and any force the simulation added after the behaviour would make the two differ.
+ * What it does not show is a pull that depends on other entities, or one that acts only near a wall; those are covered by the bit-for-bit
  * comparison with the unpartitioned oracle in {@link PredatorPreyGridOracleTest}, which computes the integration itself.
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
@@ -303,7 +303,7 @@ class PredatorPreyGridFreeFlockingTest {
 
     /**
      * One prey and nothing else, in a world of 1024, away from every wall for the whole run: it senses nothing, so the
-     * behaviour hands back its velocity (scaled up once to the behaviour's minimum speed) and the prey flies straight. The
+     * behaviour only wanders: it meanders gently about its heading and works up to its cruising speed. The
      * velocity after each tick is compared, bit for bit, with what a separate {@link PreyBehavior} with the demo's parameters returns for a
      * prey that senses nothing. A force added by the simulation after the behaviour, toward a waypoint or anywhere, makes the two differ.
      */
@@ -315,10 +315,9 @@ class PredatorPreyGridFreeFlockingTest {
             var id = record.id();
             var position = new Point3f(record.position());
             var velocity = new Vector3f(record.velocity());
-            var first = new Vector3f(velocity);
             // The demo's prey behaviour (PredatorPreyGridSimulation's constructor), written out again.
             var world = new WorldBounds(0f, 1024f);
-            var behaviour = new PreyBehavior(35.0f, 18.0f, 25.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world, new Random(config.seed() + 1));
+            var behaviour = new PreyBehavior(35.0f, 16.0f, 30.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world, new Random(config.seed() + 1));
             float dt = PredatorPreyGridSimulation.TICK_MS / 1000.0f;
             Perception.Source nothing = (centre, radius) -> List.of();
             float travelled = 0;
@@ -333,17 +332,11 @@ class PredatorPreyGridFreeFlockingTest {
                 assertEquals(position, now.position(), "position at tick " + t);
                 travelled += expected.length() * dt;
             }
-            // 100 ticks at under 18 per second is under 90 units; the run never came within the wall margin, so no wall touched it.
+            // 100 ticks at under 18.2 per second is under 91 units; the run never came within the wall margin, so no wall touched it.
             assertTrue(travelled < 91f);
             for (float v : new float[] { position.x, position.y, position.z }) {
                 assertTrue(v > 100f && v < 924f, "the prey stayed clear of the walls: " + position);
             }
-            // It flew straight: a lone prey's direction never changes.
-            var a = new Vector3f(first);
-            a.normalize();
-            var b = new Vector3f(velocity);
-            b.normalize();
-            assertTrue(a.dot(b) > 0.9999f, "the direction at the start " + a + " and at the end " + b);
         }
     }
 

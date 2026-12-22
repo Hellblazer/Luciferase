@@ -2,6 +2,7 @@ package com.hellblazer.luciferase.simulation.bubble;
 
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
+import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.entity.StringEntityIDGenerator;
@@ -144,7 +145,8 @@ public class BubbleEntityStore {
             var internalId = new StringEntityID(entityId);
 
             var entityData = new BubbleEntityData(record.position(), record.content(), record.addedBucket(),
-                                                  record.velocity(), record.type(), record.sensingRadius());
+                                                  record.velocity(), record.type(), record.sensingRadius(),
+                                                  record.memory());
             // The index goes first: if it refuses the position, the id maps are not written for a new id. Luciferase-bh09s.
             // addEntity does not check for a held id, so the entity this id already names is put back after a refusal.
             // If that restore fails as well, the index no longer holds the id, so the maps drop it and the listeners
@@ -346,6 +348,17 @@ public class BubbleEntityStore {
      *                                  refusal is thrown with the restore failure suppressed.
      */
     public void updateEntityPosition(String entityId, Point3f newPosition, Vector3f newVelocity) {
+        updateEntityPosition(entityId, newPosition, newVelocity, null);
+    }
+
+    /**
+     * As {@link #updateEntityPosition(String, Point3f, Vector3f)}, replacing what the entity remembers in the same
+     * write.
+     *
+     * @param newMemory what the entity remembers from now, or {@code null} to keep what it has
+     */
+    public void updateEntityPosition(String entityId, Point3f newPosition, Vector3f newVelocity,
+                                     BehaviourMemory newMemory) {
         mutationLock.lock();
         try {
             var internalId = idMapping.get(entityId);
@@ -363,7 +376,8 @@ public class BubbleEntityStore {
                 // BubbleEntityData is an immutable record, so the new data is a new record
                 var newData = new BubbleEntityData(newPosition, oldData.content, oldData.addedBucket,
                                                    newVelocity != null ? newVelocity : oldData.velocity,
-                                                   oldData.type, oldData.sensingRadius);
+                                                   oldData.type, oldData.sensingRadius,
+                                                   newMemory != null ? newMemory : oldData.memory);
 
                 // Remove old entity and re-add it; if the index refuses the new position for a reason the check above
                 // does not know (a coordinate beyond its range), put the old entry back before rethrowing
@@ -603,7 +617,7 @@ public class BubbleEntityStore {
 
     private static BubbleEntityRecord toRecord(String id, BubbleEntityData data) {
         return new BubbleEntityRecord(id, data.position, data.content, data.addedBucket, data.velocity, data.type,
-                                      data.sensingRadius);
+                                      data.sensingRadius, data.memory);
     }
 
     /**
@@ -614,7 +628,7 @@ public class BubbleEntityStore {
      * (Luciferase-7wzml.189).
      */
     record BubbleEntityData(Point3f position, Object content, long addedBucket, Vector3f velocity,
-                                    EntityType type, float sensingRadius) {
+                                    EntityType type, float sensingRadius, BehaviourMemory memory) {
         BubbleEntityData {
             // Defensive copy on store — prevents caller aliasing/mutation hazard.
             position = new Point3f(position);
@@ -638,9 +652,11 @@ public class BubbleEntityStore {
      * @param type          entity type, or {@code null} when none is known
      * @param sensingRadius the largest distance at which another entity can change this entity's next move; zero
      *                      for an entity that senses its own bubble only
+     * @param memory        what the entity's behaviour carries between ticks; {@code null} is
+     *                      {@link BehaviourMemory#NONE}
      */
     public record BubbleEntityRecord(String id, Point3f position, Object content, long addedBucket, Vector3f velocity,
-                                     EntityType type, float sensingRadius) {
+                                     EntityType type, float sensingRadius, BehaviourMemory memory) {
         public BubbleEntityRecord {
             if (!(sensingRadius >= 0f)) {
                 throw new IllegalArgumentException("sensingRadius must be zero or positive, got " + sensingRadius);
@@ -649,6 +665,13 @@ public class BubbleEntityStore {
             // must not be able to corrupt the stored entity state.
             position = new Point3f(position);
             velocity = velocity == null ? new Vector3f() : new Vector3f(velocity);
+            memory = memory == null ? BehaviourMemory.NONE : memory;
+        }
+
+        /** A record that remembers nothing. */
+        public BubbleEntityRecord(String id, Point3f position, Object content, long addedBucket, Vector3f velocity,
+                                  EntityType type, float sensingRadius) {
+            this(id, position, content, addedBucket, velocity, type, sensingRadius, BehaviourMemory.NONE);
         }
 
         /** A record with zero velocity, no type and a sensing radius of zero. */

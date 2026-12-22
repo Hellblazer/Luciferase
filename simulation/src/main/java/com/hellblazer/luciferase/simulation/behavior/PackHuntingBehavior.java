@@ -14,30 +14,31 @@ import com.hellblazer.luciferase.simulation.entity.EntityType;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Random;
 
 /**
- * Pack hunting behavior for coordinated predator attacks.
+ * Pack hunting behavior for coordinated predator attacks (Luciferase-rfxk9).
  * <p>
- * Predators exhibit sophisticated pack dynamics:
+ * A hunter <b>commits to one prey</b> and keeps it in its {@link BehaviourMemory}, so the choice moves with it from
+ * bubble to bubble. It takes a prey within the chase range, preferring one near, one ahead of it, a straggler, and,
+ * with a pack, one near the pack. It gives a target up only when one of these holds:
  * <ul>
- *   <li><b>Pack Formation</b>: Detect and coordinate with nearby predators</li>
- *   <li><b>Role Assignment</b>: Leader (closest to prey) and flankers (intercept positions)</li>
- *   <li><b>Coordinated Attack</b>: Surround prey from multiple angles</li>
- *   <li><b>Pack Cohesion</b>: Maintain formation when not actively hunting</li>
- *   <li><b>Solo Fallback</b>: Independent pursuit when no pack available</li>
+ *   <li><b>lost</b>: the prey is out of the hunter's area of interest;</li>
+ *   <li><b>caught</b>: the hunter is within {@link #getStrikeDistance()} of it. Nothing is removed: the hunter
+ *       breaks off and rests {@link #STRIKE_REST_TICKS} ticks;</li>
+ *   <li><b>tired</b>: it has chased {@link #MAX_CHASE_TICKS} ticks without rest; it breaks off and rests
+ *       {@link #REST_TICKS} ticks;</li>
+ *   <li><b>a far better one</b>: after {@link #MIN_HOLD_TICKS} ticks, another prey is closer than
+ *       {@link #SWITCH_FRACTION} of the target's distance.</li>
  * </ul>
+ * A hunter <b>leads</b> its prey, aiming where the prey will be. Hunters within the pack radius of each other work
+ * together: the one closest to the target leads and goes straight for the intercept, the others keep to the side
+ * they are already on and close in from there. A hunter with no prey meanders and drifts toward its pack.
  * <p>
- * Pack Mechanics:
- * <ul>
- *   <li>Pack forms when 2+ predators within pack radius (~40% of AOI)</li>
- *   <li>Leader = predator closest to target prey</li>
- *   <li>Flankers compute intercept positions 90° from leader's approach vector</li>
- *   <li>Pack coordination increases effective hunting range and success rate</li>
- * </ul>
+ * Every change of velocity is bounded by {@link #TURN_RATE} and by the thrust, and a wall turns the hunter before
+ * it gets there ({@link Steering}). Prey turn tighter than hunters and sprint faster, and hunters keep a chase up
+ * longer than a prey's burst lasts.
  *
  * @author hal.hildebrand
  */
@@ -45,8 +46,8 @@ public class PackHuntingBehavior implements EntityBehavior {
 
     // Default parameters
     private static final float DEFAULT_AOI_RADIUS = 45.0f;
-    private static final float DEFAULT_MAX_SPEED = 13.0f;      // Cruising speed
-    private static final float DEFAULT_PURSUIT_SPEED = 18.0f;  // Sprint during attack
+    private static final float DEFAULT_MAX_SPEED = 12.0f;      // Cruising speed
+    private static final float DEFAULT_PURSUIT_SPEED = 25.0f;  // Sprint during attack
     private static final float DEFAULT_MAX_FORCE = 0.8f;
 
     /**
@@ -57,37 +58,66 @@ public class PackHuntingBehavior implements EntityBehavior {
      */
     static final long DEFAULT_SEED = 0L;
 
+    /** The fastest a hunter turns, in radians per second: wider turns than its prey. */
+    public static final float TURN_RATE = 2.4f;
+
+    /** Thrust in a chase, as a multiple of the cruising thrust. */
+    public static final float CHASE_THRUST = 2.0f;
+
+    /** Ticks a hunter holds a target before it will trade it for a much closer one. */
+    public static final int MIN_HOLD_TICKS = 30;
+
+    /** A prey closer than this fraction of the target's distance is worth trading for. */
+    public static final float SWITCH_FRACTION = 0.4f;
+
+    /** Ticks of chasing after which a hunter is spent. */
+    public static final int MAX_CHASE_TICKS = 160;
+
+    /** Ticks a spent hunter rests. */
+    public static final int REST_TICKS = 100;
+
+    /** Ticks a hunter rests after a strike. */
+    public static final int STRIKE_REST_TICKS = 80;
+
     /**
      * Pack formation radius (fraction of AOI).
      * Predators within this distance coordinate as a pack.
      */
     private static final float PACK_RADIUS_FACTOR = 0.4f;
 
-    /**
-     * Chase activation distance (fraction of AOI).
-     * Pack enters pursuit mode when prey is within this range.
-     */
+    /** A new target must be this close (fraction of AOI); a target already held is kept out to the whole AOI. */
     private static final float CHASE_RANGE_FACTOR = 0.95f;
 
-    /**
-     * Flanking angle for pack members (degrees).
-     * Flankers position themselves perpendicular to leader's approach.
-     */
-    private static final float FLANKING_ANGLE_DEGREES = 90.0f;
+    /** A hunter this close to its target (fraction of AOI) has struck. */
+    private static final float STRIKE_FACTOR = 0.09f;
 
-    /**
-     * Flanking distance from prey (fraction of chase range).
-     * Determines how far flankers spread from the direct pursuit line.
-     */
-    private static final float FLANKING_DISTANCE_FACTOR = 0.7f;
+    /** The furthest a flanker stands off to its side (fraction of AOI). */
+    private static final float FLANKING_DISTANCE_FACTOR = 0.25f;
 
     /**
      * Separation distance from pack members (fraction of AOI).
      */
     private static final float SEPARATION_RADIUS_FACTOR = 0.25f;
 
-    /** How many nearest entities a hunter considers. */
-    private static final int NEIGHBOUR_COUNT = 20;
+    /** The fraction of a chase after which a tiring hunter starts to slow. */
+    private static final float TIRING_FROM = 0.75f;
+
+    /** Speed of a resting hunter, as a fraction of its cruising speed. */
+    private static final float REST_SPEED_FRACTION = 0.7f;
+
+    /** The furthest ahead, in seconds, a hunter aims. */
+    private static final float MAX_LEAD_SECONDS = 1.0f;
+
+    /** Ticks over which a hunter's idle meander changes. */
+    private static final int DRIFT_PERIOD_TICKS = 60;
+
+    /** Distance from a wall at which a hunter starts to turn away. */
+    private static final float WALL_MARGIN = 80.0f;
+
+    // How a candidate prey is scored, in world units: less is better
+    private static final float AHEAD_BONUS = 8.0f;
+    private static final float STRAGGLER_BONUS = 0.35f;
+    private static final float PACK_DISTANCE_WEIGHT = 0.5f;
 
     private final float aoiRadius;
     private final float maxSpeed;
@@ -95,6 +125,7 @@ public class PackHuntingBehavior implements EntityBehavior {
     private final float maxForce;
     private final float packRadius;
     private final float chaseRange;
+    private final float strikeDistance;
     private final float separationRadius;
     private final float flankingDistance;
     private final WorldBounds worldBounds;
@@ -124,7 +155,7 @@ public class PackHuntingBehavior implements EntityBehavior {
      * @param aoiRadius     Area of interest radius for prey/pack detection
      * @param maxSpeed      Maximum cruising/patrol speed
      * @param pursuitSpeed  Maximum speed during active chase
-     * @param maxForce      Maximum steering force
+     * @param maxForce      Largest change of speed per 50 ms tick while cruising
      * @param worldBounds   World boundary configuration
      * @param random        Random number generator
      */
@@ -143,8 +174,9 @@ public class PackHuntingBehavior implements EntityBehavior {
         this.maxForce = maxForce;
         this.packRadius = aoiRadius * PACK_RADIUS_FACTOR;
         this.chaseRange = aoiRadius * CHASE_RANGE_FACTOR;
+        this.strikeDistance = aoiRadius * STRIKE_FACTOR;
         this.separationRadius = aoiRadius * SEPARATION_RADIUS_FACTOR;
-        this.flankingDistance = chaseRange * FLANKING_DISTANCE_FACTOR;
+        this.flankingDistance = aoiRadius * FLANKING_DISTANCE_FACTOR;
         this.worldBounds = worldBounds;
         this.random = random;
     }
@@ -164,183 +196,233 @@ public class PackHuntingBehavior implements EntityBehavior {
     public Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
         var entityId = perception.entityId();
         var position = perception.position();
+        var memory = perception.memory();
 
-        // The 20 nearest within the sensing radius, in id order. The query used to take the 20 nearest with no
-        // bound. The cap changes only which entities beyond the radius can appear among the 20, and none of them
-        // is used: chaseRange and packRadius lie inside the aoi, and a nearest prey beyond chaseRange means no hunt.
-        var neighbors = perception.nearest(NEIGHBOUR_COUNT, aoiRadius);
+        // Everything within the area of interest, in id order: a sum over it and a tie within it do not depend on
+        // the store. A hunter has to see all of it, or a target in a thick school would drop out of sight.
+        var neighbors = perception.withinRadius(aoiRadius);
 
-        // Separate predators and prey in one pass, each list keeping the neighbours' id order.
-        var packMembers = new ArrayList<EnhancedBubble.EntityRecord>();
-        var nearbyPrey = new ArrayList<EnhancedBubble.EntityRecord>();
-        for (var n : neighbors) {
-            var content = n.content();
+        float packX = 0, packY = 0, packZ = 0;
+        float sepX = 0, sepY = 0, sepZ = 0;
+        float preyX = 0, preyY = 0, preyZ = 0;
+        int pack = 0, prey = 0;
+        float nearestSq = Float.MAX_VALUE;
+        EnhancedBubble.EntityRecord nearest = null;
+        EnhancedBubble.EntityRecord held = null;
+        for (int i = 0, n = neighbors.size(); i < n; i++) {
+            var other = neighbors.get(i);
+            var content = other.content();
+            var at = other.position();
             if (content == EntityType.PREY) {
-                nearbyPrey.add(n);
-            } else if (content == EntityType.PREDATOR && !n.id().equals(entityId)
-                       && distance(position, n.position()) < packRadius) {
-                packMembers.add(n);
+                prey++;
+                preyX += at.x;
+                preyY += at.y;
+                preyZ += at.z;
+                float distSq = position.distanceSquared(at);
+                if (distSq < nearestSq) {
+                    nearestSq = distSq;
+                    nearest = other;
+                }
+                if (memory.target() != null && memory.target().equals(other.id())) {
+                    held = other;
+                }
+            } else if (content == EntityType.PREDATOR && !other.id().equals(entityId)) {
+                float dx = position.x - at.x, dy = position.y - at.y, dz = position.z - at.z;
+                float distSq = dx * dx + dy * dy + dz * dz;
+                if (distSq < packRadius * packRadius) {
+                    pack++;
+                    packX += at.x;
+                    packY += at.y;
+                    packZ += at.z;
+                    if (distSq > 0 && distSq < separationRadius * separationRadius) {
+                        float dist = (float) Math.sqrt(distSq);
+                        float push = (separationRadius - dist) / (separationRadius * dist);
+                        sepX += dx * push;
+                        sepY += dy * push;
+                        sepZ += dz * push;
+                    }
+                }
             }
         }
+        if (pack > 0) {
+            packX /= pack;
+            packY /= pack;
+            packZ /= pack;
+        }
 
-        // Determine pack role and target
-        PackRole role = determinePackRole(entityId, position, packMembers, nearbyPrey);
+        float speed = velocity.length();
+        float headingX = 0, headingY = 0, headingZ = 0;
+        if (speed > 1e-4f) {
+            headingX = velocity.x / speed;
+            headingY = velocity.y / speed;
+            headingZ = velocity.z / speed;
+        }
 
-        Vector3f newVelocity;
-
-        // Hunting requires prey both present AND within chase range. This single gate drives both the velocity
-        // computation and the speed limit below; recomputing the speed-limit predicate as `targetPrey != null`
-        // alone would apply pursuitSpeed to patrol/cohesion velocity when prey is present but beyond chaseRange
-        // (mirrors PredatorBehavior.inPursuitMode).
-        boolean isHunting = role.targetPrey() != null
-                            && distance(position, role.targetPrey().position()) < chaseRange;
-
-        if (isHunting) {
-            // Active hunting mode
-            switch (role.role()) {
-                case LEADER -> newVelocity = computeLeaderPursuit(position, role.targetPrey().position(), velocity);
-                case FLANKER_LEFT, FLANKER_RIGHT -> newVelocity = computeFlankerIntercept(
-                    position, role.targetPrey().position(), role.leaderPosition(), role.role(), velocity);
-                case SOLO -> newVelocity = computeSoloPursuit(position, role.targetPrey().position(), velocity);
-                default -> newVelocity = computeWander(velocity, perception);
-            }
+        // Which prey, if any.
+        int effort = memory.effort();
+        int recovery = memory.recovery();
+        int heldTicks = memory.held();
+        EnhancedBubble.EntityRecord target = null;
+        if (recovery > 0) {
+            recovery--;
+        } else if (effort >= MAX_CHASE_TICKS) {
+            recovery = REST_TICKS;
+            effort = 0;
+        } else if (held != null && position.distanceSquared(held.position()) < strikeDistance * strikeDistance) {
+            recovery = STRIKE_REST_TICKS;
+            effort = 0;
         } else {
-            // Patrol mode: maintain pack cohesion or wander
-            if (!packMembers.isEmpty()) {
-                newVelocity = computePackCohesion(position, packMembers, velocity);
-            } else {
-                newVelocity = computeWander(velocity, perception);
+            if (held != null) {
+                target = held;
+                float heldSq = position.distanceSquared(held.position());
+                if (heldTicks >= MIN_HOLD_TICKS && nearest != held
+                    && nearestSq < SWITCH_FRACTION * SWITCH_FRACTION * heldSq) {
+                    target = nearest;
+                }
+            } else if (prey > 0) {
+                preyX /= prey;
+                preyY /= prey;
+                preyZ /= prey;
+                float best = Float.MAX_VALUE;
+                for (int i = 0, n = neighbors.size(); i < n; i++) {
+                    var other = neighbors.get(i);
+                    if (other.content() != EntityType.PREY) {
+                        continue;
+                    }
+                    var at = other.position();
+                    float dist = position.distance(at);
+                    if (dist >= chaseRange) {
+                        continue;
+                    }
+                    float score = dist - STRAGGLER_BONUS * distance(at, preyX, preyY, preyZ);
+                    if (dist > 0) {
+                        score -= AHEAD_BONUS * ((at.x - position.x) * headingX + (at.y - position.y) * headingY
+                                                + (at.z - position.z) * headingZ) / dist;
+                    }
+                    if (pack > 0) {
+                        score += PACK_DISTANCE_WEIGHT * distance(at, packX, packY, packZ);
+                    }
+                    if (score < best) {
+                        best = score;
+                        target = other;
+                    }
+                }
             }
         }
-
-        // Separation from pack members (avoid crowding)
-        if (!packMembers.isEmpty()) {
-            var separation = computeSeparation(position, packMembers);
-            separation.scale(0.5f); // Lower weight than hunt/cohesion
-            newVelocity.add(separation);
+        if (target != null) {
+            heldTicks = target.id().equals(memory.target()) ? heldTicks + 1 : 1;
+            effort++;
+        } else {
+            heldTicks = 0;
+            effort = Math.max(0, effort - 1);
         }
+        perception.remember(BehaviourMemory.of(target == null ? null : target.id(), heldTicks, effort, recovery));
 
-        // Boundary avoidance
-        applyBoundaryAvoidance(position, newVelocity);
-
-        // Speed limits
-        float speedLimit = isHunting ? pursuitSpeed : maxSpeed;
-        float speed = newVelocity.length();
-        if (speed > speedLimit) {
-            newVelocity.scale(speedLimit / speed);
-        }
-
-        // Minimum speed
-        float minSpeed = maxSpeed * 0.4f;
-        if (speed < minSpeed) {
-            if (speed > 0.001f) {
-                newVelocity.scale(minSpeed / speed);
-            } else {
-                // Random direction if stopped
-                var stream = perception.random();
-                newVelocity.set(
-                    (stream.nextFloat() - 0.5f) * maxSpeed,
-                    (stream.nextFloat() - 0.5f) * maxSpeed,
-                    (stream.nextFloat() - 0.5f) * maxSpeed
-                );
+        var want = new Vector3f();
+        float wantSpeed;
+        float thrust = maxForce * (deltaTime / PreyBehavior.NOMINAL_TICK);
+        if (target != null) {
+            want = aim(neighbors, entityId, position, target, pack);
+            want.scale(3.0f);
+            wantSpeed = pursuitSpeed;
+            float spent = (effort - TIRING_FROM * MAX_CHASE_TICKS) / ((1.0f - TIRING_FROM) * MAX_CHASE_TICKS);
+            if (spent > 0) {
+                wantSpeed -= Math.min(1.0f, spent) * (pursuitSpeed - maxSpeed);
             }
+            thrust *= CHASE_THRUST;
+        } else {
+            want = perception.drift(DRIFT_PERIOD_TICKS);
+            want.scale(recovery > 0 ? 0.3f : 0.6f);
+            want.x += headingX;
+            want.y += headingY;
+            want.z += headingZ;
+            if (pack > 0) {
+                float k = 0.5f / packRadius;
+                want.x += (packX - position.x) * k;
+                want.y += (packY - position.y) * k;
+                want.z += (packZ - position.z) * k;
+            }
+            wantSpeed = recovery > 0 ? maxSpeed * REST_SPEED_FRACTION : maxSpeed;
+        }
+        want.x += sepX;
+        want.y += sepY;
+        want.z += sepZ;
+
+        Steering.avoidWalls(want, position, velocity, worldBounds, WALL_MARGIN);
+
+        if (speed <= 1e-4f && want.lengthSquared() < 1e-12f) {
+            // At rest with nothing to go by: any direction.
+            var stream = perception.random();
+            want.set(stream.nextFloat() - 0.5f, stream.nextFloat() - 0.5f, stream.nextFloat() - 0.5f);
         }
 
-        return newVelocity;
+        return Steering.steer(velocity, want, wantSpeed, (float) StrictMath.tan(TURN_RATE * deltaTime), thrust,
+                              pursuitSpeed);
     }
 
     /**
-     * Determine pack role based on position relative to prey and other predators.
-     *
-     * @return PackRole with assigned role and target information
+     * The unit heading a hunter takes after {@code target}: to where the prey will be when the hunter could reach it.
+     * A hunter that is not the closest of its pack to the target aims to the side of that point it is already on, by
+     * an offset that shrinks as it closes, so the pack comes in from several sides and still arrives.
      */
-    private PackRole determinePackRole(String entityId, Point3f position,
-                                       List<EnhancedBubble.EntityRecord> packMembers,
-                                       List<EnhancedBubble.EntityRecord> nearbyPrey) {
-        if (nearbyPrey.isEmpty()) {
-            return new PackRole(Role.PATROL, null, null);
+    private Vector3f aim(List<EnhancedBubble.EntityRecord> neighbors, String entityId, Point3f position,
+                         EnhancedBubble.EntityRecord target, int pack) {
+        var at = target.position();
+        var theirs = target.velocity();
+        float range = position.distance(at);
+        float lead = Math.min(MAX_LEAD_SECONDS, range / pursuitSpeed);
+        float aimX = at.x + theirs.x * lead;
+        float aimY = at.y + theirs.y * lead;
+        float aimZ = at.z + theirs.z * lead;
+
+        if (pack > 0) {
+            // The leader is the member closest to the target; an exact tie goes to the lower id, so two hunters at
+            // the same distance cannot each rank the other as leader.
+            float best = position.distanceSquared(at);
+            String leaderId = entityId;
+            Point3f leader = null;
+            for (int i = 0, n = neighbors.size(); i < n; i++) {
+                var other = neighbors.get(i);
+                if (other.content() != EntityType.PREDATOR || other.id().equals(entityId)
+                    || position.distanceSquared(other.position()) >= packRadius * packRadius) {
+                    continue;
+                }
+                float theirRange = other.position().distanceSquared(at);
+                if (theirRange < best || (theirRange == best && other.id().compareTo(leaderId) < 0)) {
+                    best = theirRange;
+                    leaderId = other.id();
+                    leader = other.position();
+                }
+            }
+            if (leader != null) {
+                var axis = new Vector3f(at.x - leader.x, at.y - leader.y, at.z - leader.z);
+                if (axis.lengthSquared() > 0) {
+                    axis.normalize();
+                    // This hunter's side of the leader's line of attack.
+                    var side = new Vector3f(position.x - leader.x, position.y - leader.y, position.z - leader.z);
+                    float along = side.dot(axis);
+                    side.x -= axis.x * along;
+                    side.y -= axis.y * along;
+                    side.z -= axis.z * along;
+                    if (side.lengthSquared() > 1e-6f) {
+                        side.normalize();
+                    } else {
+                        side = flankDirection(axis, true, (float) (Math.PI / 2));
+                    }
+                    float offset = Math.min(flankingDistance, 0.5f * range);
+                    aimX += side.x * offset;
+                    aimY += side.y * offset;
+                    aimZ += side.z * offset;
+                }
+            }
         }
 
-        // Find closest prey
-        var closestPrey = nearbyPrey.stream()
-            .min(Comparator.<EnhancedBubble.EntityRecord, Float>comparing(p -> distance(position, p.position()))
-                           .thenComparing(EnhancedBubble.EntityRecord::id))
-            .orElse(null);
-
-        if (closestPrey == null) {
-            return new PackRole(Role.PATROL, null, null);
+        var want = new Vector3f(aimX - position.x, aimY - position.y, aimZ - position.z);
+        float length = want.length();
+        if (length > 0) {
+            want.scale(1.0f / length);
         }
-
-        // Solo if no pack
-        if (packMembers.isEmpty()) {
-            return new PackRole(Role.SOLO, closestPrey, null);
-        }
-
-        // Find leader (predator closest to prey)
-        var allPredators = new ArrayList<>(packMembers);
-        allPredators.add(new EnhancedBubble.EntityRecord(entityId, position, EntityType.PREDATOR, 0L));
-
-        // An exact tie in distance goes to the lower id, so two hunters at the same distance cannot each rank the
-        // other as leader.
-        var leader = allPredators.stream()
-            .min(Comparator.<EnhancedBubble.EntityRecord, Float>comparing(p -> distance(p.position(), closestPrey.position()))
-                           .thenComparing(EnhancedBubble.EntityRecord::id))
-            .orElse(null);
-
-        if (leader == null || leader.id().equals(entityId)) {
-            return new PackRole(Role.LEADER, closestPrey, null);
-        }
-
-        // Flanker role - determine left or right relative to the PURSUIT AXIS
-        // (leader -> prey), not relative to the flanker->leader vector. The
-        // pursuit axis is the shared frame all flankers agree on; measuring the
-        // side from flanker->leader produced geometrically inconsistent role
-        // assignments (Luciferase-0frcy.77).
-        var pursuitAxis = new Vector3f(
-            closestPrey.position().x - leader.position().x,
-            closestPrey.position().y - leader.position().y,
-            closestPrey.position().z - leader.position().z
-        );
-
-        var leaderToFlanker = new Vector3f(
-            position.x - leader.position().x,
-            position.y - leader.position().y,
-            position.z - leader.position().z
-        );
-
-        // cross(pursuitAxis, leaderToFlanker).y discriminates which side of the
-        // pursuit axis the flanker sits on in the horizontal plane.
-        var cross = new Vector3f();
-        cross.cross(pursuitAxis, leaderToFlanker);
-
-        Role flankerRole = cross.y >= 0 ? Role.FLANKER_LEFT : Role.FLANKER_RIGHT;
-        return new PackRole(flankerRole, closestPrey, leader.position());
-    }
-
-    /**
-     * Leader pursuit: direct chase towards prey.
-     */
-    private Vector3f computeLeaderPursuit(Point3f position, Point3f preyPosition, Vector3f velocity) {
-        var desired = new Vector3f(
-            preyPosition.x - position.x,
-            preyPosition.y - position.y,
-            preyPosition.z - position.z
-        );
-
-        if (desired.length() > 0) {
-            desired.normalize();
-            desired.scale(pursuitSpeed);
-
-            var steer = new Vector3f(desired);
-            steer.sub(velocity);
-            limitForce(steer);
-
-            var newVelocity = new Vector3f(velocity);
-            newVelocity.add(steer);
-            return newVelocity;
-        }
-
-        return new Vector3f(velocity);
+        return want;
     }
 
     /**
@@ -369,8 +451,8 @@ public class PackHuntingBehavior implements EntityBehavior {
         perp.normalize();
 
         float sign = left ? 1f : -1f;
-        float cos = (float) Math.cos(angleRad);
-        float sin = (float) Math.sin(angleRad) * sign;
+        float cos = (float) StrictMath.cos(angleRad);
+        float sin = (float) StrictMath.sin(angleRad) * sign;
         return new Vector3f(
             axis.x * cos + perp.x * sin,
             axis.y * cos + perp.y * sin,
@@ -378,187 +460,8 @@ public class PackHuntingBehavior implements EntityBehavior {
         );
     }
 
-    /**
-     * Flanker intercept: position to cut off prey escape.
-     */
-    private Vector3f computeFlankerIntercept(Point3f position, Point3f preyPosition,
-                                             Point3f leaderPosition, Role flankerRole, Vector3f velocity) {
-        // Calculate intercept position perpendicular to leader's approach
-        var leaderToPrey = new Vector3f(
-            preyPosition.x - leaderPosition.x,
-            preyPosition.y - leaderPosition.y,
-            preyPosition.z - leaderPosition.z
-        );
-
-        if (leaderToPrey.length() == 0) {
-            return computeSoloPursuit(position, preyPosition, velocity);
-        }
-
-        leaderToPrey.normalize();
-
-        // Compute the flanking direction via a proper 3D rotation (see
-        // flankDirection). The previous implementation rotated only in the XZ
-        // plane (leaving Y unchanged), which is only correct when the pursuit
-        // vector is horizontal (Luciferase-0frcy.77).
-        float angle = (float) Math.toRadians(FLANKING_ANGLE_DEGREES);
-        var flankVector = flankDirection(leaderToPrey, flankerRole == Role.FLANKER_LEFT, angle);
-        flankVector.scale(flankingDistance);
-
-        // Target position: prey + flank offset
-        var interceptPoint = new Point3f(
-            preyPosition.x + flankVector.x,
-            preyPosition.y + flankVector.y,
-            preyPosition.z + flankVector.z
-        );
-
-        // Steer towards intercept point
-        var desired = new Vector3f(
-            interceptPoint.x - position.x,
-            interceptPoint.y - position.y,
-            interceptPoint.z - position.z
-        );
-
-        if (desired.length() > 0) {
-            desired.normalize();
-            desired.scale(pursuitSpeed);
-
-            var steer = new Vector3f(desired);
-            steer.sub(velocity);
-            limitForce(steer);
-
-            var newVelocity = new Vector3f(velocity);
-            newVelocity.add(steer);
-            return newVelocity;
-        }
-
-        return new Vector3f(velocity);
-    }
-
-    /**
-     * Solo pursuit when no pack available.
-     */
-    private Vector3f computeSoloPursuit(Point3f position, Point3f preyPosition, Vector3f velocity) {
-        return computeLeaderPursuit(position, preyPosition, velocity);
-    }
-
-    /**
-     * Pack cohesion when not actively hunting.
-     */
-    private Vector3f computePackCohesion(Point3f position, List<EnhancedBubble.EntityRecord> packMembers,
-                                         Vector3f velocity) {
-        var centerOfMass = new Vector3f();
-        for (var member : packMembers) {
-            centerOfMass.x += member.position().x;
-            centerOfMass.y += member.position().y;
-            centerOfMass.z += member.position().z;
-        }
-        centerOfMass.scale(1.0f / packMembers.size());
-
-        var desired = new Vector3f(
-            centerOfMass.x - position.x,
-            centerOfMass.y - position.y,
-            centerOfMass.z - position.z
-        );
-
-        if (desired.length() > 0) {
-            desired.normalize();
-            desired.scale(maxSpeed);
-            limitForce(desired);
-
-            var newVelocity = new Vector3f(velocity);
-            newVelocity.add(desired);
-            return newVelocity;
-        }
-
-        return new Vector3f(velocity);
-    }
-
-    /**
-     * Wander behavior when no prey or pack nearby.
-     */
-    private Vector3f computeWander(Vector3f velocity, Perception perception) {
-        var stream = perception.random();
-        var newVelocity = new Vector3f(velocity);
-
-        newVelocity.x += (stream.nextFloat() - 0.5f) * maxForce * 1.5f;
-        newVelocity.y += (stream.nextFloat() - 0.5f) * maxForce * 1.5f;
-        newVelocity.z += (stream.nextFloat() - 0.5f) * maxForce * 1.5f;
-
-        float speed = newVelocity.length();
-        if (speed > maxSpeed) {
-            newVelocity.scale(maxSpeed / speed);
-        }
-
-        return newVelocity;
-    }
-
-    /**
-     * Separation from pack members.
-     */
-    private Vector3f computeSeparation(Point3f position, List<EnhancedBubble.EntityRecord> packMembers) {
-        var steer = new Vector3f();
-        int count = 0;
-
-        for (var other : packMembers) {
-            float dx = position.x - other.position().x;
-            float dy = position.y - other.position().y;
-            float dz = position.z - other.position().z;
-            float distSq = dx * dx + dy * dy + dz * dz;
-
-            if (distSq > 0 && distSq < separationRadius * separationRadius) {
-                float dist = (float) Math.sqrt(distSq);
-                var diff = new Vector3f(dx, dy, dz);
-                diff.normalize();
-                diff.scale(1.0f / dist);
-                steer.add(diff);
-                count++;
-            }
-        }
-
-        if (count > 0) {
-            steer.scale(1.0f / count);
-            if (steer.length() > 0) {
-                steer.normalize();
-                steer.scale(maxSpeed);
-                limitForce(steer);
-            }
-        }
-
-        return steer;
-    }
-
-    /**
-     * Boundary avoidance near world edges.
-     */
-    private void applyBoundaryAvoidance(Point3f position, Vector3f velocity) {
-        float boundaryMargin = aoiRadius * 0.67f;
-        float turnForce = maxForce * 2;
-
-        if (position.x < worldBounds.min() + boundaryMargin) velocity.x += turnForce;
-        if (position.x > worldBounds.max() - boundaryMargin) velocity.x -= turnForce;
-        if (position.y < worldBounds.min() + boundaryMargin) velocity.y += turnForce;
-        if (position.y > worldBounds.max() - boundaryMargin) velocity.y -= turnForce;
-        if (position.z < worldBounds.min() + boundaryMargin) velocity.z += turnForce;
-        if (position.z > worldBounds.max() - boundaryMargin) velocity.z -= turnForce;
-    }
-
-    /**
-     * Limit force to max magnitude.
-     */
-    private void limitForce(Vector3f force) {
-        if (force.length() > maxForce) {
-            force.normalize();
-            force.scale(maxForce);
-        }
-    }
-
-    /**
-     * Calculate distance between two points.
-     */
-    private float distance(Point3f a, Point3f b) {
-        float dx = b.x - a.x;
-        float dy = b.y - a.y;
-        float dz = b.z - a.z;
+    private static float distance(Point3f a, float x, float y, float z) {
+        float dx = a.x - x, dy = a.y - y, dz = a.z - z;
         return (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
@@ -585,30 +488,15 @@ public class PackHuntingBehavior implements EntityBehavior {
         return pursuitSpeed;
     }
 
+    /** A hunter this close to its target has struck it. */
+    public float getStrikeDistance() {
+        return strikeDistance;
+    }
+
     /**
      * Get pack formation radius.
      */
     public float getPackRadius() {
         return packRadius;
     }
-
-    /**
-     * Pack roles for coordinated hunting.
-     */
-    private enum Role {
-        LEADER,        // Closest to prey, direct pursuit
-        FLANKER_LEFT,  // Intercepts from left
-        FLANKER_RIGHT, // Intercepts from right
-        SOLO,          // Independent hunter
-        PATROL         // No active hunt
-    }
-
-    /**
-     * Pack role assignment result.
-     *
-     * @param role           assigned role
-     * @param targetPrey     target prey entity (null if none)
-     * @param leaderPosition position of pack leader (null if not flanker)
-     */
-    private record PackRole(Role role, EnhancedBubble.EntityRecord targetPrey, Point3f leaderPosition) {}
 }

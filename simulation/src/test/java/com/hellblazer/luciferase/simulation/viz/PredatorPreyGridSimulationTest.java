@@ -46,13 +46,14 @@ class PredatorPreyGridSimulationTest {
      * splits; 8 sibling leaves under 16 in total collapse; topology is checked every 10 ticks; a new leaf set cannot collapse
      * for 20 ticks. The world is 512. Nothing steers a prey but its behaviour, so the groups fill a cell and then
      * spread as they flock and flee, and a cell empties on its own. The first
-     * split is at tick 10 and the first collapse at tick 110; both are asserted. Both were read from a run of this
-     * configuration, once with ghosts on (10 and 110) and once with them switched off (10 and 160), as step 3b did; the ghosts
+     * split is at tick 10 and the first collapse at tick 80; both are asserted. Both were read from a run of this
+     * configuration, once with ghosts on (10 and 80) and once with them switched off (10 and 230), as step 3b did; the ghosts
      * move the collapse and not the split, as before. Step 1c of RDR-024 (Luciferase-rfxk9.3) changed the trajectory on purpose: neighbours are summed in id order and
      * each entity draws from a stream of its own. Step 1d (Luciferase-rfxk9.4) changed it again: every entity senses the state
      * frozen when the tick began (a snapshot), then every move is applied, then topology runs. Step 3b (Luciferase-rfxk9.7)
      * changed it a third time: an entity senses the ghosts of the neighbouring leaves. {@link PredatorPreyGridVisitOrderTest}
-     * shows that neither the order the tick visits leaves in nor the order within a leaf matters. Shared with
+     * shows that neither the order the tick visits leaves in nor the order within a leaf matters. Luciferase-rfxk9's
+     * movement-quality change (bounded steering, committed hunts) moved the collapse again, from 110. Shared with
      * {@link PredatorPreyGridWebTest}.
      */
     static final PredatorPreyGridSimulation.Config SMALL =
@@ -157,7 +158,7 @@ class PredatorPreyGridSimulationTest {
             // did not follow the setting (spawn span, group placement, wall reflection, the behaviours'
             // bounds) moves the collapse tick.
             assertEquals(10, splitTick, "first split tick");
-            assertEquals(110, collapseTick, "first collapse tick");
+            assertEquals(80, collapseTick, "first collapse tick");
             assertTrue(sim.splitsSucceeded() >= 3, "expected at least 3 splits, got " + sim.splitsSucceeded());
             assertEquals(0, sim.splitsFailed(), "no split may fail");
             assertEquals(0, sim.collapsesFailed(), "no collapse may fail");

@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz;
 
+import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
@@ -203,13 +204,15 @@ final class OracleHarness {
         final float radius;
         Point3f position;
         Vector3f velocity;
+        BehaviourMemory memory;
 
-        Entity(String id, EntityType type, float radius, Point3f position, Vector3f velocity) {
+        Entity(String id, EntityType type, float radius, Point3f position, Vector3f velocity, BehaviourMemory memory) {
             this.id = id;
             this.type = type;
             this.radius = radius;
             this.position = position;
             this.velocity = velocity;
+            this.memory = memory;
         }
     }
 
@@ -230,16 +233,16 @@ final class OracleHarness {
             this.worldMax = config.worldSize();
             var world = new WorldBounds(0f, config.worldSize());
             // The demo's parameters (PredatorPreyGridSimulation's constructor), written out again.
-            this.preyBehavior = new PreyBehavior(35.0f, 18.0f, 25.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world,
+            this.preyBehavior = new PreyBehavior(35.0f, 16.0f, 30.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world,
                                                  new Random(config.seed() + 1));
-            this.predatorBehavior = new PackHuntingBehavior(45.0f, 13.0f, 18.0f, 0.8f, world,
+            this.predatorBehavior = new PackHuntingBehavior(45.0f, 12.0f, 26.0f, 0.8f, world,
                                                             new Random(config.seed() + 2));
             this.prey = new Recorder(wrap.apply(preyBehavior));
             this.predator = new Recorder(wrap.apply(predatorBehavior));
             var all = new ArrayList<Entity>();
             for (var r : initial) {
                 all.add(new Entity(r.id(), r.type(), r.sensingRadius(),
-                                   new Point3f(r.position()), new Vector3f(r.velocity())));
+                                   new Point3f(r.position()), new Vector3f(r.velocity()), r.memory()));
             }
             all.sort(Comparator.comparing(e -> e.id));
             this.entities = all.toArray(new Entity[0]);
@@ -262,7 +265,8 @@ final class OracleHarness {
             var start = new EntityRecord[entities.length];
             for (int i = 0; i < entities.length; i++) {
                 var e = entities[i];
-                start[i] = new EntityRecord(e.id, new Point3f(e.position), e.type, 0L, new Vector3f(e.velocity), e.type, e.radius);
+                start[i] = new EntityRecord(e.id, new Point3f(e.position), e.type, 0L, new Vector3f(e.velocity), e.type, e.radius,
+                                            e.memory);
             }
             var byX = start.clone();
             Arrays.sort(byX, Comparator.<EntityRecord>comparingDouble(r -> r.position().x).thenComparing(EntityRecord::id));
@@ -288,9 +292,11 @@ final class OracleHarness {
             for (int i = 0; i < entities.length; i++) {
                 var e = entities[i];
                 var behavior = e.type == EntityType.PREY ? prey : predator;
-                var perception = Perception.of(everyone, e.id, e.position, e.radius, tick, config.seed());
+                var perception = Perception.of(everyone, e.id, e.position, e.radius, tick, config.seed(), e.memory);
                 var v = behavior.computeVelocity(perception, new Vector3f(e.velocity), DELTA_TIME);
                 velocities[i] = v;
+                // No other entity reads it, so it can be written while the rest still decide.
+                e.memory = perception.remembered();
             }
             for (int i = 0; i < entities.length; i++) {
                 var e = entities[i];
@@ -329,6 +335,15 @@ final class OracleHarness {
             if (p.x < lo) { p.x = lo; v.x = Math.abs(v.x); } else if (p.x > hi) { p.x = hi; v.x = -Math.abs(v.x); }
             if (p.y < lo) { p.y = lo; v.y = Math.abs(v.y); } else if (p.y > hi) { p.y = hi; v.y = -Math.abs(v.y); }
             if (p.z < lo) { p.z = lo; v.z = Math.abs(v.z); } else if (p.z > hi) { p.z = hi; v.z = -Math.abs(v.z); }
+        }
+
+        /** What each entity remembers after the last tick, by id. */
+        Map<String, BehaviourMemory> memories() {
+            var out = new TreeMap<String, BehaviourMemory>();
+            for (var e : entities) {
+                out.put(e.id, e.memory);
+            }
+            return out;
         }
 
         /** The ids in id order and each one's {@code [px, py, pz, vx, vy, vz]} as bits. */
@@ -487,12 +502,23 @@ final class OracleHarness {
             gridPredator.sensed.clear();
             // 2 and 3. Velocity of every entity, then position of every entity.
             var gridState = new TreeMap<String, int[]>();
+            var gridMemories = new TreeMap<String, BehaviourMemory>();
             for (var bubble : sim.grid().getAllBubbles()) {
                 for (var r : bubble.getAllEntityRecords()) {
                     gridState.put(r.id(), bitsOf(r.position(), r.velocity()));
+                    gridMemories.put(r.id(), r.memory());
                 }
             }
             compareState(tickNow, gridState, oracle.state());
+            // What an entity remembers moved with it through every change of owner.
+            var oracleMemories = oracle.memories();
+            for (var entry : gridMemories.entrySet()) {
+                if (!entry.getValue().equals(oracleMemories.get(entry.getKey()))) {
+                    throw new AssertionError("tick " + tickNow + ": entity " + entry.getKey() + " remembers "
+                                             + entry.getValue() + " on the grid and " + oracleMemories.get(entry.getKey())
+                                             + " in the oracle");
+                }
+            }
 
             // Coverage.
             if (lastChange >= 0 && tickNow == lastChange + 1) {

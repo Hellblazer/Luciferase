@@ -27,20 +27,20 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Luciferase-rfxk9: the velocities the demo's two behaviours compute, to the bit, over seeded neighbourhoods that hold
- * the entity itself, prey, predators and contents that are neither. The expected digests were computed on the code
- * that split the neighbours with one stream pass per list. Each digest is taken twice, over a source in any order and
- * over a snapshot, and pins:
+ * the entity itself, prey, predators and contents that are neither. The expected digests were computed on the
+ * behaviours that Luciferase-rfxk9's movement-quality change wrote (bounded steering, committed hunts); before it they
+ * held the values of the earlier rules. Each digest is taken twice, over a source in any order and over a snapshot,
+ * and pins:
  * <ul>
- *   <li><b>prey</b> (spread 90): which neighbour lands in the prey list and which in the predator list, the entity
- *       itself left out of the prey, and the order of both lists, since the flee, separation, alignment and cohesion
- *       sums run over them;</li>
- *   <li><b>pack</b> (spread 90): which neighbour lands in which list. Few cases there hold three or more pack members,
+ *   <li><b>prey</b> (spread 90): which neighbour counts as prey and which as predator, the entity itself left out of
+ *       the prey, and the order the flee, separation, alignment and cohesion sums run in, which is id order;</li>
+ *   <li><b>pack</b> (spread 90): which neighbour counts as which. Few cases there hold three or more pack members,
  *       so it does <b>not</b> pin their order;</li>
  *   <li><b>pack, crowded</b> (spread 30): as above, and the order of the pack members, since most cases hold three or
  *       more and their cohesion and separation sums run in list order.</li>
  * </ul>
- * The order of the pack behaviour's prey list is not pinned and cannot be: only the nearest of it is used, with ties
- * broken on the id.
+ * The order the pack behaviour meets prey in is not pinned and cannot be: it takes one of them, with ties broken on
+ * the id. No case carries a {@link BehaviourMemory}: a hunter here chooses afresh.
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class NeighbourPartitionPinTest {
@@ -48,9 +48,9 @@ class NeighbourPartitionPinTest {
     private static final WorldBounds WORLD = new WorldBounds(0f, 512f);
     private static final int         CASES = 3000;
 
-    private static final long PREY_DIGEST = 6254799014108627612L;
-    private static final long PACK_DIGEST = 1228360993832447818L;
-    private static final long CROWDED_PACK_DIGEST = -1352851762651271988L;
+    private static final long PREY_DIGEST = 6682525947719937896L;
+    private static final long PACK_DIGEST = 8471694317646245058L;
+    private static final long CROWDED_PACK_DIGEST = 913748909526241740L;
 
     /** One entity and its neighbourhood: the entity is in it, as it is in a snapshot query. */
     private record Case(List<EntityRecord> records, Point3f at, Vector3f velocity) {}
@@ -73,7 +73,7 @@ class NeighbourPartitionPinTest {
             records.add(new EntityRecord("n-" + rng.nextInt(1_000_000) + "-" + i, p, content, 0L, velocity, type, 45f));
         }
         Collections.shuffle(records, rng);
-        // Some cases stand still, so the minimum-speed branch with its random direction is exercised.
+        // Some cases stand still, so steering from rest is exercised.
         var velocity = index % 17 == 0 ? new Vector3f()
                                        : new Vector3f(rng.nextFloat() * 30f - 15f, rng.nextFloat() * 30f - 15f,
                                                       rng.nextFloat() * 30f - 15f);
