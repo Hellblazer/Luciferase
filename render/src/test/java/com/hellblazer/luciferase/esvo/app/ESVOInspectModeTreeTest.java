@@ -38,8 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * {@link ESVOInspectMode} on files of trees {@code OctreeBuilder} wrote, against counts taken from the voxels that went
  * in (Luciferase-r8jrw). It converted the nodes to {@code ESVONode} with the child pointer as an absolute index and
- * walked {@code pointer + octant}, so on a builder tree it reported 3,000 of 4,689 nodes orphaned and a depth that was
- * not the tree's.
+ * walked {@code pointer + octant}, so on the 4,689-node block of {@code aBlockIsCountedFromItsVoxels} it reported 4,561 nodes
+ * orphaned (measured on the code of 089d5688 for this test's tree) and an estimated, not counted, depth.
  */
 class ESVOInspectModeTreeTest {
 
@@ -145,5 +145,61 @@ class ESVOInspectModeTreeTest {
 
         assertTrue(out.contains("Invalid pointers: " + Integer.bitCount(root.getChildMask()) + "\n"), out);
         assertTrue(out.contains("Structural errors found"), out);
+    }
+
+    private static int status(Path file) {
+        var config = new ESVOCommandLine.Config();
+        config.inputFile = file.toString();
+        var original = System.out;
+        var originalErr = System.err;
+        var sink = new PrintStream(new ByteArrayOutputStream(), true);
+        System.setOut(sink);
+        System.setErr(sink);
+        try {
+            return ESVOInspectMode.inspect(config);
+        } finally {
+            System.setOut(original);
+            System.setErr(originalErr);
+        }
+    }
+
+    @Test
+    void aTreeWhoseMasksDisagreeIsAStructuralErrorAndTheCommandExitsNonZero(@TempDir Path dir) throws Exception {
+        var good = TreeRays.block(8, 24, 5);
+        var goodFile = dir.resolve("good.esvo");
+        new ESVOSerializer().serialize(good, goodFile);
+        assertEquals(0, status(goodFile), "a builder tree is clean");
+
+        // the root's leaf mask claims a leaf in slot 7, where its child mask has no child: 0b10000001 against 0b00000001
+        var data = TreeRays.block(8, 24, 5);
+        var root = data.getNode(0);
+        data.setNode(0, new ESVONodeUnified((byte) 0x81, (byte) 0x01, false, root.getChildPtr(), (byte) 0, 0));
+        var bad = dir.resolve("masks.esvo");
+        new ESVOSerializer().serialize(data, bad);
+
+        var out = inspect(bad);
+        assertTrue(out.contains("Mask mismatches: 1\n"), out);
+        assertTrue(out.contains("Structural errors found: 1 nodes have masks that disagree"), out);
+        assertEquals(1, status(bad), "the command exits with status 1");
+    }
+
+    @Test
+    void aChildThatIsNotANodeMakesTheCommandExitNonZero(@TempDir Path dir) throws Exception {
+        var data = TreeRays.block(8, 24, 5);
+        var root = data.getNode(0);
+        data.setNode(0, new ESVONodeUnified((byte) root.getLeafMask(), (byte) root.getChildMask(), false, 9000, (byte) 0, 0));
+        var file = dir.resolve("bad3.esvo");
+        new ESVOSerializer().serialize(data, file);
+        assertEquals(1, status(file));
+    }
+
+    @Test
+    void validNodesSaysWhatItCounts(@TempDir Path dir) throws Exception {
+        var data = TreeRays.block(8, 24, 5);
+        var file = dir.resolve("count.esvo");
+        new ESVOSerializer().serialize(data, file);
+        var out = inspect(file);
+        assertTrue(out.contains("Valid nodes (masks agree and every child slot names a node, counted over all nodes in the file): "
+                                + String.format("%,d of %,d", data.getNodeCount(), data.getNodeCount())), out);
     }
 }

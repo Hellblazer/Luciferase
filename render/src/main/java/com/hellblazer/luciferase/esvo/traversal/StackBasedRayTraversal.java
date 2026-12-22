@@ -53,6 +53,11 @@ public class StackBasedRayTraversal {
         public final float distance;
         public final Vector3f hitPoint;
         public final Vector3f normal;
+        /**
+         * The index of the node that stopped the ray: a voxel when the ray met one, but an interior node when the ray's
+         * footprint is wider than the node (a wide ray stops at the first node it cannot resolve, as the reader does,
+         * and the node has children). -1 on a miss.
+         */
         public final int leafNode;
         public final int traversalDepth;
         public final int iterations;

@@ -18,19 +18,27 @@ import java.io.IOException;
  */
 public class ESVOInspectMode {
 
-    /** The command: inspect the file and exit with status 1 on a failure. */
+    /** The command: inspect the file and exit with status 1 on a failure or when the tree has structural errors. */
     public static void runInspect(ESVOCommandLine.Config config) {
-        try {
-            inspectFile(config);
-        } catch (Exception e) {
-            System.err.println("\nInspection failed: " + e.getMessage());
-            e.printStackTrace();
-            System.exit(1);
+        int status = inspect(config);
+        if (status != 0) {
+            System.exit(status);
         }
     }
 
-    /** The command without the exit. */
-    static void inspectFile(ESVOCommandLine.Config config) throws IOException {
+    /** The command's exit status: 0 for a tree without structural errors, 1 for a failure to read it or for errors in it. */
+    static int inspect(ESVOCommandLine.Config config) {
+        try {
+            return inspectFile(config).errors() > 0 ? 1 : 0;
+        } catch (Exception e) {
+            System.err.println("\nInspection failed: " + e.getMessage());
+            e.printStackTrace();
+            return 1;
+        }
+    }
+
+    /** The command without the exit: prints the report and returns it. */
+    static Report inspectFile(ESVOCommandLine.Config config) throws IOException {
         System.out.println("=== ESVO Inspect Mode ===");
         System.out.println("Input file: " + config.inputFile);
         System.out.println();
@@ -68,6 +76,7 @@ public class ESVOInspectMode {
         System.out.println("\n=== Inspection Summary ===");
         System.out.println(report.errors() == 0 ? "Octree structure is valid" : "Octree has structural errors");
         System.out.println("\nInspection completed.");
+        return report;
     }
 
     private static void validateInputs(ESVOCommandLine.Config config) {
@@ -87,12 +96,13 @@ public class ESVOInspectMode {
      * What an inspection finds.
      *
      * @param shape          the walk from the root
-     * @param validNodes     reachable nodes whose child slots all name nodes and whose masks agree
+     * @param validNodes     nodes in the file (reachable or not) whose child slots all name nodes and whose masks agree
      * @param maskMismatches nodes whose leaf mask has a bit that their child mask has not, or a node without children whose
      *                       leaf mask is not 0xFF (the voxel convention)
      * @param maxChildren    the most children any node has
      * @param contoured      nodes with a contour mask
-     * @param errors         problems that make the tree unreadable: no root, a child slot that names no node
+     * @param errors         the problems that make the tree wrong: no root, a child slot that names no node, and a node whose
+     *                       masks disagree (the command exits with status 1 when this is not 0)
      */
     record Report(ESVOTreeShape shape, int validNodes, int maskMismatches, int maxChildren, int contoured, int errors) {}
 
@@ -117,7 +127,7 @@ public class ESVOInspectMode {
             }
             valid += agree && slotsFine ? 1 : 0;
         }
-        int errors = shape.invalidEdges() + (shape.reachable() == 0 ? 1 : 0);
+        int errors = shape.invalidEdges() + (shape.reachable() == 0 ? 1 : 0) + mismatches;
         return new Report(shape, valid, mismatches, maxChildren, contoured, errors);
     }
 
@@ -128,7 +138,11 @@ public class ESVOInspectMode {
             System.err.println("Structural errors found: the data has no root node (node 0)");
         } else if (shape.invalidEdges() > 0) {
             System.err.println("Structural errors found: " + shape.invalidEdges()
-                               + " child slots name a node that does not exist or a far-pointer entry the table does not have");
+                               + " child slots name a node that does not exist or a far-pointer entry the table does not have"
+                               + (report.maskMismatches() > 0 ? ", and " + report.maskMismatches() + " nodes have masks that disagree" : ""));
+        } else if (report.maskMismatches() > 0) {
+            System.err.println("Structural errors found: " + report.maskMismatches()
+                               + " nodes have masks that disagree (a leaf bit with no child bit, or no children and a leaf mask other than 0xFF)");
         } else {
             System.out.println("No structural errors found");
         }
@@ -139,7 +153,8 @@ public class ESVOInspectMode {
         if (shape.orphaned() > 0) {
             System.out.printf("Warning: %,d nodes are not reachable from the root%n", shape.orphaned());
         }
-        System.out.printf("Valid nodes: %,d of %,d%n", report.validNodes(), shape.nodes());
+        System.out.printf("Valid nodes (masks agree and every child slot names a node, counted over all nodes in the file): %,d of %,d%n",
+                          report.validNodes(), shape.nodes());
         System.out.printf("Orphaned nodes: %d%n", shape.orphaned());
         System.out.printf("Invalid pointers: %d%n", shape.invalidEdges());
         System.out.printf("Mask mismatches: %d%n", report.maskMismatches());
