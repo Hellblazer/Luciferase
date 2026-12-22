@@ -22,7 +22,6 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 
 import java.util.concurrent.TimeUnit;
 
@@ -258,9 +257,13 @@ class MultiBubbleSimulationGhostSyncTest {
                   "Average tick time should be <20ms, got " + avgTickTimeMs + "ms");
     }
 
+    /**
+     * The ghost layer does not accumulate over 1000 ticks: it keeps the invariants of {@link #assertGhostLayerConsistent}
+     * and its ghost count stays within the real entities times the other bubbles (one ghost of each in each). Deterministic ticks, no sleeping.
+     * The heap bound over the same run is {@link #testGhostMemory_HeapGrowthAfter1000Ticks}.
+     */
     @Test
-    @org.junit.jupiter.api.Disabled("Long-running memory test - enable manually for performance validation")
-    void testGhostMemory_StableAfter1000Ticks() throws InterruptedException {
+    void testGhostLayer_BoundedAfter1000Ticks() {
         simulation = new MultiBubbleSimulation(
             4,
             (byte) 1,
@@ -269,22 +272,38 @@ class MultiBubbleSimulationGhostSyncTest {
             behavior
         );
 
-        simulation.start();
+        tick(1000);
 
-        // Warm up
-        Thread.sleep(500);
+        assertEquals(1000, simulation.getTickCount());
+        assertGhostLayerConsistent(100);
+        assertTrue(simulation.getGhostCount() <= 100 * (4 - 1),
+                   "ghosts within real entities x other bubbles, got " + simulation.getGhostCount());
+    }
+
+    /**
+     * Heap growth over 1000 ticks of the 4-bubble, 100-entity run stays under 500 MB. Tagged performance: the figure
+     * depends on the host's heap and collector, so the default build and CI exclude it ({@code -Pperformance} runs it).
+     */
+    @Test
+    @Tag("performance")
+    void testGhostMemory_HeapGrowthAfter1000Ticks() {
+        simulation = new MultiBubbleSimulation(
+            4,
+            (byte) 1,
+            100,
+            worldBounds,
+            behavior
+        );
+
+        tick(20);  // warm up
 
         var initialMemory = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
 
-        // Run for ~16 seconds (1000 ticks at 60fps)
-        Thread.sleep(16000);
-
-        simulation.stop();
+        tick(1000);
 
         var finalMemory = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
         var memoryGrowthMB = (finalMemory - initialMemory) / (1024.0 * 1024.0);
 
-        // Memory growth should be reasonable (<500MB for long run)
         assertTrue(memoryGrowthMB < 500,
                   "Memory growth should be <500MB, got " + memoryGrowthMB + "MB");
     }
@@ -386,13 +405,42 @@ class MultiBubbleSimulationGhostSyncTest {
                     "getRealEntities should return exactly 100 real entities");
     }
 
+    /**
+     * 500 entities over 16 bubbles: the ghost layer stays consistent and its ghost count stays within the real
+     * entities times the other bubbles (one ghost of each in each). A ghost is sent to every neighbour bubble whose bounds the entity is near, so the count is
+     * several ghosts per entity (about 3000 for 500 entities here), not the "under 1000" the disabled version asserted.
+     * Deterministic ticks, no sleeping; the tick time is {@link #testLargeScaleGhostSync_500Entities_TickTime}.
+     */
     @Test
-    @org.junit.jupiter.api.Disabled("Large-scale performance test - enable manually for stress testing")
-    void testLargeScaleGhostSync_500Entities() throws InterruptedException {
+    void testLargeScaleGhostSync_500Entities() {
         simulation = new MultiBubbleSimulation(
             16,     // More bubbles for better distribution
             (byte) 3,
             500,    // Large entity count
+            worldBounds,
+            behavior
+        );
+
+        tick(12);
+
+        assertEquals(12, simulation.getTickCount());
+        assertGhostLayerConsistent(500);
+        assertTrue(simulation.getGhostCount() > 0, "a 16-bubble topology must produce ghosts");
+        assertTrue(simulation.getGhostCount() <= 500 * (16 - 1),
+                   "ghosts within real entities x other bubbles, got " + simulation.getGhostCount());
+    }
+
+    /**
+     * Tick rate and tick time with 500 entities over 16 bubbles. Tagged performance: wall-clock bounds, so the
+     * default build and CI exclude it ({@code -Pperformance} runs it).
+     */
+    @Test
+    @Tag("performance")
+    void testLargeScaleGhostSync_500Entities_TickTime() throws InterruptedException {
+        simulation = new MultiBubbleSimulation(
+            16,
+            (byte) 3,
+            500,
             worldBounds,
             behavior
         );
@@ -405,20 +453,13 @@ class MultiBubbleSimulationGhostSyncTest {
         simulation.stop();
 
         var tickCount = simulation.getTickCount();
-        var ghostCount = simulation.getGhostCount();
         var metrics = simulation.getMetrics();
 
-        // Should maintain performance with 500 entities (allow for slower CI)
         assertTrue(tickCount >= 10, "Should run simulation with 500 entities, got " + tickCount + " ticks");
 
-        // Average tick time should still be reasonable
         var avgTickTimeMs = metrics.getAverageFrameTimeMs();
         assertTrue(avgTickTimeMs < 20.0,
                   "Tick time should be <20ms with 500 entities, got " + avgTickTimeMs + "ms");
-
-        // Ghost count should be reasonable
-        assertTrue(ghostCount >= 0 && ghostCount < 1000,
-                  "Ghost count should be reasonable: " + ghostCount);
     }
 
     @Test
