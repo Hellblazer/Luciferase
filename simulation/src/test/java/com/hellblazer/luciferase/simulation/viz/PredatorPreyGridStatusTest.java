@@ -345,6 +345,10 @@ class PredatorPreyGridStatusTest {
             var page = get(server.port(), "/predator-prey-grid.js").body();
             var wiring = new String[] {
                 "import { createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';",
+                "import { createEntityMotion } from './predator-prey-grid-motion.js';",
+                "entityMotion.frame(entities, performance.now());",
+                "entityMotion.draw(type, now, (index, x, y, z, dx, dy, dz) => {",
+                "drawEntities(currentTime);",
                 "toggle: document.getElementById('toggle-reach'),",
                 "worldSize: () => worldSize,",
                 "createLines: (material) => new THREE.LineSegments(unitBoxEdges, new THREE.LineBasicMaterial(material)),",

@@ -61,7 +61,6 @@ class PredatorPreyGridPlaybackTest {
         // configFrom refuses unknown ppgrid.* names and ignores every other name, so the speed cannot reach the Config.
         assertEquals(PredatorPreyGridDemo.configFrom(Map.of()),
                      PredatorPreyGridDemo.configFrom(Map.of("predatorprey.speed", "7")));
-        assertFalse(PredatorPreyGridDemo.PROPERTIES.contains("predatorprey.speed"));
     }
 
     @Test
@@ -73,7 +72,7 @@ class PredatorPreyGridPlaybackTest {
     }
 
     @Test
-    void theFrameStrideKeepsAboutTwentyFramesASecond() {
+    void theFrameStrideIsTheSpeedRoundedAndAtLeastOne() {
         assertEquals(1, PredatorPreyGridDemo.frameStride(0.25));
         assertEquals(1, PredatorPreyGridDemo.frameStride(1.0));
         assertEquals(1, PredatorPreyGridDemo.frameStride(1.4));
@@ -85,20 +84,7 @@ class PredatorPreyGridPlaybackTest {
     @Test
     void aFrameIsPublishedOnEveryStrideThTickOnly() throws Exception {
         var frames = new ConcurrentLinkedQueue<String>();
-        var listener = new WebSocket.Listener() {
-            private final StringBuilder partial = new StringBuilder();
-
-            @Override
-            public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
-                partial.append(data);
-                if (last) {
-                    frames.add(partial.toString());
-                    partial.setLength(0);
-                }
-                ws.request(1);
-                return null;
-            }
-        };
+        var listener = collector(frames);
         var server = new MultiBubbleVisualizationServer(0);
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
             PredatorPreyGridDemo.wire(sim, server, 3);
@@ -107,29 +93,17 @@ class PredatorPreyGridPlaybackTest {
                                .buildAsync(URI.create("ws://localhost:" + server.port() + "/ws/entities"), listener)
                                .get(10, TimeUnit.SECONDS);
             try {
-                // A client is sent the latest frame when it connects or at the first send after: wait for one, so
-                // the server has registered the client before the ticks below.
+                // A client is sent the frame of tick 0 when it connects and again at the stream's first send, so
+                // only frames of a later tick are counted. Waiting for one frame shows the client is registered.
                 awaitFrames(frames, 1);
-                int before = frames.size();
-                var ticks = new ArrayList<Long>();
                 for (int tick = 1; tick <= 12; tick++) {
                     sim.tick();
                     if (tick % 3 == 0) {
                         // Each published frame is sent before the next is published.
-                        awaitFrames(frames, before + tick / 3);
+                        awaitTicks(frames, tick / 3);
                     }
                 }
-                Thread.sleep(150);   // more than four stream intervals: a frame of another tick would have been sent by now
-                int i = 0;
-                for (var frame : frames) {
-                    if (i++ < before) {
-                        continue;
-                    }
-                    var m = TICK.matcher(frame);
-                    assertTrue(m.find(), "an entity frame without a tick: " + frame.substring(0, Math.min(80, frame.length())));
-                    ticks.add(Long.parseLong(m.group(1)));
-                }
-                assertEquals(List.of(3L, 6L, 9L, 12L), ticks, "one frame for each third tick, in order");
+                assertEquals(List.of(3L, 6L, 9L, 12L), ticksAfterZero(frames), "one frame for each third tick, in order");
             } finally {
                 ws.abort();
             }
@@ -144,6 +118,151 @@ class PredatorPreyGridPlaybackTest {
             Thread.sleep(2);
         }
         assertTrue(frames.size() >= count, "waited 10 s for frame " + count + "; got " + frames.size());
+    }
+
+    /** Adds each whole text message to {@code frames} (a message can arrive in several fragments). */
+    private static WebSocket.Listener collector(ConcurrentLinkedQueue<String> frames) {
+        return new WebSocket.Listener() {
+            private final StringBuilder partial = new StringBuilder();
+
+            @Override
+            public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
+                partial.append(data);
+                if (last) {
+                    frames.add(partial.toString());
+                    partial.setLength(0);
+                }
+                ws.request(1);
+                return null;
+            }
+        };
+    }
+
+    /** The ticks of the frames received so far, in order, without the frames of tick 0. */
+    private static List<Long> ticksAfterZero(ConcurrentLinkedQueue<String> frames) {
+        var ticks = new ArrayList<Long>();
+        for (var frame : frames) {
+            var m = TICK.matcher(frame);
+            assertTrue(m.find(), "an entity frame without a tick: " + frame.substring(0, Math.min(80, frame.length())));
+            long tick = Long.parseLong(m.group(1));
+            if (tick > 0) {
+                ticks.add(tick);
+            }
+        }
+        return ticks;
+    }
+
+    private static void awaitTicks(ConcurrentLinkedQueue<String> frames, int count) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (ticksAfterZero(frames).size() < count && System.nanoTime() < deadline) {
+            Thread.sleep(2);
+        }
+        var ticks = ticksAfterZero(frames);
+        assertTrue(ticks.size() >= count, "waited 10 s for " + count + " frame(s) after tick 0; got " + ticks);
+    }
+
+    @Test
+    void aStartedDemoTicksAndFramesAtItsSpeed() throws Exception {
+        var frames = new ConcurrentLinkedQueue<String>();
+        try (var demo = PredatorPreyGridDemo.start(0, PredatorPreyGridSimulationTest.SMALL, 4.0)) {
+            var ws = HttpClient.newHttpClient().newWebSocketBuilder()
+                               .buildAsync(URI.create("ws://localhost:" + demo.port() + "/ws/entities"), collector(frames))
+                               .get(10, TimeUnit.SECONDS);
+            try {
+                long t0 = System.nanoTime();
+                awaitTicks(frames, 5);
+                var ticks = ticksAfterZero(frames);
+                for (long tick : ticks) {
+                    assertEquals(0, tick % 4, "at speed 4 a frame is of every fourth tick; ticks seen: " + ticks);
+                }
+                // Twenty ticks at speed 1 take a second. A run that ignored the speed would need more than 20 ticks'
+                // worth of 50 ms periods to reach the fifth frame after the first one seen.
+                long reached = ticks.get(4);
+                long firstSeen = ticks.get(0);
+                assertTrue(reached - firstSeen >= 16, "five frames span at least 16 ticks; ticks seen: " + ticks);
+                assertTrue(demo.simulation().currentTick() >= reached);
+                assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(10));
+            } finally {
+                ws.abort();
+            }
+        }
+    }
+
+    @Test
+    void theStatusCarriesThePlaybackWhenTheDemoIsStarted() throws Exception {
+        try (var demo = PredatorPreyGridDemo.start(0, PredatorPreyGridSimulationTest.SMALL, 4.0)) {
+            var http = HttpClient.newHttpClient();
+            var request = java.net.http.HttpRequest.newBuilder(URI.create("http://localhost:" + demo.port() + "/api/status")).build();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            String body = "";
+            while (System.nanoTime() < deadline) {
+                body = http.send(request, java.net.http.HttpResponse.BodyHandlers.ofString()).body();
+                if (body.contains("\"playback\"")) {
+                    break;
+                }
+                Thread.sleep(5);
+            }
+            assertTrue(body.contains("\"playback\":{\"speed\":4.0,"), body.substring(0, Math.min(200, body.length())));
+            assertTrue(body.contains("\"periodsGivenUp\":"), "the periods given up are reported");
+        }
+    }
+
+    @Test
+    void aSimulationDrivenByATestHasNoPlaybackInItsStatus() {
+        var server = new MultiBubbleVisualizationServer(0);
+        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
+            var seen = new ArrayList<Map<String, Object>>();
+            PredatorPreyGridDemo.wire(sim, server, 1, () -> {
+                var playback = PredatorPreyGridDemo.playback(new TickPacer(10, 50));
+                seen.add(playback);
+                return playback;
+            });
+            sim.tick();
+            assertEquals(1, seen.size(), "asked once for each tick");
+            assertEquals(5.0, seen.get(0).get("speed"));
+            assertFalse(seen.get(0).containsKey("reachedSpeed"), "no window has closed");
+            assertEquals(false, seen.get(0).get("behind"));
+            assertEquals(0L, seen.get(0).get("periodsGivenUp"));
+        }
+        var plain = new MultiBubbleVisualizationServer(0);
+        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
+            PredatorPreyGridDemo.wire(sim, plain);
+            assertFalse(new PredatorPreyGridDemo.Status().build(sim).containsKey("playback"));
+        }
+    }
+
+    /**
+     * A frame is sent when it is published, not at the stream timer's next 33 ms turn: 30 frames, each published once the
+     * one before has arrived, take 30 timer turns (about a second) if only the timer sends them.
+     */
+    @Test
+    @org.junit.jupiter.api.Tag("performance")
+    void aPublishedFrameIsSentWithoutWaitingForTheStreamTimer() throws Exception {
+        var frames = new ConcurrentLinkedQueue<String>();
+        var server = new MultiBubbleVisualizationServer(0);
+        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
+            PredatorPreyGridDemo.wire(sim, server, 1);
+            server.start();
+            var ws = HttpClient.newHttpClient().newWebSocketBuilder()
+                               .buildAsync(URI.create("ws://localhost:" + server.port() + "/ws/entities"), collector(frames))
+                               .get(10, TimeUnit.SECONDS);
+            try {
+                awaitFrames(frames, 1);
+                sim.tick();
+                awaitTicks(frames, 1);
+                long t0 = System.nanoTime();
+                for (int i = 2; i <= 31; i++) {
+                    sim.tick();
+                    awaitTicks(frames, i);
+                }
+                long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+                assertTrue(millis < 500, "30 frames took " + millis + " ms; the stream timer alone needs about 990");
+            } finally {
+                ws.abort();
+            }
+        } finally {
+            server.stop();
+        }
     }
 
     @Test

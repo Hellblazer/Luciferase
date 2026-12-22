@@ -15,14 +15,15 @@ const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
  *   intervalMs     the frame interval assumed until two frames have arrived (50)
  *   minIntervalMs  the shortest interval a measured gap can give (10)
  *   maxIntervalMs  the longest; a longer gap between frames is a pause, not a rate: the entities jump to the new
- *                  frame and the interval is left as it was (500)
+ *                  frame and the interval is left as it was (2000, so frames up to 2 s apart, as at a playback
+ *                  speed of 0.025, are still drawn between)
  *   smoothing      weight of the newest gap in the running interval, above 0 and at most 1 (0.2)
  *   minMove        a move shorter than this, in world units, keeps the entity's last heading (0.01)
  *   typeOf         entity -> the name of the group it is drawn in (its `type`, or 'DEFAULT')
  */
 export function createEntityMotion(options = {}) {
     const minIntervalMs = options.minIntervalMs ?? 10;
-    const maxIntervalMs = options.maxIntervalMs ?? 500;
+    const maxIntervalMs = options.maxIntervalMs ?? 2000;
     const smoothing = options.smoothing ?? 0.2;
     const minMove = options.minMove ?? 0.01;
     const typeOf = options.typeOf ?? ((entity) => entity.type || 'DEFAULT');

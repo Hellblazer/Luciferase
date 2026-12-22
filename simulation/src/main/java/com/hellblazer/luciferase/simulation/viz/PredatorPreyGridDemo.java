@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.simulation.ghost.EntityBox;
 import org.slf4j.Logger;
@@ -19,9 +20,9 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.Supplier;
 
 /**
  * Predator/prey web demo: a {@link PredatorPreyGridSimulation} (live bubble splits and sibling collapses
@@ -36,8 +37,10 @@ import java.util.concurrent.TimeUnit;
  * demo after that many seconds (default: run until interrupted). {@code predatorprey.speed} is the playback speed (default
  * {@value #DEFAULT_SPEED}, above 0 and at most {@value #MAX_SPEED}): the demo runs that many 50 ms simulation steps per 50 ms of
  * wall-clock time. It changes how often a tick runs and nothing a tick computes, so a run's trajectories are the same at every
- * speed. The page is sent one entity frame for each {@code round(speed)} ticks (every tick below 1.5), which keeps the frame rate
- * near 20 per second, and it draws entities between frames.
+ * speed. The page is sent one entity frame for each {@code round(speed)} ticks (every tick below 1.5): 20 frames a second at a
+ * whole-number speed, 13.3 to 30 at others from 1 up, and {@code 20 * speed} below 1. It draws entities between frames. When
+ * ticks take longer than their share of the wall clock, the demo plays as fast as it can, logs it, and reports the speed
+ * reached as {@code playback} in the status.
  * <p>
  * <b>The run is set with {@code ppgrid.*} system properties</b> (Luciferase-rfxk9.12), for example
  * {@code mvn exec:java -Dexec.mainClass=... -Dppgrid.world=1024 -Dppgrid.prey=4000}. Each defaults to the value of
@@ -68,8 +71,13 @@ public final class PredatorPreyGridDemo {
 
     public static final int DEFAULT_PORT = 7081;
 
-    /** Simulation steps per 50 ms of wall-clock time when {@code predatorprey.speed} is not given. */
-    public static final double DEFAULT_SPEED = 3.0;
+    /**
+     * Simulation steps per 50 ms of wall-clock time when {@code predatorprey.speed} is not given. At 2 a tick has 25 ms.
+     * Measured on the development machine on 2026-12-21 with the default configuration at speed 3 for ten minutes (thirty
+     * simulated minutes): the mean tick rose from 8.8 ms in the first minute to 17 to 18 ms in the last four, with a 99th
+     * percentile of 20 to 23 ms, so 3 holds for about six minutes and then falls behind its 16.7 ms period, and 2 holds.
+     */
+    public static final double DEFAULT_SPEED = 2.0;
 
     /** The highest {@code predatorprey.speed} accepted. */
     public static final double MAX_SPEED = 16.0;
@@ -80,13 +88,15 @@ public final class PredatorPreyGridDemo {
     public static final class Running implements AutoCloseable {
         private final PredatorPreyGridSimulation simulation;
         private final MultiBubbleVisualizationServer server;
-        private final ScheduledExecutorService ticker;
+        private final Thread ticker;
+        private final AtomicBoolean stopped;
 
-        private Running(PredatorPreyGridSimulation simulation, MultiBubbleVisualizationServer server,
-                        ScheduledExecutorService ticker) {
+        private Running(PredatorPreyGridSimulation simulation, MultiBubbleVisualizationServer server, Thread ticker,
+                        AtomicBoolean stopped) {
             this.simulation = simulation;
             this.server = server;
             this.ticker = ticker;
+            this.stopped = stopped;
         }
 
         public PredatorPreyGridSimulation simulation() { return simulation; }
@@ -95,9 +105,10 @@ public final class PredatorPreyGridDemo {
 
         @Override
         public void close() {
-            ticker.shutdownNow();
+            stopped.set(true);
+            ticker.interrupt();
             try {
-                ticker.awaitTermination(5, TimeUnit.SECONDS);
+                ticker.join(5000L);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -166,7 +177,7 @@ public final class PredatorPreyGridDemo {
         return Math.max(1L, Math.round(PredatorPreyGridSimulation.TICK_MS * 1_000_000.0 / speed));
     }
 
-    /** Ticks per entity frame at {@code speed}: {@code round(speed)}, and 1 at the least, so the page gets about 20 frames a second. */
+    /** Ticks per entity frame at {@code speed}: {@code round(speed)}, and 1 at the least, which is 20 frames a second at a whole-number speed. */
     static int frameStride(double speed) {
         return (int) Math.max(1L, Math.round(speed));
     }
@@ -328,7 +339,8 @@ public final class PredatorPreyGridDemo {
         var simulation = new PredatorPreyGridSimulation(config);
         var server = new MultiBubbleVisualizationServer(port);
 
-        wire(simulation, server, frameStride(speed));
+        var pacer = new TickPacer(tickPeriodNanos(speed), PredatorPreyGridSimulation.TICK_MS * 1_000_000L);
+        wire(simulation, server, frameStride(speed), () -> playback(pacer));
         server.start();
 
         log.info("Predator/prey demo: http://localhost:{}/predator-prey-grid.html (world {}, {} cells, {} entities: {} prey in {} groups of {} "
@@ -337,23 +349,56 @@ public final class PredatorPreyGridDemo {
                  config.groupCount() * config.preyPerGroup() + config.scatteredPrey(), config.groupCount(), config.preyPerGroup(),
                  config.scatteredPrey(), config.predators(), config.splitThreshold(), config.collapseThreshold(),
                  config.topologyCheckInterval(), config.seed());
-        log.info("Playback speed {}: a tick every {} ms, an entity frame every {} tick(s)", speed, tickPeriodNanos(speed) / 1e6,
-                 frameStride(speed));
+        log.info("Playback speed {}: a tick every {} ms when the machine keeps up, an entity frame every {} tick(s)", speed,
+                 tickPeriodNanos(speed) / 1e6, frameStride(speed));
 
-        var ticker = Executors.newSingleThreadScheduledExecutor(r -> {
-            var t = new Thread(r, "predator-prey-ticker");
-            t.setDaemon(true);
-            return t;
-        });
-        ticker.scheduleAtFixedRate(() -> {
-            try {
-                simulation.tick();
-            } catch (Throwable t) {
-                // An exception would silently cancel the schedule; keep the demo ticking and say why.
-                log.error("Tick {} failed", simulation.currentTick(), t);
+        var stopped = new AtomicBoolean();
+        var clock = Clock.system();
+        var ticker = new Thread(() -> {
+            boolean saidBehind = false;
+            while (!stopped.get()) {
+                long wait = pacer.waitNanos(clock.nanoTime());
+                if (wait > 0) {
+                    LockSupport.parkNanos(wait);
+                    continue;
+                }
+                try {
+                    simulation.tick();
+                } catch (Throwable t) {
+                    // Keep the demo ticking and say why.
+                    log.error("Tick {} failed", simulation.currentTick(), t);
+                }
+                if (pacer.ticked(clock.nanoTime()) && pacer.behind() != saidBehind) {
+                    saidBehind = pacer.behind();
+                    if (saidBehind) {
+                        log.warn("Playback is behind: speed {} asked for, {} reached at tick {} (ticks take longer than their {} ms); "
+                                 + "the status reports it as playback.reachedSpeed", speed, String.format("%.2f", pacer.reachedSpeed()),
+                                 simulation.currentTick(), tickPeriodNanos(speed) / 1e6);
+                    } else {
+                        log.info("Playback is back at speed {} at tick {}", speed, simulation.currentTick());
+                    }
+                }
             }
-        }, tickPeriodNanos(speed), tickPeriodNanos(speed), TimeUnit.NANOSECONDS);
-        return new Running(simulation, server, ticker);
+        }, "predator-prey-ticker");
+        ticker.setDaemon(true);
+        ticker.start();
+        return new Running(simulation, server, ticker, stopped);
+    }
+
+    /**
+     * The status's {@code playback} entry: {@code speed} asked for, {@code reachedSpeed} over the last
+     * {@link TickPacer#WINDOW_NANOS} (absent until a window has closed), {@code behind}, and {@code periodsGivenUp}, the tick
+     * periods of lateness that were not made up.
+     */
+    static Map<String, Object> playback(TickPacer pacer) {
+        var playback = new LinkedHashMap<String, Object>();
+        playback.put("speed", pacer.speed());
+        if (!Double.isNaN(pacer.reachedSpeed())) {
+            playback.put("reachedSpeed", pacer.reachedSpeed());
+        }
+        playback.put("behind", pacer.behind());
+        playback.put("periodsGivenUp", pacer.periodsGivenUp());
+        return playback;
     }
 
     /**
@@ -369,6 +414,15 @@ public final class PredatorPreyGridDemo {
      * {@code frameStride} ticks (the ticks whose number is a multiple of it) and a status every tick.
      */
     static void wire(PredatorPreyGridSimulation simulation, MultiBubbleVisualizationServer server, int frameStride) {
+        wire(simulation, server, frameStride, null);
+    }
+
+    /**
+     * Like {@link #wire(PredatorPreyGridSimulation, MultiBubbleVisualizationServer, int)}; when {@code playback} is not null,
+     * each tick's status carries what it returns as {@code "playback"}. It is called on the tick thread.
+     */
+    static void wire(PredatorPreyGridSimulation simulation, MultiBubbleVisualizationServer server, int frameStride,
+                     Supplier<Map<String, Object>> playback) {
         if (frameStride < 1) {
             throw new IllegalArgumentException("frameStride " + frameStride + " is below 1");
         }
@@ -393,7 +447,11 @@ public final class PredatorPreyGridDemo {
             if (simulation.currentTick() % frameStride == 0) {
                 server.publishEntityFrame(simulation.currentTick());
             }
-            server.publishStatus(status.build(simulation));
+            var built = status.build(simulation);
+            if (playback != null) {
+                built.put("playback", playback.get());
+            }
+            server.publishStatus(built);
         });
     }
 
