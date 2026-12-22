@@ -7,9 +7,11 @@ import com.hellblazer.luciferase.simulation.spatial.*;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -30,8 +32,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * <p>
  * Test coverage:
  * - Linear prediction validation
- * - Smooth correction over CORRECTION_FRAMES (3)
- * - Correction clamping (5% max per frame)
+ * - Correction done within MAX_CORRECTION_FRAMES (30) at any speed
+ * - Steps of 5% of the velocity while that is enough to meet the bound
  * - Latency tolerance (200ms)
  * - Integration with ghost entity updates
  *
@@ -205,7 +207,7 @@ class DeadReckoningEstimatorTest {
     }
 
     @Test
-    void testSmoothCorrectionOverThreeFrames() {
+    void testAnErrorUnderOneStepIsGoneInOneFrame() {
         var ghost = new TestGhostEntity("e1",
             new Point3f(0, 0, 0),
             new Vector3f(10, 0, 0),
@@ -216,7 +218,7 @@ class DeadReckoningEstimatorTest {
         estimator.onAuthoritativeUpdate(ghost, ghost.position());
 
         // Authoritative update arrives at t=1100: position is 1.3 (we predicted 1.0)
-        // Error = 0.3 units to correct over 3 frames
+        // Error = 0.3 units, less than the 0.5 a 5% step covers
         var ghost2 = new TestGhostEntity("e1",
             new Point3f(1.3f, 0, 0),
             new Vector3f(10, 0, 0),
@@ -224,14 +226,14 @@ class DeadReckoningEstimatorTest {
         );
         estimator.onAuthoritativeUpdate(ghost2, ghost2.position());
 
-        // The ghost was drawn on the old line (10 * t), 0.3 behind. A third of that is made up on each frame,
-        // and the third frame lands on the new line (1.3 + 10 * (t - 1.1)).
+        // The ghost was drawn on the old line (10 * t), 0.3 behind. One frame lands on the new line
+        // (1.3 + 10 * (t - 1.1)) and the next stays on it.
+        assertEquals(1.16f, estimator.predict(ghost2, 1116L).x, 1e-4f, "before the frame: the old line");
         estimator.advanceFrame();
-        assertEquals(1.46f - 0.2f, estimator.predict(ghost2, 1116L).x, 1e-4f, "frame 1: 1/3 corrected");
+        assertEquals(1.46f, estimator.predict(ghost2, 1116L).x, 1e-4f, "frame 1: on the new line");
+        assertFalse(estimator.hasActiveCorrection(ghost2.id()));
         estimator.advanceFrame();
-        assertEquals(1.63f - 0.1f, estimator.predict(ghost2, 1133L).x, 1e-4f, "frame 2: 2/3 corrected");
-        estimator.advanceFrame();
-        assertEquals(1.80f, estimator.predict(ghost2, 1150L).x, 1e-4f, "frame 3: on the new line");
+        assertEquals(1.63f, estimator.predict(ghost2, 1133L).x, 1e-4f, "frame 2: still on it");
     }
 
     @Test
@@ -257,8 +259,8 @@ class DeadReckoningEstimatorTest {
         estimator.advanceFrame();
         var predicted = estimator.predict(ghost2, 1116L);
 
-        // The old line is at 1.16 here and the new one at 5.16. One frame moves at most 5% of the velocity
-        // (0.5 units) from the old towards the new, not the third of the 4 unit error that is due.
+        // The old line is at 1.16 here and the new one at 5.16. 4 units are within thirty 5% steps, so one frame
+        // moves 5% of the velocity (0.5 units) from the old towards the new.
         assertEquals(1.66f, predicted.x, 1e-4f);
     }
 
@@ -369,12 +371,12 @@ class DeadReckoningEstimatorTest {
         );
         estimator.onAuthoritativeUpdate(ghost2, ghost2.position());
 
-        // Apply corrections for 3 frames (16ms each at 60fps)
+        // Three frames (16ms each at 60fps); 0.5 units is one 5% step, so the first finishes it
         estimator.advanceFrame();
         estimator.advanceFrame();
         estimator.advanceFrame();
 
-        // After 3 frames, correction should be complete or nearly complete
+        // After 3 frames, correction is complete
         assertFalse(estimator.hasActiveCorrection(ghost2.id()),
                    "After 3 frames, correction should be complete");
 
@@ -487,26 +489,30 @@ class DeadReckoningEstimatorTest {
         assertEquals(new Point3f(10.2f, 5, 0), predicted, "100 ms at 2 units a second, with no correction");
     }
 
-    /** A clamped correction is carried until it is used up: 10 units at 0.05 a frame takes 200 frames. */
+    /** A 10 unit error at 1 unit a second is far over thirty 5% steps: thirty equal steps of a third of a unit. */
     @Test
-    void testClampedCorrectionIsCarriedUntilUsedUp() {
+    void testATenUnitErrorTakesThirtyEqualSteps() {
         var v = new Vector3f(1, 0, 0);
         estimator.onAuthoritativeUpdate(new TestGhostEntity("e1", new Point3f(0, 0, 0), v, 1000L), new Point3f(0, 0, 0));
         var update = new TestGhostEntity("e1", new Point3f(10.1f, 0, 0), v, 1100L);
         estimator.onAuthoritativeUpdate(update, update.position());
 
-        assertEquals(0.1f, estimator.predict(update, 1100L).x, 1e-3f, "still where it was drawn");
-        for (int frame = 1; frame <= 200; frame++) {
+        assertEquals(0.1f, estimator.predict(update, 1100L).x, 1e-4f, "still where it was drawn");
+        var largest = 0f;
+        var previous = 0.1f;
+        for (int frame = 1; frame <= 30; frame++) {
             assertTrue(estimator.hasActiveCorrection(update.id()), "frame " + frame);
             estimator.advanceFrame();
-            assertEquals(0.1f + 0.05f * frame, estimator.predict(update, 1100L).x, 1e-3f, "frame " + frame);
+            var drawn = estimator.predict(update, 1100L).x;
+            assertEquals(0.1f + frame / 3f, drawn, 1e-4f, "frame " + frame);
+            largest = Math.max(largest, drawn - previous);
+            previous = drawn;
         }
         assertFalse(estimator.hasActiveCorrection(update.id()));
-        estimator.advanceFrame();
-        assertEquals(10.1f, estimator.predict(update, 1100L).x, 1e-4f);
+        assertEquals(1f / 3, largest, 1e-4f);
     }
 
-    /** An update that arrives in the middle of a correction leaves the drawn position where it was. */
+    /** An update in the middle of a correction leaves the drawn position where it was and restarts the thirty frames. */
     @Test
     void testUpdateMidCorrectionStartsFromTheDrawnPosition() {
         var still = new Vector3f(0, 0, 0);
@@ -515,16 +521,20 @@ class DeadReckoningEstimatorTest {
         var second = new TestGhostEntity("e1", new Point3f(20, 0, 0), still, 1100L);
         estimator.onAuthoritativeUpdate(second, second.position());
         estimator.advanceFrame();
-        assertEquals(13.333333f, estimator.predict(second, 1100L).x, 1e-4f);
+        var drawn = 10f + 10f / 30;
+        assertEquals(drawn, estimator.predict(second, 1100L).x, 1e-4f);
 
         var third = new TestGhostEntity("e1", new Point3f(30, 0, 0), still, 1200L);
         estimator.onAuthoritativeUpdate(third, third.position());
 
-        assertEquals(13.333333f, estimator.predict(third, 1200L).x, 1e-4f, "no jump on the update");
-        for (var expected : new float[] { 18.888889f, 24.444445f, 30f, 30f, 30f, 30f }) {
+        assertEquals(drawn, estimator.predict(third, 1200L).x, 1e-4f, "no jump on the update");
+        for (int frame = 1; frame <= 30; frame++) {
+            assertTrue(estimator.hasActiveCorrection(third.id()), "frame " + frame);
             estimator.advanceFrame();
-            assertEquals(expected, estimator.predict(third, 1200L).x, 1e-4f);
+            assertEquals(drawn + (30f - drawn) * frame / 30, estimator.predict(third, 1200L).x, 1e-4f,
+                         "frame " + frame);
         }
+        assertFalse(estimator.hasActiveCorrection(third.id()));
     }
 
     /** The same while moving, with the update stamped before the time it is next drawn. */
@@ -534,7 +544,7 @@ class DeadReckoningEstimatorTest {
         estimator.onAuthoritativeUpdate(new TestGhostEntity("e1", new Point3f(0, 0, 0), v, 1000L), new Point3f(0, 0, 0));
         var second = new TestGhostEntity("e1", new Point3f(3, 0, 0), v, 1100L);    // 2 ahead of the line
         estimator.onAuthoritativeUpdate(second, second.position());
-        estimator.advanceFrame();                                                  // 0.5, the clamp
+        estimator.advanceFrame();                                                  // 0.5, the 5% step
         var drawn = estimator.predict(second, 1250L).x;
         assertEquals(3f + 1.5f - 1.5f, drawn, 1e-4f);
 
@@ -550,9 +560,9 @@ class DeadReckoningEstimatorTest {
         }
     }
 
-    /** No frame moves the drawn position further than 5% of the velocity towards the estimate. */
+    /** An error within thirty 5% steps moves the drawn position 5% of the velocity every frame. */
     @Test
-    void testEveryFrameRespectsTheClamp() {
+    void testAnErrorWithinThirtyStepsIsTakenInFivePercentSteps() {
         var v = new Vector3f(10, 0, 0);
         estimator.onAuthoritativeUpdate(new TestGhostEntity("e1", new Point3f(0, 0, 0), v, 1000L), new Point3f(0, 0, 0));
         var update = new TestGhostEntity("e1", new Point3f(5, 0, 0), v, 1100L);
@@ -568,32 +578,103 @@ class DeadReckoningEstimatorTest {
     /** Reading moves nothing; only a frame does, once. */
     @Test
     void testReadingDoesNotAdvanceTheCorrection() {
-        var v = new Vector3f(10, 0, 0);
-        estimator.onAuthoritativeUpdate(new TestGhostEntity("e1", new Point3f(0, 0, 0), v, 1000L), new Point3f(0, 0, 0));
-        var update = new TestGhostEntity("e1", new Point3f(5, 0, 0), v, 1100L);
+        var still = new Vector3f(0, 0, 0);
+        estimator.onAuthoritativeUpdate(new TestGhostEntity("e1", new Point3f(0, 0, 0), still, 1000L), new Point3f(0, 0, 0));
+        var update = new TestGhostEntity("e1", new Point3f(1, 0, 0), still, 1100L);
         estimator.onAuthoritativeUpdate(update, update.position());
 
         for (int read = 0; read < 10; read++) {
-            assertEquals(1.0f, estimator.predict(update, 1100L).x, 1e-4f);
+            assertEquals(0f, estimator.predict(update, 1100L).x, 1e-4f);
         }
         for (int frame = 1; frame <= 6; frame++) {
             estimator.advanceFrame();
             var first = estimator.predict(update, 1100L);
-            assertEquals(1.0f + 0.5f * frame, first.x, 1e-4f, "frame " + frame);
+            assertEquals(frame / 30f, first.x, 1e-4f, "frame " + frame);
             assertEquals(first, estimator.predict(update, 1100L), "a second read in the frame");
-            assertEquals(5f, estimator.estimate(update, 1100L).x, 1e-4f, "the estimate is not smoothed");
+            assertEquals(1f, estimator.estimate(update, 1100L).x, 1e-4f, "the estimate is not smoothed");
         }
     }
 
     /**
-     * Luciferase-0frcy.55: a frame is consumed once, by {@code advanceFrame}. Reads consume none, and the number of
-     * frames a correction takes is fixed by its size: a third of it per frame, or the clamp.
+     * An error of 1 unit is gone within thirty frames whatever the speed, the remainder shrinking every frame by the
+     * larger of 5% of the speed and a thirtieth of the error.
      */
     @Test
-    void testCorrectionConsumedInExactlyCorrectionFramesCalls() {
-        assertEquals(DeadReckoningEstimator.CORRECTION_FRAMES, framesToConsume(12f),
-                     "12 units at 100 a second: 4 a frame is under the clamp of 5");
-        assertEquals(80, framesToConsume(400f), "400 units at 5 a frame");
+    void testAUnitErrorConvergesWithinTheFrameBoundAtAnySpeed() {
+        var speeds = new float[] { 0f, 0.001f, 0.0011f, 0.01f, 1f, 10f };
+        var framesNeeded = new int[] { 30, 30, 30, 30, 20, 2 };
+        var checks = new ArrayList<Executable>();
+        for (int i = 0; i < speeds.length; i++) {
+            var speed = speeds[i];
+            var expected = framesNeeded[i];
+            checks.add(() -> {
+                var est = new DeadReckoningEstimator();
+                var v = new Vector3f(speed, 0, 0);
+                est.onAuthoritativeUpdate(new TestGhostEntity("g", new Point3f(0, 0, 0), v, 1000L), new Point3f(0, 0, 0));
+                var update = new TestGhostEntity("g", new Point3f(1, 0, 0), v, 1000L);
+                est.onAuthoritativeUpdate(update, update.position());
+
+                var step = Math.max(0.05f * speed, 1f / 30);
+                var remaining = 1f - est.predict(update, 1000L).x;
+                assertEquals(1f, remaining, 1e-4f);
+                int frames = 0;
+                while (est.hasActiveCorrection(update.id()) && frames < 30) {
+                    est.advanceFrame();
+                    frames++;
+                    var next = 1f - est.predict(update, 1000L).x;
+                    var at = "speed " + speed + ", frame " + frames;
+                    assertTrue(next < remaining, at + ": the remainder shrinks, " + remaining + " to " + next);
+                    assertTrue(remaining - next <= step + 1e-4f, at + ": step " + (remaining - next));
+                    assertEquals(Math.max(0f, 1f - frames * step), next, 1e-4f, at);
+                    remaining = next;
+                }
+                assertFalse(est.hasActiveCorrection(update.id()), "speed " + speed + ": still correcting at " + frames);
+                assertEquals(expected, frames, "speed " + speed);
+            });
+        }
+        assertAll(checks);
+    }
+
+    /** A ghost that brakes from 10 units a second to 0.002 is at the truth thirty frames later. */
+    @Test
+    void testABrakingGhostReachesTheTruthWithinTheFrameBound() {
+        estimator.onAuthoritativeUpdate(new TestGhostEntity("e1", new Point3f(0, 0, 0), new Vector3f(10, 0, 0), 1000L),
+                                        new Point3f(0, 0, 0));
+        var stopped = new TestGhostEntity("e1", new Point3f(0, 0, 0), new Vector3f(0.002f, 0, 0), 1100L);
+        estimator.onAuthoritativeUpdate(stopped, stopped.position());
+
+        assertEquals(1f, estimator.predict(stopped, 1100L).x, 1e-4f, "drawn where the fast estimate had it");
+        for (int frame = 1; frame <= 30; frame++) {
+            estimator.advanceFrame();
+        }
+        // thirty frames of 10 ms later the truth has crept on by 0.0006
+        assertEquals(0.0006f, estimator.predict(stopped, 1400L).x, 0.001f);
+    }
+
+    /** A small error on a fast ghost is taken in 5% steps and is done long before the thirtieth frame. */
+    @Test
+    void testASmallErrorAtHighSpeedFinishesEarly() {
+        var v = new Vector3f(10, 0, 0);
+        estimator.onAuthoritativeUpdate(new TestGhostEntity("e1", new Point3f(0, 0, 0), v, 1000L), new Point3f(0, 0, 0));
+        var update = new TestGhostEntity("e1", new Point3f(2.2f, 0, 0), v, 1100L);    // 1.2 ahead of the line
+        estimator.onAuthoritativeUpdate(update, update.position());
+
+        for (var expected : new float[] { 1.5f, 2f, 2.2f }) {
+            estimator.advanceFrame();
+            assertEquals(expected, estimator.predict(update, 1100L).x, 1e-4f);
+        }
+        assertFalse(estimator.hasActiveCorrection(update.id()));
+    }
+
+    /**
+     * Luciferase-0frcy.55: a frame is consumed once, by {@code advanceFrame}. Reads consume none, and the number of
+     * frames a correction takes is fixed by its size: 5% steps, and never more than MAX_CORRECTION_FRAMES.
+     */
+    @Test
+    void testCorrectionConsumedInAFixedNumberOfAdvanceFrameCalls() {
+        assertEquals(3, framesToConsume(12f), "12 units at 100 a second: 5, 5 and 2");
+        assertEquals(DeadReckoningEstimator.MAX_CORRECTION_FRAMES, framesToConsume(400f),
+                     "400 units are over thirty steps of 5: thirty steps of 400 / 30");
     }
 
     private int framesToConsume(float error) {
@@ -622,7 +703,7 @@ class DeadReckoningEstimatorTest {
         var seed = new TestGhostEntity("g", new Point3f(0, 0, 0), new Vector3f(100, 0, 0), 0L);
         est.onAuthoritativeUpdate(seed, new Point3f(0, 0, 0));
         var updated = new TestGhostEntity("g", new Point3f(0, 0, 0), new Vector3f(100, 0, 0), 1000L);
-        est.onAuthoritativeUpdate(updated, new Point3f(500, 0, 0));        // 400 units, 80 frames
+        est.onAuthoritativeUpdate(updated, new Point3f(500, 0, 0));        // 400 units, 30 frames
 
         inTwoThreads(() -> {
             for (int i = 0; i < 100; i++) {
@@ -632,13 +713,15 @@ class DeadReckoningEstimatorTest {
         assertEquals(100f, est.predict(updated, 1000L).x, 1e-3f, "reads consumed nothing");
 
         inTwoThreads(() -> {
-            for (int i = 0; i < 39; i++) {
+            for (int i = 0; i < 12; i++) {
                 est.advanceFrame();
             }
         });
-        assertEquals(100f + 78 * 5f, est.predict(updated, 1000L).x, 1e-2f);
-        assertTrue(est.hasActiveCorrection(updated.id()));
-        est.advanceFrame();
+        assertEquals(100f + 24 * 400f / 30, est.predict(updated, 1000L).x, 1e-2f);
+        for (int i = 0; i < 5; i++) {
+            est.advanceFrame();
+        }
+        assertTrue(est.hasActiveCorrection(updated.id()), "29 frames");
         est.advanceFrame();
         assertFalse(est.hasActiveCorrection(updated.id()));
     }

@@ -299,8 +299,9 @@ class GhostStateManagerNullSafetyTest {
         });
 
         // Verify ghost still exists and position is not null (null safety check)
-        // The 10 unit error is worked off over CORRECTION_FRAMES ticks, never passing the new position
-        for (var expected : new float[] { 10f, 10f + 10f / 3, 10f + 20f / 3, 20f, 20f }) {
+        // A ghost at rest works the 10 unit error off over 30 ticks, never passing the new position
+        for (int tick = 0; tick <= 32; tick++) {
+            var expected = 10f + 10f * Math.min(tick, 30) / 30;
             var pos = manager.getGhostPosition(entityId, 2000L);
             assertEquals(expected, pos.x, 1e-4f);
             assertEquals(expected, pos.y, 1e-4f);

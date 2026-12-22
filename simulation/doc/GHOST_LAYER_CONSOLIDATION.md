@@ -63,7 +63,7 @@ The staleness threshold is below the TTL, so `STALE` is a warning state that las
 predictedPosition = lastKnownPosition + velocity × (currentTime - lastUpdateTime)
 ```
 
-When an update disagrees with the previous estimate, `getGhostPosition` does not jump to the new one. It returns the estimate less a pending correction, which `tick` consumes one frame at a time: a third per frame, and no more than 5% of the velocity per frame, so a large error takes many frames. Reading a position changes nothing. `getGhostEstimate` returns the estimate without the correction.
+When an update disagrees with the previous estimate, `getGhostPosition` does not jump to the new one. It returns the estimate less a pending correction, which `tick` consumes one frame at a time. Each frame takes 5% of the velocity, or the remainder divided by the frames left if that is more, so a correction is finished within 30 frames (`MAX_CORRECTION_FRAMES`) of the newest update at any speed, a ghost at rest included. An error larger than 1.5 x speed units therefore moves more than 5% of the velocity per frame, and no frame moves more than the greater of 5% of the velocity and error / 30. Reading a position changes nothing. `getGhostEstimate` returns the estimate without the correction.
 
 The result is clamped to the bounds. `GhostStateManager.clampToBounds` converts the point to the bubble's RDGCS basis with `BubbleBounds`, clamps each coordinate to the bounds, and converts back. A point that is already inside the bounds is returned unchanged.
 

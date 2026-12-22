@@ -24,31 +24,37 @@ import java.util.concurrent.ConcurrentHashMap;
  * // on an authoritative update
  * pending = pending + (authoritativePosition - previousEstimate(updateTime))
  *
- * // on each frame
- * step = pending / max(1, framesRemaining)          // framesRemaining starts at CORRECTION_FRAMES
- * if (velocity.length() &gt; 0.001 and step.length() &gt; velocity.length() × MAX_CORRECTION_PER_FRAME)
- *     step = clamp(step, velocity.length() × MAX_CORRECTION_PER_FRAME)
- * pending = pending - step                          // carried until it is zero
+ * // on each frame, until pending is zero
+ * floor = velocity.length() × MAX_CORRECTION_PER_FRAME            // the 5% step
+ * share = |pending| / framesLeft                                  // framesLeft starts at MAX_CORRECTION_FRAMES
+ * step = min(|pending|, max(floor, share))                        // toward the estimate
+ * pending = pending - step
+ * framesLeft = framesLeft - 1
  *
  * // on each read
  * drawn = estimate(time) - pending
  * </pre>
- * A small error is gone after {@link #CORRECTION_FRAMES} frames. A larger one takes
- * {@code error / (velocity.length() × MAX_CORRECTION_PER_FRAME)} frames, rounded up, and there is no distance at
- * which the ghost jumps. A ghost at 0.001 units a second or less is not clamped, so its error is spread over
- * {@link #CORRECTION_FRAMES} frames whatever its size.
+ * <b>Every correction is finished within {@link #MAX_CORRECTION_FRAMES} (30) frames of the update that last changed
+ * it</b>, whatever the speed, a ghost at rest included. The 5% step is a smoothness target, not a limit: an error
+ * larger than {@code 1.5 × speed} units (thirty 5% steps, that is 1.5 seconds of travel) is taken in thirty equal
+ * steps, each more than 5% of the velocity. No step is larger than the greater of 5% of the velocity and
+ * {@code error / 30}, the error being the one pending after the update. A smaller error is taken in 5% steps and is
+ * finished sooner.
+ * <p>
+ * The count restarts at every update, from the drawn position. While updates keep arriving less than 30 frames
+ * apart, each frame still takes its step, but the thirty frames run from the newest update.
  * <p>
  * The drawn position is continuous across an update read at the update's own time, and across any later time when
  * the velocity did not change. When it did, a read after the update time also moves by the velocity change times
  * the elapsed time.
  * <p>
- * Reads have no effect: two reads between two frames return the same position.
+ * {@link #predict} has no effect: two reads between two frames return the same position. Only
+ * {@link #advanceFrame} moves a correction on, once per call.
  * <p>
  * Performance targets:
  * - Prediction error < 10% of actual movement
- * - Position delta per frame < 5% of velocity
+ * - Correction per frame 5% of velocity, more when the 30-frame bound needs it
  * - Works with up to 200ms latency
- * - No visible jitter during normal operation
  * <p>
  * Thread-safe: each ghost's state is one immutable value, replaced atomically.
  *
@@ -57,17 +63,13 @@ import java.util.concurrent.ConcurrentHashMap;
 public class DeadReckoningEstimator {
 
     /**
-     * Number of frames to spread error correction over.
-     * <p>
-     * Smaller = faster convergence, higher jitter
-     * Larger = slower convergence, smoother animation
+     * The most frames a correction takes, counted from the update that last changed it.
      */
-    public static final int CORRECTION_FRAMES = 3;
+    public static final int MAX_CORRECTION_FRAMES = 30;
 
     /**
-     * Maximum correction per frame as percentage of velocity.
-     * <p>
-     * Prevents jarring snaps when large prediction errors occur.
+     * The share of the velocity a correction moves each frame, while that is enough to finish within
+     * {@link #MAX_CORRECTION_FRAMES}.
      */
     public static final float MAX_CORRECTION_PER_FRAME = 0.05f;  // 5%
 
@@ -93,8 +95,7 @@ public class DeadReckoningEstimator {
      * Tracks ongoing error correction to smooth out prediction mismatches.
      *
      * @param totalError      Remaining error to correct
-     * @param framesRemaining Number of frames to spread correction over; stays at 1 while the clamp holds the
-     *                        remainder back
+     * @param framesRemaining Frames left to finish it in
      */
     public record CorrectionState(
         Vector3f totalError,
@@ -174,7 +175,7 @@ public class DeadReckoningEstimator {
             if (track.correction() != null) {
                 pending.add(track.correction().totalError());
             }
-            var correction = pending.length() > NEGLIGIBLE_ERROR ? new CorrectionState(pending, CORRECTION_FRAMES)
+            var correction = pending.length() > NEGLIGIBLE_ERROR ? new CorrectionState(pending, MAX_CORRECTION_FRAMES)
                                                                  : null;
             return new Track(next, correction);
         });
@@ -192,24 +193,18 @@ public class DeadReckoningEstimator {
         if (correction == null) {
             return track;
         }
-        var step = new Vector3f(correction.totalError());
-        step.scale(1f / correction.framesRemaining());
-
-        float speed = track.prediction().velocity().length();
-        if (speed > NEGLIGIBLE_ERROR) {
-            float maxStep = speed * MAX_CORRECTION_PER_FRAME;
-            if (step.length() > maxStep) {
-                step.normalize();
-                step.scale(maxStep);
-            }
+        var error = correction.totalError();
+        float length = error.length();
+        float floor = track.prediction().velocity().length() * MAX_CORRECTION_PER_FRAME;
+        float step = Math.max(floor, length / correction.framesRemaining());
+        // the last frame's share is the whole remainder, so framesRemaining never passes 1 with an error pending
+        if (step >= length - NEGLIGIBLE_ERROR) {
+            return new Track(track.prediction(), null);
         }
 
-        var remaining = new Vector3f(correction.totalError());
-        remaining.sub(step);
-        var next = remaining.length() > NEGLIGIBLE_ERROR
-                   ? new CorrectionState(remaining, Math.max(1, correction.framesRemaining() - 1))
-                   : null;
-        return new Track(track.prediction(), next);
+        var remaining = new Vector3f(error);
+        remaining.scale((length - step) / length);
+        return new Track(track.prediction(), new CorrectionState(remaining, correction.framesRemaining() - 1));
     }
 
     /**

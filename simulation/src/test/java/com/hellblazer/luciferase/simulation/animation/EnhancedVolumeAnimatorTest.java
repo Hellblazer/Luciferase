@@ -170,13 +170,13 @@ class EnhancedVolumeAnimatorTest {
         }
         assertEquals(0.2f, drawn(id).x, 1e-4f, "the controller has not run");
 
-        var ticks = new CountDownLatch(5);
+        var ticks = new CountDownLatch(31);
         controller.addTickListener((simTime, lamportClock) -> ticks.countDown());
         controller.start();
         assertTrue(ticks.await(60, TimeUnit.SECONDS), "the controller ticks");
         controller.stop();
 
-        assertEquals(0.5f, drawn(id).x, 1e-4f, "three ticks take a still ghost the whole way");
+        assertEquals(0.5f, drawn(id).x, 1e-4f, "thirty ticks take a still ghost the whole way");
     }
 
     private Point3f drawn(StringEntityID id) {
