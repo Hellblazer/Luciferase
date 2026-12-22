@@ -36,6 +36,23 @@ public final class TreeRays {
         }
     }
 
+    /**
+     * Write {@code data} as a version-4 file whose node 0 is {@code root} instead: the writer refuses a tree that is not in
+     * the unified layout, and a reader's handling of a file that is not is what a test of the readers needs. The nodes
+     * are written in ascending index order, so node 0 is the first triple, after the 40-byte header.
+     */
+    public static void writeWithRoot(ESVOOctreeData data, ESVONodeUnified root, java.nio.file.Path file) throws java.io.IOException {
+        try (var serializer = new com.hellblazer.luciferase.esvo.io.ESVOSerializer()) {
+            serializer.serialize(data, file);
+        }
+        var bytes = java.nio.file.Files.readAllBytes(file);
+        var buffer = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        assertEquals(0, buffer.getInt(com.hellblazer.luciferase.esvo.io.ESVOFileFormat.HEADER_SIZE), "node 0 comes first");
+        buffer.putInt(com.hellblazer.luciferase.esvo.io.ESVOFileFormat.HEADER_SIZE + 4, root.getChildDescriptor());
+        buffer.putInt(com.hellblazer.luciferase.esvo.io.ESVOFileFormat.HEADER_SIZE + 8, root.getContourDescriptor());
+        java.nio.file.Files.write(file, bytes);
+    }
+
     /** A sphere of {@code radius} voxels in the middle of a tree of {@code depth}. */
     public static ESVOOctreeData sphere(float radius, int depth) {
         int c = 1 << (depth - 1);

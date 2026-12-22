@@ -13,14 +13,17 @@ import java.nio.file.StandardOpenOption;
 /**
  * Deserializer for ESVO octree data.
  *
- * <p>Reads VERSION_4 (sparse pairs + farPointers, the node layout recorded in the header). Files of versions 1 to 3
- * are refused with a message that they predate the unified node layout and must be rebuilt from their source.
+ * <p>Reads VERSION_4 (sparse pairs + farPointers, the node layout recorded in the header). Files of versions 1 to 3 are
+ * refused, whatever they hold: they record no layout, those written before 2026-12-20 number the children of a node in
+ * hash-map order (which cannot be undone), and a version-3 file written since holds the unified layout but cannot be told
+ * from the others. The message says to rebuild from the source.
  *
  * <p>Security guards applied before any allocation:
  * <ul>
  *   <li>nodeCount validated: non-negative, {@code nodeCount * 12L <= channel.size()},
  *       and {@code <= MAX_SAFE_NODE_COUNT}</li>
  *   <li>farPtrCount validated similarly</li>
+ *   <li>metadataSize and metadataOffset validated: the section lies within the file</li>
  *   <li>node/far-pointer reads use a fill loop; premature EOF throws {@link EOFException}</li>
  * </ul>
  */
@@ -58,7 +61,7 @@ public class ESVODeserializer {
             octree.updateStatistics();
 
             ESVOMetadata metadata = null;
-            if (header.metadataOffset > 0) {
+            if (header.metadataOffset != 0 || header.metadataSize != 0) {   // 0 and 0 is absent; anything else must lie in the file
                 metadata = readMetadata(channel, header);
             }
             return new Result(octree, metadata);
@@ -179,6 +182,13 @@ public class ESVODeserializer {
 
     private ESVOMetadata readMetadata(FileChannel channel, ESVOFileFormat.Header header)
             throws IOException {
+        // validated before the allocation: the size is a long from the file, and (int) of it wraps
+        long fileSize = channel.size();
+        if (header.metadataSize < 0 || header.metadataOffset < ESVOFileFormat.HEADER_SIZE
+            || header.metadataSize > fileSize - header.metadataOffset) {
+            throw new IOException("Corrupt ESVO file: metadata of " + header.metadataSize + " bytes at offset " + header.metadataOffset
+                                  + " does not lie within the file of " + fileSize + " bytes");
+        }
         channel.position(header.metadataOffset);
         ByteBuffer buf = ByteBuffer.allocate((int) header.metadataSize);
         fillBuffer(channel, buf);

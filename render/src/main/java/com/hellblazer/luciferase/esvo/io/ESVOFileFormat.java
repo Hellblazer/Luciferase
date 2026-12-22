@@ -12,9 +12,10 @@ import java.nio.file.Path;
  * <h2>Version history</h2>
  * <ul>
  *   <li>VERSION_1 (16 B header), VERSION_2 (32 B header), VERSION_3 (40 B header): the layout of the nodes was not
- *       recorded. The child numbering of the files {@code OctreeBuilder} wrote then came from hash-map order, so a node's
- *       children are not where {@code ESVONodeUnified} puts them. They are refused (Luciferase-r8jrw), not converted: there
- *       is no way to recover the order from the file.</li>
+ *       recorded. {@code OctreeBuilder} numbered the children of a node in hash-map order until 2026-12-20, so in a file
+ *       written before then a node's children are not where {@code ESVONodeUnified} puts them, and the order cannot be
+ *       recovered from the file. A version-3 file written since holds the unified layout but cannot be told from those.
+ *       All three are refused (Luciferase-r8jrw), not converted.</li>
  *   <li>VERSION_4 (40 B header): as VERSION_3, with the {@code reserved} word at offset 12 now the node layout, and
  *       the nodes in the unified layout. Current.</li>
  * </ul>
@@ -81,9 +82,9 @@ public class ESVOFileFormat {
 
     /** The message for a file of version 1 to 3. */
     public static String predatesUnifiedLayout(int version) {
-        return "ESVO file version " + version + " predates the unified node layout (version " + VERSION_4
-               + "): rebuild it from its source. It cannot be converted: the child numbering of the old files came from"
-               + " hash-map order.";
+        return "ESVO file version " + version + " does not record its node layout (version " + VERSION_4 + " does): files written"
+               + " before 2026-12-20 number the children of a node in hash-map order, which cannot be undone, and a version 3 file"
+               + " written since holds the unified layout but cannot be told from them. Rebuild it from its source.";
     }
 
     /** The file header. */

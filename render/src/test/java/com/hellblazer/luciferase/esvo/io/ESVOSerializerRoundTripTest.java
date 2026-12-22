@@ -383,8 +383,9 @@ class ESVOSerializerRoundTripTest {
     }
 
     /**
-     * Files of versions 1 to 3 recorded no node layout, and the child numbering the builder gave them came from hash-map
-     * order: they are refused, whatever follows the header (a header of the size of its version, one node).
+     * Files of versions 1 to 3 recorded no node layout, and the builder numbered children in hash-map order until 2026-12-20
+     * (a version 3 file since then holds the unified layout, which the file cannot say): they are refused, whatever follows the
+     * header (a header of the size of its version, one node).
      */
     @Test
     void filesOfVersions1To3AreRefusedAsPredatingTheUnifiedLayout() throws IOException {
@@ -400,8 +401,8 @@ class ESVOSerializerRoundTripTest {
             final int v = version;
             var deser = new ESVODeserializer();
             var e = assertThrows(IOException.class, () -> deser.deserialize(file), "version " + v);
-            assertTrue(e.getMessage().contains("version " + v) && e.getMessage().contains("predates the unified node layout")
-                       && e.getMessage().contains("rebuild it from its source"), e.getMessage());
+            assertTrue(e.getMessage().contains("version " + v) && e.getMessage().contains("does not record its node layout")
+                       && e.getMessage().contains("2026-12-20") && e.getMessage().contains("Rebuild it from its source"), e.getMessage());
             assertThrows(IOException.class, () -> deser.deserializeWithMetadata(file), "version " + v + " with metadata");
         }
     }
@@ -419,6 +420,84 @@ class ESVOSerializerRoundTripTest {
         Files.write(layout, buf.array());
         var e2 = assertThrows(IOException.class, () -> new ESVODeserializer().deserialize(layout));
         assertTrue(e2.getMessage().contains("node layout 2"), e2.getMessage());
+    }
+
+    /** A header of the current version with the given metadata location, then {@code body} bytes of nothing. */
+    private static void writeHeaderWithMetadata(Path file, long offset, long size, int body) throws IOException {
+        var buf = ByteBuffer.allocate(ESVOFileFormat.HEADER_SIZE + body).order(ByteOrder.LITTLE_ENDIAN);
+        buf.putInt(ESVOFileFormat.MAGIC_NUMBER).putInt(ESVOFileFormat.VERSION_4).putInt(0).putInt(ESVOFileFormat.NODE_LAYOUT_UNIFIED);
+        buf.putLong(offset).putLong(size).putInt(0).putInt(0);
+        Files.write(file, buf.array());
+    }
+
+    /**
+     * The metadata size is a long in the file and was cast to int for the allocation: a negative one threw an unrelated
+     * exception, and one of 4 GB + n allocated n. Each is refused before any allocation, naming the file's size.
+     */
+    @Test
+    void aMetadataSectionThatIsNegativeOrBeyondTheFileIsRefused() throws IOException {
+        long[][] cases = { { ESVOFileFormat.HEADER_SIZE, -1 }, { ESVOFileFormat.HEADER_SIZE, Long.MIN_VALUE }, { ESVOFileFormat.HEADER_SIZE, 1L << 32 },
+                           { ESVOFileFormat.HEADER_SIZE, (1L << 32) + 8 }, { ESVOFileFormat.HEADER_SIZE, Long.MAX_VALUE },
+                           { ESVOFileFormat.HEADER_SIZE, 101 }, { Long.MAX_VALUE, 8 }, { 8, 8 }, { -5, 8 }, { 140, 1 } };
+        for (var c : cases) {
+            Path file = tmp.resolve("meta" + c[0] + "_" + c[1] + ".esvo");
+            writeHeaderWithMetadata(file, c[0], c[1], 100);
+            var e = assertThrows(IOException.class, () -> new ESVODeserializer().deserializeWithMetadata(file), "offset " + c[0] + " size " + c[1]);
+            assertTrue(e.getMessage().contains("metadata") && e.getMessage().contains("140 bytes"), e.getMessage());
+            // read without the metadata, the same file is read: it holds no nodes
+            new ESVODeserializer().deserialize(file);
+        }
+        // a section that fits is read as before: here it is not an object stream, so it fails there, not on its bounds
+        Path fits = tmp.resolve("metafits.esvo");
+        writeHeaderWithMetadata(fits, ESVOFileFormat.HEADER_SIZE, 100, 100);
+        var e = assertThrows(IOException.class, () -> new ESVODeserializer().deserializeWithMetadata(fits));
+        assertFalse(e.getMessage() != null && e.getMessage().contains("does not lie within the file"), e.getMessage());
+    }
+
+    /**
+     * The header says the nodes are in the unified layout. Data whose walk from node 0 meets a child slot that names no node
+     * is not in it, and neither is a node reached twice: they are refused, by both serialize methods, and no file is left
+     * that says otherwise.
+     */
+    @Test
+    void dataThatIsNotInTheUnifiedLayoutIsNotStampedAsIt() throws IOException {
+        // the root has one child (slot 0, child mask 0x01) at offset 1, which the data does not hold
+        var dangling = new ESVOOctreeData(16);
+        var root = new ESVONodeUnified();
+        root.setValid(true);
+        root.setChildMask(0x01);
+        root.setChildPtr(1);
+        dangling.setNode(0, root);
+        Path file = tmp.resolve("dangling.esvo");
+        try (var ser = new ESVOSerializer()) {
+            var e = assertThrows(IllegalArgumentException.class, () -> ser.serialize(dangling, file));
+            assertTrue(e.getMessage().contains("unified layout") && e.getMessage().contains("1 child slots that name no node"), e.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> ser.serializeWithMetadata(dangling, new ESVOMetadata(), file));
+        }
+        assertFalse(Files.exists(file), "nothing is written for a refused tree");
+
+        // a tree the builder wrote passes, as it did
+        try (var builder = new com.hellblazer.luciferase.esvo.core.OctreeBuilder(3);
+             var ser = new ESVOSerializer()) {
+            var tree = builder.buildFromVoxels(java.util.List.of(new com.hellblazer.luciferase.geometry.Point3i(1, 2, 3),
+                                                                 new com.hellblazer.luciferase.geometry.Point3i(4, 5, 6)), 3);
+            ser.serialize(tree, tmp.resolve("tree.esvo"));
+            assertEquals(tree.getNodeCount(), new ESVODeserializer().deserialize(tmp.resolve("tree.esvo")).getNodeCount());
+        }
+    }
+
+    /**
+     * {@code OctreeBuilder.serialize(ByteBuffer)} wrote the ESVO magic and then the maximum depth where the file format has its
+     * version: a reader of it took a depth of 4 for version 4. It writes nothing now and says where the real writer is.
+     */
+    @Test
+    void theBuildersBufferSerializeWritesNothingAndPointsToTheSerializer() {
+        try (var builder = new com.hellblazer.luciferase.esvo.core.OctreeBuilder(4)) {
+            var buffer = ByteBuffer.allocate(64);
+            var e = assertThrows(UnsupportedOperationException.class, () -> builder.serialize(buffer));
+            assertTrue(e.getMessage().contains("ESVOSerializer.serialize"), e.getMessage());
+            assertEquals(0, buffer.position(), "nothing was written");
+        }
     }
 
     // -------------------------------------------------------------------------

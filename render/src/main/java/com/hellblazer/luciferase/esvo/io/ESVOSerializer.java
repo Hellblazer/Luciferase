@@ -41,6 +41,7 @@ public class ESVOSerializer implements AutoCloseable {
      */
     public void serialize(ESVOOctreeData octree, Path outputFile) throws IOException {
         ensureNotClosed();
+        checkUnifiedLayout(octree);
 
         try (FileChannel channel = FileChannel.open(outputFile,
                 StandardOpenOption.CREATE,
@@ -85,6 +86,7 @@ public class ESVOSerializer implements AutoCloseable {
     public void serializeWithMetadata(ESVOOctreeData octree, ESVOMetadata metadata, Path outputFile)
             throws IOException {
         ensureNotClosed();
+        checkUnifiedLayout(octree);
 
         try (FileChannel channel = FileChannel.open(outputFile,
                 StandardOpenOption.CREATE,
@@ -139,6 +141,26 @@ public class ESVOSerializer implements AutoCloseable {
     // -------------------------------------------------------------------------
     // Private helpers
     // -------------------------------------------------------------------------
+
+    /**
+     * The header says the nodes are in the unified layout, so a tree whose walk from node 0 meets a child slot that names no
+     * node, or one node twice, is refused: it is not in that layout, and a file that said it was would be read as a tree.
+     * Data with no node 0 (a sparse set of nodes, which the loader accepts) has no walk and passes. A tree whose children
+     * are in the wrong order among their siblings walks cleanly and passes: nothing in the data tells.
+     *
+     * @throws IllegalArgumentException when the walk meets such a slot
+     */
+    private static void checkUnifiedLayout(ESVOOctreeData octree) {
+        if (octree.getNode(0) == null || !octree.getNode(0).isValid()) {
+            return;
+        }
+        var shape = octree.shape();
+        if (shape.invalidEdges() > 0 || shape.revisits() > 0) {
+            throw new IllegalArgumentException("the nodes are not in the unified layout the file would record: a walk from node 0 meets "
+                                               + shape.invalidEdges() + " child slots that name no node and " + shape.revisits()
+                                               + " that lead to a node already reached");
+        }
+    }
 
     private void writeHeader(ByteBuffer buffer, ESVOFileFormat.Header header) {
         buffer.putInt(header.magic);

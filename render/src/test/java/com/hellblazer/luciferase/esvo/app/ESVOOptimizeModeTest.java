@@ -154,23 +154,36 @@ class ESVOOptimizeModeTest {
         assertEquals(shape.interior(), output.internalCount());
     }
 
+    /**
+     * A tree whose root names a child that is not a node: the passes leave it as it is and say why, and the writer then
+     * refuses it, because the file would say the nodes are in the unified layout and they are not. No output file is made.
+     * (Before the writer checked, the command copied such a tree into a version-3 file.)
+     */
     @Test
-    void aTreeThatIsNotATreeIsReturnedAsItIsWithTheReason(@TempDir Path dir) throws Exception {
+    void aTreeThatIsNotATreeIsLeftAsItIsWithTheReasonAndNotWritten(@TempDir Path dir) throws Exception {
         var input = TreeRays.block(8, 24, 5);
         // the root names a child that is not a node
         var root = input.getNode(0);
-        input.setNode(0, new ESVONodeUnified((byte) root.getLeafMask(), (byte) root.getChildMask(), false, 9000,
-                                             (byte) 0, 0));
         var in = dir.resolve("bad.esvo");
         var out = dir.resolve("bad-out.esvo");
-        new ESVOSerializer().serialize(input, in);
+        TreeRays.writeWithRoot(input, new ESVONodeUnified((byte) root.getLeafMask(), (byte) root.getChildMask(), false, 9000,
+                                                          (byte) 0, 0), in);
 
-        var printed = run(config(in, out));
+        var captured = new ByteArrayOutputStream();
+        var original = System.out;
+        System.setOut(new PrintStream(captured, true));
+        IllegalArgumentException refused;
+        try {
+            refused = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> ESVOOptimizeMode.optimizeFile(config(in, out)));
+        } finally {
+            System.setOut(original);
+        }
+        var printed = captured.toString();
 
-        var output = new ESVODeserializer().deserialize(out);
-        assertEquals(input.getNodeCount(), output.getNodeCount(), "no node is dropped from a tree the passes cannot read");
         assertTrue(printed.contains("not changed"), "the output says a pass left the tree as it is:\n" + printed);
         assertTrue(printed.contains("child that is not a node"), "and why:\n" + printed);
+        assertTrue(refused.getMessage().contains("unified layout"), refused.getMessage());
+        org.junit.jupiter.api.Assertions.assertFalse(java.nio.file.Files.exists(out), "no output is written for a tree that is not a tree");
     }
 
     /** The tree of {@code source} in breadth-first order, with {@code orphans} unreachable nodes at the end. */
