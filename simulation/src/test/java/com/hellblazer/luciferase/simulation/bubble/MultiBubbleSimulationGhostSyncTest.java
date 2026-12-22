@@ -29,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Random;
 import java.util.UUID;
@@ -228,10 +229,6 @@ class MultiBubbleSimulationGhostSyncTest {
         // Ghosts are created (Luciferase-pq144: an adapter with no ghost sync for the bubbles creates none)
         assertTrue(midGhostCount > 0, "ghosts must exist early in the run");
         assertTrue(finalGhostCount > 0, "ghosts are refreshed as entities move, so they are still held after the TTL");
-        // A ghost layer that ages out stale entries never grows without bound: every ghost is of a distinct
-        // real entity on a distinct holder, so it cannot exceed (real entities x other bubbles)
-        assertTrue(midGhostCount <= 100 * simulation.getAllBubbles().size());
-        assertTrue(finalGhostCount <= 100 * simulation.getAllBubbles().size());
     }
 
     /**
@@ -492,11 +489,33 @@ class MultiBubbleSimulationGhostSyncTest {
     }
 
     /**
-     * The ghost layer is steady once it has formed: the mean ghost count over ticks 991 to 1000 is within 25% of the
-     * mean over ticks 91 to 100 (500 entities, 16 bubbles). Seed 7 gives 3420 and 2970, 13% apart; seeds 1, 2 and 3
-     * give 8%, 6% and 11% lower. The count peaks near tick 100 and settles (seed 7: 2965 at tick 500, 2970 at tick
-     * 1000); an accumulating layer would be far above. The means smooth the tick-to-tick change as entities cross
-     * the boundaries.
+     * The ghost count does not accumulate: the mean over ticks 991 to 1000 is at most 10% above the mean over ticks 91
+     * to 100, and at least half of it (500 entities; {@code bubbleCount} 16 at level 3 makes a partition of 384
+     * bubbles, 193 of them holding entities).
+     * <p>
+     * What the count does, measured with seed 7 (fresh ghosts per tick are those the adapter creates that tick; the
+     * rest are older ghosts the TTL keeps):
+     * <pre>
+     * tick   ghosts  fresh  older  neighbour-set total  entities ghosted  fresh per entity  migrations so far
+     *    1    2026    2026      0                 1552               489              4.05                  0
+     *   25    2326    2125    201                 1572               491              4.25                 46
+     *  100    3454    3079    375                 1892               492              6.16                528
+     *  250    3318    2997    321                 1702               492              5.99               1630
+     * 1000    2970    2705    265                 1666               481              5.41               6335
+     * </pre>
+     * A control run with the same entities held still (a behaviour that returns zero velocity) gives 2026 ghosts, none
+     * older, and 1562 neighbours at every checked tick from 1 to 1000. So the count is a function of where the
+     * entities are, and the older ghosts (8% to 13% of the total once entities move) are a bounded carry-over, not an
+     * accumulation. The rise to about tick 100 to 150 and the fall after it come with the flock's movement: entities
+     * migrate between bubbles (migrations ramp up through tick 150), the number of bubbles holding entities falls
+     * from 193 to 159 by tick 250 and is back at 197 by tick 1000, and the neighbour-set total follows the ghost
+     * count (+22% at tick 100). Why the flock's clustering raises the number of neighbours whose bounds an entity is
+     * near is not isolated here; the measurement rules out accumulation, not the flock's role.
+     * <p>
+     * The bound is one-sided on the upper side because that is the failure the mechanism predicts for a leak: a ghost
+     * layer that kept what it should drop reads 4.4 times the early mean here (expiry disabled: 6044 against 26824).
+     * The drift of the correct layer is downward in every seed measured: late over early is 0.87 (seed 7), 0.92
+     * (seed 1), 0.94 (seed 2) and 0.89 (seed 3). The lower bound only catches a layer that stopped producing ghosts.
      */
     @Test
     void testGhostCountIsSteadyBetweenTick100AndTick1000() {
@@ -510,15 +529,17 @@ class MultiBubbleSimulationGhostSyncTest {
         assertEquals(1000, simulation.getTickCount());
         assertEquals(0, simulation.getMetrics().getFailedTicks(), "no tick may have thrown");
         assertTrue(early > 0, "the layer has formed by tick 100");
-        assertEquals(early, late, 0.25 * early,
-                     "ghost count must not drift: mean of ticks 91-100 is " + early + ", of ticks 991-1000 is " + late);
+        assertTrue(late <= 1.10 * early,
+                   "ghost count must not grow: mean of ticks 91-100 is " + early + ", of ticks 991-1000 is " + late);
+        assertTrue(late >= 0.5 * early,
+                   "ghost count must not collapse: mean of ticks 91-100 is " + early + ", of ticks 991-1000 is " + late);
         assertGhostLayerConsistent(500);
     }
 
     private double meanGhostCountOverNextTicks(int ticks) {
         long sum = 0;
         for (int i = 0; i < ticks; i++) {
-            simulation.tick();
+            tickOnce();
             sum += simulation.getGhostCount();
         }
         return sum / (double) ticks;
@@ -527,16 +548,18 @@ class MultiBubbleSimulationGhostSyncTest {
     /**
      * An entity that migrates into a bubble that held a ghost of it leaves no ghost of itself there. Before the fix
      * the ghost stayed (the sender kept re-sending it) for up to {@code GHOST_TTL_BUCKETS} buckets, and the bubble
-     * listed the entity twice, as real and as a ghost at an older position. Checked after every tick of 150 (16
-     * bubbles, 500 entities, seed 7: the first one appeared at tick 12), with migrations required so the check cannot
-     * pass for want of any.
+     * listed the entity twice, as real and as a ghost at an older position. Checked after every tick of 150 (the 384-bubble
+     * partition of {@code bubbleCount} 16 at level 3, 500 entities, seed 7: the first one appeared at tick 12), with migrations
+     * required so the check cannot pass for want of any. It fails with the purge disabled, whether or not the sender's
+     * drop is (a ghost already stored stays without the purge); with the drop alone disabled it passes, and
+     * {@link #testOldHomeTracksNothingForAnEntityItNoLongerHolds} is the test that fails.
      */
     @Test
     void testMigrationLeavesNoGhostOfTheEntityInItsNewBubble() {
         simulation = new MultiBubbleSimulation(16, (byte) 3, 500, worldBounds, behavior);
 
         for (int t = 1; t <= 150; t++) {
-            simulation.tick();
+            tickOnce();
             assertEquals(List.of(), ghostsOfOwnEntities(), "tick " + t + ": a bubble holds a ghost of its own entity");
         }
 
@@ -559,8 +582,10 @@ class MultiBubbleSimulationGhostSyncTest {
     }
 
     /**
-     * A ghost leaves with its entity: after an entity is removed from its bubble, no bubble holds a ghost of it more
-     * than {@code GHOST_TTL_BUCKETS} ticks later, and until then the ghost is at most that old.
+     * A ghost leaves with its entity: after an entity is removed from its bubble, no bubble holds a ghost of it
+     * {@code GHOST_TTL_BUCKETS} ticks later (a ghost of age {@code GHOST_TTL_BUCKETS} is removed), and until then the
+     * ghost is at most {@code GHOST_TTL_BUCKETS - 1} old. The old home also stops sending it, so no heartbeat brings
+     * one back.
      */
     @Test
     void testGhostsExpireWithinTheTtlAfterTheEntityIsRemoved() {
@@ -580,12 +605,12 @@ class MultiBubbleSimulationGhostSyncTest {
         }
         var removedAt = simulation.getTickCount();
 
-        for (int t = 1; t <= GhostBoundarySync.GHOST_TTL_BUCKETS + 1; t++) {
+        for (int t = 1; t <= GhostBoundarySync.GHOST_TTL_BUCKETS; t++) {
             simulation.tick();
             for (var bubble : simulation.getAllBubbles()) {
                 for (var ghost : simulation.ghostSyncAdapter().getGhostsForBubble(bubble.id())) {
                     if (ghosted.contains(ghost.entityId().toString())) {
-                        assertTrue(simulation.getTickCount() - ghost.bucket() <= GhostBoundarySync.GHOST_TTL_BUCKETS,
+                        assertTrue(simulation.getTickCount() - ghost.bucket() <= GhostBoundarySync.GHOST_TTL_BUCKETS - 1,
                                    "a ghost of a removed entity outlived the TTL, tick " + (removedAt + t));
                     }
                 }
@@ -598,6 +623,120 @@ class MultiBubbleSimulationGhostSyncTest {
                             "ghost of removed entity " + ghost.entityId() + " still in " + bubble.id());
             }
         }
+    }
+
+    /**
+     * A bubble's ghost sync tracks only entities the bubble holds: after a migration (or a removal) the old home has
+     * nothing to send for the entity, so no heartbeat re-sends it at its old bucket and position. Checked after every
+     * tick of 150, with migrations and tracked ghosts required so it cannot pass for want of either.
+     */
+    @Test
+    void testOldHomeTracksNothingForAnEntityItNoLongerHolds() {
+        simulation = new MultiBubbleSimulation(16, (byte) 3, 500, worldBounds, behavior);
+        long tracked = 0;
+
+        for (int t = 1; t <= 150; t++) {
+            tickOnce();
+            for (var bubble : simulation.getAllBubbles()) {
+                var sync = simulation.ghostSyncAdapter().ghostSync(bubble.id());
+                for (var neighbour : sync.getTrackedNeighbors()) {
+                    for (var ghost : sync.getGhostsByNeighbor(neighbour)) {
+                        tracked++;
+                        assertTrue(bubble.hasEntity(ghost.entityId().toString()),
+                                   "tick " + t + ": " + bubble.id() + " still tracks " + ghost.entityId() + " for " + neighbour
+                                   + ", an entity it no longer holds");
+                    }
+                }
+            }
+        }
+
+        assertTrue(tracked > 0, "bubbles must track ghosts");
+        assertTrue(simulation.getMigrationMetrics().getTotalMigrations() > 0, "the run must migrate entities");
+    }
+
+    /**
+     * Queries from another thread during {@code start()}-style concurrent ticks never list an entity twice in one
+     * bubble: the tick holds the snapshot lock across migration, ghost sync and reconciliation, and the queries take
+     * it. A reader thread spins on {@code getAllEntities()} while the test thread ticks 150 times (the 384-bubble
+     * partition, 500 entities, seed 7, which migrates entities from tick 12); a latch holds the ticks until the reader
+     * is running, and every wait is bounded. Without the lock the reader sees an entity in its new bubble next to its
+     * ghost from the old one, between the migration and the end of the ghost sync.
+     */
+    @Test
+    void testQueriesDuringTicksNeverListAnEntityTwiceInOneBubble() throws InterruptedException {
+        simulation = new MultiBubbleSimulation(16, (byte) 3, 500, worldBounds, behavior);
+        var readerRunning = new java.util.concurrent.CountDownLatch(1);
+        var stop = new java.util.concurrent.atomic.AtomicBoolean();
+        var queries = new java.util.concurrent.atomic.AtomicLong();
+        var twice = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        var readerFailure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var reader = new Thread(() -> {
+            try {
+                readerRunning.countDown();
+                while (!stop.get()) {
+                    var seen = new java.util.HashSet<String>();
+                    for (var entity : simulation.getAllEntities()) {
+                        if (!seen.add(entity.bubbleKey() + "/" + entity.id())) {
+                            twice.add(entity.bubbleKey() + "/" + entity.id());
+                        }
+                    }
+                    queries.incrementAndGet();
+                }
+            } catch (Throwable t) {
+                readerFailure.set(t);
+            }
+        }, "ghost-sync-test-reader");
+        reader.setDaemon(true);
+        reader.start();
+        try {
+            assertTrue(readerRunning.await(10, TimeUnit.SECONDS), "the reader must start");
+            tick(150);
+        } finally {
+            stop.set(true);
+            reader.join(10_000);
+        }
+
+        assertFalse(reader.isAlive(), "the reader must stop");
+        assertNull(readerFailure.get(), "the reader must not fail");
+        assertEquals(List.of(), twice.stream().limit(5).toList(), "an entity was listed twice in one bubble");
+        assertTrue(queries.get() >= 150, "the reader must have queried across the ticks, got " + queries.get());
+        assertTrue(simulation.getMigrationMetrics().getTotalMigrations() > 0, "the run must migrate entities");
+    }
+
+    /**
+     * An Error out of a scheduled tick ends the scheduled task; it is counted and logged before it does, so the end
+     * is not silent. (A plain tick, driven by the test, counts an Exception and carries on.)
+     */
+    @Test
+    void testAnErrorInAScheduledTickIsCounted() throws InterruptedException {
+        var thrown = new java.util.concurrent.CountDownLatch(1);
+        simulation = new MultiBubbleSimulation(4, (byte) 1, 20, worldBounds, new EntityBehavior() {
+            @Override
+            public Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
+                thrown.countDown();
+                throw new AssertionError("test error");
+            }
+
+            @Override
+            public float getAoiRadius() {
+                return 10f;
+            }
+
+            @Override
+            public float getMaxSpeed() {
+                return 10f;
+            }
+        });
+
+        simulation.start();
+        assertTrue(thrown.await(10, TimeUnit.SECONDS), "the behaviour must be called");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (simulation.getMetrics().getFailedTicks() == 0 && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        simulation.stop();
+
+        assertEquals(1, simulation.getMetrics().getFailedTicks(), "the Error is counted once, and the task ends");
     }
 
     /** A tick that throws is counted; the simulation carries on. */
@@ -677,21 +816,47 @@ class MultiBubbleSimulationGhostSyncTest {
         assertTrue(simulation.getGhostCount() > 0, "a many-bubble topology must produce ghosts (Luciferase-pq144)");
     }
 
+    /**
+     * The bubble that owned each entity after each of the last few ticks, by tick number: the home a ghost of that
+     * bucket must have come from. Kept by {@link #tickOnce()}, so a test that checks the ghost layer drives its ticks
+     * through it.
+     */
+    private final java.util.TreeMap<Long, Map<String, UUID>> homeHistory = new java.util.TreeMap<>();
+
+    /** One deterministic tick, with the entities' homes after it recorded. */
+    private void tickOnce() {
+        simulation.tick();
+        var homes = new HashMap<String, UUID>();
+        for (var bubble : simulation.getAllBubbles()) {
+            for (var record : bubble.getAllEntityRecords()) {
+                homes.put(record.id(), bubble.id());
+            }
+        }
+        homeHistory.put(simulation.getTickCount(), homes);
+        homeHistory.headMap(simulation.getTickCount() - GhostBoundarySync.GHOST_TTL_BUCKETS - 1).clear();
+    }
+
     /** Drive {@code ticks} deterministic single-step ticks (no start(), no sleeping). */
     private void tick(int ticks) {
         for (int i = 0; i < ticks; i++) {
-            simulation.tick();
+            tickOnce();
         }
     }
 
     /**
-     * The ghost layer's contract, checked right after a tick. Real entities: {@code expectedReal} distinct ids, each
-     * real in one bubble. Per ghost, in bubble X, of an entity whose home bubble is H: it is a copy of a real entity;
-     * X is not H; it is at most {@code GHOST_TTL_BUCKETS} buckets old. A ghost of the current bucket also came from H,
-     * X is in H's neighbour set ({@code findBoundaryNeighbors}) and the ghost's position is near X's bounds by the
-     * adapter's own test, within {@code AOI_RADIUS}. An older ghost is one the entity has since left behind (it moved
-     * away from X's boundary, or migrated), which the TTL allows. The fresh ghosts number at most the sum over home
-     * bubbles of real entities times neighbours.
+     * The ghost layer's contract, checked right after a tick driven by {@link #tickOnce()}. Real entities:
+     * {@code expectedReal} distinct ids, each real in one bubble. Per ghost, in bubble X, of an entity whose home
+     * bubble is H: it is a copy of a real entity; X is not H; it is at most {@code GHOST_TTL_BUCKETS - 1} buckets old
+     * (a ghost of age {@code GHOST_TTL_BUCKETS} is removed, as in the grid adapter).
+     * <ul>
+     *   <li>A ghost of the current bucket came from H, X is in H's neighbour set ({@code findBoundaryNeighbors}), the
+     *       ghost is at the entity's current position, and that position is near X's bounds by the adapter's own
+     *       {@code isNearBounds}: a box in X's RDG coordinates grown by {@code AOI_RADIUS * sqrt(3/2) + 1}, which is
+     *       conservative and can pass an entity somewhat farther than {@code AOI_RADIUS} from the bounds.</li>
+     *   <li>An older ghost is one the entity has since left behind (it moved away from X's boundary, or migrated),
+     *       which the TTL allows. It came from the bubble that owned the entity at the tick of its bucket.</li>
+     * </ul>
+     * Where there are ghosts, some are of the current bucket: a layer of only stale ghosts is not a working one.
      */
     private void assertGhostLayerConsistent(int expectedReal) {
         var adapter = simulation.ghostSyncAdapter();
@@ -700,16 +865,14 @@ class MultiBubbleSimulationGhostSyncTest {
         long ghostSnapshots = all.stream().filter(e -> e.isGhost()).count();
 
         var home = new HashMap<String, EnhancedBubble>();
+        var current = new HashMap<String, EnhancedBubble.EntityRecord>();
         var neighbours = new HashMap<UUID, java.util.Set<UUID>>();
-        long budget = 0;
         for (var bubble : simulation.getAllBubbles()) {
-            var records = bubble.getAllEntityRecords();
-            for (var record : records) {
+            for (var record : bubble.getAllEntityRecords()) {
                 assertNull(home.put(record.id(), bubble), "entity " + record.id() + " is real in two bubbles");
+                current.put(record.id(), record);
             }
-            var found = adapter.findBoundaryNeighbors(bubble);
-            neighbours.put(bubble.id(), found);
-            budget += (long) records.size() * found.size();
+            neighbours.put(bubble.id(), adapter.findBoundaryNeighbors(bubble));
         }
         assertEquals(expectedReal, home.size(), "real entity count (none lost or duplicated)");
         assertEquals(ghostSnapshots, simulation.getGhostCount(), "ghost accessor must equal the ghost snapshots");
@@ -722,18 +885,28 @@ class MultiBubbleSimulationGhostSyncTest {
                 assertNotNull(owner, "ghost " + id + " must be a copy of a real entity");
                 assertNotSame(owner, bubble, "ghost " + id + " sits in the bubble that owns the entity");
                 var age = tick - ghost.bucket();
-                assertTrue(age >= 0 && age <= GhostBoundarySync.GHOST_TTL_BUCKETS,
-                           "ghost " + id + " is " + age + " buckets old, the TTL is " + GhostBoundarySync.GHOST_TTL_BUCKETS);
+                assertTrue(age >= 0 && age <= GhostBoundarySync.GHOST_TTL_BUCKETS - 1,
+                           "ghost " + id + " is " + age + " buckets old, the oldest that survives is "
+                           + (GhostBoundarySync.GHOST_TTL_BUCKETS - 1));
                 if (age == 0) {
                     fresh++;
                     assertEquals(owner.id(), ghost.sourceBubbleId(), "ghost " + id + " must come from the entity's bubble");
                     assertTrue(neighbours.get(owner.id()).contains(bubble.id()),
                                "ghost " + id + " is in a bubble that is not a neighbour of the entity's bubble");
+                    assertEquals(current.get(id).position(), ghost.position(),
+                                 "ghost " + id + " must be at the entity's current position");
                     assertTrue(adapter.isNearBounds(ghost.position(), bubble.bounds(), TetreeGhostSyncAdapter.AOI_RADIUS),
                                "ghost " + id + " is not near the bounds of the bubble that holds it");
+                } else {
+                    var homesThen = homeHistory.get(ghost.bucket());
+                    assertNotNull(homesThen, "no home history for bucket " + ghost.bucket() + ": drive ticks with tickOnce()");
+                    assertEquals(homesThen.get(id), ghost.sourceBubbleId(),
+                                 "an older ghost of " + id + " must come from the bubble that owned it at bucket " + ghost.bucket());
                 }
             }
         }
-        assertTrue(fresh <= budget, "fresh ghosts " + fresh + " exceed real entities x neighbours " + budget);
+        if (ghostSnapshots > 0) {
+            assertTrue(fresh > 0, "there are " + ghostSnapshots + " ghosts and none is of the current bucket");
+        }
     }
 }

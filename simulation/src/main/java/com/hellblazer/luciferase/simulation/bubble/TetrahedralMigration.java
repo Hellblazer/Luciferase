@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.simulation.bubble;
 
+import com.hellblazer.luciferase.simulation.config.SimulationMetrics;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import org.slf4j.Logger;
@@ -96,6 +97,9 @@ public class TetrahedralMigration {
     private final Map<String, Long> migrationCooldowns;
     private final TetrahedralMigrationMetrics metrics;
 
+    /** Where a migration that ended on an exception is counted; null until a simulation sets it. */
+    private volatile SimulationMetrics failureCounters = null;
+
     /**
      * Create a migration coordinator for tetrahedral bubbles.
      *
@@ -110,6 +114,16 @@ public class TetrahedralMigration {
         this.router = new TetrahedralMigrationRouter(tetree, bubbleGrid);
         this.migrationCooldowns = new ConcurrentHashMap<>();
         this.metrics = new TetrahedralMigrationMetrics();
+    }
+
+    /**
+     * Count migrations that end on an exception, and rollbacks that fail, in {@code counters}. The migration code
+     * logs each and returns false, so the tick carries on; the counters are what a caller can read afterwards.
+     *
+     * @param counters the counters to use; null stops counting
+     */
+    public void setSimulationMetrics(SimulationMetrics counters) {
+        this.failureCounters = counters;
     }
 
     /**
@@ -354,10 +368,17 @@ public class TetrahedralMigration {
             try {
                 srcBubble.takeRecord(entityId);
             } catch (Exception e) {
+                var counters = failureCounters;
+                if (counters != null) {
+                    counters.recordMigrationFailure();
+                }
                 // ROLLBACK: Take from destination if the source take fails
                 try {
                     dstBubble.takeRecord(entityId);
                 } catch (Exception rollbackEx) {
+                    if (counters != null) {
+                        counters.recordMigrationRollbackFailure();
+                    }
                     // Rollback failed: the entity now exists in BOTH source and destination
                     // bubbles (duplicate-entity state). This is unrecoverable here and must be
                     // observable for downstream reconciliation, so log at ERROR.
@@ -374,6 +395,10 @@ public class TetrahedralMigration {
             return true;
 
         } catch (Exception e) {
+            var counters = failureCounters;
+            if (counters != null) {
+                counters.recordMigrationFailure();
+            }
             // Any failure acquiring the mutation locks or executing phases 1-2 (lookup / add) lands
             // here. Previously this returned false silently, making migration failures invisible and
             // indistinguishable from a legitimate not-found/skip — log at WARN with context so they

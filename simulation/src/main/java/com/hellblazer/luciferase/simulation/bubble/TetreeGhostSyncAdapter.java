@@ -18,6 +18,7 @@ package com.hellblazer.luciferase.simulation.bubble;
 
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostEntityHalo;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import com.hellblazer.luciferase.simulation.config.SimulationMetrics;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.ghost.GhostBoundarySync;
 import com.hellblazer.luciferase.simulation.ghost.GhostLayerHealth;
@@ -109,6 +110,9 @@ public class TetreeGhostSyncAdapter {
      */
     private volatile EntityPhysicsManager physicsManager = null;
 
+    /** Where a dropped ghost batch is counted; null until a simulation sets it. */
+    private volatile SimulationMetrics metrics = null;
+
     // Per-bubble ghost sync infrastructure
     private final Map<UUID, GhostBoundarySync<StringEntityID, Object>> ghostSyncByBubble;
     private final Map<UUID, ExternalBubbleTracker> trackerByBubble;
@@ -157,6 +161,15 @@ public class TetreeGhostSyncAdapter {
      */
     public void setPhysicsManager(EntityPhysicsManager physicsManager) {
         this.physicsManager = physicsManager;
+    }
+
+    /**
+     * Count ghost batches that cannot be delivered (the destination bubble has no ghost store) in {@code metrics}.
+     *
+     * @param metrics the counters to use; null stops counting
+     */
+    public void setMetrics(SimulationMetrics metrics) {
+        this.metrics = metrics;
     }
 
     /**
@@ -219,16 +232,19 @@ public class TetreeGhostSyncAdapter {
     /**
      * Remove expired ghosts from storage.
      * <p>
-     * Ghosts expire after GHOST_TTL_BUCKETS (5 buckets = 500ms @ 100ms/bucket).
+     * Ghosts expire after GHOST_TTL_BUCKETS (5 buckets = 500ms @ 100ms/bucket): a ghost last refreshed at bucket B is
+     * gone from bucket B + GHOST_TTL_BUCKETS on.
      *
      * @param currentBucket Current bucket number
      */
     private void expireStaleGhosts(long currentBucket) {
         var expirationBucket = currentBucket - GhostBoundarySync.GHOST_TTL_BUCKETS;
 
+        // <=, as in GridGhostSyncAdapter (Luciferase-0frcy.96): a ghost of bucket B is removed once the current bucket
+        // reaches B + GHOST_TTL_BUCKETS, so the oldest ghost that survives a bucket is GHOST_TTL_BUCKETS - 1 old
         for (var ghostMap : ghostsByBubble.values()) {
             ghostMap.entrySet().removeIf(entry ->
-                entry.getValue().bucket() < expirationBucket
+                entry.getValue().bucket() <= expirationBucket
             );
         }
     }
@@ -434,6 +450,10 @@ public class TetreeGhostSyncAdapter {
             return;
         }
 
+        // Stop sending what this bubble no longer holds: an entity that migrated out (or was removed) would otherwise
+        // be re-sent from the old entry, at its old bucket and position, until the TTL ran out
+        ghostSync.removeEntitiesIf(id -> !bubble.hasEntity(id.toString()));
+
         // Find neighbors that need ghosts, each with its bounds, once for all of this bubble's entities
         var neighbors = boundaryNeighborBounds(bubble);
         // The neighbour count follows the bounds, which follow the entities
@@ -550,20 +570,41 @@ public class TetreeGhostSyncAdapter {
 
     private java.util.function.BiConsumer<UUID, List<SimulationGhostEntity<StringEntityID, Object>>> createGhostSender(UUID sourceBubbleId) {
         return (neighborId, ghosts) -> {
-            // In-memory channel: send ghosts to neighbor bubble
-            var neighborGhosts = ghostsByBubble.get(neighborId);
-            if (neighborGhosts == null) {
+            if (!receiveGhosts(neighborId, ghosts)) {
                 log.warn("Neighbor {} not found for ghost sync from {}", neighborId, sourceBubbleId);
                 return;
             }
-
-            // Update ghost storage
-            for (var ghost : ghosts) {
-                var entityId = ghost.entityId().toString();
-                neighborGhosts.put(entityId, ghost);
-            }
-
             log.debug("Sent {} ghosts from {} to {}", ghosts.size(), sourceBubbleId, neighborId);
         };
+    }
+
+    /**
+     * Store a batch of ghosts in a bubble's ghost store. Of two ghosts of one entity the one of the later bucket
+     * stays, whichever arrives last: after a migration the old home's re-send (an older bucket) and the new home's
+     * ghost (the current one) can both reach a third bubble, and the order they arrive in is the order of unrelated
+     * maps. On equal buckets the later arrival replaces the earlier.
+     *
+     * @return false if the bubble has no ghost store (the batch is dropped and counted as a send failure)
+     */
+    // Package-private so the arrival order can be tested directly
+    boolean receiveGhosts(UUID bubbleId, List<SimulationGhostEntity<StringEntityID, Object>> ghosts) {
+        var store = ghostsByBubble.get(bubbleId);
+        if (store == null) {
+            var counters = metrics;
+            if (counters != null) {
+                counters.recordGhostSendFailure();
+            }
+            return false;
+        }
+        for (var ghost : ghosts) {
+            store.merge(ghost.entityId().toString(), ghost,
+                        (held, arriving) -> arriving.bucket() >= held.bucket() ? arriving : held);
+        }
+        return true;
+    }
+
+    /** The ghost sync of a bubble, for tests that check what it still tracks. */
+    GhostBoundarySync<StringEntityID, Object> ghostSync(UUID bubbleId) {
+        return ghostSyncByBubble.get(bubbleId);
     }
 }

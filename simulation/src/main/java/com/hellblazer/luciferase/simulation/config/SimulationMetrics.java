@@ -25,6 +25,10 @@ public class SimulationMetrics {
     private final LongAdder totalEntitiesProcessed = new LongAdder();
     private final AtomicLong maxFrameTimeNs = new AtomicLong(0);
     private final LongAdder failedTicks = new LongAdder();
+    private final LongAdder migrationFailures = new LongAdder();
+    private final LongAdder migrationRollbackFailures = new LongAdder();
+    private final LongAdder duplicateReconcileFailures = new LongAdder();
+    private final LongAdder ghostSendFailures = new LongAdder();
 
     private volatile long lastFrameTimeNs = 0;
     private volatile int lastEntityCount = 0;
@@ -60,6 +64,53 @@ public class SimulationMetrics {
      */
     public long getFailedTicks() {
         return failedTicks.sum();
+    }
+
+    /**
+     * Record a migration that ended on an exception (a take from the source that threw, or a failure while locking
+     * or moving). The migration code logs it and returns, so the tick carries on; this count is the trace a caller can
+     * read.
+     */
+    public void recordMigrationFailure() {
+        migrationFailures.increment();
+    }
+
+    /** Get the number of migrations that ended on an exception. */
+    public long getMigrationFailures() {
+        return migrationFailures.sum();
+    }
+
+    /**
+     * Record a migration whose rollback failed: the entity then sits in both bubbles until duplicate reconciliation
+     * removes one copy.
+     */
+    public void recordMigrationRollbackFailure() {
+        migrationRollbackFailures.increment();
+    }
+
+    /** Get the number of migrations whose rollback failed. */
+    public long getMigrationRollbackFailures() {
+        return migrationRollbackFailures.sum();
+    }
+
+    /** Record a duplicate copy that reconciliation could not remove (the removal threw, or the bubble was gone). */
+    public void recordDuplicateReconcileFailure() {
+        duplicateReconcileFailures.increment();
+    }
+
+    /** Get the number of duplicate copies that reconciliation could not remove. */
+    public long getDuplicateReconcileFailures() {
+        return duplicateReconcileFailures.sum();
+    }
+
+    /** Record a ghost batch dropped because its destination bubble has no ghost store. */
+    public void recordGhostSendFailure() {
+        ghostSendFailures.increment();
+    }
+
+    /** Get the number of ghost batches dropped because the destination bubble was unknown. */
+    public long getGhostSendFailures() {
+        return ghostSendFailures.sum();
     }
 
     /**
@@ -130,6 +181,10 @@ public class SimulationMetrics {
     public void reset() {
         totalTicks.reset();
         failedTicks.reset();
+        migrationFailures.reset();
+        migrationRollbackFailures.reset();
+        duplicateReconcileFailures.reset();
+        ghostSendFailures.reset();
         totalFrameTimeNs.reset();
         totalEntitiesProcessed.reset();
         maxFrameTimeNs.set(0);

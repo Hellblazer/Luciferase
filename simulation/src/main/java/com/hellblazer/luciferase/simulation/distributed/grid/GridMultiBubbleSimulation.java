@@ -57,6 +57,9 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
      */
     private static final long VELOCITY_SEED = 0x5DEECE66DL;
 
+    /** Xored into the default behaviour's seed, so its wander draws a stream of its own, not the velocities'. */
+    private static final long WANDER_SEED_SALT = 0x9E3779B97F4A7C15L;
+
     private final GridConfiguration gridConfig;
     private final WorldBounds worldBounds;
     private final BubbleGrid<EnhancedBubble> bubbleGrid;
@@ -125,9 +128,10 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
      * @param worldBounds World boundary configuration
      */
     public GridMultiBubbleSimulation(GridConfiguration gridConfig, int entityCount, WorldBounds worldBounds) {
-        // Seeded like the placement and the velocities, so the default behaviour's wander draws repeat across runs
+        // Seeded like the placement and the velocities, so the default behaviour's wander draws repeat across runs;
+        // another constant, so the wander does not draw the stream the initial velocities do
         this(gridConfig, entityCount, worldBounds,
-             new FlockingBehavior(new Random(VELOCITY_SEED ^ gridConfig.hashCode())));
+             new FlockingBehavior(new Random(VELOCITY_SEED ^ WANDER_SEED_SALT ^ gridConfig.hashCode())));
     }
 
     /**
@@ -158,6 +162,7 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
         // ghosts carry real velocity for dead-reckoning (Luciferase-chmxx Finding 1).
         this.physicsManager = new EntityPhysicsManager(behavior, worldBounds);
         ghostSyncAdapter.setPhysicsManager(this.physicsManager);
+        ghostSyncAdapter.setMetrics(metrics);
 
         // Create multi-directional migration (Inc 5D integration)
         this.migration = new MultiDirectionalMigration(gridConfig, bubbleGrid, physicsManager.getVelocities());
@@ -559,6 +564,19 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
             if (running.get()) {
                 runTick(true);
             }
+        } catch (Throwable t) {
+            // runTick catches every Exception, so this is an Error. One that gets out of a scheduled task ends the
+            // task without a word, and the simulation would go on reporting itself as running: count and log it,
+            // enter the terminal FAILED state as the circuit-breaker does (running first, then failed), and throw it
+            // again.
+            tickFailureCount.incrementAndGet();
+            metrics.recordFailedTick();
+            log.error("Tick ended the scheduled task: {}", t.toString(), t);
+            if (t instanceof Error error) {
+                running.set(false);
+                failed = true;
+                throw error;
+            }
         } finally {
             tickLock.unlock();
         }
@@ -635,6 +653,7 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
             // tickCount (a success counter) would silently diverge from scheduler invocations. Count the
             // failure, and circuit-break after a sustained streak so the breakage is loud and bounded.
             long total = tickFailureCount.incrementAndGet();
+            metrics.recordFailedTick();
             long consecutive = consecutiveTickFailures.incrementAndGet();
             log.error("Error in simulation tick (lifetime failures={}, consecutive={}/{}): {}",
                       total, consecutive, MAX_CONSECUTIVE_TICK_FAILURES, e.getMessage(), e);
