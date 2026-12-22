@@ -1046,8 +1046,12 @@ class ESVTGPUIntegrationTest {
      * or a miss), and the beam path the plain path's: 0 pixels missed, lit where the plain path is dark, hit farther or hit
      * nearer. A pixel the beam path changes is printed with the coarse values around it and the reader's distance. On Mesa
      * llvmpipe all 8 views have 0 of each. A rod that falls between two coarse rays, with the wall behind it seen by both,
-     * is something nothing computed from the coarse values can know; no view here has one, so this test does not show that
-     * the path is safe for it.
+     * is something nothing computed from the coarse values can know. Each view prints (BEAM_WINDOW) the pixels whose first hit
+     * is nearer than all nine coarse samples of their window, and how many of those are nearer by more than 0.1 (the rods
+     * stand 0.25 in front of the wall): on Mesa llvmpipe 0 of those in every view, and 66 and 88 pixels nearer by less (the
+     * edges of rods, the sphere's curve), at each of which the beam path equals the plain path. So no pixel of these views
+     * is a rod in front of the wall seen by every coarse ray around it, and this test does not show that the path is safe for
+     * one.
      */
     @Test
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
@@ -1158,6 +1162,45 @@ class ESVTGPUIntegrationTest {
                             lost.add(lostPixel(i % size, i / size, readerT[i], plain[i], beam[i], coarse, renderer));
                         }
                     }
+                    // pixels whose own first hit is nearer than all nine coarse samples of their window (the window of getBeamStart):
+                    // a surface between the coarse rays, which no coarse value shows; the shader's guard is all that stands there
+                    int betweenRays = 0, betweenBeamDiffers = 0, farBetween = 0, farBetweenBeamDiffers = 0;
+                    {
+                        int b = renderer.getCoarseSize(), cw = renderer.getCoarseWidthForTesting(), ch = renderer.getCoarseHeightForTesting();
+                        for (int i = 0; i < size * size; i++) {
+                            int x = i % size, y = i / size;
+                            if (Float.isNaN(plain[i])) {
+                                continue;
+                            }
+                            int kx = Math.floorDiv(x - b / 2, b), ky = Math.floorDiv(y - b / 2, b);
+                            if (kx < 0 || ky < 0 || kx + 1 >= cw || ky + 1 >= ch) {
+                                continue;
+                            }
+                            int cx = kx + (((x - b / 2 - kx * b) * 2 >= b) ? 1 : 0), cy = ky + (((y - b / 2 - ky * b) * 2 >= b) ? 1 : 0);
+                            float nearest = Float.MAX_VALUE;
+                            boolean all = true;
+                            for (int dy = -1; dy <= 1 && all; dy++) {
+                                for (int dx = -1; dx <= 1 && all; dx++) {
+                                    float t = coarse[Math.max(0, Math.min(ch - 1, cy + dy)) * cw + Math.max(0, Math.min(cw - 1, cx + dx))];
+                                    all = t > 0.0f && t < 1.0e29f;
+                                    nearest = Math.min(nearest, t);
+                                }
+                            }
+                            if (all && plain[i] < nearest - 2e-4f) {
+                                boolean differs = Float.isNaN(beam[i]) || Math.abs(beam[i] - plain[i]) > 2e-4f;
+                                betweenRays++;
+                                betweenBeamDiffers += differs ? 1 : 0;
+                                if (plain[i] < nearest - 0.1f) {
+                                    // nearer by more than a tenth of the unit cube, a rod in front of the wall (they are 0.25 apart)
+                                    farBetween++;
+                                    farBetweenBeamDiffers += differs ? 1 : 0;
+                                }
+                            }
+                        }
+                    }
+                    System.out.printf("BEAM_WINDOW %s eye %s: %d pixels hit nearer than all nine coarse samples of their window (the beam path "
+                                      + "differs from the plain path at %d of them), %d of them by more than 0.1 (differs at %d)%n", scene, eye,
+                                      betweenRays, betweenBeamDiffers, farBetween, farBetweenBeamDiffers);
                     System.out.printf("BEAM_DISTANCE %s eye %s: reader hits %d, plain differs from reader %d beam: missed %d, extra %d, "
                                       + "farther %d, nearer %d, differs from reader %d%n", scene, eye, readerHits, plainWrong,
                                       missed, extra, farther, nearer, beamWrong);
@@ -1294,6 +1337,46 @@ class ESVTGPUIntegrationTest {
             }
             glfwSetErrorCallback(null);
             errorCallback.free();
+        }
+    }
+
+    /**
+     * The wall of the rods scene of {@link #testBeamPathAgainstPlainPathInHitDistance} has no holes: for each of its two
+     * cameras, every pixel whose ray meets the box of the wall (4 to 28 by 4 to 28 by 25 to 28 voxels, in the builder's frame:
+     * {@link ESVTBuilder#voxelFrame}) is a hit of the reader on the wall alone. The box counts are pinned (2,045 and 2,680
+     * pixels of 128 x 128); the builder before commit 2d8a2fd9 left holes in the wall (478 and 546 of those pixels found
+     * no hit, measured once by the same loop at that commit). No GPU needed.
+     */
+    @Test
+    void theWallOfTheRodsSceneHasNoHolesInTheBuildersFrame() {
+        final int size = 128;
+        var wall = ContourFixtures.block(4, 28, 4, 28, 25, 28);
+        var data = new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(wall, 5, 32);
+        var frame = ESVTBuilder.voxelFrame(wall, 32);
+        var lo = frame.toUnitCube(new com.hellblazer.luciferase.geometry.Point3i(4, 4, 25));
+        var hi = frame.toUnitCube(new com.hellblazer.luciferase.geometry.Point3i(28, 28, 28));
+        var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+        var eyes = new Vector3f[] { new Vector3f(0.43f, 0.52f, -1.6f), new Vector3f(0.61f, 0.4f, -1.3f) };
+        int[] pinned = { 2045, 2680 };
+        var cpu = new ESVTTraversal();
+        for (int view = 0; view < eyes.length; view++) {
+            var rays = lookAtRays(eyes[view], lookAt, 40.0f, size);
+            int meets = 0, missing = 0;
+            for (var ray : rays) {
+                double tIn = 0, tOut = Double.POSITIVE_INFINITY;
+                double[] o = { ray.originX, ray.originY, ray.originZ }, d = { ray.directionX, ray.directionY, ray.directionZ };
+                for (int a = 0; a < 3 && tIn <= tOut; a++) {
+                    double t1 = (lo[a] - o[a]) / d[a], t2 = (hi[a] - o[a]) / d[a];
+                    tIn = Math.max(tIn, Math.min(t1, t2));
+                    tOut = Math.min(tOut, Math.max(t1, t2));
+                }
+                if (tIn <= tOut) {
+                    meets++;
+                    missing += cpu.castRay(ray, data.nodes(), data.contours(), data.farPointers(), 0).hit ? 0 : 1;
+                }
+            }
+            assertEquals(0, missing, "view " + view + ": pixels whose ray meets the wall box and find no hit on the wall");
+            assertEquals(pinned[view], meets, 2, "view " + view + ": pixels whose ray meets the wall box");
         }
     }
 
