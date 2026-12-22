@@ -59,9 +59,19 @@ class ESVTOldLayoutRefusalTest {
 
     /** The old layout: a type-0 root with one leaf child, rootType 0. */
     private static ESVTData oldLayout() {
-        var data = ContourFixtures.leafWithContour(5, 0);
-        assertEquals(0, data.rootType());
-        assertEquals(0, data.nodes()[0].getTetType());
+        return oldLayout(0);
+    }
+
+    /** The old layout of root type {@code type}: a root of that type with one leaf child. */
+    private static ESVTData oldLayout(int type) {
+        var root = new ESVTNodeUnified((byte) type);
+        root.setChildMask(1 << 5);
+        root.setLeafMask(1 << 5);
+        root.setChildPtr(1);
+        var leaf = new ESVTNodeUnified(root.getChildType(5));
+        var data = new ESVTData(new ESVTNodeUnified[] {root, leaf}, new int[0], type, 2, 1, 1);
+        assertEquals(type, data.rootType());
+        assertEquals(type, data.nodes()[0].getTetType());
         return data;
     }
 
@@ -144,6 +154,31 @@ class ESVTOldLayoutRefusalTest {
         try (var stream = new ESVTStreamReader(cubePlain)) {
             assertEquals(cube.nodeCount(), stream.getTotalNodes());
         }
+    }
+
+    /** The old builder wrote a root of the type of the cube's tetrahedron 0, but any of the six types is the old form. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {0, 1, 2, 3, 4, 5})
+    void everyRootTypeBelowTheCubeRootIsRefused(int type) throws Exception {
+        var old = oldLayout(type);
+        var plain = plain(old, "old-" + type + ".esvt");
+        var packed = compressed(old, "old-" + type + ".esvtz");
+        var mapped = mapped(old, "old-mapped-" + type + ".esvt");
+        var message = "root type " + type;
+        try (var des = new ESVTDeserializer()) {
+            var e = assertThrows(IOException.class, () -> des.deserialize(plain));
+            assertTrue(e.getMessage().contains(message), e.getMessage());
+            assertThrows(IOException.class, () -> des.deserializeWithMetadata(plain));
+        }
+        try (var des = new ESVTCompressedDeserializer()) {
+            assertThrows(IOException.class, () -> des.deserialize(packed));
+        }
+        try (var reader = new ESVTMemoryMappedReader()) {
+            assertThrows(IOException.class, () -> reader.read(mapped));
+            assertThrows(IOException.class, () -> reader.readNode(mapped, 0));
+            assertThrows(IOException.class, () -> reader.readNodes(mapped, 0, 1));
+        }
+        assertThrows(IOException.class, () -> new ESVTStreamReader(plain));
     }
 
     @Test
