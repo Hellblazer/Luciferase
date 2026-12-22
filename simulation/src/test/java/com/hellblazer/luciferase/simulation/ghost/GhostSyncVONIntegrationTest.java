@@ -160,26 +160,19 @@ class GhostSyncVONIntegrationTest {
 
     @Test
     void testBoundaryNeighborPattern() {
-        // Create two bubbles with overlapping bounds
+        // AOI radius 10, boundary buffer 2: a neighbour 11 away is in the boundary band
         var neighbor1Bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 5, 16);
         var neighbor1Node = new BubbleNode(neighbor1Bubble, e -> {});
+        bubble.addEntity("here", new javax.vecmath.Point3f(1.0f, 1.0f, 1.0f), null);
+        neighbor1Bubble.addEntity("there", new javax.vecmath.Point3f(12.0f, 1.0f, 1.0f), null);
         neighborIndex.insert(neighbor1Node);
 
-        // Check if they're boundary neighbors (depends on bounds overlap)
-        boolean isBoundary = neighborIndex.isBoundaryNeighbor(vonNode, neighbor1Node);
+        assertTrue(neighborIndex.isBoundaryNeighbor(vonNode, neighbor1Node));
+        assertFalse(vonNode.neighbors().contains(neighbor1Bubble.id()), "nothing has arrived from it yet");
 
-        // If boundary neighbor, ghost sync should be active
-        if (isBoundary) {
-            // Add as VON neighbor
-            integration.onGhostBatchReceived(neighbor1Bubble.id());
-            assertTrue(vonNode.neighbors().contains(neighbor1Bubble.id()));
-        } else {
-            // Not boundary, so no automatic discovery
-            assertFalse(vonNode.neighbors().contains(neighbor1Bubble.id()));
-        }
+        integration.onGhostBatchReceived(neighbor1Bubble.id());
 
-        // This test validates the boundary neighbor pattern concept
-        assertTrue(true, "Boundary neighbor pattern validated");
+        assertTrue(vonNode.neighbors().contains(neighbor1Bubble.id()));
     }
 
     @Test

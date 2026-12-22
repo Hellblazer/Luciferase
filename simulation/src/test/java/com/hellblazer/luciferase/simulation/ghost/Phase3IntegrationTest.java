@@ -127,22 +127,23 @@ class Phase3IntegrationTest {
             addEntitiesNearBoundary(bubble, managers.get(i));
         }
 
-        // Simulate 10 buckets
-        for (long bucket = 1; bucket <= 10; bucket++) {
+        for (var manager : managers) {
+            manager.onBucketComplete(1L);
+        }
+        // Servers hold bubbles 0-3, 4-6 and 7-9, so the chain crosses a server boundary at 3-4 and 6-7: four
+        // directed edges of two entities each. Same-server neighbours get no ghost.
+        assertEquals(8, managers.stream().mapToInt(BubbleGhostManager::getActiveGhostCount).sum());
+
+        // Run on past the ghost TTL
+        for (long bucket = 2; bucket <= 10; bucket++) {
             for (var manager : managers) {
                 manager.onBucketComplete(bucket);
             }
         }
+        assertEquals(0, managers.stream().mapToInt(BubbleGhostManager::getActiveGhostCount).sum(),
+                     "ghosts not refreshed expire");
 
-        // Verify at least some cross-server ghost sync occurred
-        // (Same-server bubbles will bypass, so total may be less than max)
-        int totalGhosts = managers.stream()
-            .mapToInt(BubbleGhostManager::getActiveGhostCount)
-            .sum();
-
-        assertTrue(totalGhosts >= 0, "Ghost count should be non-negative");
-
-        // Verify cluster operated without errors
+        // Verify NC metric
         for (var manager : managers) {
             var nc = manager.getNeighborConsistency();
             assertTrue(nc >= 0.0f && nc <= 1.0f, "NC should be in valid range [0,1]");
@@ -455,11 +456,13 @@ class Phase3IntegrationTest {
         return new EnhancedBubble(UUID.randomUUID(), (byte) 5, 16);
     }
 
+    private final java.util.Random positions = new java.util.Random(42);
+
     private Point3f randomPosition() {
         // Use positive coordinates for Tetree
-        var x = 1.0f + (float) (Math.random() * 100.0f);
-        var y = 1.0f + (float) (Math.random() * 100.0f);
-        var z = 1.0f + (float) (Math.random() * 100.0f);
+        var x = 1.0f + positions.nextFloat() * 100.0f;
+        var y = 1.0f + positions.nextFloat() * 100.0f;
+        var z = 1.0f + positions.nextFloat() * 100.0f;
         return new Point3f(x, y, z);
     }
 
