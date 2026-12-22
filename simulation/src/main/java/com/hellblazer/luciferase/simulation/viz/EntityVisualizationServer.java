@@ -89,6 +89,7 @@ public class EntityVisualizationServer {
         var javalin = Javalin.create(config -> {
             config.staticFiles.add("/web");
             config.http.defaultContentType = "application/json";
+            EphemeralPortBinding.bindLoopbackWhenEphemeral(config, port);
         });
 
         // Health check
