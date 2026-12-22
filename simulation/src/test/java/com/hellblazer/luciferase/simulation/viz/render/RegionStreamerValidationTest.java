@@ -80,7 +80,7 @@ class RegionStreamerValidationTest {
                     "eye": {"x": 0, "y": 0, "z": 0},
                     "lookAt": {"x": 1, "y": 0, "z": 0},
                     "up": {"x": 0, "y": 1, "z": 0},
-                    "fovY": 45.0,
+                    "fovY": 0.7853981633974483,
                     "aspectRatio": 1.0,
                     "nearPlane": 0.1,
                     "farPlane": 1000.0
@@ -124,7 +124,7 @@ class RegionStreamerValidationTest {
                 "viewport": {
                     "lookAt": {"x": 1, "y": 0, "z": 0},
                     "up": {"x": 0, "y": 1, "z": 0},
-                    "fovY": 45.0,
+                    "fovY": 0.7853981633974483,
                     "aspectRatio": 1.0,
                     "nearPlane": 0.1,
                     "farPlane": 1000.0
@@ -151,7 +151,7 @@ class RegionStreamerValidationTest {
                     "eye": {"y": 0, "z": 0},
                     "lookAt": {"x": 1, "y": 0, "z": 0},
                     "up": {"x": 0, "y": 1, "z": 0},
-                    "fovY": 45.0,
+                    "fovY": 0.7853981633974483,
                     "aspectRatio": 1.0,
                     "nearPlane": 0.1,
                     "farPlane": 1000.0
@@ -178,7 +178,7 @@ class RegionStreamerValidationTest {
                     "eye": {"x": 0, "y": 0, "z": 0},
                     "lookAt": {"x": 1, "z": 0},
                     "up": {"x": 0, "y": 1, "z": 0},
-                    "fovY": 45.0,
+                    "fovY": 0.7853981633974483,
                     "aspectRatio": 1.0,
                     "nearPlane": 0.1,
                     "farPlane": 1000.0
@@ -205,7 +205,7 @@ class RegionStreamerValidationTest {
                     "eye": {"x": 0, "y": 0, "z": 0},
                     "lookAt": {"x": 1, "y": 0, "z": 0},
                     "up": {"x": 0, "y": 1},
-                    "fovY": 45.0,
+                    "fovY": 0.7853981633974483,
                     "aspectRatio": 1.0,
                     "nearPlane": 0.1,
                     "farPlane": 1000.0
@@ -258,7 +258,7 @@ class RegionStreamerValidationTest {
                     "eye": {"x": 0, "y": 0, "z": 0},
                     "lookAt": {"x": 1, "y": 0, "z": 0},
                     "up": {"x": 0, "y": 1, "z": 0},
-                    "fovY": 45.0,
+                    "fovY": 0.7853981633974483,
                     "aspectRatio": 1.0,
                     "farPlane": 1000.0
                 }
@@ -274,9 +274,8 @@ class RegionStreamerValidationTest {
     }
 
     @Test
-    @org.junit.jupiter.api.Disabled("TODO: Investigate session state interaction between tests")
     void testValidMessage_NoError() {
-        // Given: Fresh session and completely valid message
+        // Given: Fresh session and completely valid message (fovY in radians, as the page sends it)
         var freshCtx = new FakeWsContext("valid-test-session");
         streamer.onConnectInternal(freshCtx);
 
@@ -288,7 +287,7 @@ class RegionStreamerValidationTest {
                     "eye": {"x": 10.0, "y": 5.0, "z": 15.0},
                     "lookAt": {"x": 0.0, "y": 0.0, "z": 0.0},
                     "up": {"x": 0.0, "y": 1.0, "z": 0.0},
-                    "fovY": 45.0,
+                    "fovY": 0.7853981633974483,
                     "aspectRatio": 1.777,
                     "nearPlane": 0.1,
                     "farPlane": 1000.0
@@ -304,6 +303,31 @@ class RegionStreamerValidationTest {
             assertFalse(msg.contains("\"type\":\"ERROR\""),
                        "Should not send error for valid message: " + msg);
         }
+    }
+
+    /** The viewport's fovY is in radians, as the page sends it: 45 (degrees) is refused. */
+    @Test
+    void testFovYInDegrees_SendsError() {
+        var json = """
+            {
+                "type": "REGISTER_CLIENT",
+                "clientId": "degrees-client",
+                "viewport": {
+                    "eye": {"x": 10.0, "y": 5.0, "z": 15.0},
+                    "lookAt": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    "up": {"x": 0.0, "y": 1.0, "z": 0.0},
+                    "fovY": 45.0,
+                    "aspectRatio": 1.777,
+                    "nearPlane": 0.1,
+                    "farPlane": 1000.0
+                }
+            }
+            """;
+
+        streamer.onMessageInternal(ctx, json);
+
+        assertEquals(1, ctx.sentMessages.size());
+        assertTrue(ctx.sentMessages.get(0).contains("fovY must be in (0, pi)"), ctx.sentMessages.get(0));
     }
 
     // --- Test Helper ---

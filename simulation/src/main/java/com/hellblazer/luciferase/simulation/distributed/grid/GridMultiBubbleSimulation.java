@@ -57,6 +57,9 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
      */
     private static final long VELOCITY_SEED = 0x5DEECE66DL;
 
+    /** Xored into the default behaviour's seed, so its wander draws a stream of its own, not the velocities'. */
+    private static final long WANDER_SEED_SALT = 0x9E3779B97F4A7C15L;
+
     private final GridConfiguration gridConfig;
     private final WorldBounds worldBounds;
     private final BubbleGrid<EnhancedBubble> bubbleGrid;
@@ -83,6 +86,13 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
      * consecutive counter, so only a sustained streak trips the breaker.
      */
     static final int MAX_CONSECUTIVE_TICK_FAILURES = 10;
+
+    /**
+     * How far past its cell an entity's XY position may go: the migration hysteresis plus one unit, so a steadily
+     * moving entity ends up beyond the distance {@link MultiDirectionalMigration#HYSTERESIS_DISTANCE} that moves it,
+     * and no further. The grid's outer edge still stops it.
+     */
+    static final float CELL_OVERSHOOT_LIMIT = MultiDirectionalMigration.HYSTERESIS_DISTANCE + 1.0f;
 
     private final ScheduledExecutorService scheduler;
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -125,7 +135,10 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
      * @param worldBounds World boundary configuration
      */
     public GridMultiBubbleSimulation(GridConfiguration gridConfig, int entityCount, WorldBounds worldBounds) {
-        this(gridConfig, entityCount, worldBounds, new FlockingBehavior());
+        // Seeded like the placement and the velocities, so the default behaviour's wander draws repeat across runs;
+        // another constant, so the wander does not draw the stream the initial velocities do
+        this(gridConfig, entityCount, worldBounds,
+             new FlockingBehavior(new Random(VELOCITY_SEED ^ WANDER_SEED_SALT ^ gridConfig.hashCode())));
     }
 
     /**
@@ -156,9 +169,11 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
         // ghosts carry real velocity for dead-reckoning (Luciferase-chmxx Finding 1).
         this.physicsManager = new EntityPhysicsManager(behavior, worldBounds);
         ghostSyncAdapter.setPhysicsManager(this.physicsManager);
+        ghostSyncAdapter.setMetrics(metrics);
 
         // Create multi-directional migration (Inc 5D integration)
         this.migration = new MultiDirectionalMigration(gridConfig, bubbleGrid, physicsManager.getVelocities());
+        this.migration.setSimulationMetrics(metrics);
 
         // Distribute entities spatially
         populateEntities(entityCount);
@@ -395,6 +410,9 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
 
     /**
      * Get bubble at a specific grid coordinate.
+     * <p>
+     * The bubble is live and not read under the snapshot lock: during a tick its entity records show the tick as far
+     * as it has got, and a migration can be half done. Read a whole tick through {@link #getAllEntities()}.
      *
      * @param coord Grid coordinate
      * @return Bubble at that coordinate
@@ -406,6 +424,10 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
     /**
      * Get all entities from all bubbles (for visualization).
      * Includes both real entities and ghosts.
+     * <p>
+     * Taken under the snapshot lock, so it is one tick's state. It must not be called from an
+     * {@link com.hellblazer.luciferase.simulation.behavior.EntityBehavior}: a behaviour runs inside the tick's entity
+     * update, before the lock is taken, and would see the entities half updated.
      *
      * @return List of all entities with their positions and bubble coordinates
      */
@@ -448,8 +470,16 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
         return entities;
     }
 
+    /** The ghost sync adapter, for tests in this package that check the ghost layer against the bubbles. */
+    GridGhostSyncAdapter ghostSyncAdapter() {
+        return ghostSyncAdapter;
+    }
+
     /**
      * Get total ghost count across all bubbles (for testing).
+     * <p>
+     * Not read under the snapshot lock: during a tick it can count the ghosts of the previous bucket and some of the
+     * new one. {@link #getAllEntities()} is one tick's state.
      *
      * @return Total number of ghost entities
      */
@@ -557,6 +587,19 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
             if (running.get()) {
                 runTick(true);
             }
+        } catch (Throwable t) {
+            // runTick catches every Exception, so this is an Error. One that gets out of a scheduled task ends the
+            // task without a word, and the simulation would go on reporting itself as running: count and log it,
+            // enter the terminal FAILED state as the circuit-breaker does (running first, then failed), and throw it
+            // again.
+            tickFailureCount.incrementAndGet();
+            metrics.recordFailedTick();
+            log.error("Tick ended the scheduled task: {}", t.toString(), t);
+            if (t instanceof Error error) {
+                running.set(false);
+                failed = true;
+                throw error;
+            }
         } finally {
             tickLock.unlock();
         }
@@ -633,6 +676,7 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
             // tickCount (a success counter) would silently diverge from scheduler invocations. Count the
             // failure, and circuit-break after a sustained streak so the breakage is loud and bounded.
             long total = tickFailureCount.incrementAndGet();
+            metrics.recordFailedTick();
             long consecutive = consecutiveTickFailures.incrementAndGet();
             log.error("Error in simulation tick (lifetime failures={}, consecutive={}/{}): {}",
                       total, consecutive, MAX_CONSECUTIVE_TICK_FAILURES, e.getMessage(), e);
@@ -659,6 +703,10 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
         Point3f cellMin,
         Point3f cellMax
     ) {
+        float gridMinX = gridConfig.originX();
+        float gridMinY = gridConfig.originY();
+        float gridMaxX = gridMinX + gridConfig.totalWidth();
+        float gridMaxY = gridMinY + gridConfig.totalHeight();
         for (var entity : bubble.getAllEntityRecords()) {
             try {
                 var existing = physicsManager.getVelocity(entity.id());
@@ -679,9 +727,14 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
                 newPosition.y += newVelocity.y * deltaTime;
                 newPosition.z += newVelocity.z * deltaTime;
 
-                // Clamp to cell bounds (XY) and world bounds (Z)
-                newPosition.x = Math.max(cellMin.x, Math.min(cellMax.x, newPosition.x));
-                newPosition.y = Math.max(cellMin.y, Math.min(cellMax.y, newPosition.y));
+                // Clamp XY to the cell widened by CELL_OVERSHOOT_LIMIT, and to the grid's outer edge; Z to the
+                // world bounds. An entity may leave its cell far enough for MultiDirectionalMigration to move it
+                // (it needs HYSTERESIS_DISTANCE past the boundary), and no further while it waits out a cooldown.
+                // Clamping to the cell itself, as this did before, made migration unreachable.
+                newPosition.x = Math.max(Math.max(cellMin.x - CELL_OVERSHOOT_LIMIT, gridMinX),
+                                         Math.min(Math.min(cellMax.x + CELL_OVERSHOOT_LIMIT, gridMaxX), newPosition.x));
+                newPosition.y = Math.max(Math.max(cellMin.y - CELL_OVERSHOOT_LIMIT, gridMinY),
+                                         Math.min(Math.min(cellMax.y + CELL_OVERSHOOT_LIMIT, gridMaxY), newPosition.y));
                 newPosition.z = worldBounds.clamp(newPosition.z);
 
                 bubble.updateEntityPosition(entity.id(), newPosition);

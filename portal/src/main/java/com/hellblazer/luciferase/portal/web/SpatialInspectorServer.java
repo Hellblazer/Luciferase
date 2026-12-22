@@ -343,8 +343,9 @@ public class SpatialInspectorServer {
             return;
         }
 
-        // Touch session to update lastAccessed
-        sessions.put(sessionId, session.touch(clock));
+        // Touch session to update lastAccessed. computeIfPresent, not put: a DELETE that removed the
+        // session after the get above must not have it put back.
+        sessions.computeIfPresent(sessionId, (id, current) -> current.touch(clock));
 
         ctx.json(Map.of(
             "sessionId", session.id(),
@@ -827,8 +828,10 @@ public class SpatialInspectorServer {
             }
             throw new NotFoundException("Session expired: " + sessionId);
         }
-        // Touch session to update lastAccessed
-        sessions.put(sessionId, session.touch(clock));
+        // Touch session to update lastAccessed. computeIfPresent, not put: a delete or reap that removed the
+        // session after the get above must not have it put back, which would leave a session that
+        // sessionCount no longer counts.
+        sessions.computeIfPresent(sessionId, (id, current) -> current.touch(clock));
     }
 
     // ========== Server Lifecycle ==========

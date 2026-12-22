@@ -67,7 +67,17 @@ typedef struct {
 
 // Ray-AABB intersection
 bool intersectAABB(Ray ray, AABB box, float* tEntry, float* tExit) {
-    float3 invDir = 1.0f / ray.direction;
+    // A component of the direction under 2^-23 is taken as 2^-23 with its sign (a zero as +2^-23), as the reader
+    // ESVORay.prepareForTraversal does. With a zero the inverse is infinity, and a ray in a plane of the box (its origin
+    // on a face plane of a child cell, as on the middle plane of the root cube) gets 0 * infinity = NaN there: min and max
+    // drop the NaN, and the ray went into neither of the two cells that share the plane, so a ray along the plane of the
+    // middle of the cube missed a block that fills both sides (Luciferase-r8jrw).
+    const float EPS_DIR = 1.1920929e-7f;
+    float3 dir = ray.direction;
+    dir.x = fabs(dir.x) < EPS_DIR ? (dir.x < 0.0f ? -EPS_DIR : EPS_DIR) : dir.x;
+    dir.y = fabs(dir.y) < EPS_DIR ? (dir.y < 0.0f ? -EPS_DIR : EPS_DIR) : dir.y;
+    dir.z = fabs(dir.z) < EPS_DIR ? (dir.z < 0.0f ? -EPS_DIR : EPS_DIR) : dir.z;
+    float3 invDir = 1.0f / dir;
     float3 t0 = (box.min - ray.origin) * invDir;
     float3 t1 = (box.max - ray.origin) * invDir;
     

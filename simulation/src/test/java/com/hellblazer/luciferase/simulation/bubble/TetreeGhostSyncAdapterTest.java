@@ -155,14 +155,15 @@ class TetreeGhostSyncAdapterTest {
         adapter.onBucketComplete(1L);
         assertEquals(expectedGhosts, adapter.getTotalGhostCount(), "ghosts delivered at bucket 1");
 
-        // A ghost created at bucket 1 expires when bucket - GHOST_TTL_BUCKETS (5) > 1, i.e. at bucket 7
-        for (long bucket = 2; bucket <= 6; bucket++) {
+        // A ghost created at bucket 1 is removed once bucket - GHOST_TTL_BUCKETS (5) >= 1, i.e. at bucket 6: the oldest
+        // ghost that survives a bucket is GHOST_TTL_BUCKETS - 1 old, as in GridGhostSyncAdapter (Luciferase-0frcy.96)
+        for (long bucket = 2; bucket <= 5; bucket++) {
             adapter.onBucketComplete(bucket);
             assertEquals(expectedGhosts, adapter.getTotalGhostCount(),
                          "ghost must still be live at bucket " + bucket);
         }
 
-        adapter.onBucketComplete(7L);
+        adapter.onBucketComplete(6L);
         assertEquals(0, adapter.getTotalGhostCount(), "ghosts must expire after the 5-bucket TTL");
     }
 
@@ -727,8 +728,8 @@ class TetreeGhostSyncAdapterTest {
 
         source.removeEntity("removed");
         source.updateEntityPosition("leaves", new Point3f(20f, 60f, 60f));   // 40 from the target's box
-        // Bucket 3 was the last refresh of both. It is live through bucket 3 + TTL and gone one bucket later.
-        long lastLive = 3 + GhostBoundarySync.GHOST_TTL_BUCKETS;
+        // Bucket 3 was the last refresh of both. It is live through bucket 3 + TTL - 1 and gone one bucket later.
+        long lastLive = 3 + GhostBoundarySync.GHOST_TTL_BUCKETS - 1;
         for (long bucket = 4; bucket <= lastLive; bucket++) {
             adapter.processBoundaryEntities(bucket);
             adapter.onBucketComplete(bucket);

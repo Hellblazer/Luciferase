@@ -76,6 +76,18 @@ class OctreeGPUMemoryConcurrencyTest {
     @Test
     @DisabledOnOs(value = OS.MAC, disabledReason = "gpu-macos surefire profile adds -XstartOnFirstThread; "
                                                    + "memAlignedAlloc must run on OS main thread — surefire forks are not")
+    void theNodeBufferViewKeepsTheByteOrderOfTheBuffer() {
+        try (var mem = new OctreeGPUMemory(8)) {
+            var view = mem.getNodeBuffer();
+            assertEquals(java.nio.ByteOrder.nativeOrder(), view.order(),
+                         "a read-only view starts big-endian whatever the buffer is; the GPU memory is written in native order");
+            assertTrue(view.isReadOnly());
+        }
+    }
+
+    @Test
+    @DisabledOnOs(value = OS.MAC, disabledReason = "gpu-macos surefire profile adds -XstartOnFirstThread; "
+                                                   + "memAlignedAlloc must run on OS main thread — surefire forks are not")
     void doubleCloseIsNoOp() {
         var mem = new OctreeGPUMemory(8);
         mem.close();

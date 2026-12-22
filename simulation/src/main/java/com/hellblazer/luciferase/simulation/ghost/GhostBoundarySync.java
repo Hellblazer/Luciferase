@@ -178,6 +178,28 @@ public class GhostBoundarySync<ID extends EntityID, Content> {
     }
 
     /**
+     * Stop tracking the entities for which {@code departed} is true, for every neighbour.
+     * <p>
+     * The adapters call this with "the source bubble no longer holds the entity": a tracked entry for an entity that
+     * left (migrated to another bubble, or removed) would otherwise be sent again as a heartbeat, with its old bucket
+     * and old position, until its TTL ran out. The neighbours' own copies are not touched; they expire by their age.
+     *
+     * @param departed true for the id of an entity this sync should stop sending
+     * @return the number of (neighbour, entity) entries dropped
+     */
+    public int removeEntitiesIf(java.util.function.Predicate<ID> departed) {
+        int removed = 0;
+        for (var ghosts : ghostsByNeighbor.values()) {
+            for (var id : new ArrayList<>(ghosts.keySet())) {
+                if (departed.test(id) && ghosts.remove(id) != null) {
+                    removed++;
+                }
+            }
+        }
+        return removed;
+    }
+
+    /**
      * Called at bucket boundary to send batched ghosts.
      * <p>
      * Sends all active ghosts grouped by neighbor, then expires stale ghosts.
@@ -263,7 +285,8 @@ public class GhostBoundarySync<ID extends EntityID, Content> {
     }
 
     /**
-     * Expire ghosts beyond TTL window.
+     * Expire ghosts at or beyond the TTL age: an entry of age {@link #GHOST_TTL_BUCKETS} is removed, one of age
+     * {@code GHOST_TTL_BUCKETS - 1} stays. Both ghost adapters use the same rule for the copies they hold.
      *
      * @param currentBucket Current bucket number
      */
@@ -274,7 +297,7 @@ public class GhostBoundarySync<ID extends EntityID, Content> {
             var ghosts = neighborEntry.getValue();
 
             var toRemove = ghosts.values().stream()
-                .filter(e -> e.bucket < expirationBucket)
+                .filter(e -> e.bucket <= expirationBucket)
                 .collect(Collectors.toList());
 
             for (var entry : toRemove) {

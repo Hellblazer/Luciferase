@@ -71,16 +71,20 @@ final class KernelTreeCheck {
 
     /**
      * The reason the kernel cannot walk {@code dag}, or null if it can. A node may be the child of many parents (that is
-     * the point of a DAG); a child that is no node, an entry the child-pointer table does not have, a cycle, or a path
-     * with more levels than the stack holds is refused.
+     * the point of a DAG); a child that is no node, an entry the child-pointer table does not have, a page the page base
+     * table does not have, a far flag, a cycle, or a path with more levels than the stack holds is refused.
      */
     static String problem(DAGOctreeData dag) {
         int count = dag.nodeCount();
         if (count == 0) {
             return null;
         }
-        var pointers = dag.getFarPointers();
+        var pointers = dag.getChildPointers();
         int entries = pointers == null ? 0 : pointers.length;
+        var bases = dag.getPageBases() == null ? new int[0] : dag.getPageBases();
+        if (bases.length != DAGOctreeData.pageCount(count)) {
+            return "the page base table has " + bases.length + " entries and " + count + " nodes need " + DAGOctreeData.pageCount(count);
+        }
         // the levels below each node on its longest path; -1 not yet known, -2 on the path being walked
         var below = new int[count];
         Arrays.fill(below, -1);
@@ -103,7 +107,7 @@ final class KernelTreeCheck {
                 int deepest = -1;
                 for (int i = 0; i < 8; i++) {
                     if ((mask & (1 << i)) != 0) {
-                        deepest = Math.max(deepest, below[pointers[node.getChildPtr() + Integer.bitCount(mask & ((1 << i) - 1))]]);
+                        deepest = Math.max(deepest, below[pointers[DAGOctreeData.childEntry(at, node, i, bases)]]);
                     }
                 }
                 below[at] = deepest + 1;
@@ -111,8 +115,12 @@ final class KernelTreeCheck {
                 continue;
             }
             slot[top] = s + 1;
-            long entry = (long) node.getChildPtr() + Integer.bitCount(mask & ((1 << s) - 1));
-            if (entry >= entries) {
+            if (node.isFar()) {
+                return "node " + at + " has the far flag, which a DAG does not use: the kernel reads pageBases[node >> " + DAGOctreeData.PAGE_SHIFT
+                       + "] + childPtr";
+            }
+            long entry = (long) bases[at >> DAGOctreeData.PAGE_SHIFT] + node.getChildPtr() + Integer.bitCount(mask & ((1 << s) - 1));
+            if (entry < 0 || entry >= entries) {
                 return "node " + at + " slot " + s + " reads child-pointer entry " + entry + " and the table has " + entries;
             }
             int child = pointers[(int) entry];

@@ -31,22 +31,25 @@ The DAG kernel's `IntersectionResult` holds `hit`, `t`, `normal`, and `voxelValu
 
 ## DAG kernel (`dag_ray_traversal.cl`)
 
-Signature of `rayTraverseDAG`:
+Signature of `rayTraverseDAG` (Luciferase-r8jrw: `rays` is a `float` buffer and `results` a `float4` buffer, laid out as the host writes them; the page base table is new):
 
 ```c
 __kernel void rayTraverseDAG(
     __global const DAGNode* nodePool,
     __global const uint* childPointers,
     const uint nodeCount,
-    __global const Ray* rays,
+    __global const float* rays,
     const uint rayCount,
-    __global IntersectionResult* results)
+    __global float4* results,
+    const uint childPointerCount,
+    __global const uint* pageBases,
+    const uint pageBaseCount)
 ```
 
-`rayTraverseDAGBatch` adds `const uint raysPerItem` before `results`.
+`rayTraverseDAGBatch` adds `const uint raysPerItem` after `rayCount`. A ray whose node index is outside `nodeCount`, whose entry is outside `childPointerCount`, whose page is outside `pageBaseCount`, or whose node has the far flag, is flagged invalid (`invalidRays()` on the host).
 
-- Node. `DAGNode` is 8 bytes: `childDescriptor` (child mask in the low 8 bits, child pointer in the upper 24) and `attributes`. This is not the ESVO bit layout. The January text said the DAG node matched the ESVO node bit for bit; the kernel source does not support that.
-- Addressing. Absolute. The child for an octant is found through `childPointers`, not by offset arithmetic. `DAGOctreeData.getAddressingMode()` returns `ABSOLUTE` for the same reason.
+- Node. `DAGNode` is 8 bytes and has the `ESVONodeUnified` layout: `childDescriptor` holds the leaf mask (bits 0 to 7), child mask (8 to 15), far flag (16, never set in a DAG), child pointer (17 to 30) and valid flag (31); the second word is the contour descriptor. The child pointer is a 14-bit offset within the page of 2048 nodes the node is in.
+- Addressing. Absolute, through pages. The children of node `n` begin at entry `pageBases[n >> 11] + childPtr` of `childPointers`; the child in a slot is the entry at that start plus the number of set child-mask bits below the slot. `DAGOctreeData.getAddressingMode()` returns `ABSOLUTE`.
 - Cache. The kernel declares a workgroup-local cache of `CacheEntry` items (node, global index, valid flag), 16 bytes each. `CACHE_SIZE` is defined as 1024 entries in the file (`#define CACHE_SIZE 1024`).
 
 ## ESVT kernel (`esvt_ray_traversal.cl`)

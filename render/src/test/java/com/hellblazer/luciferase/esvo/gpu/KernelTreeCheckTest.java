@@ -136,11 +136,16 @@ class KernelTreeCheckTest {
 
     // ---- the DAG: a node may have many parents, the child-pointer table holds node indices ----
 
-    /** The DAG of {@code source} with its child-pointer table (getFarPointers) replaced by {@code pointers}. */
+    /** The DAG of {@code source} with its child-pointer table (getChildPointers) replaced by {@code pointers}. */
     private static DAGOctreeData withPointers(DAGOctreeData dag, int[] pointers) {
+        return with(dag, "getChildPointers", pointers);
+    }
+
+    /** The DAG with the table {@code getter} returns replaced. */
+    private static DAGOctreeData with(DAGOctreeData dag, String getter, int[] pointers) {
         return (DAGOctreeData) Proxy.newProxyInstance(KernelTreeCheckTest.class.getClassLoader(), new Class<?>[] {DAGOctreeData.class},
                                                       (proxy, method, args) -> {
-                                                          if (method.getName().equals("getFarPointers")) {
+                                                          if (method.getName().equals(getter)) {
                                                               return pointers;
                                                           }
                                                           try {
@@ -155,7 +160,7 @@ class KernelTreeCheckTest {
     void aDagThatSharesNodesIsAcceptedAndOneWithABadTableIsNot() {
         var dag = DAGBuilder.from(TreeRays.block(4, 60, 6)).build();
         assertNull(KernelTreeCheck.problem(dag), "a built DAG, whose nodes have many parents");
-        var table = dag.getFarPointers();
+        var table = dag.getChildPointers();
         assertTrue(table.length > 2);
 
         var outside = table.clone();
@@ -170,6 +175,37 @@ class KernelTreeCheckTest {
 
         var shortTable = java.util.Arrays.copyOf(table, table.length - 1);
         assertTrue(KernelTreeCheck.problem(withPointers(dag, shortTable)).contains("child-pointer entry"));
+    }
+
+    /** A DAG of many pages: accepted; a page base table that is short, or one whose base is past the child-pointer table, is not; nor is a far flag. */
+    @Test
+    void aDagWithManyPagesIsAcceptedAndOneWithAWrongPageBaseTableIsNot() {
+        var voxels = com.hellblazer.luciferase.esvo.dag.io.DAGFileChildPointersTest.scattered(20000, 10, 5);
+        ESVOOctreeData source;
+        try (var builder = new com.hellblazer.luciferase.esvo.core.OctreeBuilder(10)) {
+            source = builder.buildFromVoxels(voxels, 10);
+        }
+        var dag = DAGBuilder.from(source).build();
+        var bases = dag.getPageBases();
+        assertTrue(bases.length > 10, "pages " + bases.length);
+        assertNull(KernelTreeCheck.problem(dag), "a built DAG of many pages");
+
+        var shortTable = java.util.Arrays.copyOf(bases, bases.length - 1);
+        var problem = KernelTreeCheck.problem(with(dag, "getPageBases", shortTable));
+        assertNotNull(problem);
+        assertTrue(problem.contains("page base table has " + shortTable.length), problem);
+
+        var beyond = bases.clone();
+        beyond[1] = dag.getChildPointers().length;       // the nodes of page 1 begin after the last entry of the child-pointer table
+        problem = KernelTreeCheck.problem(with(dag, "getPageBases", beyond));
+        assertNotNull(problem);
+        assertTrue(problem.contains("child-pointer entry"), problem);
+
+        var far = dag.nodes().clone();
+        far[1] = new ESVONodeUnified(far[1].getChildDescriptor() | (1 << 16), far[1].getContourDescriptor());
+        problem = KernelTreeCheck.problem(new com.hellblazer.luciferase.esvo.dag.DAGOctreeDataImpl(far, dag.getChildPointers(), bases, dag.getMetadata()));
+        assertNotNull(problem);
+        assertTrue(problem.contains("far flag"), problem);
     }
 
     @Test

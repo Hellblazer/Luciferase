@@ -12,6 +12,7 @@ import com.hellblazer.luciferase.lucien.forest.ghost.GhostEntityHalo;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.EntityPhysicsManager;
 import com.hellblazer.luciferase.simulation.bubble.ExternalBubbleTracker;
+import com.hellblazer.luciferase.simulation.config.SimulationMetrics;
 import com.hellblazer.luciferase.simulation.entity.StringEntityID;
 import com.hellblazer.luciferase.simulation.ghost.GhostBoundarySync;
 import com.hellblazer.luciferase.simulation.ghost.GhostLayerHealth;
@@ -56,6 +57,9 @@ public class GridGhostSyncAdapter {
      */
     private volatile EntityPhysicsManager physicsManager = null;
 
+    /** Where a dropped ghost batch is counted; null until a simulation sets it. */
+    private volatile SimulationMetrics metrics = null;
+
     // Per-bubble ghost sync infrastructure
     private final Map<UUID, GhostBoundarySync<StringEntityID, Object>> ghostSyncByBubble;
     private final Map<UUID, ExternalBubbleTracker> trackerByBubble;
@@ -74,6 +78,15 @@ public class GridGhostSyncAdapter {
      */
     public void setPhysicsManager(EntityPhysicsManager physicsManager) {
         this.physicsManager = physicsManager;
+    }
+
+    /**
+     * Count ghost batches that cannot be delivered (the destination bubble has no ghost store) in {@code metrics}.
+     *
+     * @param metrics the counters to use; null stops counting
+     */
+    public void setMetrics(SimulationMetrics metrics) {
+        this.metrics = metrics;
     }
 
     /**
@@ -133,10 +146,31 @@ public class GridGhostSyncAdapter {
             ghostSync.onBucketComplete(bucket);
         }
 
-        // Clean up expired ghosts from storage (TTL enforcement)
+        // A bubble holds no ghost of an entity it owns, then clean up expired ghosts (TTL enforcement)
+        dropGhostsOfOwnEntities();
         expireStaleGhosts(bucket);
 
         log.debug("Ghost sync bucket {} complete", bucket);
+    }
+
+    /**
+     * Remove from each bubble the ghosts of entities that bubble now owns.
+     * <p>
+     * A ghost is a copy of an entity owned by another bubble. When an entity migrates into a bubble that held a ghost
+     * of it, that ghost outlived the migration (the sender kept its entry and re-sent it; nothing removed it before
+     * its TTL ran out), so for up to the TTL the bubble listed the entity as real and as a ghost of itself at an older
+     * position. Run after the sends of the bucket, so a re-sent ghost is dropped in the bucket it arrives.
+     */
+    private void dropGhostsOfOwnEntities() {
+        for (int row = 0; row < gridConfig.rows(); row++) {
+            for (int col = 0; col < gridConfig.columns(); col++) {
+                var bubble = bubbleGrid.getBubble(new BubbleCoordinate(row, col));
+                var ghosts = bubble == null ? null : ghostsByBubble.get(bubble.id());
+                if (ghosts != null && !ghosts.isEmpty()) {
+                    ghosts.keySet().removeIf(bubble::hasEntity);
+                }
+            }
+        }
     }
 
     /**
@@ -250,6 +284,10 @@ public class GridGhostSyncAdapter {
             return;
         }
 
+        // Stop sending what this bubble no longer holds: an entity that migrated out (or was removed) would otherwise
+        // be re-sent from the old entry, at its old bucket and position, until the TTL ran out
+        ghostSync.removeEntitiesIf(id -> !bubble.hasEntity(id.toString()));
+
         // Snapshot physics manager (volatile read; consistent for this call)
         var pm = this.physicsManager;
 
@@ -295,20 +333,45 @@ public class GridGhostSyncAdapter {
 
     private java.util.function.BiConsumer<UUID, List<SimulationGhostEntity<StringEntityID, Object>>> createGhostSender(UUID sourceBubbleId) {
         return (neighborId, ghosts) -> {
-            // In-memory channel: send ghosts to neighbor bubble
-            var neighborGhosts = ghostsByBubble.get(neighborId);
-            if (neighborGhosts == null) {
+            if (!receiveGhosts(neighborId, ghosts)) {
                 log.warn("Neighbor {} not found for ghost sync from {}", neighborId, sourceBubbleId);
                 return;
             }
-
-            // Update ghost storage
-            for (var ghost : ghosts) {
-                var entityId = ghost.entityId().toString();
-                neighborGhosts.put(entityId, ghost);
-            }
-
             log.debug("Sent {} ghosts from {} to {}", ghosts.size(), sourceBubbleId, neighborId);
         };
+    }
+
+    /**
+     * Store a batch of ghosts in a bubble's ghost store. Of two ghosts of one entity the one of the later bucket
+     * stays, whichever arrives last: after a migration the old home's re-send (an older bucket) and the new home's
+     * ghost (the current one) can both reach a third bubble, and the order they arrive in is the order of unrelated
+     * maps.
+     * <p>
+     * On equal buckets the later arrival replaces the earlier. That is either the same sender's heartbeat of an
+     * unchanged ghost, which carries the same content, or two senders that both hold the entity (the duplicate state);
+     * the second lasts until the duplicate is reconciled, one tick.
+     *
+     * @return false if the bubble has no ghost store (the batch is dropped and counted as a send failure)
+     */
+    // Package-private so the arrival order can be tested directly
+    boolean receiveGhosts(UUID bubbleId, List<SimulationGhostEntity<StringEntityID, Object>> ghosts) {
+        var store = ghostsByBubble.get(bubbleId);
+        if (store == null) {
+            var counters = metrics;
+            if (counters != null) {
+                counters.recordGhostSendFailure();
+            }
+            return false;
+        }
+        for (var ghost : ghosts) {
+            store.merge(ghost.entityId().toString(), ghost,
+                        (held, arriving) -> arriving.bucket() >= held.bucket() ? arriving : held);
+        }
+        return true;
+    }
+
+    /** The ghost sync of a bubble, for tests that check what it still tracks. */
+    GhostBoundarySync<StringEntityID, Object> ghostSync(UUID bubbleId) {
+        return ghostSyncByBubble.get(bubbleId);
     }
 }

@@ -75,8 +75,12 @@ public class BatchKernelValidator {
 
         // Compare each result
         // Create read-only views and reset positions
-        ByteBuffer singleRayRO = singleRayResults.asReadOnlyBuffer();
-        ByteBuffer batchRO = batchResults.asReadOnlyBuffer();
+        // A view starts big-endian whatever the buffer it views is (asReadOnlyBuffer does not keep the byte order), and the
+        // kernel writes in the order of the device, so each view takes the order of its own buffer. Without it the floats
+        // are read byte-swapped: two buffers that differ by 1e-6 then differ by orders of magnitude, and every result
+        // within epsilon was reported a mismatch (Luciferase-r8jrw).
+        ByteBuffer singleRayRO = singleRayResults.asReadOnlyBuffer().order(singleRayResults.order());
+        ByteBuffer batchRO = batchResults.asReadOnlyBuffer().order(batchResults.order());
         singleRayRO.rewind();
         batchRO.rewind();
 
@@ -107,11 +111,8 @@ public class BatchKernelValidator {
                 mismatchCount++;
 
                 if (mismatchCount <= 10) {  // Log first 10 mismatches
-                    log.warn("Result mismatch at ray {}: "
-                            + "single-ray=(%.3f,%.3f,%.3f,%.1f) "
-                            + "batch=(%.3f,%.3f,%.3f,%.1f)",
-                        i, srHitX, srHitY, srHitZ, srDistance,
-                        brHitX, brHitY, brHitZ, brDistance);
+                    log.warn("Result mismatch at ray {}: single-ray=({},{},{},{}) batch=({},{},{},{})",
+                        i, srHitX, srHitY, srHitZ, srDistance, brHitX, brHitY, brHitZ, brDistance);
                 }
             }
         }

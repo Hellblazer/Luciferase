@@ -124,6 +124,16 @@ class GLInitFailurePolicyTest {
     }
 
     @Test
+    @DisplayName("a class outside the package that needs a context fails on Linux CI and skips elsewhere (ESVOGLComputeTest, r8jrw)")
+    void aMessageOnlyOutcomeFailsOrSkips() {
+        var error = assertThrows(AssertionError.class, () -> GLInitFailurePolicy.skipOrFail(Outcome.FAIL, "no context for the class"));
+        assertEquals("no context for the class", error.getMessage());
+        var aborted = assertThrows(TestAbortedException.class, () -> GLInitFailurePolicy.skipOrFail(Outcome.SKIP, "no context for the class"));
+        assertTrue(aborted.getMessage().contains("no context for the class"), aborted.getMessage());
+        assertTrue(java.lang.reflect.Modifier.isPublic(GLInitFailurePolicy.class.getModifiers()), "ESVOGLComputeTest is in another package");
+    }
+
+    @Test
     @DisplayName("the wiring from CI and the platform reaches the outcome: fails on non-macOS CI, skips elsewhere")
     void currentOutcomeFollowsEnvironment() {
         // ci-policy-read: currentOutcomeFollowsEnvironment computes the outcome the policy must give; the test runs in CI and asserts either branch

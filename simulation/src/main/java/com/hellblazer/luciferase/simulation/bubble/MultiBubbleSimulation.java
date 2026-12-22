@@ -88,12 +88,18 @@ public class MultiBubbleSimulation implements AutoCloseable {
     // Component managers
     private final BubbleGridOrchestrator gridOrchestrator;
     private final SimulationExecutionEngine executionEngine;
+    private volatile boolean failed = false;
+    /** Orders start() against the failure branch of a scheduled tick, so a restart is not marked failed by the dead task. */
+    private final Object lifecycleLock = new Object();
     private final EntityPopulationManager populationManager;
     private final EntityPhysicsManager physicsManager;
     private final SimulationQueryService queryService;
 
     // Metrics
     private final SimulationMetrics metrics;
+
+    /** Held by a tick across migration, ghost sync and duplicate reconciliation, and by the snapshot queries. */
+    private final Object snapshotLock = new Object();
 
     /**
      * Create a multi-bubble tetrahedral simulation.
@@ -168,6 +174,11 @@ public class MultiBubbleSimulation implements AutoCloseable {
         // Phase 5E: Initialize duplicate detection
         this.duplicateConfig = DuplicateDetectionConfig.defaultConfig();
         this.duplicateDetector = new DuplicateEntityDetector(bubbleGrid, migrationLog, duplicateConfig);
+
+        // The failures these components log and swallow are counted in the simulation's metrics
+        this.migration.setSimulationMetrics(metrics);
+        this.duplicateDetector.setSimulationMetrics(metrics);
+        ghostSyncAdapter.setMetrics(metrics);
     }
 
     /**
@@ -221,7 +232,45 @@ public class MultiBubbleSimulation implements AutoCloseable {
      * @throws IllegalStateException if already running
      */
     public void start() {
-        executionEngine.start(this::tick);
+        synchronized (lifecycleLock) {
+            if (executionEngine.isRunning()) {
+                throw new IllegalStateException("Simulation is already running");
+            }
+            failed = false;
+            executionEngine.start(this::scheduledTick);
+        }
+    }
+
+    /**
+     * Whether an Error ended the scheduled task: the simulation then stopped itself ({@link #isRunning()} is false)
+     * and stays in this state until the next {@link #start()}, which clears it. The grid simulation reports the
+     * same terminal state through its own {@code isFailed()}.
+     */
+    public boolean isFailed() {
+        return failed;
+    }
+
+    /**
+     * The scheduler's entry to a tick. {@link #tick()} catches every Exception; a Throwable that gets out of it
+     * (an Error) would end the scheduled task without a word, so it is counted and logged here, and an Error is
+     * thrown again.
+     */
+    private void scheduledTick() {
+        try {
+            tick();
+        } catch (Throwable t) {
+            metrics.recordFailedTick();
+            log.error("Tick {} ended the scheduled task: {}", executionEngine.getTickCount(), t.toString(), t);
+            if (t instanceof Error error) {
+                // The scheduler drops the task once an Error leaves it, so stop the engine (it is reentrant on the
+                // tick thread): running goes false first, then failed, so nobody reads (running && failed).
+                synchronized (lifecycleLock) {
+                    executionEngine.stop();
+                    failed = true;
+                }
+                throw error;
+            }
+        }
     }
 
     /**
@@ -296,16 +345,21 @@ public class MultiBubbleSimulation implements AutoCloseable {
                 updateBubbleEntities(bubble, DEFAULT_TICK_INTERVAL_MS / 1000.0f);
             }
 
-            // Step 2: (Phase 5D) Detect and execute migrations
-            migration.checkMigrations(currentTick);
+            // Steps 2 to 4 under snapshotLock, so a query from another thread (start() mode) sees the entities and
+            // ghosts of one tick: not an entity in its new bubble next to its ghost from the old one, which the ghost
+            // sync removes at the end of step 3. GridMultiBubbleSimulation does the same.
+            synchronized (snapshotLock) {
+                // Step 2: (Phase 5D) Detect and execute migrations
+                migration.checkMigrations(currentTick);
 
-            // Step 3: (Phase 5C) Synchronize ghosts across bubble boundaries
-            gridOrchestrator.getGhostSyncAdapter().processBoundaryEntities(bucket);
-            gridOrchestrator.getGhostSyncAdapter().onBucketComplete(bucket);
+                // Step 3: (Phase 5C) Synchronize ghosts across bubble boundaries
+                gridOrchestrator.getGhostSyncAdapter().processBoundaryEntities(bucket);
+                gridOrchestrator.getGhostSyncAdapter().onBucketComplete(bucket);
 
-            // Step 4: (Phase 5E) Detect and reconcile duplicate entities
-            if (duplicateConfig.enabled()) {
-                duplicateDetector.detectAndReconcile(gridOrchestrator.getBubbleGrid().getAllBubbles());
+                // Step 4: (Phase 5E) Detect and reconcile duplicate entities
+                if (duplicateConfig.enabled()) {
+                    duplicateDetector.detectAndReconcile(gridOrchestrator.getBubbleGrid().getAllBubbles());
+                }
             }
 
             // Step 5: Record metrics
@@ -314,9 +368,15 @@ public class MultiBubbleSimulation implements AutoCloseable {
             metrics.recordTick(elapsedNs, totalEntities);
 
         } catch (Exception e) {
-            // Log error but continue simulation
+            // Log error but continue simulation; the failed-tick count is what a caller can read afterwards
+            metrics.recordFailedTick();
             log.error("Error in tick {}: {}", executionEngine.getTickCount(), e.getMessage(), e);
         }
+    }
+
+    /** The ghost sync adapter, for tests in this package that check the ghost layer against the bubbles. */
+    TetreeGhostSyncAdapter ghostSyncAdapter() {
+        return gridOrchestrator.getGhostSyncAdapter();
     }
 
     /**
@@ -331,11 +391,19 @@ public class MultiBubbleSimulation implements AutoCloseable {
 
     /**
      * Get all entities in the simulation (both real and ghosts).
+     * <p>
+     * Taken under the snapshot lock that a tick holds for its migration, ghost sync and duplicate reconcile, so the
+     * list is one tick's state and lists an entity once per bubble. It must not be called from an
+     * {@link com.hellblazer.luciferase.simulation.behavior.EntityBehavior}: a behaviour runs inside the tick's entity
+     * update, before the lock is taken, and would see the entities half updated. Use the {@code Perception} the
+     * behaviour is given.
      *
      * @return List of entity snapshots
      */
     public List<? extends SimulationQueryService.EntitySnapshot> getAllEntities() {
-        return queryService.getAllEntities();
+        synchronized (snapshotLock) {
+            return queryService.getAllEntities();
+        }
     }
 
     /**
@@ -346,13 +414,19 @@ public class MultiBubbleSimulation implements AutoCloseable {
      * @return List of real entity snapshots
      */
     public List<? extends SimulationQueryService.EntitySnapshot> getRealEntities() {
-        return queryService.getRealEntities();
+        synchronized (snapshotLock) {
+            return queryService.getRealEntities();
+        }
     }
 
     /**
      * Get count of ghost entities.
      * <p>
      * Phase 5C: Returns actual ghost count from ghost sync adapter.
+     * <p>
+     * Not read under the snapshot lock: while a tick runs this reflects the tick as far as it has got (the entities
+     * updated, a migration or the ghost sync not yet done). {@link #getAllEntities()} and {@link #getRealEntities()}
+     * are the queries that see a whole tick.
      *
      * @return Number of ghost entities
      */
@@ -362,6 +436,9 @@ public class MultiBubbleSimulation implements AutoCloseable {
 
     /**
      * Get a specific bubble by its TetreeKey.
+     * <p>
+     * The bubble is live: its accessors (entity records, counts, positions) are not read under the snapshot lock, so
+     * during a tick they show the tick as far as it has got. Read a whole tick through {@link #getAllEntities()}.
      *
      * @param key TetreeKey of bubble
      * @return EnhancedBubble instance
@@ -373,6 +450,10 @@ public class MultiBubbleSimulation implements AutoCloseable {
 
     /**
      * Get all bubbles in the grid.
+     * <p>
+     * The bubbles are live, as for {@link #getBubble(TetreeKey)}: reading them while a tick runs can show a
+     * migration half done (an entity in neither bubble or in both for a moment). Read a whole tick through
+     * {@link #getAllEntities()}.
      *
      * @return Collection of all EnhancedBubbles
      */

@@ -438,20 +438,35 @@ public class EntityVisualizationServer {
 
     // ========== Main ==========
 
+    /** The seed named by the fourth argument, or null when there is none. */
+    static Long seedArgument(String[] args) {
+        return args.length > 3 ? Long.valueOf(args[3]) : null;
+    }
+
     /**
-     * Main entry point for standalone server with demo data.
+     * The flocking behaviour of the demo: seeded when {@code seed} is given, so a run repeats; unseeded (the earlier
+     * behaviour) when it is null.
      */
+    @SuppressWarnings("deprecation")  // the unseeded constructor is the demo's default
+    static FlockingBehavior flocking(Long seed) {
+        return seed != null ? new FlockingBehavior(new Random(seed)) : new FlockingBehavior();
+    }
+
     /**
      * Main entry point for standalone server with demo data.
      * <p>
-     * Usage: java EntityVisualizationServer [port] [entityCount] [behavior]
+     * Usage: java EntityVisualizationServer [port] [entityCount] [behavior] [seed]
      * <p>
      * behavior: "flock" (default), "random", or "predator-prey"
+     * <p>
+     * seed: a number that seeds the flocking behaviour's wander, so a run repeats (entity placement and the random
+     * walk are always seeded with 42). Without it the flocking behaviour's wander is unseeded, as it always was.
      */
     public static void main(String[] args) {
         var port = args.length > 0 ? Integer.parseInt(args[0]) : DEFAULT_PORT;
         var entityCount = args.length > 1 ? Integer.parseInt(args[1]) : 100;
         var behaviorType = args.length > 2 ? args[2] : "flock";
+        var flockingSeed = seedArgument(args);
         var server = new EntityVisualizationServer(port);
 
         // Use centralized world bounds configuration
@@ -504,7 +519,7 @@ public class EntityVisualizationServer {
             }
 
             // Create composite behavior
-            var composite = new com.hellblazer.luciferase.simulation.behavior.CompositeEntityBehavior(new FlockingBehavior());
+            var composite = new com.hellblazer.luciferase.simulation.behavior.CompositeEntityBehavior(flocking(flockingSeed));
             composite.addBehavior(com.hellblazer.luciferase.simulation.entity.EntityType.PREY,
                                   new com.hellblazer.luciferase.simulation.behavior.PreyBehavior());
             composite.addBehavior(com.hellblazer.luciferase.simulation.entity.EntityType.PREDATOR,
@@ -523,7 +538,7 @@ public class EntityVisualizationServer {
                 );
                 bubble.addEntity("entity-" + i, position, null);
             }
-            behavior = new FlockingBehavior();
+            behavior = flocking(flockingSeed);
             log.info("Using FlockingBehavior (separation/alignment/cohesion)");
         }
 

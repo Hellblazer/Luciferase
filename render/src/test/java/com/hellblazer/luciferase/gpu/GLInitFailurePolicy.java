@@ -32,7 +32,7 @@ import org.lwjgl.system.Platform;
  * (Luciferase-8znoq.87). {@code GLComputeTestSupport} also reads the platform, to pick the macOS window
  * hint.</p>
  */
-final class GLInitFailurePolicy {
+public final class GLInitFailurePolicy {
 
     /** Which GLFW step failed. */
     enum Failure {
@@ -102,6 +102,23 @@ final class GLInitFailurePolicy {
             throw new AssertionError(message);
         }
         Assumptions.assumeTrue(false, message);
+    }
+
+    /** Fail or skip with {@code message} as {@code outcome} says. Does not return normally. */
+    static void skipOrFail(Outcome outcome, String message) {
+        if (outcome == Outcome.FAIL) {
+            throw new AssertionError(message);
+        }
+        Assumptions.assumeTrue(false, message);
+    }
+
+    /**
+     * For a test class outside this package that needs a GL context the base class could not make
+     * ({@code ESVOGLComputeTest}, Luciferase-r8jrw): fails on a Linux CI runner, where xvfb and Mesa are installed and a
+     * missing context is an environment fault, and skips on macOS and off CI. Does not return normally.
+     */
+    public static void skipOrFail(String message) {
+        skipOrFail(currentOutcome(), message);
     }
 
     /** {@link #skipOrFail(Outcome, Failure, String, String)} with the outcome for this process. */

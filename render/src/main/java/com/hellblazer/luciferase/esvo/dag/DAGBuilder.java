@@ -57,10 +57,6 @@ import java.util.function.Supplier;
  */
 public final class DAGBuilder {
 
-    /** The 14-bit child pointer of a node indexes the child-pointer array, so a node's children must start below this entry. */
-    static final int MAX_CHILD_POINTER_ENTRIES = 1 << 14;
-
-
     private final ESVOOctreeData source;
     private HashAlgorithm hashAlgorithm = HashAlgorithm.SHA256;
     private CompressionStrategy strategy = CompressionStrategy.BALANCED;
@@ -208,12 +204,12 @@ public final class DAGBuilder {
 
         // Build metadata
         var buildTime = Duration.ofNanos(clock.nanoTime() - startTime);
-        var metadata = buildMetadata(dagResult.nodes(), dagResult.childPointers(), buildTime);
+        var metadata = buildMetadata(dagResult.nodes(), dagResult.childPointers(), dagResult.pageBases(), buildTime);
 
         // Complete
         reportProgress(BuildPhase.COMPLETE, 100);
 
-        return new DAGOctreeDataImpl(dagResult.nodes(), dagResult.childPointers(), metadata);
+        return new DAGOctreeDataImpl(dagResult.nodes(), dagResult.childPointers(), dagResult.pageBases(), metadata);
     }
 
     /**
@@ -305,7 +301,7 @@ public final class DAGBuilder {
     /**
      * Result of DAG compaction: nodes + child pointer indirection array.
      */
-    private record CompactedDAGResult(ESVONodeUnified[] nodes, int[] childPointers) {}
+    private record CompactedDAGResult(ESVONodeUnified[] nodes, int[] childPointers, int[] pageBases) {}
 
     private CompactedDAGResult buildCompactedDAG() {
         var indices = source.getNodeIndices();
@@ -336,7 +332,8 @@ public final class DAGBuilder {
         }
 
         // Step 2: Count total child pointers needed
-        var childPointerList = new ArrayList<Integer>();
+        var childPointerList = new IntList();
+        var pageBases = new int[DAGOctreeData.pageCount(canonicalNodes.size())];
 
         // Step 3: Build compacted node array with child pointer indirection
         var compacted = new ESVONodeUnified[canonicalNodes.size()];
@@ -350,20 +347,32 @@ public final class DAGBuilder {
                 oldNode.getContourDescriptor()
             );
 
+            // A DAG uses no far flag and holds no pointer on a leaf
+            newNode.setFar(false);
+            newNode.setChildPtr(0);
+
+            // The first node of a page: its run begins where the table is now, and the page base says so
+            if ((newIdx & (DAGOctreeData.NODES_PER_PAGE - 1)) == 0) {
+                pageBases[newIdx >> DAGOctreeData.PAGE_SHIFT] = childPointerList.size();
+            }
+
             // Build child pointer indirection
             if (oldNode.getChildMask() != 0) {
-                // childPtr points to the start of this node's children in the childPointers array. It is a 14-bit field,
-                // so the children of a node must start below entry 16384: say so, instead of the node class's bare "must fit in 14 bits"
-                // (Luciferase-r8jrw)
-                if (childPointerList.size() >= MAX_CHILD_POINTER_ENTRIES) {
-                    throw new DAGBuildException.InvalidInputException(
-                        "the children of unique node " + newIdx + " (of " + canonicalNodes.size() + ") start at entry "
-                        + childPointerList.size() + " of the child-pointer array, but the 14-bit child pointer of a node addresses "
-                        + "entries 0 to " + (MAX_CHILD_POINTER_ENTRIES - 1) + ": a source tree with this little sharing does not fit "
-                        + "the DAG format");
+                // The runs are laid out in the order of the node indices, so the run of a node begins at its page base plus
+                // the children of the nodes before it in the page: at most 8 * 2047 = 16376, which the 14-bit child pointer
+                // holds, whatever the size of the table (Luciferase-r8jrw).
+                int start = childPointerList.size() - pageBases[newIdx >> DAGOctreeData.PAGE_SHIFT];
+                if (start < 0 || start > DAGOctreeData.MAX_PAGE_OFFSET) {
+                    throw new DAGBuildException.ValidationFailedException(
+                        "the run of node " + newIdx + " begins " + start + " entries after the base of its page, and a child pointer holds at most "
+                        + DAGOctreeData.MAX_PAGE_OFFSET);
                 }
-                newNode.setChildPtr(childPointerList.size());
-                newNode.setFar(false);
+                if (childPointerList.size() > DAGLimits.MAX_BUILD_TABLE_ENTRIES) {
+                    throw new DAGBuildException.InvalidInputException(
+                        "the child-pointer table of the DAG would pass the " + DAGLimits.MAX_BUILD_TABLE_ENTRIES + " entries an array holds ("
+                        + childPointerList.size() + " entries at unique node " + newIdx + " of " + canonicalNodes.size() + ")");
+                }
+                newNode.setChildPtr(start);
 
                 // Add all children to the child pointer array
                 for (int octant = 0; octant < 8; octant++) {
@@ -393,9 +402,9 @@ public final class DAGBuilder {
         }
 
         // Convert child pointer list to array
-        var childPointers = childPointerList.stream().mapToInt(Integer::intValue).toArray();
+        var childPointers = childPointerList.toArray();
 
-        return new CompactedDAGResult(compacted, childPointers);
+        return new CompactedDAGResult(compacted, childPointers, pageBases);
     }
 
     /**
@@ -439,7 +448,7 @@ public final class DAGBuilder {
      * subtree hash already computed for the root node during Phase 1 – a real
      * content hash that changes whenever the source structure changes.
      */
-    private DAGMetadata buildMetadata(ESVONodeUnified[] compactedNodes, int[] childPointers, Duration buildTime) {
+    private DAGMetadata buildMetadata(ESVONodeUnified[] compactedNodes, int[] childPointers, int[] pageBases, Duration buildTime) {
         var uniqueCount = compactedNodes.length;
         var originalCount = source.getNodeCount();
 
@@ -511,7 +520,7 @@ public final class DAGBuilder {
         }
 
         // Estimate max depth
-        var maxDepth = estimateMaxDepth(compactedNodes, childPointers);
+        var maxDepth = estimateMaxDepth(compactedNodes, childPointers, pageBases);
 
         return new DAGMetadata(
             uniqueCount,
@@ -527,25 +536,6 @@ public final class DAGBuilder {
     }
 
     /**
-     * Canonical sparse-offset helper: the number of set bits in {@code childMask}
-     * that are strictly below {@code octant}.  This is the compacted-array index
-     * of {@code octant}'s child pointer relative to the node's {@code childPtr}
-     * base.
-     *
-     * <p>All three sites that navigate the compacted {@code childPointers} array
-     * ({@link #buildCompactedDAG}, {@link #estimateMaxDepth}, and
-     * {@link DAGOctreeDataImpl#resolveChildIndex}) must use this method so that a
-     * future change to the layout only needs to be made in one place.
-     *
-     * @param childMask the node's 8-bit child presence mask
-     * @param octant    the octant being looked up (0–7)
-     * @return sparse offset in [0, popcount(childMask))
-     */
-    private static int sparseOffset(int childMask, int octant) {
-        return Integer.bitCount(childMask & ((1 << octant) - 1));
-    }
-
-    /**
      * Compute the true maximum (longest) root-to-leaf depth in the DAG.
      *
      * <p>The DAG may share nodes: the same node can be reached via a short path
@@ -555,7 +545,7 @@ public final class DAGBuilder {
      * <em>maximum</em> depth at which each node has been seen and re-enqueues
      * the node's children whenever a longer path arrives — guaranteed to
      * terminate because depths are bounded by the number of nodes and the DAG
-     * is acyclic.  Uses {@link #sparseOffset} to index into {@code childPointers}
+     * is acyclic.  Uses {@link DAGOctreeData#childEntry} to index into {@code childPointers}
      * — the single canonical site for this arithmetic so that layout and
      * traversal cannot diverge.
      *
@@ -563,7 +553,7 @@ public final class DAGBuilder {
      * traversal stack allocation, LOD decisions) require a true upper bound;
      * underestimation would silently truncate traversal stacks.
      */
-    private int estimateMaxDepth(ESVONodeUnified[] nodes, int[] childPointers) {
+    private int estimateMaxDepth(ESVONodeUnified[] nodes, int[] childPointers, int[] pageBases) {
         if (nodes.length == 0) return 0;
         if (nodes.length == 1) return 0;
 
@@ -601,7 +591,7 @@ public final class DAGBuilder {
             var childMask = node.getChildMask();
             for (int octant = 0; octant < 8; octant++) {
                 if (node.hasChild(octant)) {
-                    var childPtrArrayIdx = node.getChildPtr() + sparseOffset(childMask, octant);
+                    var childPtrArrayIdx = DAGOctreeData.childEntry(nodeIdx, node, octant, pageBases);
 
                     if (childPtrArrayIdx >= 0 && childPtrArrayIdx < childPointers.length) {
                         var childIdx = childPointers[childPtrArrayIdx];
@@ -629,120 +619,25 @@ public final class DAGBuilder {
         }
     }
 
-    /**
-     * Internal implementation of DAGOctreeData.
-     */
-    private static class DAGOctreeDataImpl implements DAGOctreeData {
-        private final ESVONodeUnified[] nodes;
-        private final int[] childPointers;  // Indirection array for child node indices
-        private final DAGMetadata metadata;
+    /** A growable int array: the child-pointer table of a large DAG is hundreds of millions of entries, which boxed would be several times the size. */
+    private static final class IntList {
+        private int[] data = new int[1024];
+        private int size;
 
-        DAGOctreeDataImpl(ESVONodeUnified[] nodes, int[] childPointers, DAGMetadata metadata) {
-            this.nodes = nodes;
-            this.childPointers = childPointers;
-            this.metadata = metadata;
+        int size() {
+            return size;
         }
 
-        @Override
-        public ESVONodeUnified[] nodes() {
-            return nodes;
-        }
-
-        @Override
-        public DAGMetadata getMetadata() {
-            return metadata;
-        }
-
-        @Override
-        public float getCompressionRatio() {
-            return metadata.compressionRatio();
-        }
-
-        @Override
-        public int[] getContours() {
-            return new int[0]; // Contours stored separately
-        }
-
-        @Override
-        public java.nio.ByteBuffer nodesToByteBuffer() {
-            var buffer = java.nio.ByteBuffer.allocateDirect(nodes.length * ESVONodeUnified.SIZE_BYTES)
-                                            .order(java.nio.ByteOrder.nativeOrder());
-            for (var node : nodes) {
-                node.writeTo(buffer);
+        void add(int value) {
+            if (size == data.length) {
+                long grown = Math.min((long) data.length + (data.length >> 1) + 16, Integer.MAX_VALUE - 8L);
+                data = Arrays.copyOf(data, (int) grown);
             }
-            buffer.flip();
-            return buffer;
+            data[size++] = value;
         }
 
-        @Override
-        public com.hellblazer.luciferase.sparse.core.CoordinateSpace getCoordinateSpace() {
-            return com.hellblazer.luciferase.sparse.core.CoordinateSpace.UNIT_CUBE;
-        }
-
-        @Override
-        public int[] getFarPointers() {
-            return childPointers; // Repurpose for child pointer indirection array
-        }
-
-        @Override
-        public int resolveChildIndex(int parentIdx, ESVONodeUnified node, int octant) {
-            if (octant < 0 || octant > 7) {
-                throw new IndexOutOfBoundsException("Octant must be in [0, 7], got: " + octant);
-            }
-
-            // Compute sparse index via the canonical helper (same formula as buildCompactedDAG
-            // and estimateMaxDepth — single source of truth so layout cannot diverge).
-            int sparseIdx = sparseOffset(node.getChildMask(), octant);
-
-            // childPtr is an index into the childPointers array
-            // childPointers[childPtr + sparseIdx] contains the actual node index
-            int childPtrArrayIdx = node.getChildPtr() + sparseIdx;
-
-            if (childPtrArrayIdx < 0 || childPtrArrayIdx >= childPointers.length) {
-                throw new IndexOutOfBoundsException(
-                    "Child pointer index " + childPtrArrayIdx + " out of bounds [0, " + childPointers.length + ")"
-                );
-            }
-
-            return childPointers[childPtrArrayIdx];
-        }
-
-        // SpatialData interface methods
-        @Override
-        public int nodeCount() {
-            return nodes.length;
-        }
-
-        @Override
-        public int maxDepth() {
-            return metadata.maxDepth();
-        }
-
-        @Override
-        public int leafCount() {
-            int count = 0;
-            for (var node : nodes) {
-                if (node.getChildMask() == 0) {
-                    count++;
-                }
-            }
-            return count;
-        }
-
-        @Override
-        public int internalCount() {
-            int count = 0;
-            for (var node : nodes) {
-                if (node.getChildMask() != 0) {
-                    count++;
-                }
-            }
-            return count;
-        }
-
-        @Override
-        public int sizeInBytes() {
-            return nodes.length * ESVONodeUnified.SIZE_BYTES;
+        int[] toArray() {
+            return Arrays.copyOf(data, size);
         }
     }
 }
