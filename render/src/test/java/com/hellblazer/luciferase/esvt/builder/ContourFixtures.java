@@ -450,8 +450,8 @@ public final class ContourFixtures {
                              leafWithContour(morton, 0));
     }
 
-    /** What {@link #assertRaysMeetPlane} saw. */
-    public record RayStats(int refined, int kept, int facingUp, int facingDown) {
+    /** What {@link #assertRaysMeetPlane} saw; {@code removed} counts rays the slab clip dropped from the leaf. */
+    public record RayStats(int refined, int removed, int facingUp, int facingDown) {
     }
 
     /**
@@ -462,17 +462,23 @@ public final class ContourFixtures {
      *   <li>where the plane crosses the ray inside the leaf (with margin), the contoured hit lies on the plane
      *       within {@code tolerance}, its normal faces the ray and is the plane's, and the hit is closer to the
      *       plane than the plain hit, whenever the plain hit is more than twice the tolerance away;</li>
-     *   <li>where the crossing is outside the leaf (with margin) and {@code checkKept}, the hit is the plain
-     *       hit.</li>
+     *   <li>where the crossing is outside the leaf (with margin) and {@code checkOutside}, the reader clips the ray
+     *       to the slab: either the ray misses the leaf (counted in {@code removed}) or, when the slab is thick
+     *       enough to reach into the leaf along the ray, the hit lies inside the slab.</li>
      * </ul>
      * Rays nearly parallel to the plane are not drawn.
      */
     public static RayStats assertRaysMeetPlane(ESVTData contoured, ESVTData plain, float[] verts, float[] anchor,
-                                               Vector3f unitNormal, float offset, float tolerance, boolean checkKept,
+                                               Vector3f unitNormal, float offset, float tolerance, boolean checkOutside,
                                                long seed, int rays) {
         var random = new java.util.Random(seed);
         var traversal = new com.hellblazer.luciferase.esvt.traversal.ESVTTraversal();
-        int refined = 0, kept = 0, up = 0, down = 0;
+        int refined = 0, removed = 0, up = 0, down = 0;
+        float halfSlab = 0;
+        if (contoured.contours().length > 0) {
+            int c = contoured.contours()[0];
+            halfSlab = ESVTContour.decodePosThick(c)[1] / ESVTContour.decodeNormal(c).length() * size(verts) / 2;
+        }
         for (int i = 0; i < rays; i++) {
             // A point inside the leaf and a direction not parallel to the plane
             float a = random.nextFloat(), b = random.nextFloat(), c = random.nextFloat(), d = random.nextFloat();
@@ -493,8 +499,7 @@ public final class ContourFixtures {
                                              plain.nodes(), null, null, 0);
             var hit = traversal.castRay(new com.hellblazer.luciferase.esvt.traversal.ESVTRay(o[0], o[1], o[2], dir.x, dir.y, dir.z),
                                         contoured.nodes(), contoured.contours(), null, 0);
-            org.junit.jupiter.api.Assertions.assertTrue(plainHit.hit && hit.hit,
-                                                        "a ray through a point of the leaf hits it, with or without a contour");
+            org.junit.jupiter.api.Assertions.assertTrue(plainHit.hit, "a ray through a point of the leaf hits it");
 
             float originSide = unitNormal.x * (o[0] - anchor[0]) + unitNormal.y * (o[1] - anchor[1])
                                + unitNormal.z * (o[2] - anchor[2]) - offset;
@@ -509,6 +514,8 @@ public final class ContourFixtures {
                                       + unitNormal.z * (plainPoint[2] - anchor[2]) - offset);
             String where = "ray " + i + " origin " + java.util.Arrays.toString(o) + " dir " + dir;
             if (bary > 0.03) {
+                org.junit.jupiter.api.Assertions.assertTrue(hit.hit, "a ray whose slab crossing is inside the leaf hits it: "
+                                                                     + where);
                 org.junit.jupiter.api.Assertions.assertEquals(0f, onPlane, tolerance, "hit must sit on the plane: " + where);
                 if (plainOff > 2 * tolerance) {
                     org.junit.jupiter.api.Assertions.assertTrue(onPlane < plainOff,
@@ -524,12 +531,16 @@ public final class ContourFixtures {
                 } else {
                     down++;
                 }
-            } else if (bary < -0.03 && checkKept) {
-                org.junit.jupiter.api.Assertions.assertEquals(plainHit.t, hit.t, 1e-5f,
-                                                              "a plane crossing outside the leaf leaves the hit alone: " + where);
-                kept++;
+            } else if (bary < -0.03 && checkOutside) {
+                if (hit.hit) {
+                    org.junit.jupiter.api.Assertions.assertTrue(onPlane <= halfSlab + tolerance,
+                                                                "a hit with the plane crossing outside the leaf lies in the slab: "
+                                                                + where);
+                } else {
+                    removed++;
+                }
             }
         }
-        return new RayStats(refined, kept, up, down);
+        return new RayStats(refined, removed, up, down);
     }
 }

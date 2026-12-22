@@ -381,6 +381,58 @@ class ESVTGPUCPUParityTest {
     }
 
     /**
+     * A tree built from a mesh and its triangles (thin contour slabs, and the empty slab on every leaf no triangle
+     * crosses) against the CPU reader, which clips the ray to the slab (owner decision 2026-12-22). The kernel must
+     * clip the same way: it reproduces 98% of the CPU's hits and reports no more than 2% extra, from four cameras that
+     * see at least 300 CPU hits each, and the clip must be in play in each view: the CPU reader with the clip off
+     * hits at least 3% more rays than with it on, so a kernel that did not clip would fail the extra-hits test.
+     * Not run in CI (no GPU).
+     */
+    @Test
+    @DisplayName("GPU/CPU parity - a mesh-built tree whose slabs clip the ray, by hits")
+    void testClippedMeshTreeParityByHits() throws Exception {
+        Assumptions.assumeTrue(openclAvailable, "OpenCL not available");
+
+        var scene = com.hellblazer.luciferase.esvt.builder.ContourScenes.sphereMesh(40);
+        var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles());
+        assertTrue(data.hasContours());
+        var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+        Vector3f[] cameras = { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                               new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(0.3f, 0.7f, -0.9f) };
+        var failures = new ArrayList<String>();
+        for (int cam = 0; cam < cameras.length; cam++) {
+            var r = runParityTest(data, cameras[cam], lookAt, 40.0f);
+            var unclipped = new ESVTTraversal();
+            unclipped.setSlabClip(false);
+            int noClipHits = 0;
+            for (var ray : generateRays(cameras[cam], lookAt, 40.0f, FRAME_SIZE, FRAME_SIZE)) {
+                if (unclipped.castRay(ray, data.nodes(), data.contours(), data.farPointers(), 0).hit) {
+                    noClipHits++;
+                }
+            }
+            double reproduced = r.cpuHits == 0 ? 0 : (double) r.agreedHits / r.cpuHits;
+            int extra = r.gpuHits - r.agreedHits;
+            System.out.printf("PARITY clipped mesh tree (%d nodes) camera %d: CPU hits %d (%d without the clip), "
+                              + "kernel hits %d, agreed %d (%.2f%% of CPU hits), kernel-only %d%n", data.nodeCount(), cam,
+                              r.cpuHits, noClipHits, r.gpuHits, r.agreedHits, reproduced * 100, extra);
+            if (r.cpuHits < 300) {
+                failures.add("camera " + cam + ": only " + r.cpuHits + " CPU hits, the view shows too little");
+            }
+            if (noClipHits < 1.03 * r.cpuHits) {
+                failures.add("camera " + cam + ": the clip removes only " + (noClipHits - r.cpuHits) + " of " + noClipHits
+                             + " hits, too few to show a kernel clipping");
+            }
+            if (reproduced < 0.98) {
+                failures.add("camera " + cam + ": kernel reproduces " + r.agreedHits + " of " + r.cpuHits + " CPU hits");
+            }
+            if (extra > Math.max(1, r.cpuHits / 50)) {
+                failures.add("camera " + cam + ": " + extra + " hits only the kernel reports");
+            }
+        }
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    /**
      * Every Morton child of a type-0 root as a one-leaf structure (Luciferase-r8jrw), plain and with an oblique
      * contour plane (normal (1,2,3)) through the leaf's centroid, from a camera on each side of the plane. The
      * leaf's geometry is exact, so the contour moves many rays, and the eight leaves have anchors that differ on

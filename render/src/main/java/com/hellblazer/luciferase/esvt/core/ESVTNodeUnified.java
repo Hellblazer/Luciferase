@@ -62,10 +62,14 @@ import java.nio.ByteBuffer;
  *   {@code ESVTTraversal} (CPU), {@code raycast_esvt.comp} (GLSL) and {@code esvt_ray_traversal.cl} (OpenCL).
  *   Below the root the shader's anchor comes from a scaled standard simplex, not from the tetrahedron the CPU
  *   reader rebuilds, so the frame is the same in form and not in value there.
- *   The readers refine a hit to the slab's centre plane {@code n . u = pos} when the ray crosses it between the
- *   leaf's entry and exit, and keep the entry hit otherwise. They never discard a hit for a contour. The slab's
- *   thickness is not read by them; it only decides, in the producer, which leaves get a contour (a slab that
- *   trims less than {@code contourError} of the tetrahedron's extent is not written).
+ *   The readers clip the ray to the slab (owner decision 2026-12-22): the part of the ray inside the leaf is cut to
+ *   the part inside the slab, a leaf where nothing is left is not hit and the scan goes on to the next, and the hit is
+ *   the slab's centre plane {@code n . u = pos} held to the clipped part. A ray parallel to the slab is inside it or
+ *   outside it for its whole length. A leaf with no slot for the entry face is not clipped. Where the builder has
+ *   the source triangles, the slab is the extent of the triangles that cross the leaf, so the clip trims the leaf to
+ *   the surface, and a leaf no triangle crosses carries an empty slab (outside the leaf) that the clip always drops.
+ *   Without triangles the slab holds every voxel box of the leaf's boundary grown by half a voxel, about two voxels
+ *   thick, and a leaf not wider than that gets no contour.
  *   Only leaves carry contours, and a node's slot for a face is
  *   {@code contourPtr + bitCount(contourMask & ((1 << face) - 1))}, the face being the ray's entry face into the
  *   leaf. {@code ESVTBuilder.buildFromVoxels} writes the same slab in every face slot (mask 0xF) of each surface

@@ -337,12 +337,15 @@ vec3 tetAnchor(vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
     return min(min(v0, v1), min(v2, v3));
 }
 
-// Apply contour refinement to a hit: the hit moves to the contour plane when the plane crossing lies inside the
-// tetrahedron's span [tEntry, tExit], and otherwise stays at tEntry. A contour never removes a hit: a ray parallel
-// to the plane keeps the entry hit as well.
+// Clip a leaf hit to the contour slab (owner decision 2026-12-22; mirrors ESVTTraversal.refineWithContour). The slab
+// is pos +- thick / 2 along the normal; the ray's part inside the leaf, [tEntry, tExit], is cut to the part inside
+// the slab, and a leaf whose interval is empty is not hit (miss = true). A ray parallel to the slab (no component
+// along the normal, to 1e-10) is inside it or outside it for its whole length, by its origin. The hit is at the
+// slab's centre plane, held to the clipped interval. A leaf with no slot for the entry face is not clipped.
 struct ContourRefinement {
     float t;
     vec3 normal;
+    bool miss;
 };
 
 ContourRefinement refineHitWithContours(uvec2 node, int entryFace, float tEntry, float tExit,
@@ -350,6 +353,7 @@ ContourRefinement refineHitWithContours(uvec2 node, int entryFace, float tEntry,
     ContourRefinement result;
     result.t = tEntry;
     result.normal = vec3(0.0);
+    result.miss = false;
 
     uint contourMask = getContourMask(node);
     if (contourMask == 0u || entryFace < 0) {
@@ -367,20 +371,29 @@ ContourRefinement refineHitWithContours(uvec2 node, int entryFace, float tEntry,
         vec3 contourNormal = decodeContourNormal(contour);
         vec2 posThick = decodeContourPosThick(contour);
         float pos = posThick.x * tetScale;
+        float halfThick = posThick.y * tetScale * 0.5;
 
-        // Refine to the contour plane when it lies inside the tetrahedron
         float denom = dot(contourNormal, rayDir);
+        float originDot = dot(contourNormal, rayOrigin);
         if (abs(denom) > 1e-10) {
-            float refinedT = (pos - dot(contourNormal, rayOrigin)) / denom;
-            if (refinedT >= tEntry && refinedT <= tExit) {
-                result.t = refinedT;
-                result.normal = normalize(contourNormal);
-
-                // Ensure normal faces ray
-                if (dot(result.normal, rayDir) > 0) {
-                    result.normal = -result.normal;
-                }
+            float t1 = (pos - halfThick - originDot) / denom;
+            float t2 = (pos + halfThick - originDot) / denom;
+            float lo = max(tEntry, min(t1, t2));
+            float hi = min(tExit, max(t1, t2));
+            if (lo > hi) {
+                result.miss = true;
+                return result;
             }
+            float refinedT = (pos - originDot) / denom;
+            result.t = max(lo, min(hi, refinedT));
+            result.normal = normalize(contourNormal);
+
+            // Ensure normal faces ray
+            if (dot(result.normal, rayDir) > 0) {
+                result.normal = -result.normal;
+            }
+        } else if (abs(originDot - pos) > halfThick) {
+            result.miss = true;
         }
     }
 
@@ -914,6 +927,9 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     ContourRefinement contourRef = refineHitWithContours(
                         childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
                         ray.origin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
+                    if (contourRef.miss) {
+                        continue; // the slab misses the ray inside this leaf
+                    }
 
                     // Update global min-t rather than returning immediately — closer hits may follow
                     if (contourRef.t < bestT) {
@@ -954,6 +970,9 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     ContourRefinement contourRef = refineHitWithContours(
                         childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
                         ray.origin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
+                    if (contourRef.miss) {
+                        continue; // the slab misses the ray inside this leaf
+                    }
 
                     // Update global min-t rather than returning immediately — closer hits may follow
                     if (contourRef.t < bestT) {
@@ -1052,6 +1071,9 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     ContourRefinement contourRef = refineHitWithContours(
                         childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
                         ray.origin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
+                    if (contourRef.miss) {
+                        continue; // the slab misses the ray inside this leaf
+                    }
 
                     // Update global min-t rather than returning immediately — closer hits may follow
                     if (contourRef.t < bestT) {
@@ -1092,6 +1114,9 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
                     ContourRefinement contourRef = refineHitWithContours(
                         childNode, childHit.entryFace, childHit.tEntry, childHit.tExit,
                         ray.origin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale);
+                    if (contourRef.miss) {
+                        continue; // the slab misses the ray inside this leaf
+                    }
 
                     // Update global min-t rather than returning immediately — closer hits may follow
                     if (contourRef.t < bestT) {

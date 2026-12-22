@@ -103,32 +103,35 @@ class ESVTContourFramePinTest {
     }
 
     @Test
-    void aContourNeverRemovesAHit() {
-        // The CPU reader keeps the entry hit for a ray parallel to the plane (ESVTContourTraversalTest runs that);
-        // the shader and the kernel cannot be run here, so pin that they have no way left to discard a leaf hit:
-        // no slab test, no validity flag, and no "continue" after the refinement call
+    void aContourClipsTheLeafHitToItsSlabAndTheShaderAndKernelSkipAMissedLeaf() {
+        // The CPU reader clips the ray to the slab and skips a leaf whose clipped interval is empty
+        // (ESVTContourClipTest runs that); the shader and the kernel cannot be run here without a device, so pin
+        // that each has the slab test and that every call of the refinement is followed by the skip, before bestT is
+        // updated
         for (var source : new String[] { compSource, clSource }) {
-            assertFalse(source.contains("intersectContour"), "the slab test is gone");
-            assertFalse(source.contains("contourHit"), "the slab test is gone");
-            assertFalse(source.contains("contourValid") || source.contains("contourRef.valid"),
-                        "no validity flag from the refinement");
+            assertTrue(source.contains("halfThick"), "the slab's half thickness is used");
+            assertFalse(source.contains("intersectContour") || source.contains("contourHit"), "no second slab test");
             assertFalse(source.contains("1e30, -1e30)") || source.contains("1e30f, -1e30f)"),
                         "no parallel-outside sentinel");
         }
-        for (var site : callSites(compSource, "refineHitWithContours")) {
-            assertFalse(site.contains("valid"), site);
-        }
-        // between each refinement call and the update of bestT there is no early exit
+        int shaderCalls = 0;
         for (int i = compSource.indexOf("= refineHitWithContours("); i >= 0;
              i = compSource.indexOf("= refineHitWithContours(", i + 1)) {
             var between = compSource.substring(i, compSource.indexOf("contourRef.t < bestT", i));
-            assertFalse(between.contains("continue;"), "refinement must not skip the leaf: " + between);
+            assertTrue(between.contains("if (contourRef.miss) {") && between.contains("continue;"),
+                       "a leaf the slab misses must be skipped: " + between);
+            shaderCalls++;
         }
+        assertEquals(4, shaderCalls, "the shader refines at four call sites");
+        int kernelCalls = 0;
         for (int i = clSource.indexOf("refineHitWithContoursInplace(\n"); i >= 0;
              i = clSource.indexOf("refineHitWithContoursInplace(\n", i + 1)) {
             var between = clSource.substring(i, clSource.indexOf("contourT < bestT", i));
-            assertFalse(between.contains("continue;"), "refinement must not skip the leaf: " + between);
+            assertTrue(between.contains("if (contourMiss != 0) {") && between.contains("continue;"),
+                       "a leaf the slab misses must be skipped: " + between);
+            kernelCalls++;
         }
+        assertEquals(2, kernelCalls, "the kernel refines at two call sites");
     }
 
     @Test

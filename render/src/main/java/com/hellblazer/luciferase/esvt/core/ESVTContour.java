@@ -212,8 +212,9 @@ public final class ESVTContour {
      * Compute ray-contour intersection.
      *
      * <p>The contour defines a slab (infinite plane with thickness).
-     * This returns the t-parameter range where the ray is inside the slab. The ESVT readers do not call it:
-     * they refine a hit to the slab's centre plane and never discard one for a parallel ray.
+     * This returns the t-parameter range where the ray is inside the slab. The ESVT readers do not call it: each
+     * clips the leaf's part of the ray to the slab itself (ESVTTraversal.refineWithContour, and the same code in
+     * raycast_esvt.comp and esvt_ray_traversal.cl), a leaf where the clipped part is empty is not hit.
      *
      * @param contour   Encoded contour value
      * @param rayOrigin Ray origin relative to the tet's anchor vertex, in world units

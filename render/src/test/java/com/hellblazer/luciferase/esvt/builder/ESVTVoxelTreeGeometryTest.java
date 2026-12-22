@@ -359,18 +359,23 @@ class ESVTVoxelTreeGeometryTest {
             contouredN += contoured.measured;
             plainHits += plain.hits;
             contouredHits += contoured.hits;
-            assertEquals(plain.hits, contoured.hits, "a contour never removes or adds a hit");
+            // The readers clip the ray to the slab (2026-12-22): a contour adds no hit, and drops those whose leaf the
+            // slab misses
+            assertTrue(contoured.hits <= plain.hits, "a contour never adds a hit");
         }
         double plainMean = plainSum / plainN, contouredMean = contouredSum / contouredN;
         System.out.printf("CONTOURS: %d hits both; mean distance of the hit to the analytic sphere: plain %.5f, "
                           + "contoured %.5f (%.1f%% closer); leaf %.4f%n", plainHits, plainMean, contouredMean,
                           100.0 * (1 - contouredMean / plainMean), LEAF);
-        assertEquals(plainHits, contouredHits);
+        // 911 plain hits and 896 clipped ones when this was written: a voxel input's slab is two voxels thick, so the
+        // clip drops about 1.6 percent of the hits; more than 5 percent would be a slab that misses the surface
+        assertTrue(contouredHits >= 0.95 * plainHits, "the clip dropped " + (plainHits - contouredHits) + " of "
+                                                      + plainHits + " hits");
         // 5.3 percent closer when this was written (17.4 before the leaves covered the voxel boxes), 1.8 percent since
         // the slab of a voxel input holds the surface (2026-12-22): this scene is a voxel input, which has no
         // triangles, so its slab is the projection of the boundary voxels' boxes grown by half a voxel, about two
         // voxels thick, and the contour plane at its centre no longer lies on the surface. The contour still moves a
-        // hit towards the sphere and never removes one. A mesh input has a slab a few hundredths of a voxel thick and
+        // hit towards the sphere and the clip drops few hits (above). A mesh input has a slab a few hundredths of a voxel thick and
         // a plane on the surface: ESVTContourClipTest measures the gain there. The bound is one percent, so that a
         // contour that helped by a fraction of a percent fails
         assertTrue(contouredMean <= 0.99 * plainMean, "contoured " + contouredMean + " is not at least 1% closer than plain "

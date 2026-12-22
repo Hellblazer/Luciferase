@@ -83,6 +83,12 @@ final class ESVTContourProducer {
     private int skippedNoTriangle;
     private int fromTriangles;
 
+    /** A voxel input: no source triangles, so the slabs are the widened voxel slabs. */
+    ESVTContourProducer(List<Point3i> voxels, List<Vector3f> callerNormals, float contourError,
+                        float scale, float offsetX, float offsetY, float offsetZ) {
+        this(voxels, callerNormals, contourError, scale, offsetX, offsetY, offsetZ, null);
+    }
+
     /**
      * @param voxels        the input voxels
      * @param callerNormals one normal per voxel (null elements and zero vectors mean "none"), or null for none
@@ -93,11 +99,6 @@ final class ESVTContourProducer {
      * @param offsetZ       voxel to tetree translation, z
      * @param triangles     the source triangles in Tetree units, nine doubles each, or null for a voxel input
      */
-    ESVTContourProducer(List<Point3i> voxels, List<Vector3f> callerNormals, float contourError,
-                        float scale, float offsetX, float offsetY, float offsetZ) {
-        this(voxels, callerNormals, contourError, scale, offsetX, offsetY, offsetZ, null);
-    }
-
     ESVTContourProducer(List<Point3i> voxels, List<Vector3f> callerNormals, float contourError,
                         float scale, float offsetX, float offsetY, float offsetZ, double[] triangles) {
         this.triangles = triangles;

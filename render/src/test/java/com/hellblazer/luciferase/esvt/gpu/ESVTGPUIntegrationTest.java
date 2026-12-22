@@ -441,6 +441,159 @@ class ESVTGPUIntegrationTest {
     }
 
     /**
+     * The shader against the CPU reader on a tree built from a mesh and its triangles (Luciferase-r8jrw, owner decision
+     * 2026-12-22): thin contour slabs, and the empty slab on every leaf no triangle crosses. Both clip the ray to the
+     * slab, so the pixels lit are those of the clipped picture. As in
+     * {@link #testCubeRootShaderLitPixelsMatchTheCpuReader} it passes when the shader misses at most
+     * {@link #NO_DIFFERENCE} of the CPU's hits and lights as many extra; and in each view the CPU reader with the clip
+     * off hits at least 3 percent more rays than with it on, so a shader that did not clip would light the extra
+     * pixels and fail. The tree has far pointers and contours, so the test calls {@code uploadData}, which uploads both
+     * tables. Needs a GL 4.3 context (mesa-software-test, RUN_GPU_TESTS=true).
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    void testClippedMeshTreeShaderLitPixelsMatchTheCpuReader() throws Exception {
+        // 256 pixels, not 128: the shader stops at a node whose size is below the pixel footprint
+        // (raySize = (1 + t) * 2 / width), which at 128 pixels is any level-5 node a ray enters past t = 1, an interior
+        // node with no contour, so the shader would light those rays unclipped where the reader clips them. At 256 the
+        // same stop needs t >= 3, and every camera here meets the surface before that.
+        final int size = 256;
+        var errorCallback = GLFWErrorCallback.createPrint(System.err);
+        glfwSetErrorCallback(errorCallback);
+        boolean glfwInitialized = false;
+        long window = NULL;
+        ESVTGPUMemory memory = null;
+        ESVTComputeRenderer renderer = null;
+        try {
+            if (!glfwInit()) {
+                Assumptions.assumeTrue(false, "GLFW initialization failed");
+                return;
+            }
+            glfwInitialized = true;
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+            if (Platform.get() == Platform.MACOSX) {
+                glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+            }
+            window = glfwCreateWindow(size, size, "ESVT shader parity", NULL, NULL);
+            if (window == NULL) {
+                Assumptions.assumeTrue(false, "no OpenGL 4.3 context (macOS stops at 4.1)");
+                return;
+            }
+            glfwMakeContextCurrent(window);
+            GL.createCapabilities();
+            System.out.println("SHADER_PARITY context: " + glGetString(GL_RENDERER) + ", " + glGetString(GL_VERSION));
+
+            renderer = new ESVTComputeRenderer(size, size);
+            renderer.initialize();
+            // a mesh-built tree, whose slabs are thin and clip a fifth of the rays that meet the shell, and a
+            // voxel-built tree, whose slabs are two voxels thick and clip next to nothing
+            var scene = com.hellblazer.luciferase.esvt.builder.ContourScenes.sphereMesh(40);
+            var trees = new java.util.LinkedHashMap<String, ESVTData>();
+            var builder = new ESVTBuilder();
+            trees.put("mesh", builder.buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles()));
+            assertEquals(0, builder.leavesDrawnElsewhere());
+            trees.put("voxels", new ESVTBuilder().buildFromVoxels(ContourFixtures.sphere(32, 32, 32, 14f), 5, 64));
+            var failures = new ArrayList<String>();
+            int maxMissed = 0, maxShaderOnly = 0;
+            for (var tree : trees.entrySet()) {
+            var data = tree.getValue();
+            assertTrue(data.hasContours());
+            assertEquals(ESVTNodeUnified.CUBE_ROOT_TYPE, data.nodes()[0].getTetType(), "a builder tree has a cube root");
+            if (memory != null) {
+                memory.dispose();
+            }
+            memory = new ESVTGPUMemory(data);
+            memory.uploadToGPU();
+            // the contour table and the far-pointer table reach the shader through uploadData, not through the memory
+            renderer.uploadData(data);
+            boolean thin = tree.getKey().equals("mesh");
+
+            var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+            float fov = 40.0f;
+            // The (2,2,2) camera puts its centre column of rays in the plane x = z that two root tetrahedra share. The
+            // last camera sits inside the sphere: every ray starts inside a leaf tetrahedron, so every pixel is a
+            // hit at t = 0 in all three readers (the origin-inside rule of Luciferase-r8jrw)
+            var cameras = new Vector3f[] { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                                           new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(2.0f, 2.0f, 2.0f),
+                                           new Vector3f(0.47f, 0.52f, 0.40f) };
+            var cpu = new ESVTTraversal();
+            var unclipped = new ESVTTraversal();
+            unclipped.setSlabClip(false);
+            for (int cam = 0; cam < cameras.length; cam++) {
+                renderer.renderFrame(memory, cameras[cam], lookAt, fov);
+                var lit = readLitPixels(renderer.getOutputTexture(), size);
+                var rays = lookAtRays(cameras[cam], lookAt, fov, size);
+                int cpuHits = 0, agreed = 0, shaderOnly = 0, litTotal = 0, noClipHits = 0;
+                var shown = new ArrayList<String>();
+                for (int i = 0; i < size * size; i++) {
+                    boolean cpuHit = cpu.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit;
+                    if (cpuHit) {
+                        cpuHits++;
+                    }
+                    if (unclipped.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit) {
+                        noClipHits++;
+                    }
+                    if (lit[i]) {
+                        litTotal++;
+                    }
+                    if (cpuHit && lit[i]) {
+                        agreed++;
+                    } else if (lit[i]) {
+                        shaderOnly++;
+                    }
+                    if (cpuHit != lit[i] && shown.size() < 8) {
+                        shown.add("pixel (" + (i % size) + "," + (i / size) + ") cpu " + cpuHit + " shader " + lit[i]);
+                    }
+                }
+                System.out.printf("SHADER_PARITY clipped %s tree camera %d: CPU hits %d (%d without the clip), shader lit %d, agreed %d (%.2f%% of CPU hits), "
+                                  + "shader-only %d (%.2f%%)%n", tree.getKey(), cam, cpuHits, noClipHits, litTotal, agreed,
+                                  cpuHits == 0 ? 0.0 : 100.0 * agreed / cpuHits, shaderOnly,
+                                  cpuHits == 0 ? 0.0 : 100.0 * shaderOnly / cpuHits);
+                shown.forEach(m -> System.out.println("   " + m));
+                // the last camera is inside the shell: every ray hits the far side, clipped or not
+                if (thin && cam < cameras.length - 1 && noClipHits < 1.03 * cpuHits) {
+                    failures.add(tree.getKey() + " camera " + cam + ": the clip removes only " + (noClipHits - cpuHits) + " of "
+                                 + noClipHits + " hits, too few to show a shader clipping");
+                }
+                if (cpuHits < 300) {
+                    failures.add(tree.getKey() + " camera " + cam + ": only " + cpuHits + " CPU hits, the view shows too little");
+                }
+                maxMissed = Math.max(maxMissed, cpuHits - agreed);
+                maxShaderOnly = Math.max(maxShaderOnly, shaderOnly);
+                if (cpuHits - agreed > NO_DIFFERENCE) {
+                    failures.add(tree.getKey() + " camera " + cam + ": the shader lights " + agreed + " of " + cpuHits + " CPU hits");
+                }
+                if (shaderOnly > NO_DIFFERENCE) {
+                    failures.add(tree.getKey() + " camera " + cam + ": the shader lights " + shaderOnly + " pixels the CPU misses");
+                }
+            }
+            }
+            System.out.printf("SHADER_PARITY clipped maxima over %d trees, 5 cameras each: CPU hits the shader misses %d, shader-only %d%n",
+                              trees.size(), maxMissed, maxShaderOnly);
+            assertTrue(failures.isEmpty(), String.join("; ", failures));
+        } finally {
+            if (renderer != null) {
+                renderer.dispose();
+            }
+            if (memory != null) {
+                memory.dispose();
+            }
+            if (window != NULL) {
+                glfwDestroyWindow(window);
+            }
+            if (glfwInitialized) {
+                glfwTerminate();
+            }
+            glfwSetErrorCallback(null);
+            errorCallback.free();
+        }
+    }
+
+    /**
      * The ESVO compute shader ({@code raycast.comp}) reads its camera from a std140 uniform block of four {@code mat4}.
      * GLSL stores a {@code mat4} by column, so {@code ComputeShaderRenderer.putMatrixInBuffer} has to write each matrix
      * column by column; it wrote rows, and the shader got the transpose of every matrix (Luciferase-r8jrw: the same

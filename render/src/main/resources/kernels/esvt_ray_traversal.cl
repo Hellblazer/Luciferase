@@ -267,18 +267,22 @@ float tetSize(float3 v0, float3 v1, float3 v2, float3 v3) {
     return xmax - tetAnchor(v0, v1, v2, v3).x;
 }
 
-// Refine a leaf hit with its contour: the hit moves to the contour plane when the plane crossing lies inside the
-// tetrahedron's span [tEntry, tExit], and otherwise stays at tEntry. A contour never removes a hit: a ray parallel
-// to the plane keeps the entry hit as well. rayOrigin is relative to the anchor; tetScale is the tetrahedron's size.
+// Clip a leaf hit to its contour slab (owner decision 2026-12-22; mirrors ESVTTraversal.refineWithContour). The slab
+// is pos +- thick / 2 along the normal; the ray's part inside the leaf, [tEntry, tExit], is cut to the part inside
+// the slab, and a leaf whose interval is empty is not hit (*missOut = 1). A ray parallel to the slab (no component
+// along the normal, to 1e-10) is inside it or outside it for its whole length, by its origin. The hit is at the
+// slab's centre plane, held to the clipped interval. A leaf with no slot for the entry face is not clipped.
+// rayOrigin is relative to the anchor; tetScale is the tetrahedron's size.
 // INPLACE VERSION: Avoids struct return AND fabs() crashes on macOS OpenCL
 void refineHitWithContoursInplace(ESVTNode node, int entryFace,
                                    float tEntry, float tExit,
                                    float3 rayOrigin, float3 rayDir,
                                    float tetScale,
                                    __global const int* contours,
-                                   float* tOut, float3* normalOut) {
+                                   float* tOut, float3* normalOut, int* missOut) {
     *tOut = tEntry;
     *normalOut = (float3)(0.0f);
+    *missOut = 0;
 
     uint contourMask = getContourMask(node);
     if (contourMask == 0u || entryFace < 0) {
@@ -293,18 +297,35 @@ void refineHitWithContoursInplace(ESVTNode node, int entryFace,
         float3 contourNormal = decodeContourNormal(contour);
         float2 posThick = decodeContourPosThick(contour);
         float pos = posThick.x * tetScale;
+        float halfThick = posThick.y * tetScale * 0.5f;
 
         float denom = dot(contourNormal, rayDir);
+        float originDot = dot(contourNormal, rayOrigin);
         // MANUAL absolute value (fabs() crashes on macOS OpenCL)
         float absDenom = (denom >= 0.0f) ? denom : -denom;
         if (absDenom > 1e-10f) {
-            float refinedT = (pos - dot(contourNormal, rayOrigin)) / denom;
-            if (refinedT >= tEntry && refinedT <= tExit) {
-                *tOut = refinedT;
-                *normalOut = normalize(contourNormal);
-                if (dot(*normalOut, rayDir) > 0) {
-                    *normalOut = -(*normalOut);
-                }
+            float t1 = (pos - halfThick - originDot) / denom;
+            float t2 = (pos + halfThick - originDot) / denom;
+            float tNear = (t1 < t2) ? t1 : t2;
+            float tFar = (t1 < t2) ? t2 : t1;
+            float lo = (tEntry > tNear) ? tEntry : tNear;
+            float hi = (tExit < tFar) ? tExit : tFar;
+            if (lo > hi) {
+                *missOut = 1;
+                return;
+            }
+            float refinedT = (pos - originDot) / denom;
+            float clamped = (refinedT < hi) ? refinedT : hi;
+            *tOut = (clamped > lo) ? clamped : lo;
+            *normalOut = normalize(contourNormal);
+            if (dot(*normalOut, rayDir) > 0) {
+                *normalOut = -(*normalOut);
+            }
+        } else {
+            float off = originDot - pos;
+            float absOff = (off >= 0.0f) ? off : -off;
+            if (absOff > halfThick) {
+                *missOut = 1;
             }
         }
     }
@@ -852,10 +873,14 @@ __kernel void traverseESVT(
                         // Use inplace version to avoid struct return
                         float contourT;
                         float3 contourNormal;
+                        int contourMiss;
                         refineHitWithContoursInplace(
                             childNode, childHit_entryFace, childHit_tEntry, childHit_tExit,
                             rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), rayDir, childScale, contours,
-                            &contourT, &contourNormal);
+                            &contourT, &contourNormal, &contourMiss);
+                        if (contourMiss != 0) {
+                            continue; // the slab misses the ray inside this leaf
+                        }
 
                         // Found valid leaf hit - check if it's closer
                         if (contourT < bestT) {
@@ -954,10 +979,14 @@ __kernel void traverseESVT(
                         // Use inplace version to avoid struct return
                         float contourT;
                         float3 contourNormal;
+                        int contourMiss;
                         refineHitWithContoursInplace(
                             childNode, childHit_entryFace, childHit_tEntry, childHit_tExit,
                             rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), rayDir, childScale, contours,
-                            &contourT, &contourNormal);
+                            &contourT, &contourNormal, &contourMiss);
+                        if (contourMiss != 0) {
+                            continue; // the slab misses the ray inside this leaf
+                        }
 
                         // Found valid leaf hit - check if it's closer
                         if (contourT < bestT) {

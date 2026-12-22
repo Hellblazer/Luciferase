@@ -81,6 +81,13 @@ public final class ESVTTraversal {
     private float contourT;
     private Vector3f contourNormalHit;
 
+    /**
+     * Whether a leaf's contour slab clips the ray (the default; the shader and the kernel always clip). With false the
+     * reader behaves as before the clip of 2026-12-22: the hit moves to the slab's centre plane when the plane lies
+     * inside the leaf, and no leaf is dropped. The switch exists to measure what the clip changes.
+     */
+    private boolean slabClip = true;
+
     // Receives the node and far-pointer reads when set (layout measurement); null in normal use
     private ESVTAccessTrace trace;
 
@@ -96,6 +103,11 @@ public final class ESVTTraversal {
         for (int i = 0; i < 4; i++) {
             scratchVerts[i] = new Point3f();
         }
+    }
+
+    /** @see #slabClip */
+    public void setSlabClip(boolean clip) {
+        this.slabClip = clip;
     }
 
     /**
@@ -323,8 +335,10 @@ public final class ESVTTraversal {
                         Vector3f refinedNormal = null;
 
                         if (contours != null && childNode != null && childNode.hasContour()) {
-                            refineWithContour(childNode, contours, childEntryFace, childTEntry,
-                                              tetResult.tExit, rayOrigin, rayDir);
+                            if (!refineWithContour(childNode, contours, childEntryFace, childTEntry,
+                                                   tetResult.tExit, rayOrigin, rayDir)) {
+                                continue; // the slab misses the ray inside this leaf
+                            }
                             refinedT = contourT;
                             refinedNormal = contourNormalHit;
                         }
@@ -420,8 +434,10 @@ public final class ESVTTraversal {
                         Vector3f refinedNormal = null;
 
                         if (contours != null && childNode != null && childNode.hasContour()) {
-                            refineWithContour(childNode, contours, childEntryFace, childTEntry,
-                                              tetResult.tExit, rayOrigin, rayDir);
+                            if (!refineWithContour(childNode, contours, childEntryFace, childTEntry,
+                                                   tetResult.tExit, rayOrigin, rayDir)) {
+                                continue; // the slab misses the ray inside this leaf
+                            }
                             refinedT = contourT;
                             refinedNormal = contourNormalHit;
                         }
@@ -513,7 +529,7 @@ public final class ESVTTraversal {
     }
 
     /**
-     * Refine a leaf hit with the contour of {@code childNode}. Must be called while {@link #scratchVerts}
+     * Clip a leaf hit to the contour slab of {@code childNode}. Must be called while {@link #scratchVerts}
      * holds the leaf tetrahedron's vertices.
      *
      * <p><b>Contour frame (Luciferase-r8jrw):</b> a contour plane is {@code n . u = pos}, where {@code u} is the
@@ -522,25 +538,33 @@ public final class ESVTTraversal {
      * {@code origin - anchor} and the plane position scales with the tetrahedron's size. The raycast_esvt.comp shader and the
      * esvt_ray_traversal.cl kernel do the same.
      *
-     * <p>The contour is chosen by the face the ray enters through. The refined distance is the crossing of the
-     * slab's centre plane, taken only when it lies within the tetrahedron's span; otherwise the hit stays at the
-     * tetrahedron entry. A contour never removes a hit: a ray parallel to the plane keeps the entry hit too (the
-     * slab's thickness only decides which leaves get a contour, in the producer).
+     * <p><b>Clip (owner decision 2026-12-22).</b> The slab is {@code pos +- thick / 2}. The builder makes it hold the
+     * surface inside the leaf, so the ray's part inside the leaf is cut to the part inside the slab: the interval
+     * {@code [tEntry, tExit]} becomes its intersection with the slab's, and a leaf whose interval is empty is not hit
+     * (the traversal goes on to the next one). A ray parallel to the slab (its direction has no component along the
+     * normal, to 1e-10) is inside the slab or outside it for its whole length, by its origin. The hit is at the slab's
+     * centre plane, held to the clipped interval. A leaf the contour does not name a slot for (the ray entered
+     * through no face, as when it starts inside the leaf) is not clipped.
+     *
+     * <p>The contour is chosen by the face the ray enters through; the builder writes the same value in all four
+     * slots.
      *
      * <p>Sets {@link #contourT} and {@link #contourNormalHit}.
+     *
+     * @return false when the slab misses the ray's part inside the leaf: no hit in this leaf
      */
-    private void refineWithContour(ESVTNodeUnified childNode, int[] contours, int entryFace,
+    private boolean refineWithContour(ESVTNodeUnified childNode, int[] contours, int entryFace,
                                       float tEntry, float tExit, Point3f rayOrigin, Vector3f rayDir) {
         contourT = tEntry;
         contourNormalHit = null;
 
         int contourMask = childNode.getContourMask();
         if (entryFace < 0 || (contourMask & (1 << entryFace)) == 0) {
-            return;
+            return true;
         }
         int contourIdx = childNode.getContourPtr() + Integer.bitCount(contourMask & ((1 << entryFace) - 1));
         if (contourIdx < 0 || contourIdx >= contours.length) {
-            return;
+            return true;
         }
         int contour = contours[contourIdx];
 
@@ -554,21 +578,44 @@ public final class ESVTTraversal {
         contourRayOrigin.set(rayOrigin.x - ax, rayOrigin.y - ay, rayOrigin.z - az);
 
         var decoded = ESVTContour.decodeNormal(contour);
-        float contourPos = ESVTContour.decodePosThick(contour)[0] * tetScale;
+        var posThick = ESVTContour.decodePosThick(contour);
+        float contourPos = posThick[0] * tetScale;
+        float halfThick = posThick[1] * tetScale * 0.5f;
         float denom = decoded.x * rayDir.x + decoded.y * rayDir.y + decoded.z * rayDir.z;
-        if (Math.abs(denom) > 1e-10f) {
-            float originDot = decoded.x * contourRayOrigin.x + decoded.y * contourRayOrigin.y
-                              + decoded.z * contourRayOrigin.z;
-            float newT = (contourPos - originDot) / denom;
-            if (newT >= tEntry && newT <= tExit) {
-                contourT = newT;
-                decoded.normalize();
-                if (decoded.x * rayDir.x + decoded.y * rayDir.y + decoded.z * rayDir.z > 0) {
-                    decoded.negate();
+        float originDot = decoded.x * contourRayOrigin.x + decoded.y * contourRayOrigin.y
+                          + decoded.z * contourRayOrigin.z;
+        if (!slabClip) {
+            if (Math.abs(denom) > 1e-10f) {
+                float newT = (contourPos - originDot) / denom;
+                if (newT >= tEntry && newT <= tExit) {
+                    contourT = newT;
+                    decoded.normalize();
+                    if (decoded.x * rayDir.x + decoded.y * rayDir.y + decoded.z * rayDir.z > 0) {
+                        decoded.negate();
+                    }
+                    contourNormalHit = decoded;
                 }
-                contourNormalHit = decoded;
             }
+            return true;
         }
+        if (Math.abs(denom) > 1e-10f) {
+            float t1 = (contourPos - halfThick - originDot) / denom;
+            float t2 = (contourPos + halfThick - originDot) / denom;
+            float lo = Math.max(tEntry, Math.min(t1, t2));
+            float hi = Math.min(tExit, Math.max(t1, t2));
+            if (lo > hi) {
+                return false;
+            }
+            float newT = (contourPos - originDot) / denom;
+            contourT = Math.max(lo, Math.min(hi, newT));
+            decoded.normalize();
+            if (decoded.x * rayDir.x + decoded.y * rayDir.y + decoded.z * rayDir.z > 0) {
+                decoded.negate();
+            }
+            contourNormalHit = decoded;
+            return true;
+        }
+        return Math.abs(originDot - contourPos) <= halfThick;
     }
 
     /**
