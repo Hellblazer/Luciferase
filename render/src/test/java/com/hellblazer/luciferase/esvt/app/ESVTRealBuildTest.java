@@ -303,6 +303,19 @@ class ESVTRealBuildTest {
     }
 
     @Test
+    void theAutoDepthIsAtLeastOneAndNeverPastTheTreesTwentyOneLevels() {
+        assertEquals(1, ESVTBuilder.depthForVoxelPitch(1));
+        assertEquals(2, ESVTBuilder.depthForVoxelPitch(2)); // 0.4 wide: a leaf of depth 1 is 0.5
+        assertEquals(2, ESVTBuilder.depthForVoxelPitch(3)); // 0.267 wide: a leaf of depth 2 is 0.25
+        assertEquals(3, ESVTBuilder.depthForVoxelPitch(4)); // 0.2 wide
+        // 2^-21 * grid = 0.8 at grid 1,677,721.6: the last grid whose pitch depth is 21 and then the cap
+        assertEquals(21, ESVTBuilder.depthForVoxelPitch(1_677_721));
+        assertEquals(ESVTBuilder.MAX_DEPTH, ESVTBuilder.depthForVoxelPitch(Integer.MAX_VALUE));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                                                      () -> ESVTBuilder.depthForVoxelPitch(0));
+    }
+
+    @Test
     void withNoDepthASmallGridIsBuiltAtTheDepthTheVoxelPitchGives() throws Exception {
         var obj = sphereInputs(24).get("sphere.obj");
         var built = buildWithBudget(obj, 24, ESVTCommandLine.AUTO_DEPTH, ESVTBuilder.DEFAULT_MAX_LEAVES, false);
@@ -338,6 +351,13 @@ class ESVTRealBuildTest {
         assertEquals(chosen, data.maxDepth());
         assertTrue(data.leafCount() <= budget, "within the budget: " + data.leafCount());
         assertEquals("", built.output.substring(built.output.indexOf("[stderr]") + 8), "no warning on the error stream");
+        // under -q the progress line is dropped, and this one case, a tree coarser than a voxel, is said on stderr
+        var quiet = buildWithBudget(obj, 128, ESVTCommandLine.AUTO_DEPTH, budget, true);
+        assertEquals(0, quiet.exit, quiet.output);
+        var quietErr = quiet.output.substring(quiet.output.indexOf("[stderr]") + 8);
+        assertTrue(quietErr.contains("the leaf budget of 300000 leaf tetrahedra at grid 128 allows depth " + chosen
+                                     + ", a leaf wider than one voxel (depth 8)"), quietErr);
+        assertFalse(quiet.output.substring(0, quiet.output.indexOf("[stderr]")).contains("Depth:"), quiet.output);
         // one level deeper does not fit: the budget decided
         var voxels = com.hellblazer.luciferase.render.model.ModelLoader.load(obj, 128, ESVTCommandLine.GRID_OPTION)
                                                                         .model().voxels();

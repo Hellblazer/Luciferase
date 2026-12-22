@@ -45,10 +45,13 @@ import com.hellblazer.luciferase.esvt.optimization.ESVTOptimizationPipeline;
  * passes over every layout; a round is {@value #PASSES} passes over every ray (or over the rays that hit). The table
  * gives the median and the minimum and maximum over {@value #ROUNDS} rounds, in nanoseconds per ray, separately for
  * all rays and for the rays that hit. The test asserts correctness only (every layout gives the same hit at the same
- * rays) and no time bound: the figures depend on the machine and are printed for reading.
+ * rays) and no time bound: the figures depend on the machine and are printed for reading. The largest scene (134,059
+ * nodes, about 1 MB) fits in the cache of the machines this runs on, so the run cannot separate layouts on a tree
+ * larger than the cache, where a layout's lines would cost memory reads; it shows only that the layouts cost the
+ * same when the tree is resident.
  */
 @Tag("performance")
-@Timeout(600)
+@Timeout(60) // a hang guard, not a bound: the run takes 12 s on the laptop (build, optimize, warm-up and 9 rounds)
 class ESVTLayoutTimingBenchmark {
 
     static final int WARMUP_PASSES = 6;

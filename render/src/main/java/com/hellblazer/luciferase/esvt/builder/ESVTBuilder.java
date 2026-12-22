@@ -153,8 +153,9 @@ public class ESVTBuilder {
 
     /**
      * A voxel build needs more leaves than the builder's budget: at the requested depth the leaves are small against
-     * the voxels, and every voxel marks all the leaves its box meets, so the leaf count grows about eight-fold with
-     * each level. Lower the depth, or the grid.
+     * the voxels, and every voxel marks all the leaves its box meets, so the leaf count grows with each level: about
+     * 6 times for a sphere shell at grid 40 (5,244 leaves at depth 4, 161,224 at 6, 1,043,672 at 7), and by no more
+     * than 8 times, the growth of volume. Lower the depth, or the grid.
      */
     public static final class TreeTooLargeException extends IllegalStateException {
         private final int depth;

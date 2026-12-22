@@ -50,7 +50,7 @@ import java.nio.file.Path;
  * axes; no axis conversion is made between the y-up and z-up conventions of the formats.
  *
  * <p>Build phases: validate the input path, load the model, build with
- * {@link ESVTBuilder#buildFromVoxels(java.util.List, int, int)} at {@code -d/--depth} (contours on unless
+ * {@link ESVTBuilder#buildFromVoxels(java.util.List, int, int)} at the depth chosen below (contours on unless
  * {@code --no-contours}), validate the result with {@link ESVTStructureValidator} and
  * {@link ESVTLayout#isTree}, save, report. A failure at any phase, an empty model and an unsupported extension all
  * return 1 and write no file; the output is written to a temporary file beside it and moved into place, so a failed
@@ -58,12 +58,14 @@ import java.nio.file.Path;
  *
  * <p>Depth and grid: without {@code -d} the depth is "auto": the shallowest depth at which a leaf is no wider than one
  * voxel of the grid ({@link ESVTBuilder#depthForVoxelPitch}), and no deeper than the leaf budget allows; the output
- * line {@code Depth: N (auto: ...)} says which of the two decided, and is ordinary output, not a warning. With
- * {@code -d N} the build is at N when it fits (below). Every voxel marks all the leaf tetrahedra of the requested depth
- * its box meets, so the leaves cover the voxels at any depth and an explicit {@code -d/--depth} means what was asked. The leaf count grows about 6 times per
- * level for a sphere shell at grid 40 (5,244 leaves at depth 4, 161,224 at 6, 1,043,672 at 7), and the builder has a leaf budget
- * ({@link ESVTBuilder#DEFAULT_MAX_LEAVES}). When an explicit depth needs more, the build uses the deepest depth that
- * fits and says so on the error stream, whatever {@code -q} says.
+ * line {@code Depth: N (auto: ...)} says which of the two decided, and is ordinary output. When the budget decided,
+ * the tree is coarser than a voxel, and that one case is also reported on the error stream, whatever {@code -q}
+ * says. With {@code -d N} the build is at N when it fits (below). Every voxel marks all the leaf tetrahedra of the
+ * requested depth its box meets, so the leaves cover the voxels at any depth and an explicit {@code -d/--depth}
+ * means what was asked. The leaf count grows about 6 times per level for a sphere shell at grid 40 (5,244 leaves at
+ * depth 4, 161,224 at 6, 1,043,672 at 7), and the builder has a leaf budget ({@link ESVTBuilder#DEFAULT_MAX_LEAVES}).
+ * When an explicit depth needs more, the build uses the deepest depth that fits and says so on the error stream,
+ * whatever {@code -q} says.
  *
  * @author hal.hildebrand
  */
@@ -169,6 +171,11 @@ public class ESVTBuildMode {
                       + "wider than one voxel, which needs depth " + asked
                     : "the shallowest depth whose leaf is no wider than one voxel of the grid of " + loaded.grid())
                          + ")");
+                if (depth < asked && config.quiet) {
+                    err.println("esvt build: the leaf budget of " + maxLeaves + " leaf tetrahedra at grid "
+                                + loaded.grid() + " allows depth " + depth + ", a leaf wider than one voxel (depth "
+                                + asked + "). A lower " + ESVTCommandLine.GRID_OPTION + " lets a deeper tree fit.");
+                }
             } else if (depth < asked) {
                 err.println("esvt build: " + ESVTCommandLine.DEPTH_OPTION + " " + config.maxDepth + " needs more than "
                             + maxLeaves + " leaf tetrahedra at grid " + loaded.grid() + "; built at depth " + depth

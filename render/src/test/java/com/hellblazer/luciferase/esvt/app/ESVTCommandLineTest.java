@@ -94,6 +94,18 @@ class ESVTCommandLineTest {
     }
 
     @Test
+    void anExplicitDepthOfZeroOrOutOfRangeIsRefusedNotBuiltAsAuto() {
+        for (var bad : new String[] {"0", "-1", "22", "-2147483648"}) {
+            var config = ESVTCommandLine.parse(new String[]{"build", "-d", bad, "-i", "in.obj", "-o", "out.esvt"});
+            assertTrue(config.getValidationErrors().contains("Max depth must be between 1 and 21"),
+                       "-d " + bad + " is refused with the 1-21 message: " + config.getValidationErrors());
+        }
+        var absent = ESVTCommandLine.parse(new String[]{"build", "-i", "in.obj", "-o", "out.esvt"});
+        assertEquals(ESVTCommandLine.AUTO_DEPTH, absent.maxDepth, "no -d is auto");
+        assertFalse(absent.getValidationErrors().stream().anyMatch(e -> e.contains("Max depth")));
+    }
+
+    @Test
     void testGridResolutionOption() {
         var config = ESVTCommandLine.parse(new String[]{"build", "--grid", "512", "-i", "in.obj", "-o", "out.esvt"});
         assertEquals(512, config.gridResolution);

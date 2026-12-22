@@ -88,8 +88,12 @@ public class ESVTCommandLine {
     /** How the messages name the grid size option; {@link #parse} accepts both spellings. */
     public static final String GRID_OPTION = "-g/--grid";
 
-    /** {@link Config#maxDepth} when {@code -d} was not given: {@code esvt build} picks the depth. */
-    public static final int AUTO_DEPTH = 0;
+    /**
+     * {@link Config#maxDepth} when {@code -d} was not given: {@code esvt build} picks the depth. It is a value no
+     * input can produce ({@link #parse} turns a typed {@code -2147483648} into the next one, which validation
+     * refuses), so an explicit {@code -d 0} or any other number outside 1-21 is an error and never means auto.
+     */
+    public static final int AUTO_DEPTH = Integer.MIN_VALUE;
 
     /** How the messages name the depth option; {@link #parse} accepts both spellings. */
     public static final String DEPTH_OPTION = "-d/--depth";
@@ -250,7 +254,8 @@ public class ESVTCommandLine {
                 }
                 case "-d", "--depth" -> {
                     if (i + 1 < args.length) {
-                        config.maxDepth = Integer.parseInt(args[++i]);
+                        int depth = Integer.parseInt(args[++i]);
+                        config.maxDepth = depth == AUTO_DEPTH ? AUTO_DEPTH + 1 : depth;
                     }
                 }
                 case "-g", "--grid" -> {
@@ -396,7 +401,8 @@ public class ESVTCommandLine {
         out.println("  --no-analyze           Skip performance analysis");
         out.println();
         out.println("Examples:");
-        out.println("  esvt build -i model.obj -o model.esvt -d 14");
+        out.println("  esvt build -i model.obj -o model.esvt");
+        out.println("  esvt build -i model.obj -o model.esvt -d 6 -g 40");
         out.println("  esvt inspect -i model.esvt -v");
         out.println("  esvt optimize -i model.esvt -o optimized.esvt --passes 5");
         out.println("  esvt benchmark -i model.esvt --iterations 5000 --report perf.csv");
