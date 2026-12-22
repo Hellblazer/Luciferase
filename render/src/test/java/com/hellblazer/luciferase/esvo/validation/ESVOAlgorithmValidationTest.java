@@ -153,6 +153,14 @@ class ESVOAlgorithmValidationTest {
                                              new Vector3f(0.999f, 0.999f, 0.999f),    // near the far corner
                                              new Vector3f(0.5f, 0.5f, -0.6f) };       // outside, in front
 
+    /**
+     * The kernel agrees with the reader on every pixel, exactly: every reader hit is lit and none is lit that the reader misses.
+     * Seen on the Apple OpenCL GPU of the laptop this was written on (5 eyes, 0 pixels differ), and on no other device: the
+     * Mesa GL job runs the GL shaders, not this kernel, and no CI job has an OpenCL device. The assertion stays exact until a
+     * second device shows grazing-ray differences (as {@code DAGOpenCLRendererBuilderTreeTest} allows for 1 in 8,000 on a
+     * large DAG); then it takes a tolerance with that device named. The zero direction components of the eye on an axis are
+     * what {@code KernelDirectionClampPinTest} pins in the source for CI.
+     */
     @Test
     @DisplayName("the kernel hits what the reader hits, from the edge case eyes")
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
