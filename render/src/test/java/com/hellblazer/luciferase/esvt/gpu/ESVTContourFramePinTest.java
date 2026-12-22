@@ -75,7 +75,7 @@ class ESVTContourFramePinTest {
     @Test
     void comp_everyContourCallMeasuresFromTheAnchor() {
         var sites = callSites(compSource, "refineHitWithContours");
-        assertEquals(4, sites.size(), "raycast_esvt.comp has four leaf-hit sites (fresh and resume, two scans)");
+        assertEquals(2, sites.size(), "raycast_esvt.comp has two drawn-node sites (fresh and resume; a level-of-detail node and a leaf share one)");
         for (var site : sites) {
             assertTrue(site.contains("rayOrigin - tetAnchor(cv0, cv1, cv2, cv3), ray.direction, childScale"),
                        "contour origin must be relative to the tetrahedron anchor, with the child's size: " + site);
@@ -124,7 +124,7 @@ class ESVTContourFramePinTest {
                        "a leaf the slab misses must be skipped: " + between);
             shaderCalls++;
         }
-        assertEquals(4, shaderCalls, "the shader refines at four call sites");
+        assertEquals(2, shaderCalls, "the shader refines at two call sites");
         int kernelCalls = 0;
         for (int i = clSource.indexOf("refineHitWithContoursInplace(\n"); i >= 0;
              i = clSource.indexOf("refineHitWithContoursInplace(\n", i + 1)) {

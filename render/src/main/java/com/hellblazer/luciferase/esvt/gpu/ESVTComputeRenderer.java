@@ -76,6 +76,7 @@ public final class ESVTComputeRenderer {
     private static final int FLAG_COARSE_PASS = 1;
     private static final int FLAG_USE_COARSE_DATA = 2;
     private static final int FLAG_DISTANCE_OUTPUT = 4;
+    private static final int FLAG_LOD_STOP = 8;
 
     // Resource manager for GPU resources
     private final UnifiedResourceManager resourceManager = UnifiedResourceManager.getInstance();
@@ -109,6 +110,7 @@ public final class ESVTComputeRenderer {
     private int coarseWidth;
     private int coarseHeight;
     private boolean beamOptimizationEnabled = false;
+    private boolean lodStopEnabled = false;
 
     private int frameWidth;
     private int frameHeight;
@@ -504,6 +506,26 @@ public final class ESVTComputeRenderer {
     }
 
     /**
+     * Level of detail: with the stop on, a node smaller than the footprint of the pixel where the ray meets it is drawn
+     * as a leaf, with no contour and no clip, instead of being descended into (Luciferase-r8jrw). The footprint at a
+     * distance is that distance (from the camera, whatever the ray origin the traversal works from) times the growth of
+     * the pixel's width per unit distance, plus its width at the ray origin, both measured between the ray of the pixel
+     * and the ray of its right neighbour in the projection in use, so a field of view, a resolution and a camera distance
+     * all enter. A drawn node differs from the leaves behind it by at most its own size, so by less than a pixel.
+     * Off by default: with it off the shader draws what the CPU reader and the OpenCL kernel draw, which stop at no node.
+     *
+     * @param enabled true to draw nodes smaller than a pixel as leaves
+     */
+    public void setLodStopEnabled(boolean enabled) {
+        this.lodStopEnabled = enabled;
+    }
+
+    /** True when the level-of-detail stop is on; off by default. */
+    public boolean isLodStopEnabled() {
+        return lodStopEnabled;
+    }
+
+    /**
      * Enable or disable beam optimization for subsequent render calls: while it is enabled, {@code renderFrame} takes the
      * two-pass path of {@link #renderFrameWithBeamOptimization}, which is an approximation (see there). Off by default.
      *
@@ -773,7 +795,7 @@ public final class ESVTComputeRenderer {
     private void updateRenderFlags(int flags) {
         try (MemoryStack stack = stackPush()) {
             var buffer = stack.mallocInt(4);
-            buffer.put(flags);
+            buffer.put(flags | (lodStopEnabled ? FLAG_LOD_STOP : 0));
             buffer.put(coarseSize);
             buffer.put(frameWidth);
             buffer.put(frameHeight);

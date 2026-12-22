@@ -454,10 +454,8 @@ class ESVTGPUIntegrationTest {
     @Test
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
     void testClippedMeshTreeShaderLitPixelsMatchTheCpuReader() throws Exception {
-        // 256 pixels, not 128: the shader stops at a node whose size is below the pixel footprint
-        // (raySize = (1 + t) * 2 / width), which at 128 pixels is any level-5 node a ray enters past t = 1, an interior
-        // node with no contour, so the shader would light those rays unclipped where the reader clips them. At 256 the
-        // same stop needs t >= 3, and every camera here meets the surface before that.
+        // The shader has no footprint stop unless asked (FLAG_LOD_STOP), so 128 pixels would do as well;
+        // testShaderParityAtEveryResolutionAndCameraDistance covers 128 and 256.
         final int size = 256;
         var errorCallback = GLFWErrorCallback.createPrint(System.err);
         glfwSetErrorCallback(errorCallback);
@@ -528,12 +526,8 @@ class ESVTGPUIntegrationTest {
             // hit at t = 0 in all three readers (the origin-inside rule of Luciferase-r8jrw). The mesh tree is also
             // seen from 2.65 away (cameras 5 to 8, along four near-axis directions, with the field of view that fills the
             // frame with the sphere): a ray enters the cube more than 2 away, so the shader moves it to start 0.25 before
-            // the cube (REORIGIN_DISTANCE), and its footprint stop, tmin and hit point must use the distance from the
-            // camera, as the reader does. The cameras go no farther: the shader stops at a node smaller than a pixel by
-            // (1 + t) * 2 / width, whatever the field of view, so from 3 away (grazing rays at t = 3, a node of 1/32)
-            // it lights 4% to 6% extra pixels, and from 100 away every ray stops at a node of depth 5 or less and it
-            // lights the whole frame (with the move off, the same figures: it is that stop, not the move); the far
-            // camera at 100 is the OpenCL test's and the CPU reader's.
+            // the cube (REORIGIN_DISTANCE), and its tmin and hit point must use the distance from the camera, as the reader
+            // does. Cameras farther away are in testShaderParityAtEveryResolutionAndCameraDistance.
             var cameraList = new ArrayList<Vector3f>(java.util.List.of(new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
                                            new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(2.0f, 2.0f, 2.0f),
                                            new Vector3f(0.47f, 0.52f, 0.40f)));
@@ -652,111 +646,283 @@ class ESVTGPUIntegrationTest {
         }
     }
 
+    /** The setup the two level-of-detail tests share: a hidden GL 4.3 window (or an assumption failure). Returns the window, NULL when none. */
+    private static long openGlWindow(String title) {
+        if (!glfwInit()) {
+            Assumptions.assumeTrue(false, "GLFW initialization failed");
+            return NULL;
+        }
+        glfwDefaultWindowHints();
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+        glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+        if (Platform.get() == Platform.MACOSX) {
+            glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
+        }
+        long window = glfwCreateWindow(128, 128, title, NULL, NULL);
+        if (window == NULL) {
+            glfwTerminate();
+            Assumptions.assumeTrue(false, "no OpenGL 4.3 context (macOS stops at 4.1)");
+            return NULL;
+        }
+        glfwMakeContextCurrent(window);
+        GL.createCapabilities();
+        return window;
+    }
+
+    /** The cameras of the footprint tests: three directions at one distance from the centre of the cube, the field of view that fills the frame with the shape (0.7 of the cube's half-width at the target). */
+    private static Vector3f[] cameraRing(float distance) {
+        var directions = new Vector3f[] { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
+                                          new Vector3f(0.15f, 0.1f, 1.0f) };
+        var cameras = new Vector3f[directions.length];
+        for (int i = 0; i < directions.length; i++) {
+            var eye = new Vector3f(directions[i]);
+            eye.normalize();
+            eye.scale(distance);
+            eye.add(new Vector3f(0.5f, 0.5f, 0.5f));
+            cameras[i] = eye;
+        }
+        return cameras;
+    }
+
+    private static float fillingFov(float distance) {
+        return (float) Math.toDegrees(2 * Math.atan(0.7 / distance));
+    }
+
     /**
-     * Pins a known behaviour of the shader at 128 pixels (Luciferase-r8jrw). The shader stops descending at a node whose
-     * size is below the pixel footprint ({@code raySize = (1 + t) * 2 / width}); at 128 pixels that is any level-5
-     * interior node a ray enters past t = 1, and an interior node has no contour, so the shader lights the ray at the
-     * node's entry, unclipped, where the CPU reader goes on down and clips it (or misses). So at 128 pixels the shader
-     * lights pixels the CPU reader does not, and the shader misses no pixel the CPU reader hits. Measured on Mesa
-     * llvmpipe on 2026-12-22: 9 to 22 percent more pixels than the CPU hits, in each of four views. Part of those pixels
-     * are hits of the CPU reader with the clip off, the rest are interior nodes the clipless reader also descends past.
-     * If the footprint stop changes, this test says so; the 256-pixel test above is the one that pins the clip. Needs a
-     * GL 4.3 context (mesa-software-test, RUN_GPU_TESTS=true).
+     * The shader against the CPU reader at 128 and 256 pixels and at camera distances of 3, 30, 100 and 300, on the
+     * mesh-built sphere and the voxel-built sphere (Luciferase-r8jrw). The shader once stopped at any node smaller than
+     * {@code (1 + t) * 2 / width}, whatever the field of view and the camera distance: at 128 pixels that lit
+     * the entry of every level-5 interior node a ray met past t = 1 (9 to 22 percent more pixels than the reader hits),
+     * from 3 away 4 to 6 percent more, and from 100 away the whole frame; and its rays, from the inverse of the product of
+     * projection and view, were off by more than half a pixel from 300 away. That stop is now a level-of-detail setting,
+     * off by default, so the picture is the reader's at every resolution and distance: no CPU hit missed, no pixel lit
+     * that the reader misses, apart from the knife-edge pixels ({@link #isKnifeEdge}), at most
+     * {@link #FOOTPRINT_KNIFE_EDGES_PER_VIEW} a view and {@link #FOOTPRINT_KNIFE_EDGES_ALLOWED} over the test (13 measured over the 48 views on Mesa llvmpipe, 11 of them from 300 away, where a ray's float error is the size of the nudge). Needs a GL 4.3
+     * context (mesa-software-test, RUN_GPU_TESTS=true).
      */
     @Test
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
-    void testShaderLightsMorePixelsThanTheClippedReaderAtTheFootprintStopAt128Pixels() throws Exception {
-        final int size = 128;
+    void testShaderParityAtEveryResolutionAndCameraDistance() throws Exception {
         var errorCallback = GLFWErrorCallback.createPrint(System.err);
         glfwSetErrorCallback(errorCallback);
-        boolean glfwInitialized = false;
         long window = NULL;
-        ESVTGPUMemory memory = null;
-        ESVTComputeRenderer renderer = null;
         try {
-            if (!glfwInit()) {
-                Assumptions.assumeTrue(false, "GLFW initialization failed");
-                return;
-            }
-            glfwInitialized = true;
-            glfwDefaultWindowHints();
-            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-            glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-            glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-            glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-            if (Platform.get() == Platform.MACOSX) {
-                glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
-            }
-            window = glfwCreateWindow(size, size, "ESVT shader footprint stop", NULL, NULL);
-            if (window == NULL) {
-                Assumptions.assumeTrue(false, "no OpenGL 4.3 context (macOS stops at 4.1)");
-                return;
-            }
-            glfwMakeContextCurrent(window);
-            GL.createCapabilities();
-
-            renderer = new ESVTComputeRenderer(size, size);
-            renderer.initialize();
+            window = openGlWindow("ESVT shader parity by resolution and distance");
             var scene = com.hellblazer.luciferase.esvt.builder.ContourScenes.sphereMesh(40);
-            var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles());
-            memory = new ESVTGPUMemory(data);
-            memory.uploadToGPU();
-            renderer.uploadData(data);
+            var trees = new java.util.LinkedHashMap<String, ESVTData>();
+            trees.put("mesh", new ESVTBuilder().buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles()));
+            trees.put("voxels", new ESVTBuilder().buildFromVoxels(ContourFixtures.sphere(32, 32, 32, 14f), 5, 64));
             var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
-            float fov = 40.0f;
-            var cameras = new Vector3f[] { new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(-0.8f, 0.45f, 0.9f),
-                                           new Vector3f(0.55f, -0.8f, 0.35f), new Vector3f(2.0f, 2.0f, 2.0f) };
             var cpu = new ESVTTraversal();
-            var unclipped = new ESVTTraversal();
-            unclipped.setSlabClip(false);
             var failures = new ArrayList<String>();
-            for (int cam = 0; cam < cameras.length; cam++) {
-                renderer.renderFrame(memory, cameras[cam], lookAt, fov);
-                var lit = readLitPixels(renderer.getOutputTexture(), size);
-                var rays = lookAtRays(cameras[cam], lookAt, fov, size);
-                int cpuHits = 0, missed = 0, shaderOnly = 0, shaderOnlyNotUnclipped = 0;
-                for (int i = 0; i < size * size; i++) {
-                    boolean cpuHit = cpu.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit;
-                    cpuHits += cpuHit ? 1 : 0;
-                    if (cpuHit && !lit[i]) {
-                        missed++;
-                    }
-                    if (lit[i] && !cpuHit) {
-                        shaderOnly++;
-                        if (!unclipped.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit) {
-                            shaderOnlyNotUnclipped++;
+            int knifeEdgesTotal = 0, views = 0;
+            for (int size : new int[] { 128, 256 }) {
+                var renderer = new ESVTComputeRenderer(size, size);
+                try {
+                    renderer.initialize();
+                    for (var tree : trees.entrySet()) {
+                        var data = tree.getValue();
+                        var memory = new ESVTGPUMemory(data);
+                        try {
+                            memory.uploadToGPU();
+                            renderer.uploadData(data);
+                            for (float distance : new float[] { 3f, 30f, 100f, 300f }) {
+                                var cameras = cameraRing(distance);
+                                for (int cam = 0; cam < cameras.length; cam++) {
+                                    float fov = fillingFov(distance);
+                                    renderer.renderFrame(memory, cameras[cam], lookAt, fov);
+                                    var lit = readLitPixels(renderer.getOutputTexture(), size);
+                                    var rays = lookAtRays(cameras[cam], lookAt, fov, size);
+                                    int cpuHits = 0, missed = 0, shaderOnly = 0, knifeEdges = 0;
+                                    for (int i = 0; i < size * size; i++) {
+                                        boolean cpuHit = cpu.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit;
+                                        cpuHits += cpuHit ? 1 : 0;
+                                        if (cpuHit != lit[i]) {
+                                            if (isKnifeEdge(cpu, rays[i], data, cpuHit)) {
+                                                knifeEdges++;
+                                            } else if (cpuHit) {
+                                                missed++;
+                                            } else {
+                                                shaderOnly++;
+                                            }
+                                        }
+                                    }
+                                    views++;
+                                    knifeEdgesTotal += knifeEdges;
+                                    String view = tree.getKey() + " " + size + " px, camera " + distance + "/" + cam;
+                                    System.out.printf("SHADER_FOOTPRINT parity %s: CPU hits %d, shader misses %d, shader-only %d, knife-edge %d%n",
+                                                      view, cpuHits, missed, shaderOnly, knifeEdges);
+                                    if (cpuHits < size * size / 40) {
+                                        failures.add(view + ": only " + cpuHits + " CPU hits, the view shows too little");
+                                    }
+                                    if (missed > NO_DIFFERENCE || shaderOnly > NO_DIFFERENCE) {
+                                        failures.add(view + ": the shader misses " + missed + " CPU hits and lights " + shaderOnly + " more");
+                                    }
+                                    if (knifeEdges > FOOTPRINT_KNIFE_EDGES_PER_VIEW) {
+                                        failures.add(view + ": " + knifeEdges + " knife-edge pixels, over " + FOOTPRINT_KNIFE_EDGES_PER_VIEW + " a view");
+                                    }
+                                }
+                            }
+                        } finally {
+                            memory.dispose();
                         }
                     }
+                } finally {
+                    renderer.dispose();
                 }
-                System.out.printf("SHADER_FOOTPRINT 128 px camera %d: CPU hits %d, shader misses %d, shader-only %d "
-                                  + "(%d of them not hits with the clip off)%n", cam, cpuHits, missed, shaderOnly,
-                                  shaderOnlyNotUnclipped);
-                if (missed > NO_DIFFERENCE) {
-                    failures.add("camera " + cam + ": the shader misses " + missed + " CPU hits");
-                }
-                if (shaderOnly < 0.05 * cpuHits) {
-                    failures.add("camera " + cam + ": the shader lights only " + shaderOnly + " pixels the CPU reader does not "
-                                 + "(" + cpuHits + " CPU hits); the footprint stop no longer reaches interior nodes here, so "
-                                 + "this pin and the 256-pixel choice of the clip test need a look");
+            }
+            System.out.printf("SHADER_FOOTPRINT parity: %d views, %d knife-edge pixels excused%n", views, knifeEdgesTotal);
+            if (knifeEdgesTotal > FOOTPRINT_KNIFE_EDGES_ALLOWED) {
+                failures.add(knifeEdgesTotal + " knife-edge pixels, over " + FOOTPRINT_KNIFE_EDGES_ALLOWED);
+            }
+            assertTrue(failures.isEmpty(), String.join("; ", failures));
+        } finally {
+            if (window != NULL) {
+                glfwDestroyWindow(window);
+            }
+            glfwTerminate();
+            glfwSetErrorCallback(null);
+            errorCallback.free();
+        }
+    }
+
+    /** Knife-edge pixels the resolution-and-distance parity test excuses over its 48 views. */
+    private static final int FOOTPRINT_KNIFE_EDGES_ALLOWED = 16;
+
+    /**
+     * The level-of-detail stop, on (Luciferase-r8jrw): the shader draws a node smaller than the footprint of the pixel
+     * where the ray meets it as a leaf. The CPU reader has the same stop ({@code ESVTTraversal.setPixelFootprint}),
+     * given each ray's footprint (the angle between the ray and its right neighbour's, times the distance from the
+     * camera), and the shader's picture is the reader's with the stop: within 0.3 percent of the pixels the reader
+     * hits, in both directions, at 16 and 32 pixels (a pixel is wider than a node of depth 5 or 4 there; at 128 pixels the
+     * leaves of depth 6 are wider than a pixel and the stop never fires) from 3, 30 and 300 away. The stop is worth
+     * having and is bounded: on the reader the traversal makes fewer node visits with it (at most 90 percent of those
+     * without it at 16 pixels), a node is drawn at its entry, so
+     * a hit never moves away from the camera, and the ray passes a leaf within the node's diagonal, 1.74 times its
+     * size, which is under 1.74 footprints, so a pixel it lights that the full traversal misses has a pixel the full traversal hits within 2 pixels. Needs a GL 4.3 context
+     * (mesa-software-test, RUN_GPU_TESTS=true).
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    void testTheLevelOfDetailStopMatchesTheReaderReducesVisitsAndBoundsTheError() throws Exception {
+        var errorCallback = GLFWErrorCallback.createPrint(System.err);
+        glfwSetErrorCallback(errorCallback);
+        long window = NULL;
+        try {
+            window = openGlWindow("ESVT level of detail");
+            var scene = com.hellblazer.luciferase.esvt.builder.ContourScenes.sphereMesh(40);
+            var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), 6, scene.grid(), null, scene.triangles());
+            var lookAt = new Vector3f(0.5f, 0.5f, 0.5f);
+            var full = new ESVTTraversal();
+            var lod = new ESVTTraversal();
+            var failures = new ArrayList<String>();
+            for (int size : new int[] { 16, 32 }) {
+                var renderer = new ESVTComputeRenderer(size, size);
+                var memory = new ESVTGPUMemory(data);
+                try {
+                    renderer.initialize();
+                    memory.uploadToGPU();
+                    renderer.uploadData(data);
+                    renderer.setLodStopEnabled(true);
+                    assertTrue(renderer.isLodStopEnabled());
+                    for (float distance : new float[] { 3f, 30f, 300f }) {
+                        var cameras = cameraRing(distance);
+                        for (int cam = 0; cam < cameras.length; cam++) {
+                            float fov = fillingFov(distance);
+                            renderer.renderFrame(memory, cameras[cam], lookAt, fov);
+                            var lit = readLitPixels(renderer.getOutputTexture(), size);
+                            var rays = lookAtRays(cameras[cam], lookAt, fov, size);
+                            boolean[] fullHit = new boolean[size * size];
+                            boolean[] lodHit = new boolean[size * size];
+                            long fullVisits = 0, lodVisits = 0;
+                            double worstError = 0, advance = 0;
+                            for (int i = 0; i < size * size; i++) {
+                                int x = i % size, y = i / size;
+                                var next = lookAtRay(cameras[cam], lookAt, fov, size, x, y, 1.0f, 0.0f);
+                                float angle = (float) Math.sqrt(Math.pow(next.directionX - rays[i].directionX, 2)
+                                                                + Math.pow(next.directionY - rays[i].directionY, 2)
+                                                                + Math.pow(next.directionZ - rays[i].directionZ, 2));
+                                full.setPixelFootprint(0, 0);
+                                lod.setPixelFootprint(0, angle);
+                                var f = full.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0);
+                                var l = lod.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0);
+                                fullHit[i] = f.hit;
+                                lodHit[i] = l.hit;
+                                fullVisits += f.iterations;
+                                lodVisits += l.iterations;
+                                if (f.hit && l.hit) {
+                                    // the stop draws a node at its entry, which is no later than the first leaf inside it
+                                    worstError = Math.max(worstError, (l.t - f.t) / Math.max(f.t, 1e-9));
+                                    advance = Math.max(advance, (f.t - l.t) / Math.max(f.t * angle, 1e-9));
+                                }
+                            }
+                            int cpuHits = 0, missed = 0, shaderOnly = 0, farFromSurface = 0;
+                            for (int i = 0; i < size * size; i++) {
+                                cpuHits += lodHit[i] ? 1 : 0;
+                                if (lodHit[i] && !lit[i]) {
+                                    missed++;
+                                } else if (lit[i] && !lodHit[i]) {
+                                    shaderOnly++;
+                                }
+                                if (lodHit[i] && !fullHit[i] && !hitWithin(fullHit, size, i % size, i / size, 2)) {
+                                    farFromSurface++;
+                                }
+                            }
+                            String view = size + " px, camera " + distance + "/" + cam;
+                            System.out.printf("SHADER_LOD %s: reader hits with the stop %d, shader misses %d, shader-only %d; "
+                                              + "visits %d against %d (%.1f%%); hit moved nearer by %.2f footprints at most, farther by %.1e of its distance; "
+                                              + "lit by the stop with no true hit within 2 pixels %d%n",
+                                              view, cpuHits, missed, shaderOnly, lodVisits, fullVisits, 100.0 * lodVisits / fullVisits,
+                                              advance, worstError, farFromSurface);
+                            if (cpuHits < size * size / 40) {
+                                failures.add(view + ": only " + cpuHits + " hits, the view shows too little");
+                            }
+                            if (missed + shaderOnly > Math.max(2, 0.003 * cpuHits)) {
+                                failures.add(view + ": the shader and the reader with the stop differ at " + missed + " + " + shaderOnly + " pixels");
+                            }
+                            if (worstError > 1e-5) {
+                                failures.add(view + ": the stop moved a hit away from the camera, by " + worstError + " of its distance");
+                            }
+                            if (farFromSurface > 0) {
+                                failures.add(view + ": " + farFromSurface + " pixels lit by the stop have no true hit within 2 pixels");
+                            }
+                            if (size == 16 && lodVisits > 0.9 * fullVisits) {
+                                failures.add(view + ": the stop saves only " + (fullVisits - lodVisits) + " of " + fullVisits + " visits");
+                            }
+                            if (lodVisits > fullVisits) {
+                                failures.add(view + ": the stop adds visits: " + lodVisits + " against " + fullVisits);
+                            }
+                        }
+                    }
+                } finally {
+                    memory.dispose();
+                    renderer.dispose();
                 }
             }
             assertTrue(failures.isEmpty(), String.join("; ", failures));
         } finally {
-            if (renderer != null) {
-                renderer.dispose();
-            }
-            if (memory != null) {
-                memory.dispose();
-            }
             if (window != NULL) {
                 glfwDestroyWindow(window);
             }
-            if (glfwInitialized) {
-                glfwTerminate();
-            }
+            glfwTerminate();
             glfwSetErrorCallback(null);
             errorCallback.free();
         }
+    }
+
+    /** True when a pixel of {@code hit} within {@code radius} pixels (Chebyshev) of (x, y) is set. */
+    private static boolean hitWithin(boolean[] hit, int size, int x, int y, int radius) {
+        for (int dy = -radius; dy <= radius; dy++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                int xx = x + dx, yy = y + dy;
+                if (xx >= 0 && xx < size && yy >= 0 && yy < size && hit[yy * size + xx]) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -1900,6 +2066,9 @@ class ESVTGPUIntegrationTest {
      * other 19; the limits are that count, 1 a view, and one more over the test.
      */
     private static final int KNIFE_EDGES_PER_VIEW = 1;
+
+    /** Knife-edge pixels the resolution-and-distance test excuses in one view: 3 were measured, at 256 pixels from 300 away. */
+    private static final int FOOTPRINT_KNIFE_EDGES_PER_VIEW = 3;
 
     private static final int KNIFE_EDGES_ALLOWED = 2;
 

@@ -162,8 +162,8 @@ class ESVTCubeRootSourcePinTest {
         assertFalse(clSource.contains("float childScale = scaleExp2"));
         assertFalse(compSource.contains("float childScale = scaleExp2"));
         assertEquals(2, count(clSource, "float childScale = tetSize(cv0, cv1, cv2, cv3);"));
-        // the shader visits in the collect scan and the resume loop, each with a leaf and an LOD site
-        assertEquals(4, count(compSource, "float childScale = tetSize(cv0, cv1, cv2, cv3);"));
+        // the shader visits in the collect scan and the resume loop, a leaf and a level-of-detail node sharing one site each
+        assertEquals(2, count(compSource, "float childScale = tetSize(cv0, cv1, cv2, cv3);"));
         assertFalse(compSource.contains("raySize >= scaleExp2"));
     }
 
@@ -262,6 +262,35 @@ class ESVTCubeRootSourcePinTest {
         assertTrue(comp.contains("rayTmin = ray.tmin - tShift;"));
         assertTrue(comp.contains("(childHit.tEntry + tShift) * ray.dir_sz + ray.orig_sz"),
                    "the footprint test uses the distance from the camera");
+    }
+
+    @Test
+    void theLevelOfDetailStopIsOffByDefaultAndTheShaderFootprintComesFromTheProjection() throws Exception {
+        // The pixel-footprint stop is a setting (Luciferase-r8jrw): off in the renderer, the CPU reader and, having none, the
+        // kernel; the shader reads it from bit 3 of the render flags, which the renderer writes from its setter.
+        var comp = squash(compSource);
+        assertTrue(comp.contains("const uint FLAG_LOD_STOP = 8u;"));
+        assertTrue(comp.contains("bool lodStop = (renderFlags.flags & FLAG_LOD_STOP) != 0u;"));
+        assertTrue(comp.contains("bool drawn = isChildLeaf(node, childIdx); if (!drawn && lodStop) {"));
+        assertTrue(comp.contains("float footprint = (childHit.tEntry + tShift) * ray.dir_sz + ray.orig_sz;"),
+                   "the footprint is of the distance from the camera");
+        assertTrue(comp.contains("drawn = footprint >= tetSize(cv0, cv1, cv2, cv3);"));
+        assertEquals(2, comp.split("bool drawn = isChildLeaf", -1).length - 1, "both visit sites");
+        assertTrue(!comp.contains("(1 + t) * 2") && !comp.contains("float pixelSize = 2.0 / float(imageSize"),
+                   "the footprint is not a constant of the width");
+        assertTrue(comp.contains("ray.dir_sz = length(directionNext - ray.direction);"));
+        assertTrue(comp.contains("mat4 invProj = inverse(camera.projMatrix); mat4 invView = inverse(camera.viewMatrix);"),
+                   "rays come from the inverse of the projection and of the view, not of their product");
+        assertTrue(!comp.contains("inverse(camera.projMatrix * camera.viewMatrix)"));
+
+        var flag = Class.forName("com.hellblazer.luciferase.esvt.gpu.ESVTComputeRenderer").getDeclaredField("FLAG_LOD_STOP");
+        flag.setAccessible(true);
+        assertEquals(8, flag.getInt(null), "the renderer's bit is the shader's");
+        assertTrue(!new com.hellblazer.luciferase.esvt.gpu.ESVTComputeRenderer(8, 8).isLodStopEnabled(), "the renderer's stop is off by default");
+        var lodField = com.hellblazer.luciferase.esvt.traversal.ESVTTraversal.class.getDeclaredField("pixelPerDistance");
+        lodField.setAccessible(true);
+        assertEquals(0f, lodField.getFloat(new com.hellblazer.luciferase.esvt.traversal.ESVTTraversal()), 0f, "the reader's stop is off by default");
+        assertTrue(!squash(clSource).contains("footprint"), "the kernel has no stop");
     }
 
     @Test
