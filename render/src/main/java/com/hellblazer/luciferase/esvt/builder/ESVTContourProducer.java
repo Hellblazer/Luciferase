@@ -88,8 +88,8 @@ final class ESVTContourProducer {
     // Scratch of contourFromTriangles, reused for every leaf. The producer serves one build on one thread.
     private final double[][] planes = new double[4][4];
     private final double[][] tetFrame = new double[4][3];
-    private double[] clipIn = new double[3 * 16];
-    private double[] clipOut = new double[3 * 16];
+    private final double[] clipIn = new double[3 * 64];
+    private final double[] clipOut = new double[3 * 64];
     private double[] kept = new double[3 * 16 * 8];
     private int fromTriangles;
 
@@ -604,12 +604,17 @@ final class ESVTContourProducer {
             planes[f][3] = d;
         }
 
-        // Each triangle is clipped to the four planes in two reused buffers; the vertices of the polygons that
-        // survive are kept in one flat array, for the slab's extent once the normal is known
+        // Each triangle is clipped to the four planes of the closed tetrahedron in two reused buffers; the vertices of
+        // the pieces that survive are kept in one flat array, for the slab's extent once the normal is known. A piece
+        // can be a polygon, a segment or a point: a triangle that only touches the tetrahedron (along an edge shared
+        // with the neighbouring leaves, or at a vertex) still has its contact in the closure of this leaf, and a ray
+        // that runs in a face plane enters the leaves that have that face and not the ones that only touch it, so
+        // the slab of every leaf whose closure holds a point of the surface must hold that point.
         int keptLen = 0;
-        double sx = 0, sy = 0, sz = 0;
-        boolean haveReference = false;
-        double rx = 0, ry = 0, rz = 0;
+        double sx = 0, sy = 0, sz = 0;       // area-weighted normals of the polygons
+        double tx = 0, ty = 0, tz = 0;       // unit normals of the triangles that only touch
+        boolean haveReference = false, haveTouchReference = false;
+        double rx = 0, ry = 0, rz = 0, qx = 0, qy = 0, qz = 0;
         for (int t : triangleIndices) {
             var in = clipIn;
             var out = clipOut;
@@ -618,14 +623,18 @@ final class ESVTContourProducer {
                 in[3 * c + 1] = ((triangles[9 * t + 3 * c + 1] / COORDINATE_RANGE) - ay) / h;
                 in[3 * c + 2] = ((triangles[9 * t + 3 * c + 2] / COORDINATE_RANGE) - az) / h;
             }
+            // the triangle's own normal, for a piece with no area
+            double ex = in[3] - in[0], ey = in[4] - in[1], ez = in[5] - in[2];
+            double fx = in[6] - in[0], fy = in[7] - in[1], fz = in[8] - in[2];
+            double tnx = ey * fz - ez * fy, tny = ez * fx - ex * fz, tnz = ex * fy - ey * fx;
             int count = 3;
-            for (int f = 0; f < 4 && count >= 3; f++) {
+            for (int f = 0; f < 4 && count >= 1; f++) {
                 count = clip(in, count, planes[f], out);
                 var swap = in;
                 in = out;
                 out = swap;
             }
-            if (count < 3) {
+            if (count < 1) {
                 continue;
             }
             // area vector of the clipped polygon (a fan from vertex 0)
@@ -637,31 +646,54 @@ final class ESVTContourProducer {
                 ny += uz * vx - ux * vz;
                 nz += ux * vy - uy * vx;
             }
-            double area2 = Math.sqrt(nx * nx + ny * ny + nz * nz);
-            if (area2 < 1e-12) {
-                continue; // the triangle only touches the tetrahedron
-            }
             if (keptLen + 3 * count > kept.length) {
                 kept = java.util.Arrays.copyOf(kept, Math.max(2 * kept.length, keptLen + 3 * count));
             }
             System.arraycopy(in, 0, kept, keptLen, 3 * count);
             keptLen += 3 * count;
-            if (!haveReference) {
-                haveReference = true;
-                rx = nx;
-                ry = ny;
-                rz = nz;
+            double area2 = Math.sqrt(nx * nx + ny * ny + nz * nz);
+            if (area2 >= 1e-12) {
+                if (!haveReference) {
+                    haveReference = true;
+                    rx = nx;
+                    ry = ny;
+                    rz = nz;
+                }
+                double sign = nx * rx + ny * ry + nz * rz < 0 ? -1 : 1;
+                sx += sign * nx;
+                sy += sign * ny;
+                sz += sign * nz;
+            } else {
+                double tl = Math.sqrt(tnx * tnx + tny * tny + tnz * tnz);
+                if (tl > 0) {
+                    tnx /= tl;
+                    tny /= tl;
+                    tnz /= tl;
+                    if (!haveTouchReference) {
+                        haveTouchReference = true;
+                        qx = tnx;
+                        qy = tny;
+                        qz = tnz;
+                    }
+                    double sign = tnx * qx + tny * qy + tnz * qz < 0 ? -1 : 1;
+                    tx += sign * tnx;
+                    ty += sign * tny;
+                    tz += sign * tnz;
+                }
             }
-            double sign = nx * rx + ny * ry + nz * rz < 0 ? -1 : 1;
-            sx += sign * nx;
-            sy += sign * ny;
-            sz += sign * nz;
         }
         if (keptLen == 0) {
             skippedNoTriangle++;
             return EMPTY_SLAB;
         }
         double len = Math.sqrt(sx * sx + sy * sy + sz * sz);
+        if (len < 1e-12) {
+            // only contact, no area: the normal of the triangles that touch
+            sx = tx;
+            sy = ty;
+            sz = tz;
+            len = Math.sqrt(sx * sx + sy * sy + sz * sz);
+        }
         if (len < 1e-12) {
             skippedNoTriangle++;
             return 0;

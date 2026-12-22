@@ -322,4 +322,55 @@ class ESVTContourProducerTest {
                        + ESVTContourProducer.FLOAT_PLANE_ERROR);
         }
     }
+
+    /** The contour's slab holds the point {@code p} (unit cube, the leaf's anchor at the origin and size 1)? */
+    private static boolean slabHolds(int contour, double[] p) {
+        var n = com.hellblazer.luciferase.esvt.core.ESVTContour.decodeNormal(contour);
+        var pt = com.hellblazer.luciferase.esvt.core.ESVTContour.decodePosThick(contour);
+        double s = n.x * p[0] + n.y * p[1] + n.z * p[2];
+        return Math.abs(s - pt[0]) <= pt[1] / 2;
+    }
+
+    /**
+     * A triangle that only touches a leaf, along an edge the leaf shares with others or at one of its vertices, has
+     * its contact in the closure of the leaf, and a ray that runs in a face plane enters the leaves that have that
+     * face and not the ones that only touch it. So the leaf needs a slab that holds the contact, not the empty slab.
+     * (Depth 9, the sheet of {@code ESVTContourClipTest}: 9 of 698 rays missed, because the leaves the rays entered held
+     * the contact on the cube diagonal and had the empty slab.)
+     */
+    @Test
+    void aTriangleThatOnlyTouchesTheLeafGetsASlabHoldingTheContact() {
+        float range = 1 << 21;
+        var voxels = List.of(new Point3i(0, 0, 0));
+        // the type 0 tetrahedron of the unit cube: x >= z >= y
+        var tet = new float[] { 0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1, 1 };
+        // plane x = y holds the cube diagonal (0,0,0)-(1,1,1), which the tetrahedron has as an edge and which is the
+        // only place it meets that plane
+        var edgeTriangle = new double[] { -1, -1, 2, 2, 2, 2, 0.5, 0.5, -3 };
+        // plane x = 0 meets the tetrahedron in the vertex (0,0,0) (a plane through (1,1,1) puts the slab out of the
+        // encodable range of the contour, and the leaf then has no contour at all)
+        var vertexTriangle = new double[] { 0, -1, -1, 0, 1, -1, 0, 0, 2 };
+        for (var c : new Object[][] { { edgeTriangle, new double[] { 0.5, 0.5, 0.5 }, "an edge" },
+                                      { vertexTriangle, new double[] { 0, 0, 0 }, "a vertex" } }) {
+            var t = (double[]) c[0];
+            var tetreeUnits = new double[9];
+            for (int i = 0; i < 9; i++) {
+                tetreeUnits[i] = t[i] * range;
+            }
+            var producer = new ESVTContourProducer(voxels, null, 0.001f, range / 64, 0f, 0f, 0f, tetreeUnits);
+            int contour = producer.contourFor(tet, 0f, 0f, 0f, new int[] { 0 }, new int[] { 0 });
+            assertNotEquals(ESVTContourProducer.EMPTY_SLAB, contour, "a triangle touching the leaf at " + c[2]
+                                                                     + " is not 'no triangle crosses the leaf'");
+            assertNotEquals(0, contour, "a contour is written for the contact at " + c[2]);
+            assertTrue(slabHolds(contour, (double[]) c[1]), "the slab holds the contact at " + c[2]);
+        }
+        // a triangle that does not reach the leaf at all
+        var far = new double[] { 5, 5, 5, 6, 5, 5, 5, 6, 5 };
+        for (int i = 0; i < 9; i++) {
+            far[i] *= range;
+        }
+        var producer = new ESVTContourProducer(voxels, null, 0.001f, range / 64, 0f, 0f, 0f, far);
+        assertEquals(ESVTContourProducer.EMPTY_SLAB, producer.contourFor(tet, 0f, 0f, 0f, new int[] { 0 }, new int[] { 0 }),
+                     "a triangle that does not touch the leaf leaves it the empty slab");
+    }
 }

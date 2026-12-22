@@ -200,12 +200,29 @@ class ESVTCubeRootSourcePinTest {
         assertEquals(cpu, Float.parseFloat(kernel.group(1)), 0f, "the kernel value");
         assertEquals(cpu, Float.parseFloat(shader.group(1)), 0f, "the shader value");
 
+        // The slack grows with the depth: the larger of BOUNDARY_TOLERANCE and the float error of a position over the
+        // triangle's edge. A ray along an edge that several leaves share enters none of them at depth 9 with the
+        // constant alone (the clip then drops the hit); the float error constant is pinned the same way.
+        var errField = com.hellblazer.luciferase.esvt.traversal.MollerTrumboreIntersection.class
+                                                                                         .getDeclaredField("BOUNDARY_FLOAT_ERROR");
+        errField.setAccessible(true);
+        float cpuError = errField.getFloat(null);
+        var kernelError = Pattern.compile("#define BOUNDARY_FLOAT_ERROR ([0-9.eE+-]+)f").matcher(clSource);
+        assertTrue(kernelError.find(), "the kernel defines BOUNDARY_FLOAT_ERROR");
+        var shaderError = Pattern.compile("const float BOUNDARY_FLOAT_ERROR = ([0-9.eE+-]+);").matcher(compSource);
+        assertTrue(shaderError.find(), "the shader declares BOUNDARY_FLOAT_ERROR");
+        assertEquals(4e-7f, cpuError, 0f, "the CPU value");
+        assertEquals(cpuError, Float.parseFloat(kernelError.group(1)), 0f, "the kernel value");
+        assertEquals(cpuError, Float.parseFloat(shaderError.group(1)), 0f, "the shader value");
+
         var cl = squash(clSource);
-        assertTrue(cl.contains("u < -BOUNDARY_TOLERANCE || u > 1.0f + BOUNDARY_TOLERANCE"));
-        assertTrue(cl.contains("v < -BOUNDARY_TOLERANCE || u + v > 1.0f + BOUNDARY_TOLERANCE"));
+        assertTrue(cl.contains("float tol = max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / length(edge1));"));
+        assertTrue(cl.contains("u < -tol || u > 1.0f + tol"));
+        assertTrue(cl.contains("v < -tol || u + v > 1.0f + tol"));
         var comp = squash(compSource);
-        assertTrue(comp.contains("u < -BOUNDARY_TOLERANCE || u > 1.0 + BOUNDARY_TOLERANCE"));
-        assertTrue(comp.contains("v < -BOUNDARY_TOLERANCE || u + v > 1.0 + BOUNDARY_TOLERANCE"));
+        assertTrue(comp.contains("float tol = max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / length(edge1));"));
+        assertTrue(comp.contains("u < -tol || u > 1.0 + tol"));
+        assertTrue(comp.contains("v < -tol || u + v > 1.0 + tol"));
     }
 
     @Test

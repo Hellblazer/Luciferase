@@ -19,6 +19,10 @@
 // Slack on the barycentric bounds of a triangle hit, the same as MollerTrumboreIntersection.BOUNDARY_TOLERANCE: a
 // ray in a plane two root tetrahedra share crosses a tetrahedron along edges, where u or v is 0 or u + v is 1
 #define BOUNDARY_TOLERANCE 1e-5f
+// The float error of a ray's position against a triangle, in the unit cube (MollerTrumboreIntersection.BOUNDARY_FLOAT_ERROR):
+// the slack is the larger of BOUNDARY_TOLERANCE and this over the triangle's edge, so a ray that touches a deep leaf only
+// along an edge or at a vertex still enters it
+#define BOUNDARY_FLOAT_ERROR 4e-7f
 
 // Slack on the barycentric coordinates of the "origin is inside" test (pointInTetrahedron), the same as
 // MollerTrumboreIntersection.INSIDE_TOLERANCE.
@@ -382,15 +386,16 @@ TriangleHit intersectTriangle(float3 rayOrigin, float3 rayDir,
     float f = 1.0f / a;
     float3 s = rayOrigin - v0;
     float u = f * dot(s, h);
+    float tol = max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / length(edge1));
 
-    if (u < -BOUNDARY_TOLERANCE || u > 1.0f + BOUNDARY_TOLERANCE) {
+    if (u < -tol || u > 1.0f + tol) {
         return result;
     }
 
     float3 q = cross(s, edge1);
     float v = f * dot(rayDir, q);
 
-    if (v < -BOUNDARY_TOLERANCE || u + v > 1.0f + BOUNDARY_TOLERANCE) {
+    if (v < -tol || u + v > 1.0f + tol) {
         return result;
     }
 

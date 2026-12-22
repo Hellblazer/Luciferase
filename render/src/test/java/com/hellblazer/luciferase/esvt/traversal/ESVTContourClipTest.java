@@ -52,7 +52,7 @@ class ESVTContourClipTest {
     }
 
     /** The mesh triangles in the unit cube the readers see, nine doubles each. */
-    private static double[] unitTriangles(ContourScenes.Scene scene) {
+    static double[] unitTriangles(ContourScenes.Scene scene) {
         var fx = new ContourFixtures(scene.grid());
         var g = scene.triangles();
         var out = new double[g.length];
@@ -63,7 +63,7 @@ class ESVTContourClipTest {
     }
 
     /** The distance along the ray to the nearest triangle, or +infinity; Moller-Trumbore, doubles, no culling. */
-    private static double meshT(double[] tri, double[] o, double[] d) {
+    static double meshT(double[] tri, double[] o, double[] d) {
         double best = Double.POSITIVE_INFINITY;
         for (int t = 0; t < tri.length; t += 9) {
             double e1x = tri[t + 3] - tri[t], e1y = tri[t + 4] - tri[t + 1], e1z = tri[t + 5] - tri[t + 2];
@@ -235,19 +235,173 @@ class ESVTContourClipTest {
      * for a camera two units away) is a tenth of a percent of the leaf and reaches the slab's padding of 1e-4 of the
      * leaf, so a hit at the slab's edge can be dropped. Every ray the mesh meets must hit.
      *
-     * <p>The ray lattice is shifted off the dyadic planes. Unshifted, 9 of the sheet's 698 rays miss: each lies in a
-     * face plane of the leaves and meets the sheet exactly on the diagonal edge that six leaves share, where which
-     * leaves the ray enters is decided by rounding (the traversal enters the ones the sheet only touches). A known
-     * limit of the clip, see the README.
+     * <p>The lattice is the one of the other scenes, with the image plane on a dyadic grid: 9 of the sheet's 698 rays
+     * lie in a face plane of the leaves and meet the sheet exactly on the diagonal edge that six leaves share. The
+     * traversal enters the leaves that have that face and not the two the sheet cuts, which only touch the ray at that
+     * point, so the leaves it did enter had to hold the contact: a leaf the triangle only touches got the empty slab.
+     * The producer now keeps the contact with the closed leaf, a segment or a point as well as a polygon.
      */
     @Test
     void aDeepTreeClipsNoRayTheMeshMeets() throws Exception {
+        var scene = ContourScenes.sheetMesh(40);
+        var f = threeWays(scene, true, 9);
+        assertTrue(f[0].meshHits > 500, "the sheet must meet at least 500 rays, got " + f[0].meshHits);
+        assertEquals(0, f[0].falseNegatives, "the plain tree misses no ray the mesh meets");
+        assertEquals(0, f[2].falseNegatives, "the clip drops " + f[2].falseNegatives + " of " + f[0].meshHits
+                                             + " rays the mesh meets");
+    }
+
+    /** The same scene with the lattice moved off the dyadic planes of the leaves. */
+    @Test
+    void aDeepTreeClipsNoRayOfAShiftedLattice() throws Exception {
         var scene = ContourScenes.sheetMesh(40);
         var f = threeWays(scene, true, 9, 0.000613, -0.000377);
         assertTrue(f[0].meshHits > 500, "the sheet must meet at least 500 rays, got " + f[0].meshHits);
         assertEquals(0, f[0].falseNegatives, "the plain tree misses no ray the mesh meets");
         assertEquals(0, f[2].falseNegatives, "the clip drops " + f[2].falseNegatives + " of " + f[0].meshHits
                                              + " rays the mesh meets");
+    }
+
+    /** Rays are {origin xyz, direction xyz}. */
+    static void addLines(java.util.List<double[]> rays, int budget, double[] lo, double[] hi, double h,
+                                 int family) {
+        // family 0: in a face plane of the axis-aligned kind: x lattice, y free, along z (and the two rotations)
+        // family 1: in a diagonal face plane: x - y lattice, x free, along z (and rotations)
+        // family 2: on a cube edge parallel to an axis: x and y lattice, along z (and rotations)
+        // family 3: on a face diagonal of a cube: (x - y, z) lattice, along (1,1,0) (and rotations)
+        // family 4: on the main diagonal of a cube: (x - z, y - z) lattice, along (1,1,1)
+        var found = new java.util.ArrayList<double[]>();
+        for (int rot = 0; rot < (family == 4 ? 1 : 3); rot++) {
+            int w = rot, u = (rot + 1) % 3, v = (rot + 2) % 3; // the ray axis and two transverse axes
+            double c = Math.sqrt(0.5), c3 = 1 / Math.sqrt(3.0);
+            if (family <= 2) {
+                int iu0 = (int) Math.ceil(lo[u] / h), iu1 = (int) Math.floor(hi[u] / h);
+                int iv0 = (int) Math.ceil(lo[v] / h), iv1 = (int) Math.floor(hi[v] / h);
+                int steps = 60;
+                for (int a = iu0; a <= iu1; a++) {
+                    if (family == 0 || family == 1) {
+                        for (int k = 0; k < steps; k++) {
+                            double free = lo[v] + (k + 0.37) * (hi[v] - lo[v]) / steps;
+                            double uu = family == 0 ? a * h : free; // family 1: u - v = a h
+                            double vv = family == 0 ? free : free - a * h;
+                            if (family == 1 && (vv < lo[v] - 1 || vv > hi[v] + 1)) {
+                                continue;
+                            }
+                            var o = new double[6];
+                            o[w] = -0.25;
+                            o[u] = uu;
+                            o[v] = vv;
+                            o[3 + w] = 1;
+                            found.add(o);
+                        }
+                    } else {
+                        for (int b = iv0; b <= iv1; b++) {
+                            var o = new double[6];
+                            o[w] = -0.25;
+                            o[u] = a * h;
+                            o[v] = b * h;
+                            o[3 + w] = 1;
+                            found.add(o);
+                        }
+                    }
+                }
+            } else if (family == 3) {
+                // along (u + v): lines (u - v = s h, w = k h)
+                int s0 = (int) Math.floor((lo[u] - hi[v]) / h), s1 = (int) Math.ceil((hi[u] - lo[v]) / h);
+                int k0 = (int) Math.ceil(lo[w] / h), k1 = (int) Math.floor(hi[w] / h);
+                for (int sIdx = s0; sIdx <= s1; sIdx++) {
+                    for (int k = k0; k <= k1; k++) {
+                        var o = new double[6];
+                        o[u] = -0.25;
+                        o[v] = -0.25 - sIdx * h;
+                        o[w] = k * h;
+                        o[3 + u] = c;
+                        o[3 + v] = c;
+                        found.add(o);
+                    }
+                }
+            } else {
+                int a0 = (int) Math.floor((lo[0] - hi[2]) / h), a1 = (int) Math.ceil((hi[0] - lo[2]) / h);
+                int b0 = (int) Math.floor((lo[1] - hi[2]) / h), b1 = (int) Math.ceil((hi[1] - lo[2]) / h);
+                for (int a = a0; a <= a1; a++) {
+                    for (int b = b0; b <= b1; b++) {
+                        found.add(new double[] { -0.25 + a * h, -0.25 + b * h, -0.25, c3, c3, c3 });
+                    }
+                }
+            }
+        }
+        // keep at most the budget, evenly
+        int stride = Math.max(1, found.size() / budget);
+        for (int i = 0; i < found.size(); i += stride) {
+            rays.add(found.get(i));
+        }
+    }
+
+    private static final String[] FAMILIES = { "in a face plane", "in a diagonal face plane", "on a cube edge",
+                                               "on a face diagonal", "on the main diagonal" };
+
+    /**
+     * Rays built to lie in the face planes of the leaves, along the edges that several leaves share and through their
+     * vertices, at depth 6 and 9: every one the mesh meets and the plain reader hits must hit with the clip. These are
+     * the rays on which the leaves a ray enters are not the ones that hold the surface (the leaves that only touch the
+     * ray's line at the contact point are not entered), so every leaf that holds a point of the surface in its closure
+     * needs that point in its slab.
+     */
+    @Test
+    void aRayInAFacePlaneOrAlongASharedEdgeLosesNoHit() throws Exception {
+        record Case(ContourScenes.Scene scene, int depth) {
+        }
+        var cases = new Case[] { new Case(ContourScenes.sheetMesh(40), 9), new Case(ContourScenes.sheetMesh(40), 6),
+                                 new Case(ContourScenes.sphereMesh(40), 6), new Case(ContourScenes.boxesMesh(40), 6),
+                                 new Case(ContourScenes.tiltedCubeMesh(40), 6) };
+        int total = 0, totalDropped = 0;
+        var failures = new java.util.ArrayList<String>();
+        for (var cs : cases) {
+            var scene = cs.scene();
+            var data = new ESVTBuilder().buildFromVoxels(scene.voxels(), cs.depth(), scene.grid(), null, scene.triangles());
+            var tri = unitTriangles(scene);
+            var lo = new double[] { 1, 1, 1 };
+            var hi = new double[] { 0, 0, 0 };
+            for (int i = 0; i < tri.length; i++) {
+                lo[i % 3] = Math.min(lo[i % 3], tri[i]);
+                hi[i % 3] = Math.max(hi[i % 3], tri[i]);
+            }
+            double h = 1.0 / (1 << cs.depth());
+            var plain = new ESVTTraversal();
+            var clip = new ESVTTraversal();
+            for (int family = 0; family < FAMILIES.length; family++) {
+                var rays = new java.util.ArrayList<double[]>();
+                addLines(rays, 12_000, lo, hi, h, family);
+                int meshHits = 0, plainMiss = 0, dropped = 0;
+                for (var r : rays) {
+                    var d = new double[] { (float) r[3], (float) r[4], (float) r[5] };
+                    var ray = new ESVTRay((float) r[0], (float) r[1], (float) r[2], (float) r[3], (float) r[4], (float) r[5]);
+                    double truth = meshT(tri, new double[] { (float) r[0], (float) r[1], (float) r[2] }, d);
+                    if (!Double.isFinite(truth)) {
+                        continue;
+                    }
+                    meshHits++;
+                    var rp = plain.castRay(ray, data.nodes(), null, data.farPointers(), 0);
+                    var rc = clip.castRay(new ESVTRay((float) r[0], (float) r[1], (float) r[2], (float) r[3], (float) r[4],
+                                                      (float) r[5]), data.nodes(), data.contours(), data.farPointers(), 0);
+                    if (!rp.hit) {
+                        plainMiss++;
+                    } else if (!rc.hit) {
+                        dropped++;
+                    }
+                }
+                System.out.printf("LATTICE %s depth %d, rays %s: %d cast, mesh hit %d, plain misses %d, clip drops %d%n",
+                                  scene.name(), cs.depth(), FAMILIES[family], rays.size(), meshHits, plainMiss, dropped);
+                total += meshHits;
+                totalDropped += dropped;
+                if (dropped > 0) {
+                    failures.add(scene.name() + " depth " + cs.depth() + ", rays " + FAMILIES[family] + ": the clip drops "
+                                 + dropped + " of " + meshHits + " rays the mesh meets");
+                }
+            }
+        }
+        assertTrue(total > 20_000, "the lattice rays must put thousands of hits on the meshes, got " + total);
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
     }
 
     @Test

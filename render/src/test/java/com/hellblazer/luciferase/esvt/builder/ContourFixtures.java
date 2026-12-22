@@ -407,6 +407,11 @@ public final class ContourFixtures {
 
     /** Smallest barycentric coordinate of {@code p} in the tetrahedron: positive inside, negative outside. */
     public static double minBarycentric(float[] verts, float[] p) {
+        return minBarycentric(verts, new double[] { p[0], p[1], p[2] });
+    }
+
+    /** As above, for a point in doubles: a point on a face of a leaf is not pushed off it by float rounding. */
+    public static double minBarycentric(float[] verts, double[] p) {
         double total = signedVolume(verts, -1, p);
         double min = Double.MAX_VALUE;
         for (int i = 0; i < 4; i++) {
@@ -415,7 +420,7 @@ public final class ContourFixtures {
         return min;
     }
 
-    private static double signedVolume(float[] verts, int replaced, float[] p) {
+    private static double signedVolume(float[] verts, int replaced, double[] p) {
         var v = new double[4][3];
         for (int i = 0; i < 4; i++) {
             for (int k = 0; k < 3; k++) {

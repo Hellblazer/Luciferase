@@ -53,6 +53,18 @@ public final class MollerTrumboreIntersection {
     static final float BOUNDARY_TOLERANCE = 1e-5f;
 
     /**
+     * The float error of the ray's position relative to a triangle, in the unit cube: the origin and the triangle's
+     * vertex each carry a rounding of up to half an ulp of a coordinate below 1 (6e-8), the difference of the two and the
+     * products that follow add a few more, so a position is known to about 3e-7. In barycentric units of a triangle with
+     * edge {@code e} that is {@code 3e-7 / e}, 1.5e-4 for a leaf of depth 9 (an edge of 1/512), 1.2e-3 at depth 12, where
+     * the constant {@link #BOUNDARY_TOLERANCE} is 1e-5 and misses a ray that touches a leaf only along an edge or at
+     * a vertex (a ray that runs along an edge shared by several leaves enters none of them at depth 9). The slack on a
+     * triangle hit is the larger of the two; 4e-7 holds the 3e-7 with margin. The same constant, with the same value,
+     * is in the kernel and the shader (Luciferase-r8jrw).
+     */
+    static final float BOUNDARY_FLOAT_ERROR = 4e-7f;
+
+    /**
      * Slack on the barycentric coordinates of the "origin is inside" test ({@link #containsPoint}): a coordinate of
      * -INSIDE_TOLERANCE still counts as inside. The same constant, with the same value, is in the kernel's and the
      * shader's {@code pointInTetrahedron} (Luciferase-r8jrw).
@@ -160,9 +172,10 @@ public final class MollerTrumboreIntersection {
         // s = rayOrigin - v0
         s.set(rayOrigin.x - v0.x, rayOrigin.y - v0.y, rayOrigin.z - v0.z);
 
+        float tol = Math.max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / (float) Math.sqrt(edge1.dot(edge1)));
         // u = f * (s · h)
         float u = f * s.dot(h);
-        if (u < -BOUNDARY_TOLERANCE || u > 1.0f + BOUNDARY_TOLERANCE) {
+        if (u < -tol || u > 1.0f + tol) {
             return false;
         }
 
@@ -171,7 +184,7 @@ public final class MollerTrumboreIntersection {
 
         // v = f * (rayDir · q)
         float v = f * rayDir.dot(q);
-        if (v < -BOUNDARY_TOLERANCE || u + v > 1.0f + BOUNDARY_TOLERANCE) {
+        if (v < -tol || u + v > 1.0f + tol) {
             return false;
         }
 
