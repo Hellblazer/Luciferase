@@ -415,8 +415,8 @@ class DeadReckoningEstimatorTest {
         // Attempt to predict with earlier timestamp (should handle gracefully)
         var predicted = estimator.predict(ghost, 1500L);  // 500ms in past
 
-        // Should either clamp to current position or handle gracefully
-        assertNotNull(predicted, "Should handle negative time delta");
+        // The linear model runs backwards: 500 ms at 5 units a second
+        assertEquals(new Point3f(7.5f, 0, 0), predicted);
     }
 
     @Test
@@ -480,7 +480,7 @@ class DeadReckoningEstimatorTest {
         // Should handle gracefully (no NPE)
         var predicted = estimator.predict(ghost, 1100L);
 
-        assertNotNull(predicted, "Should handle first update gracefully");
+        assertEquals(new Point3f(10.2f, 5, 0), predicted, "100 ms at 2 units a second, with no correction");
     }
 
     /**

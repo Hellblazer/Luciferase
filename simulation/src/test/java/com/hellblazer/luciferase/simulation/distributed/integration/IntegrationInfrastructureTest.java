@@ -58,10 +58,16 @@ class IntegrationInfrastructureTest {
      */
     @Test
     void testAllUtilitiesInstantiation() {
-        // All utilities should be non-null
-        assertNotNull(testClock, "TestClock should be instantiated");
-        assertNotNull(accountant, "EntityAccountant should be instantiated");
-        assertNotNull(heapMonitor, "HeapMonitor should be instantiated");
+        assertEquals(1_000_000L, testClock.currentTimeMillis());
+
+        var bubble = UUID.randomUUID();
+        var entity = UUID.randomUUID();
+        assertEquals(java.util.Map.of(), accountant.getDistribution());
+        accountant.register(bubble, entity);
+        assertEquals(java.util.Map.of(bubble, 1), accountant.getDistribution());
+
+        assertFalse(heapMonitor.isRunning());
+        assertTrue(heapMonitor.getSnapshots().isEmpty(), "no snapshot before start");
     }
 
     /**

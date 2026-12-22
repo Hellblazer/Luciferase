@@ -84,9 +84,7 @@ class TetreeNeighborFinderTest {
 
         var neighbors = finder.findNeighbors(key);
 
-        assertThat(neighbors).isNotNull();
-        // At level 1, should have neighbors (siblings and edge-adjacent)
-        // Variable count expected (4-12)
+        assertThat(neighbors).containsExactlyInAnyOrderElementsOf(vertexSharing(key));
     }
 
     @Test
@@ -251,8 +249,7 @@ class TetreeNeighborFinderTest {
 
         var neighbors = finder.findNeighbors(deepKey);
 
-        assertThat(neighbors).isNotNull();
-        // Should complete without error even at deep levels
+        assertThat(neighbors).containsExactlyInAnyOrderElementsOf(vertexSharing(deepKey));
     }
 
     @Test
@@ -335,4 +332,31 @@ class TetreeNeighborFinderTest {
             assertThat(neighbors.size()).isBetween(0, 70);
         }
     }
+
+    /** Every tetrahedron of the key's level that shares a vertex with it, found by comparing coordinates. */
+    private static java.util.Set<TetreeKey<?>> vertexSharing(TetreeKey<?> key) {
+        var tet = Tet.tetrahedron(key);
+        var h = com.hellblazer.luciferase.lucien.Constants.lengthAtLevel(tet.l());
+        var limit = com.hellblazer.luciferase.lucien.Constants.lengthAtLevel((byte) 0);
+        var own = java.util.Set.of(tet.coordinates());
+        var expected = new java.util.HashSet<TetreeKey<?>>();
+        for (int dx = -h; dx <= h; dx += h) {
+            for (int dy = -h; dy <= h; dy += h) {
+                for (int dz = -h; dz <= h; dz += h) {
+                    int x = tet.x() + dx, y = tet.y() + dy, z = tet.z() + dz;
+                    if (x < 0 || y < 0 || z < 0 || x >= limit || y >= limit || z >= limit) {
+                        continue;
+                    }
+                    for (byte type = 0; type < 6; type++) {
+                        var other = new Tet(x, y, z, tet.l(), type);
+                        if (!other.equals(tet) && java.util.Arrays.stream(other.coordinates()).anyMatch(own::contains)) {
+                            expected.add(other.tmIndex());
+                        }
+                    }
+                }
+            }
+        }
+        return expected;
+    }
+
 }
