@@ -350,6 +350,27 @@ public class ESVTBuilder {
      */
     public ESVTData buildFromVoxels(List<Point3i> voxels, int maxDepth, int gridResolution,
                                     List<Vector3f> normals) {
+        return buildFromVoxels(voxels, maxDepth, gridResolution, normals, null);
+    }
+
+    /**
+     * Build ESVT from voxel coordinates and the triangles of the surface they came from.
+     *
+     * <p>{@code triangles} holds nine floats per triangle (three vertices, x y z each) in the voxel grid's coordinates:
+     * the frame {@code TriangleVoxelizer} voxelises in, where voxel {@code i} spans {@code [i, i + 1]}. Each leaf is
+     * given the triangles that cross it, and its contour slab is the extent of those triangles inside the leaf along
+     * the leaf's normal, so the slab holds the surface instead of the voxels that stand for it. Without triangles
+     * ({@code null}, a voxel file) the slab is the voxel boxes' projection grown by half a voxel
+     * ({@link ESVTContourProducer#SURFACE_REACH}).
+     *
+     * @param triangles nine floats per triangle in voxel-grid coordinates, or null
+     * @see #buildFromVoxels(List, int, int, List)
+     */
+    public ESVTData buildFromVoxels(List<Point3i> voxels, int maxDepth, int gridResolution,
+                                    List<Vector3f> normals, float[] triangles) {
+        if (triangles != null && triangles.length % 9 != 0) {
+            throw new IllegalArgumentException("triangles holds nine floats per triangle, got " + triangles.length);
+        }
         if (normals != null && voxels != null && normals.size() != voxels.size()) {
             throw new IllegalArgumentException("normals must run parallel to voxels: " + normals.size()
                                                + " normals for " + voxels.size() + " voxels");
@@ -373,7 +394,9 @@ public class ESVTBuilder {
         var leafVoxels = new LinkedHashMap<NodeId, int[]>();
         var leafTets = new LinkedHashMap<NodeId, Tet>();
         var placed = new boolean[voxels.size()];
-        enumerateLeaves(voxelBoxes(voxels, frame), voxels.size(), maxDepth, (tet, type, level, meets) -> {
+        var leafTriangleIndices = new HashMap<NodeId, int[]>();
+        var tetreeTriangles = triangles == null || triangles.length == 0 ? null : triangleTetreeCoordinates(triangles, frame);
+        enumerateLeaves(voxelBoxes(voxels, frame), voxels.size(), tetreeTriangles, maxDepth, (tet, type, level, meets, tris) -> {
             if (leafTets.size() >= maxLeaves) {
                 throw new TreeTooLargeException(maxDepth, maxLeaves);
             }
@@ -387,6 +410,9 @@ public class ESVTBuilder {
             var id = NodeId.of(leaf);
             leafTets.put(id, leaf);
             leafVoxels.put(id, meets);
+            if (tetreeTriangles != null) {
+                leafTriangleIndices.put(id, tris);
+            }
             for (int idx : meets) {
                 placed[idx] = true;
             }
@@ -406,16 +432,47 @@ public class ESVTBuilder {
         ESVTContourProducer contourProducer = null;
         if (contourError < NO_CONTOURS) {
             contourProducer = new ESVTContourProducer(voxels, normals, contourError, frame.scale(),
-                                                      frame.offsetX(), frame.offsetY(), frame.offsetZ());
+                                                      frame.offsetX(), frame.offsetY(), frame.offsetZ(),
+                                                      tetreeTriangles);
         }
-        return assemble(new ArrayList<>(leafTets.values()), leafVoxels, contourProducer, frame.gridResolution(),
-                        voxels);
+        leafTriangles = tetreeTriangles == null ? null : leafTriangleIndices;
+        try {
+            return assemble(new ArrayList<>(leafTets.values()), leafVoxels, contourProducer, frame.gridResolution(),
+                            voxels);
+        } finally {
+            leafTriangles = null;
+        }
     }
 
-    /** Receives each leaf of {@link #descend}: its vertices (Tetree units), type, level, and the voxels that meet it. */
+    /**
+     * The triangles of the source surface that cross each leaf, by leaf, for the build in progress; null when the
+     * build has no triangles.
+     */
+    private Map<NodeId, int[]> leafTriangles;
+
+    /**
+     * The triangles in Tetree units, nine doubles each: grid coordinate {@code g} maps to {@code g * scale + offset},
+     * the arithmetic the voxel boxes use, so a triangle lies on the voxel boxes it was voxelised into.
+     */
+    private static double[] triangleTetreeCoordinates(float[] grid, VoxelFrame frame) {
+        var out = new double[grid.length];
+        for (int t = 0; t < grid.length / 9; t++) {
+            for (int c = 0; c < 3; c++) {
+                out[9 * t + 3 * c] = (double) grid[9 * t + 3 * c] * frame.scale() + frame.offsetX();
+                out[9 * t + 3 * c + 1] = (double) grid[9 * t + 3 * c + 1] * frame.scale() + frame.offsetY();
+                out[9 * t + 3 * c + 2] = (double) grid[9 * t + 3 * c + 2] * frame.scale() + frame.offsetZ();
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Receives each leaf of {@link #descend}: its vertices (Tetree units), type, level, the voxels that meet it, and
+     * the triangles whose bounding box meets its own (empty when the build has no triangles).
+     */
     @FunctionalInterface
     private interface LeafVisitor {
-        void leaf(double[] tet, int type, int level, int[] meets);
+        void leaf(double[] tet, int type, int level, int[] meets, int[] triangles);
     }
 
     /** The voxel boxes in Tetree units: lo.xyz then hi.xyz per voxel; the same float arithmetic as the frame. */
@@ -442,20 +499,28 @@ public class ESVTBuilder {
      * geometry of every node is {@link ESVTChildGeometry#childVertices}, the code the readers draw with, so the
      * tetrahedron tested is the tetrahedron drawn.
      */
-    private static void enumerateLeaves(double[] boxes, int voxelCount, int maxDepth, LeafVisitor visitor) {
+    private static void enumerateLeaves(double[] boxes, int voxelCount, double[] triangles, int maxDepth,
+                                        LeafVisitor visitor) {
         var all = new int[voxelCount];
         for (int i = 0; i < voxelCount; i++) {
             all[i] = i;
         }
+        var allTriangles = new int[triangles == null ? 0 : triangles.length / 9];
+        for (int i = 0; i < allTriangles.length; i++) {
+            allTriangles[i] = i;
+        }
         var rootVerts = new float[12];
         for (int type = 0; type < 6; type++) {
             ESVTChildGeometry.cubeRootChildVertices(type, rootVerts);
-            descend(rootVerts, type, 0, all, boxes, maxDepth, visitor);
+            descend(rootVerts, type, 0, all, allTriangles, boxes, triangles, maxDepth, visitor);
         }
     }
 
-    private static void descend(float[] verts, int type, int level, int[] candidates, double[] boxes, int maxDepth,
-                                LeafVisitor visitor) {
+    /** A triangle whose bounding box is within this many Tetree units of the tetrahedron's is kept. */
+    private static final double TRIANGLE_REACH = 1.0;
+
+    private static void descend(float[] verts, int type, int level, int[] candidates, int[] triangleCandidates,
+                                double[] boxes, double[] triangles, int maxDepth, LeafVisitor visitor) {
         var tet = new double[12];
         for (int i = 0; i < 12; i++) {
             tet[i] = (double) verts[i] * COORDINATE_RANGE;
@@ -473,14 +538,57 @@ public class ESVTBuilder {
             return;
         }
         var meets = kept == meeting.length ? meeting : Arrays.copyOf(meeting, kept);
+        // The triangles that may cross the tetrahedron: the bounding box test only, the producer clips exactly
+        int[] crossing = triangleCandidates;
+        if (triangles != null && triangleCandidates.length > 0) {
+            double loX = Double.MAX_VALUE, loY = Double.MAX_VALUE, loZ = Double.MAX_VALUE;
+            double hiX = -Double.MAX_VALUE, hiY = -Double.MAX_VALUE, hiZ = -Double.MAX_VALUE;
+            for (int v = 0; v < 4; v++) {
+                loX = Math.min(loX, tet[3 * v]);
+                loY = Math.min(loY, tet[3 * v + 1]);
+                loZ = Math.min(loZ, tet[3 * v + 2]);
+                hiX = Math.max(hiX, tet[3 * v]);
+                hiY = Math.max(hiY, tet[3 * v + 1]);
+                hiZ = Math.max(hiZ, tet[3 * v + 2]);
+            }
+            loX -= TRIANGLE_REACH;
+            loY -= TRIANGLE_REACH;
+            loZ -= TRIANGLE_REACH;
+            hiX += TRIANGLE_REACH;
+            hiY += TRIANGLE_REACH;
+            hiZ += TRIANGLE_REACH;
+            var keptTriangles = new int[triangleCandidates.length];
+            int count = 0;
+            for (int t : triangleCandidates) {
+                int o = 9 * t;
+                double tx0 = Math.min(triangles[o], Math.min(triangles[o + 3], triangles[o + 6]));
+                double tx1 = Math.max(triangles[o], Math.max(triangles[o + 3], triangles[o + 6]));
+                if (tx1 < loX || tx0 > hiX) {
+                    continue;
+                }
+                double ty0 = Math.min(triangles[o + 1], Math.min(triangles[o + 4], triangles[o + 7]));
+                double ty1 = Math.max(triangles[o + 1], Math.max(triangles[o + 4], triangles[o + 7]));
+                if (ty1 < loY || ty0 > hiY) {
+                    continue;
+                }
+                double tz0 = Math.min(triangles[o + 2], Math.min(triangles[o + 5], triangles[o + 8]));
+                double tz1 = Math.max(triangles[o + 2], Math.max(triangles[o + 5], triangles[o + 8]));
+                if (tz1 < loZ || tz0 > hiZ) {
+                    continue;
+                }
+                keptTriangles[count++] = t;
+            }
+            crossing = count == keptTriangles.length ? keptTriangles : Arrays.copyOf(keptTriangles, count);
+        }
         if (level == maxDepth) {
-            visitor.leaf(tet, type, level, meets);
+            visitor.leaf(tet, type, level, meets, crossing);
             return;
         }
         var child = new float[12];
         for (int m = 0; m < 8; m++) {
             ESVTChildGeometry.childVertices(verts, m, type, child);
-            descend(child, ESVTChildGeometry.childType(type, m), level + 1, meets, boxes, maxDepth, visitor);
+            descend(child, ESVTChildGeometry.childType(type, m), level + 1, meets, crossing, boxes, triangles, maxDepth,
+                    visitor);
         }
     }
 
@@ -505,7 +613,7 @@ public class ESVTBuilder {
             var count = new int[1];
             int tried = depth;
             try {
-                enumerateLeaves(boxes, voxels.size(), depth, (tet, type, level, meets) -> {
+                enumerateLeaves(boxes, voxels.size(), null, depth, (tet, type, level, meets, tris) -> {
                     if (++count[0] > maxLeaves) {
                         throw new TreeTooLargeException(tried, maxLeaves);
                     }
@@ -864,8 +972,8 @@ public class ESVTBuilder {
             }
             float cellX = entry.id.x() / COORDINATE_RANGE, cellY = entry.id.y() / COORDINATE_RANGE,
                   cellZ = entry.id.z() / COORDINATE_RANGE;
-            int contour = producer.contourFor(rendered[i], cellX, cellY, cellZ,
-                                              indices);
+            int contour = producer.contourFor(rendered[i], cellX, cellY, cellZ, indices,
+                                              leafTriangles == null ? null : leafTriangles.get(entry.id));
             if (contour == 0) {
                 continue;
             }
@@ -888,8 +996,9 @@ public class ESVTBuilder {
         log.info("Contours: {} leaves hold voxels; {} of them are drawn as a different tetrahedron than the one their "
                  + "voxels are in; {} leaves got a contour, sharing {} blocks; "
                  + "{} surface leaves skipped for a plane outside +-48 normal units, {} for trimming less than "
-                 + "contourError", voxelLeaves, drawnElsewhere, contoured, values.size() / 4,
-                 producer.skippedOutOfRange(), producer.skippedByTrim());
+                 + "contourError; {} slabs from source triangles, {} leaves no triangle crosses",
+                 voxelLeaves, drawnElsewhere, contoured, values.size() / 4, producer.skippedOutOfRange(),
+                 producer.skippedByTrim(), producer.fromTriangles(), producer.skippedNoTriangle());
         if (exhausted) {
             log.warn("Contour pointer space (20 bits) exhausted at {} values; later surface leaves have no contour",
                      values.size());

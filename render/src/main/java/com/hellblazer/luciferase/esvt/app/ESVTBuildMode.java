@@ -181,7 +181,7 @@ public class ESVTBuildMode {
                             + maxLeaves + " leaf tetrahedra at grid " + loaded.grid() + "; built at depth " + depth
                             + ". A lower " + ESVTCommandLine.GRID_OPTION + " lets a deeper tree fit.");
             }
-            var esvtData = builder.buildFromVoxels(voxels, depth, loaded.grid());
+            var esvtData = builder.buildFromVoxels(voxels, depth, loaded.grid(), null, loaded.triangles());
             var buildTimeMs = (clock.nanoTime() - startTime) / 1_000_000.0;
 
             if (esvtData == null || esvtData.nodeCount() == 0) {

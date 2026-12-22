@@ -366,13 +366,14 @@ class ESVTVoxelTreeGeometryTest {
                           + "contoured %.5f (%.1f%% closer); leaf %.4f%n", plainHits, plainMean, contouredMean,
                           100.0 * (1 - contouredMean / plainMean), LEAF);
         assertEquals(plainHits, contouredHits);
-        // 5.3 percent closer when this was written (17.4 before the leaves covered the voxel boxes). The contour did
-        // not get worse: the mean distance of a contoured hit went from 0.0071 to 0.0193 and that of a plain hit from
-        // 0.0086 to 0.0204, so the gap stayed about 0.001 while the baseline grew, as the leaves now reach past the
-        // voxel boxes. ESVTTraversal.refineWithContour moves a hit only when the contour plane crosses inside the span
-        // of the tetrahedron the ray is in, and never removes a hit, so the gain is bounded by that span. A contour
-        // that helped by a fraction of a percent would pass a bare "closer than"
-        assertTrue(contouredMean <= 0.96 * plainMean, "contoured " + contouredMean + " is not at least 4% closer than plain "
+        // 5.3 percent closer when this was written (17.4 before the leaves covered the voxel boxes), 1.8 percent since
+        // the slab of a voxel input holds the surface (2026-12-22): this scene is a voxel input, which has no
+        // triangles, so its slab is the projection of the boundary voxels' boxes grown by half a voxel, about two
+        // voxels thick, and the contour plane at its centre no longer lies on the surface. The contour still moves a
+        // hit towards the sphere and never removes one. A mesh input has a slab a few hundredths of a voxel thick and
+        // a plane on the surface: ESVTContourClipTest measures the gain there. The bound is one percent, so that a
+        // contour that helped by a fraction of a percent fails
+        assertTrue(contouredMean <= 0.99 * plainMean, "contoured " + contouredMean + " is not at least 1% closer than plain "
                                                         + plainMean);
     }
 
