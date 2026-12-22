@@ -104,12 +104,12 @@ public final class SpatialIndexCore<Key extends SpatialKey<Key>, ID extends Enti
         return lock;
     }
 
-    /** Monotonic version counter bumped on structural mutation; read by the k-NN cache for invalidation. */
+    /** Monotonic version counter bumped on structural mutation. */
     public AtomicLong spatialVersion() {
         return spatialVersion;
     }
 
-    /** The k-NN result cache, invalidated against {@link #spatialVersion()}. */
+    /** The k-NN result cache, versioned by {@code EntityManager#modificationCount()}. */
     public KNNCache<Key, ID> knnCache() {
         return knnCache;
     }

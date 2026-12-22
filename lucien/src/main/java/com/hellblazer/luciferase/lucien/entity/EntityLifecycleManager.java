@@ -54,9 +54,9 @@ import java.util.concurrent.CompletableFuture;
  * <ul>
  *     <li><b>spatialVersion bump under the write-lock.</b> {@link #insert}, {@link #removeEntity} and
  *     {@link #updateEntity} increment {@link SpatialIndexCore#spatialVersion()} <em>inside</em> the write-lock
- *     try/finally. The k-NN cache (P3) reads it under the read-lock, together with the entity manager's modification
- *     count, which also covers the batch operations, rebuild and clear; the write-lock-release happens-before the
- *     subsequent read-lock-acquire per the Java Memory Model monitor semantics.</li>
+ *     try/finally. The k-NN cache does not read it: it goes by
+ *     {@link com.hellblazer.luciferase.lucien.entity.EntityManager#modificationCount()}, which every write to an entity
+ *     advances, batch operations, rebuild and clear included.</li>
  *     <li><b>P1 DSOC seam in {@link #updateEntity}.</b> The two callbacks
  *     ({@code dsoc.tryDeferUpdate(entityId, newPosition, level)} early-return and {@code dsoc.markVisibleOnUpdate(entityId)}
  *     post-update) survive verbatim — the DSOC controller is read from {@link EntityLifecycleHost#dsocController()}
@@ -175,7 +175,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
     /**
      * Cached + read-locked position lookup; populates the entity cache on a miss. The point returned is the caller's
-     * own copy: k-NN reads the cached one.
+     * own copy.
      */
     public Point3f getEntityPosition(ID entityId) {
         core.lock().readLock().lock();
@@ -267,7 +267,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     /**
      * Explicit-id insert with optional bounds — dispatches to spanning when both bounds and the spanning policy
      * are present, otherwise single-node insertion. Increments {@link SpatialIndexCore#spatialVersion()} under
-     * the write lock, which makes every cached k-NN answer stale.
+     * the write lock.
      */
     public void insert(ID entityId, Point3f position, byte level, Content content, EntityBounds bounds) {
         core.lock().writeLock().lock();
@@ -277,7 +277,6 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
             // Create or update entity
             core.entityManager().createOrUpdateEntity(entityId, content, position, bounds);
-            core.entityCache().remove(entityId); // an insert over an existing id changes its position and bounds
 
             // If spanning is enabled and entity has bounds, check for spanning
             if (host.spanningPolicy().isSpanningEnabled() && bounds != null) {
@@ -294,7 +293,6 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 insertAtPosition(entityId, position, level);
             }
 
-            // Every cached k-NN answer is now stale
             core.spatialVersion().incrementAndGet();
         } finally {
             core.lock().writeLock().unlock();
@@ -482,8 +480,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
     /**
      * Remove an entity by ID. Cleans the entity from every spatial node it occupies, releases empty nodes back
-     * to the pool, runs the auto-balance check and bumps {@link SpatialIndexCore#spatialVersion()}, which makes every
-     * cached k-NN answer stale.
+     * to the pool, runs the auto-balance check and bumps {@link SpatialIndexCore#spatialVersion()}.
      */
     public boolean removeEntity(ID entityId) {
         core.lock().writeLock().lock();
@@ -516,7 +513,6 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             // Check for auto-balancing after removal
             host.checkAutoBalance();
 
-            // Every cached k-NN answer is now stale
             core.spatialVersion().incrementAndGet();
 
             return true;
@@ -546,8 +542,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * dropped when the entity is removed, inserted again or the index is cleared. The one case where it stays pending
      * is a call made from a thread that holds the index's read lock, which cannot take the write lock: it is applied
      * by the next call that is not.
-     * Increments {@link SpatialIndexCore#spatialVersion()} under the write lock, which makes every cached k-NN answer
-     * stale.
+     * Increments {@link SpatialIndexCore#spatialVersion()} under the write lock.
      */
     public void updateEntity(ID entityId, Point3f newPosition, byte level) {
         updateEntity(entityId, newPosition, level, true);
@@ -627,7 +622,6 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             // Re-insert at new position
             insertAtPosition(entityId, newPosition, level);
 
-            // Every cached k-NN answer is now stale
             core.spatialVersion().incrementAndGet();
 
             // Update visibility state if DSOC is enabled (RDR-008 P1).

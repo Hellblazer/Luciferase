@@ -106,11 +106,17 @@ public final class TetreeLevelCache {
     // -------------------------------------------------------------------------
 
     /**
-     * Immutable holder pairing a cache key with its associated value.  A single volatile write of a Holder
-     * reference to an {@link AtomicReferenceArray} slot publishes both fields simultaneously, eliminating the
-     * publication-order race that existed when key and value were written to separate arrays.
+     * Immutable holder pairing a tetrahedron with its associated value. A single volatile write of a Holder reference
+     * to an {@link AtomicReferenceArray} slot publishes all the fields at once, eliminating the publication-order race
+     * that existed when key and value were written to separate arrays.
+     *
+     * <p>The holder carries the whole tetrahedron (anchor, level and type), and a read compares all of it. The hash
+     * only picks the slot: it has fewer bits than the tetrahedron it mixes, so different tetrahedra can share it.
      */
-    record Holder<V>(long key, V value) {
+    record Holder<V>(int x, int y, int z, byte level, byte type, V value) {
+        boolean isFor(int x, int y, int z, byte level, byte type) {
+            return this.x == x && this.y == y && this.z == z && this.level == level && this.type == type;
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -120,7 +126,7 @@ public final class TetreeLevelCache {
     public static void cacheIndex(int x, int y, int z, byte level, byte type, long index) {
         var key = generateCacheKey(x, y, z, level, type);
         var slot = (int) (key & (INDEX_CACHE_SIZE - 1));
-        INDEX_CACHE.set(slot, new Holder<>(key, index));
+        INDEX_CACHE.set(slot, new Holder<>(x, y, z, level, type, index));
     }
 
     /**
@@ -136,7 +142,7 @@ public final class TetreeLevelCache {
     public static void cacheParent(int x, int y, int z, byte level, byte type, Tet parent) {
         var key = generateCacheKey(x, y, z, level, type);
         var slot = (int) (key & (PARENT_CACHE_SIZE - 1));
-        PARENT_CACHE.set(slot, new Holder<>(key, parent));
+        PARENT_CACHE.set(slot, new Holder<>(x, y, z, level, type, parent));
     }
 
     /**
@@ -148,7 +154,7 @@ public final class TetreeLevelCache {
     public static void cacheParentChain(Tet tet, Tet[] chain) {
         var key = generateCacheKey(tet.x(), tet.y(), tet.z(), tet.l(), tet.type());
         var slot = (int) (key & (PARENT_CHAIN_CACHE_SIZE - 1));
-        PARENT_CHAIN_CACHE.set(slot, new Holder<>(key, chain));
+        PARENT_CHAIN_CACHE.set(slot, new Holder<>(tet.x(), tet.y(), tet.z(), tet.l(), tet.type(), chain));
     }
 
     /**
@@ -164,7 +170,7 @@ public final class TetreeLevelCache {
     public static void cacheParentType(int x, int y, int z, byte level, byte type, byte parentType) {
         var key = generateCacheKey(x, y, z, level, type);
         var slot = (int) (key & (PARENT_TYPE_CACHE_SIZE - 1));
-        PARENT_TYPE_CACHE.set(slot, new Holder<>(key, parentType));
+        PARENT_TYPE_CACHE.set(slot, new Holder<>(x, y, z, level, type, parentType));
     }
 
     /**
@@ -180,7 +186,7 @@ public final class TetreeLevelCache {
     public static void cacheTetreeKey(int x, int y, int z, byte level, byte type, TetreeKey tetreeKey) {
         var key = generateCacheKey(x, y, z, level, type);
         var slot = (int) (key & (TETREE_KEY_CACHE_SIZE - 1));
-        TETREE_KEY_CACHE.set(slot, new Holder<>(key, tetreeKey));
+        TETREE_KEY_CACHE.set(slot, new Holder<>(x, y, z, level, type, tetreeKey));
     }
 
     /**
@@ -275,7 +281,7 @@ public final class TetreeLevelCache {
         var key = generateCacheKey(x, y, z, level, type);
         var slot = (int) (key & (INDEX_CACHE_SIZE - 1));
         var holder = INDEX_CACHE.get(slot);
-        if (holder != null && holder.key() == key) {
+        if (holder != null && holder.isFor(x, y, z, level, type)) {
             return holder.value();
         }
         return -1; // Indicates cache miss
@@ -299,7 +305,7 @@ public final class TetreeLevelCache {
         var key = generateCacheKey(x, y, z, level, type);
         var slot = (int) (key & (PARENT_CACHE_SIZE - 1));
         var holder = PARENT_CACHE.get(slot);
-        if (holder != null && holder.key() == key) {
+        if (holder != null && holder.isFor(x, y, z, level, type)) {
             parentCacheHits.increment();
             return holder.value();
         }
@@ -317,7 +323,7 @@ public final class TetreeLevelCache {
         var key = generateCacheKey(tet.x(), tet.y(), tet.z(), tet.l(), tet.type());
         var slot = (int) (key & (PARENT_CHAIN_CACHE_SIZE - 1));
         var holder = PARENT_CHAIN_CACHE.get(slot);
-        if (holder != null && holder.key() == key) {
+        if (holder != null && holder.isFor(tet.x(), tet.y(), tet.z(), tet.l(), tet.type())) {
             parentChainHits.increment();
             return holder.value();
         }
@@ -339,7 +345,7 @@ public final class TetreeLevelCache {
         var key = generateCacheKey(x, y, z, level, type);
         var slot = (int) (key & (PARENT_TYPE_CACHE_SIZE - 1));
         var holder = PARENT_TYPE_CACHE.get(slot);
-        if (holder != null && holder.key() == key) {
+        if (holder != null && holder.isFor(x, y, z, level, type)) {
             return holder.value();
         }
         return -1; // Cache miss
@@ -359,7 +365,7 @@ public final class TetreeLevelCache {
         var key = generateCacheKey(x, y, z, level, type);
         var slot = (int) (key & (TETREE_KEY_CACHE_SIZE - 1));
         var holder = TETREE_KEY_CACHE.get(slot);
-        if (holder != null && holder.key() == key) {
+        if (holder != null && holder.isFor(x, y, z, level, type)) {
             cacheHits.increment();
             return holder.value();
         }

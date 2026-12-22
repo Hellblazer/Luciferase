@@ -472,4 +472,33 @@ class MortonKeyTest {
             }
         }
     }
+
+    /** A Morton code grows with each cell index, so the codes of a box's two diagonal corners bound its cells. */
+    @Test
+    void theRangeOfABoxHoldsEveryCellOfIt() {
+        var random = new java.util.Random(0x30B7L);
+        for (int box = 0; box < 2_000; box++) {
+            byte level = (byte) (1 + random.nextInt(21));
+            int cell = Constants.lengthAtLevel(level);
+            var center = new Point3f(random.nextInt(Constants.MAX_COORD), random.nextInt(Constants.MAX_COORD),
+                                     random.nextInt(Constants.MAX_COORD));
+            float radius = 1 + random.nextInt(3 * cell);
+            var range = MortonKey.estimateSFCRange(center, radius, level);
+
+            for (int sample = 0; sample < 50; sample++) {
+                var point = new Point3f(within(random, center.x, radius), within(random, center.y, radius),
+                                        within(random, center.z, radius));
+                var key = new MortonKey(Constants.calculateMortonIndex(point, level), level);
+                assertTrue(key.compareTo(range.lower()) >= 0 && key.compareTo(range.upper()) < 0,
+                           "the cell of " + point + " at level " + level + " is outside the range of " + center + " ± "
+                           + radius);
+            }
+        }
+    }
+
+    private static float within(java.util.Random random, float center, float radius) {
+        var value = center + (random.nextFloat() * 2 - 1) * radius;
+        return Math.max(0, Math.min(Constants.MAX_COORD, value));
+    }
+
 }

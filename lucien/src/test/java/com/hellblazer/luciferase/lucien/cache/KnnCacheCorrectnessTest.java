@@ -17,34 +17,44 @@
 package com.hellblazer.luciferase.lucien.cache;
 
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
+import com.hellblazer.luciferase.lucien.BulkOperationConfig;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.entity.EntityIDGenerator;
 import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.prism.Prism;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -55,6 +65,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class KnnCacheCorrectnessTest {
+
+    @BeforeAll
+    static void failOnABrokenRangeInsteadOfScanning() {
+        KnnSearcher.propagateRangeFailures = true;
+    }
+
+    @AfterAll
+    static void scanOnABrokenRange() {
+        KnnSearcher.propagateRangeFailures = false;
+    }
 
     enum Kind {
         OCTREE, TETREE, SFC_ARRAY, PRISM, PYRAMID;
@@ -206,6 +226,50 @@ class KnnCacheCorrectnessTest {
         assertEquals(0, failures.wrong, failures.toString());
     }
 
+    /**
+     * Radii whose query box is wider than half the coordinate domain (2^20) and narrower than all of it, with entities
+     * over the whole domain, most of them beside the planes x = y, y = z and x = z, where the tetrahedron types meet.
+     */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void everyAnswerAtAWideRadiusEqualsABruteForceScan(Kind kind) {
+        var random = new Random(0x1D3AL);
+        var index = kind.create();
+        Map<Id, Point3f> live = new LinkedHashMap<>();
+        for (int i = 0; i < 600; i++) {
+            var id = new Id(i);
+            var position = besideAPlane(random, i % 4);
+            index.insert(id, position, (byte) (8 + 3 * random.nextInt(3)), "e");
+            live.put(id, position);
+        }
+
+        var failures = new Failures();
+        for (int round = 0; round < 40; round++) {
+            var query = besideAPlane(random, random.nextInt(4));
+            for (var maxDistance : new float[] { 1_200_000f, 2_000_000f }) {
+                for (var k : new int[] { 1, 10, 200, 600 }) {
+                    check(index, live, query, k, maxDistance, failures);
+                }
+            }
+        }
+        assertEquals(0, failures.wrong, failures.toString());
+    }
+
+    /** A point of the domain; for plane 0, 1 or 2, within 1000 of x = y, y = z or x = z. */
+    private static Point3f besideAPlane(Random random, int plane) {
+        var domain = 2_000_000f;
+        var point = randomPoint(random, domain);
+        var offset = (random.nextFloat() - 0.5f) * 2000;
+        switch (plane) {
+            case 0 -> point.y = Math.max(0, point.x + offset);
+            case 1 -> point.z = Math.max(0, point.y + offset);
+            case 2 -> point.x = Math.max(0, point.z + offset);
+            default -> {
+            }
+        }
+        return point;
+    }
+
     private static final class Failures {
         int    queries;
         int    wrong;
@@ -327,6 +391,345 @@ class KnnCacheCorrectnessTest {
                                  + " actual=" + actual;
             }
         }
+    }
+
+    // ---- every write path leaves nothing stale --------------------------------------------------------------------
+
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aBatchDoesNotTakeALiveId(Kind kind) {
+        var index = kind.create();
+        var first = new Point3f(100, 100, 100);
+        var second = new Point3f(900, 900, 900);
+        index.insert(new Id(0), first, (byte) 12, "explicit"); // the id the generator would hand out first
+        assertEquals(List.of(), index.kNearestNeighbors(second, 1, 50));
+
+        var inserted = index.insertBatch(List.of(second), List.of("batch"), (byte) 12);
+
+        assertTrue(!inserted.contains(new Id(0)), "the batch took the id of a live entity: " + inserted);
+        assertEquals(inserted, index.kNearestNeighbors(second, 1, 50));
+        assertEquals(List.of(new Id(0)), index.kNearestNeighbors(first, 1, 50));
+        assertEquals(2, index.entityCount());
+    }
+
+    @Test
+    void aGeneratorThatCannotLeaveALiveIdFails() {
+        var index = new Octree<Id, String>(() -> new Id(7));
+        index.insert(new Point3f(100, 100, 100), (byte) 12, "one");
+
+        assertThrows(IllegalStateException.class,
+                     () -> index.insert(new Point3f(200, 200, 200), (byte) 12, "two"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aSecondInsertUnderOneIdReplacesThePosition(Kind kind) {
+        var index = kind.create();
+        var id = new Id(1);
+        var first = new Point3f(100, 100, 100);
+        var second = new Point3f(900, 900, 900);
+        index.insert(id, first, (byte) 12, "before");
+        assertEquals(List.of(id), index.kNearestNeighbors(first, 1, 50));
+        assertEquals(first, index.getEntityPosition(id));
+
+        index.insert(id, second, (byte) 12, "after");
+
+        assertEquals(second, index.getEntityPosition(id));
+        assertEquals(List.of(id), index.kNearestNeighbors(second, 1, 50));
+        assertEquals(List.of(), index.kNearestNeighbors(first, 1, 50));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aWriteThroughTheEntityManagerLeavesNothingStale(Kind kind) {
+        var index = kind.create();
+        var id = new Id(1);
+        var first = new Point3f(100, 100, 100);
+        var second = new Point3f(900, 900, 900);
+        index.insert(id, first, (byte) 12, "moved");
+        assertEquals(List.of(id), index.kNearestNeighbors(first, 1, 50));
+        assertEquals(first, index.getEntityPosition(id));
+
+        index.getEntityManager().updateEntityPosition(id, second);
+        assertEquals(second, index.getEntityPosition(id), "position after a direct move");
+        assertEquals(List.of(), index.kNearestNeighbors(first, 1, 50), "old point after a direct move");
+
+        var bounds = new EntityBounds(new Point3f(890, 890, 890), new Point3f(910, 910, 910));
+        index.getEntityManager().setEntityBounds(id, bounds);
+        assertEquals(bounds, index.getEntityBounds(id), "bounds after a direct change");
+
+        index.getEntityManager().removeEntity(id);
+        assertNull(index.getEntityPosition(id), "position after a direct removal");
+        assertNull(index.getEntityBounds(id), "bounds after a direct removal");
+        assertEquals(List.of(), index.kNearestNeighbors(first, 1, 2000), "answer after a direct removal");
+    }
+
+    // ---- a zero maximum distance ------------------------------------------------------------------------------------
+
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aZeroMaximumDistanceFindsTheEntitiesAtThePoint(Kind kind) {
+        var index = kind.create();
+        var point = new Point3f(512, 512, 512); // on cell faces at the finer levels
+        index.insert(new Id(2), point, (byte) 12, "second");
+        index.insert(new Id(1), point, (byte) 16, "first");
+        index.insert(new Id(3), new Point3f(513, 512, 512), (byte) 12, "beside");
+
+        assertEquals(List.of(new Id(1), new Id(2)), index.kNearestNeighbors(point, 10, 0));
+        assertEquals(List.of(), index.kNearestNeighbors(new Point3f(511, 512, 512), 10, 0));
+        assertThrows(IllegalArgumentException.class, () -> index.kNearestNeighbors(point, 10, -1));
+    }
+
+    // ---- what the cache holds ---------------------------------------------------------------------------------------
+
+    @Test
+    void aLargeResultIsNotCached() {
+        var index = new Octree<Id, String>(new IdGenerator());
+        for (int i = 0; i < 1500; i++) {
+            index.insert(new Id(i), new Point3f(i, i, i), (byte) 12, "e");
+        }
+        var centre = new Point3f(750, 750, 750);
+
+        assertEquals(1500, index.kNearestNeighbors(centre, Integer.MAX_VALUE, Float.MAX_VALUE).size());
+        assertEquals(1500, index.kNearestNeighbors(centre, Integer.MAX_VALUE, Float.MAX_VALUE).size());
+
+        assertEquals(0, index.getKNNPerformanceMetrics().cacheHits());
+    }
+
+    @Test
+    void theCacheHoldsABoundedNumberOfIds() {
+        var cache = new KNNCache<MortonKey, Id>();
+        var ids = IntStream.range(0, 100).mapToObj(Id::new).toList();
+        var distances = Collections.nCopies(ids.size(), 1.0f);
+        for (int i = 0; i < 5000; i++) {
+            cache.put(new KNNQueryKey<>(new MortonKey(i, (byte) 21), 100, 10.0f), ids, distances, 1);
+        }
+
+        assertTrue(cache.size() * ids.size() <= 100_000, cache.size() + " results of " + ids.size() + " ids held");
+        assertTrue(cache.size() > 500, "the budget is not used: " + cache.size());
+    }
+
+    @Test
+    void aWriteFreesTheCachedAnswers() {
+        var index = new Octree<Id, String>(new IdGenerator()) {
+            int cachedAnswers() {
+                return core.knnCache().size();
+            }
+        };
+        var point = new Point3f(100, 100, 100);
+        index.insert(new Id(1), point, (byte) 12, "e");
+        index.kNearestNeighbors(point, 1, 50);
+        assertEquals(1, index.cachedAnswers());
+
+        index.insert(new Id(2), point, (byte) 12, "e");
+        assertEquals(0, index.cachedAnswers(), "after an insert");
+
+        index.kNearestNeighbors(point, 1, 50);
+        index.getEntityManager().removeEntity(new Id(2));
+        assertEquals(0, index.cachedAnswers(), "after a direct removal");
+    }
+
+    @Test
+    void aPositionIsInvalidatedWhereTheKeyCarriesNoCell() {
+        var cell = new MortonKey(42, (byte) 15);
+        var cache = new KNNCache<MortonKey, Id>(point -> point.x < 100 ? cell : new MortonKey(7, (byte) 15));
+        var near = new KNNQueryKey<MortonKey>(null, new Point3f(1, 1, 1), 1, 10.0f);
+        var far = new KNNQueryKey<MortonKey>(null, new Point3f(200, 1, 1), 1, 10.0f);
+        cache.put(near, List.of(new Id(1)), 1);
+        cache.put(far, List.of(new Id(2)), 1);
+
+        cache.invalidatePosition(cell);
+
+        assertNull(cache.get(near, 1));
+        assertEquals(List.of(new Id(2)), cache.get(far, 1).entityIds());
+    }
+
+    /**
+     * Entities loaded in bulk, with and without the stack builder, and entities with bounds that span cells: the
+     * search prunes nodes by their cells, so every way of filling a node has to keep its entities findable.
+     */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void everyAnswerOfABulkLoadedIndexEqualsABruteForceScan(Kind kind) {
+        var random = new Random(0xB01CL);
+        var failures = new Failures();
+        for (var stackBuilt : new boolean[] { false, true }) {
+            for (var region : new float[] { 2000f, 1_500_000f }) {
+                var index = kind.create();
+                if (stackBuilt) {
+                    index.configureBulkOperations(BulkOperationConfig.highPerformance().withStackBuilderThreshold(100));
+                }
+                Map<Id, Point3f> live = new LinkedHashMap<>();
+                var points = IntStream.range(0, 1200).mapToObj(i -> randomPoint(random, region)).toList();
+                index.insertBatch(points, Collections.nCopies(points.size(), "bulk"), (byte) 12);
+                // taken from the index: a batch sorts its input, and the stack builder configured here returns no ids
+                live.putAll(index.getEntitiesWithPositions());
+                assertEquals(new HashSet<>(points), new HashSet<>(live.values()), "positions of the batch");
+                for (int i = 0; i < 150; i++) {
+                    var id = new Id(1_000_000 + i);
+                    var centre = randomPoint(random, region);
+                    var half = random.nextFloat() * region / 40;
+                    var bounds = new EntityBounds(
+                    new Point3f(Math.max(0, centre.x - half), Math.max(0, centre.y - half),
+                                Math.max(0, centre.z - half)),
+                    new Point3f(centre.x + half, centre.y + half, centre.z + half));
+                    index.insert(id, centre, (byte) (8 + 2 * random.nextInt(4)), "bounded", bounds);
+                    live.put(id, centre);
+                }
+
+                for (int round = 0; round < 25; round++) {
+                    var query = round % 2 == 0 ? randomPoint(random, region)
+                                               : near(points.get(random.nextInt(points.size())), random, region / 20);
+                    for (var maxDistance : new float[] { region / 30, region / 3, Float.MAX_VALUE }) {
+                        for (var k : new int[] { 1, 12, 2000 }) {
+                            check(index, live, query, k, maxDistance, failures);
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(0, failures.wrong, failures.toString());
+    }
+
+    /**
+     * Anywhere in the domain, the third of the root cube that neither root pyramid covers included, and at cell levels
+     * down to the coarsest.
+     */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void anEntityIsFoundWhereverItIsInTheDomain(Kind kind) {
+        var random = new Random(0xD0AL);
+        var index = kind.create();
+        Map<Id, Point3f> live = new LinkedHashMap<>();
+        for (int i = 0; i < 400; i++) {
+            var id = new Id(i);
+            var position = randomPoint(random, 2_000_000f);
+            index.insert(id, position, (byte) (1 + random.nextInt(12)), "e");
+            live.put(id, position);
+        }
+
+        var failures = new Failures();
+        for (var position : live.values()) {
+            check(index, live, position, 1, 0, failures);
+            check(index, live, position, 3, 5_000, failures);
+        }
+        assertEquals(0, failures.wrong, failures.toString());
+    }
+
+    // ---- writers and readers at once --------------------------------------------------------------------------------
+
+    private record Observation(int writesBefore, int writesAfter, Point3f query, int k, float maxDistance,
+                               List<Id> answer) {
+    }
+
+    /**
+     * Writers insert, move and remove while readers query. The writes are ordered by a lock of the test, so there is
+     * one sequence of states, and every answer has to be that of a scan of one of the states between the last write
+     * finished before the query and the last one begun before it returned.
+     */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    @Timeout(60)
+    void everyAnswerUnderConcurrentWritesIsThatOfAStateItSaw(Kind kind) throws Exception {
+        final int writers = 3;
+        final int readers = 3;
+        final int writesEach = 150;
+        final float region = 4000;
+        var index = kind.create();
+        Map<Id, Point3f> model = new LinkedHashMap<>();
+        var random = new Random(0xC0C0L);
+        for (int i = 0; i < 200; i++) {
+            var id = new Id(1_000_000 + i);
+            var position = randomPoint(random, region);
+            index.insert(id, position, (byte) 12, "seed");
+            model.put(id, position);
+        }
+        var states = new ArrayList<Map<Id, Point3f>>(); // states.get(n): after n writes
+        states.add(new LinkedHashMap<>(model));
+        var writeOrder = new Object();
+        var begun = new AtomicInteger();
+        var finished = new AtomicInteger();
+        var writing = new AtomicInteger(writers);
+        var readersUnderWay = new CountDownLatch(readers);
+        var observations = new ConcurrentLinkedQueue<Observation>();
+        var thrown = new ConcurrentLinkedQueue<Throwable>();
+        var queries = IntStream.range(0, 8).mapToObj(i -> randomPoint(random, region)).toList();
+
+        var threads = new ArrayList<Thread>();
+        for (int w = 0; w < writers; w++) {
+            var writer = w;
+            threads.add(Thread.ofPlatform().start(() -> {
+                try {
+                    var own = new Random(100 + writer);
+                    var mine = new ArrayList<Id>();
+                    await(readersUnderWay);
+                    for (int i = 0; i < writesEach; i++) {
+                        var operation = mine.isEmpty() ? 0 : own.nextInt(3);
+                        var target = randomPoint(own, region);
+                        synchronized (writeOrder) {
+                            begun.incrementAndGet();
+                            if (operation == 0) {
+                                var id = new Id(writer * 10_000L + i);
+                                index.insert(id, target, (byte) 12, "new");
+                                model.put(id, target);
+                                mine.add(id);
+                            } else if (operation == 1) {
+                                var id = mine.get(own.nextInt(mine.size()));
+                                index.updateEntity(id, target, (byte) 12);
+                                model.put(id, target);
+                            } else {
+                                var id = mine.remove(own.nextInt(mine.size()));
+                                index.removeEntity(id);
+                                model.remove(id);
+                            }
+                            states.add(new LinkedHashMap<>(model));
+                            finished.incrementAndGet();
+                        }
+                    }
+                } catch (Throwable t) {
+                    thrown.add(t);
+                } finally {
+                    writing.decrementAndGet();
+                }
+            }));
+        }
+        for (int r = 0; r < readers; r++) {
+            var reader = r;
+            threads.add(Thread.ofPlatform().start(() -> {
+                try {
+                    var own = new Random(200 + reader);
+                    for (int i = 0; i < 100 || (writing.get() > 0 && i < 1000); i++) {
+                        var query = own.nextBoolean() ? queries.get(own.nextInt(queries.size()))
+                                                      : randomPoint(own, region);
+                        var k = own.nextBoolean() ? 3 : 20;
+                        var maxDistance = own.nextBoolean() ? region / 5 : Float.MAX_VALUE;
+                        var before = finished.get();
+                        var answer = index.kNearestNeighbors(query, k, maxDistance);
+                        var after = begun.get();
+                        observations.add(new Observation(before, after, query, k, maxDistance, answer));
+                        readersUnderWay.countDown();
+                    }
+                } catch (Throwable t) {
+                    thrown.add(t);
+                    readersUnderWay.countDown();
+                }
+            }));
+        }
+        for (var thread : threads) {
+            thread.join(TimeUnit.SECONDS.toMillis(50));
+            assertTrue(!thread.isAlive(), "a thread did not finish");
+        }
+        assertTrue(thrown.isEmpty(), () -> "thrown: " + thrown);
+
+        var wrong = observations.stream()
+                                .filter(o -> IntStream.rangeClosed(o.writesBefore(), o.writesAfter())
+                                                      .noneMatch(n -> bruteForce(states.get(n), o.query(), o.k(),
+                                                                                 o.maxDistance()).equals(o.answer())))
+                                .toList();
+        assertEquals(writers * writesEach, states.size() - 1);
+        assertTrue(wrong.isEmpty(),
+                   () -> wrong.size() + " of " + observations.size() + " answers match no state they saw; first: "
+                   + wrong.getFirst());
     }
 
     // ---- an entity whose position is in none of the cells that hold it -----------------------------------------------

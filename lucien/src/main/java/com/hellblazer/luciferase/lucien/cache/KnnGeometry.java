@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.cache;
 
+import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityDistance;
@@ -30,8 +31,8 @@ import java.util.Set;
  * Façade operations the k-NN feature object consumes during search.
  *
  * <p>P3 (RDR-008) refines the seam architecture into per-cluster sub-interfaces. {@code KnnSearcher} calls
- * {@link #calculateSpatialIndex}, {@link #validateSpatialConstraints} and the cached entity-position lookup
- * {@link #getCachedEntityPosition}; the other operations declared or inherited here are not called by it. The façade
+ * {@link #validateSpatialConstraints} and {@link #getKnnCellBounds}; the other operations declared or inherited here
+ * are not called by it. The façade
  * implements this through a private inner class so the underlying methods keep their original
  * ({@code protected}/abstract) visibility.
  *
@@ -85,4 +86,10 @@ extends com.hellblazer.luciferase.lucien.SpatialIndexGeometry<ID>,
 
     /** The façade's maximum subdivision depth (constant for the lifetime of the index). */
     byte maxDepth();
+    /**
+     * The box of the cell of {@code nodeIndex}, which holds the position of every entity the node holds, except the
+     * ones recorded as away from their nodes; {@code null} when the cell can hold positions anywhere.
+     */
+    Spatial getKnnCellBounds(Key nodeIndex);
+
 }

@@ -660,8 +660,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     }
 
     /**
-     * Optimized bulk insertion that pre-computes spatial regions for better cache utilization. This override implements
-     * Phase 2 of the performance improvement plan.
+     * Bulk insertion with lazy evaluation switched on for the batch when {@code autoLazyForBulk} is set. The cost is that
+     * of the entities: the region around them is not precomputed, which for sparse points at a fine level is billions
+     * of cells.
      *
      * @param positions the positions to insert
      * @param contents  the content for each position
@@ -681,39 +682,7 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
                 return Collections.emptyList();
             }
 
-            // Calculate bounding box of all positions
-            var minX = Float.MAX_VALUE;
-            var minY = Float.MAX_VALUE;
-            var minZ = Float.MAX_VALUE;
-            var maxX = Float.NEGATIVE_INFINITY;
-            var maxY = Float.NEGATIVE_INFINITY;
-            var maxZ = Float.NEGATIVE_INFINITY;
-
-            for (var pos : positions) {
-                minX = Math.min(minX, pos.x);
-                minY = Math.min(minY, pos.y);
-                minZ = Math.min(minZ, pos.z);
-                maxX = Math.max(maxX, pos.x);
-                maxY = Math.max(maxY, pos.y);
-                maxZ = Math.max(maxZ, pos.z);
-            }
-
-            // PERFORMANCE: Pre-cache the region
-            var bounds = new VolumeBounds(minX, minY, minZ, maxX, maxY, maxZ);
-            var regionCache = new TetreeRegionCache();
-
-            // Pre-compute only for the target level to avoid excessive memory usage
-            regionCache.precomputeRegion(bounds, level);
-
-            // Pre-computation complete - cache is now warmed
-
-            // Now perform normal bulk insertion with pre-warmed cache
-            var result = super.insertBatch(positions, contents, level);
-
-            // Clear region cache to free memory
-            regionCache.clear();
-
-            return result;
+            return super.insertBatch(positions, contents, level);
         } finally {
             // Restore lazy evaluation setting
             if (autoLazyForBulk && wasLazy != useLazyEvaluation) {

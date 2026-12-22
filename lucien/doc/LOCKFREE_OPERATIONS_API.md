@@ -16,14 +16,14 @@ This file describes the concurrency mechanisms the `lucien` module uses. A lock-
 
 Entity-level calls take the lock. For example, `getEntity` takes the read lock, so a single-key entity read can wait for a writer.
 
-`AbstractSpatialIndex` holds a version counter, `spatialVersion` (an `AtomicLong`). `EntityLifecycleManager` increments it on spatial modifications (three call sites, counted 2026-12-16). The k-NN cache compares this version with the version stored in each cached result.
+`AbstractSpatialIndex` holds a version counter, `spatialVersion` (an `AtomicLong`). `EntityLifecycleManager` increments it on spatial modifications (three call sites, counted 2026-12-16). The k-NN cache does not use it: it compares `EntityManager.modificationCount()`, which every change to an entity advances, with the count stored in each cached result.
 
 ### k-NN cache
 
 `cache/KNNCache` stores results keyed by `KNNQueryKey`. The map is a `LinkedHashMap` in access order, so eviction is LRU. A `ReentrantLock` serializes access, including reads, because a read changes the access order. Hits, misses and invalidations are counted in `AtomicLong` fields.
 
 - `get(queryKey, currentVersion)` returns a cached result only when its version matches `currentVersion`.
-- `put(queryKey, entityIds, distances, version)` stores a result under a version.
+- `put(queryKey, entityIds, version)` stores a result under a version (the four-argument form also stores distances). The cache holds at most 100,000 ids, and no result of more than 1,000.
 - `invalidate(queryKey)`, `invalidatePosition(spatialKey)` and `invalidateAll()` remove entries.
 
 `getHitRate()` calls `getStats()`, which takes the lock.
@@ -45,7 +45,7 @@ Entity-level calls take the lock. For example, `getEntity` takes the read lock, 
 - Node-map operations on `ConcurrentSkipListMap` do not need the index lock. Entity-level calls such as `getEntity` take the index's read lock.
 - Operations that span several nodes take the index's `ReentrantReadWriteLock`. The lock mode for each method is in `AbstractSpatialIndex.java`.
 - The k-NN cache is not lock-free. Its public methods take its `ReentrantLock`.
-- A cached k-NN result is valid only while its version equals the index's current `spatialVersion`. A result from an older version is not returned as current.
+- A cached k-NN result is valid only while its version equals the entity manager's current `modificationCount()`. A result from an older version is not returned as current.
 
 This document makes no claim about linearizability, ABA handling or memory ordering beyond what the mechanisms above provide.
 

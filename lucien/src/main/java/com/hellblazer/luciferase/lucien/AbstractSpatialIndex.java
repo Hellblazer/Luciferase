@@ -128,7 +128,7 @@ implements SpatialIndex<Key, ID, Content>,
     protected       SubdivisionStrategy<Key, ID, Content>            subdivisionStrategy;
     protected       StackBasedTreeBuilder<Key, ID, Content>          treeBuilder;
     
-    // k-NN caching (Phase 2 design target: 20-30× speedup for cached hits; see KNNCacheBenchmarkTest, not a measured result)
+    // k-NN answers by exact query, emptied by every change the entity manager counts
     private final   java.util.concurrent.atomic.AtomicLong           spatialVersion = new java.util.concurrent.atomic.AtomicLong(0);
     private final   com.hellblazer.luciferase.lucien.cache.KNNCache<Key, ID> knnCache;
     // RDR-008: shared storage+concurrency nucleus handed to feature-object collaborators. Additive view over the six
@@ -193,7 +193,19 @@ implements SpatialIndex<Key, ID, Content>,
         this.subdivisionStrategy = createDefaultSubdivisionStrategy();
         this.treeBuilder = new StackBasedTreeBuilder<>(StackBasedTreeBuilder.defaultConfig());
         this.entityCache = new EntityCache<>(10000); // Cache up to 10k entities
-        this.knnCache = new com.hellblazer.luciferase.lucien.cache.KNNCache<>(); // k-NN result caching
+        this.knnCache = new com.hellblazer.luciferase.lucien.cache.KNNCache<>(
+        point -> calculateSpatialIndex(point, (byte) 15)); // k-NN result caching
+        // Whichever way an entity changes, directly through getEntityManager() included, what is cached of it goes
+        var positions = this.entityCache;
+        var answers = this.knnCache;
+        this.entityManager.addChangeListener(id -> {
+            if (id == null) {
+                positions.clear();
+            } else {
+                positions.remove(id);
+            }
+            answers.invalidateAll();
+        });
         // RDR-008 P0+P6: wrap the now-initialized seven-field nucleus (six immutable + the mutable
         // lockingStrategy) in a single shared view for feature-object collaborators. The initial locking strategy
         // is constructed inline; configureFineGrainedLocking later mutates the volatile field inside core.
@@ -972,7 +984,7 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * Find k nearest neighbors to a query point using spatial locality optimization.
-     * <p>RDR-008 P3: delegates to {@link KnnSearcher}; the cluster (cache, version check, SFC range scan, full scan)
+     * <p>RDR-008 P3: delegates to {@link KnnSearcher}; the cluster (cache, version check, SFC ranges, nearest cells)
      * lives there.
      * <p>Luciferase-us4zr: held under the global read lock. {@link KnnSearcher} traverses the index via the
      * fine-grained per-node locking strategy, which is independent of this {@code lock}; all write paths (single
@@ -2032,6 +2044,11 @@ implements SpatialIndex<Key, ID, Content>,
         public byte maxDepth() {
             return AbstractSpatialIndex.this.maxDepth;
         }
+
+        @Override
+        public Spatial getKnnCellBounds(Key nodeIndex) {
+            return AbstractSpatialIndex.this.getKnnCellBounds(nodeIndex);
+        }
     }
 
     /**
@@ -2280,6 +2297,11 @@ implements SpatialIndex<Key, ID, Content>,
      * @return stream of node indices ordered by distance from camera
      */
     protected abstract Stream<Key> getFrustumTraversalOrder(Frustum3D frustum, Point3f cameraPosition);
+
+    /** The box k-NN may prune the node by, {@code null} for none: see {@code KnnGeometry#getKnnCellBounds}. */
+    protected Spatial getKnnCellBounds(Key nodeIndex) {
+        return getNodeBounds(nodeIndex);
+    }
 
     /**
      * Get the spatial bounds of a node
@@ -2616,7 +2638,12 @@ implements SpatialIndex<Key, ID, Content>,
         return entityManager.generateEntityId();
     }
 
-    // Accessible to sub-packages (e.g. lucien.octree.OctreeBalancer) and tests
+    /**
+     * The manager of this index's entities, for sub-packages (e.g. {@code octree.OctreeBalancer}) and tests. A write
+     * through it drops what the index has cached of the entity, but it does not move the entity between nodes: after a
+     * direct {@code updateEntityPosition} or {@code removeEntity} the nodes still hold the id at its old place, so
+     * searches that walk the nodes around a point can miss the moved entity. Move and remove through the index.
+     */
     public EntityManager<Key, ID, Content> getEntityManager() {
         return entityManager;
     }

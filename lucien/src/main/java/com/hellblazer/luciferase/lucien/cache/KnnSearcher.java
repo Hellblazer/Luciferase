@@ -18,8 +18,10 @@ package com.hellblazer.luciferase.lucien.cache;
 
 import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.FineGrainedLockingStrategy;
+import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialIndexCore;
 import com.hellblazer.luciferase.lucien.SpatialKey;
+import com.hellblazer.luciferase.lucien.SpatialNodeImpl;
 import com.hellblazer.luciferase.lucien.entity.EntityDistance;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.internal.ObjectPools;
@@ -39,10 +41,10 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 /**
  * The k-nearest-neighbors feature object for a spatial index (RDR-008 P3).
  *
- * <p>Owns the k-NN cluster: the public {@code kNearestNeighbors} query, the SFC-range scan, the full scan for key
- * types without SFC ranges, and the cache/path-selection performance counters. The shared storage and concurrency primitives (the sorted node map, the {@link KNNCache}, the spatial-
- * version counter for cache invalidation) arrive through {@link SpatialIndexCore}; the subclass-overridden geometry
- * hooks and the façade's input-validation, cached-position, and depth-constant helpers arrive through
+ * <p>Owns the k-NN cluster: the public {@code kNearestNeighbors} query, the SFC-range scan, the nearest-cells-first
+ * search, and the cache/path-selection performance counters. The shared storage and concurrency primitives
+ * (the sorted node map, the {@link KNNCache}, the entity manager) arrive through {@link SpatialIndexCore}; the
+ * subclass-overridden geometry hooks and the façade's input-validation and depth-constant helpers arrive through
  * {@link KnnGeometry}; the read-lock wrapper is supplied as a {@link Supplier} because the façade's
  * {@link FineGrainedLockingStrategy} is mutable via {@code configureFineGrainedLocking}.
  *
@@ -55,8 +57,9 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * <h2>When a cached answer is returned</h2>
  *
  * <p>Only for the same query point (its exact {@code float} values), {@code k} and {@code maxDistance}, and only while
- * the index is unchanged: the version is {@link SpatialIndexCore#spatialVersion()} plus the entity manager's
- * modification count, so every insert, move, removal, batch operation, rebuild and clear makes older entries stale.
+ * the index is unchanged: the version is
+ * {@link com.hellblazer.luciferase.lucien.entity.EntityManager#modificationCount()}, so every insert, move, removal,
+ * batch operation, rebuild and clear makes older entries stale.
  * A query made by the thread that holds the write lock runs in the middle of a mutation, and neither reads nor writes
  * the cache.
  *
@@ -74,7 +77,9 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * <p>{@link #searchNodes} asks {@link SpatialKey#sfcRangesForKNN} on the index's first key for the SFC ranges to scan.
  * Those ranges must hold every node that holds an entity within {@code maxDistance} of the query point
  * ({@code MortonKey} and {@code TetreeKey} return such ranges for each storage level). Key types without ranges
- * ({@code PrismKey}, {@code PyramidKey}) return the default empty iterable, and every node is scanned. An entity
+ * ({@code PrismKey}, {@code PyramidKey}) return the default empty iterable, and the nodes are visited nearest cell
+ * first until a cell is farther than the k-th candidate; so is every key type for a {@code maxDistance} that spans the
+ * coordinate domain. An entity
  * whose position is in none of the cells that hold it
  * ({@link com.hellblazer.luciferase.lucien.entity.EntityManager#entitiesAwayFromNodes}) is measured directly.
  * RDR-008 P3 follow-up (bead Luciferase-vpl) replaced the prior {@code instanceof MortonKey / TetreeKey} dispatch
@@ -108,6 +113,9 @@ implements KnnProvider<Key, ID> {
         return byDistance != 0 ? byDistance : a.entityId().compareTo(b.entityId());
     };
     private static final Comparator<EntityDistance<?>> FARTHEST_FIRST = NEAREST_FIRST.reversed();
+
+    // Set by tests: a broken range computation otherwise passes them all, the scan of every node answering for it
+    static volatile boolean propagateRangeFailures;
 
     // Performance counters (P3-main: moved from AbstractSpatialIndex; subclass-private — no external mutators).
     private final AtomicLong knnCacheHits      = new AtomicLong(0);
@@ -158,15 +166,12 @@ implements KnnProvider<Key, ID> {
 
         var spatialIndex = core.spatialIndex();
         var knnCache = core.knnCache();
-        log.debug("k-NN search: queryPoint={}, k={}, maxDistance={}, spatialIndex.size()={}",
-                  queryPoint, k, maxDistance, spatialIndex.size());
+        log.debug("k-NN search: queryPoint={}, k={}, maxDistance={}", queryPoint, k, maxDistance);
 
-        // The key carries the exact query point. The level-15 cell is part of it only for
-        // KNNCache.invalidatePosition.
-        var spatialKey = geometry.calculateSpatialIndex(queryPoint, (byte) 15);
-        var queryKey = new KNNQueryKey<>(spatialKey, queryPoint, k, maxDistance);
+        // The key carries the exact query point; the cache computes its cell if it is ever asked for it
+        var queryKey = new KNNQueryKey<Key>(null, queryPoint, k, maxDistance);
         var cacheable = !(core.lock() instanceof ReentrantReadWriteLock rw && rw.isWriteLockedByCurrentThread());
-        var currentVersion = core.spatialVersion().get() + core.entityManager().modificationCount();
+        var currentVersion = core.entityManager().modificationCount();
         if (cacheable) {
             var cached = knnCache.get(queryKey, currentVersion);
             if (cached != null) {
@@ -200,15 +205,13 @@ implements KnnProvider<Key, ID> {
                 sorted.sort(KnnSearcher.<ID>nearestFirst());
 
                 var entityIds = new ArrayList<ID>(sorted.size());
-                var distances = new ArrayList<Float>(sorted.size());
                 for (var entry : sorted) {
                     entityIds.add(entry.entityId());
-                    distances.add(entry.distance());
                 }
 
                 // Store in cache for future queries
                 if (cacheable) {
-                    knnCache.put(queryKey, entityIds, distances, currentVersion);
+                    knnCache.put(queryKey, entityIds, currentVersion);
                 }
 
                 return entityIds;
@@ -237,6 +240,13 @@ implements KnnProvider<Key, ID> {
      */
     private void search(Point3f queryPoint, int k, float maxDistance, PriorityQueue<EntityDistance<ID>> candidates,
                         Set<ID> addedToCandidates) {
+        // Every entity in range is wanted, so there is nothing to prune, and a scan of every node reaches them all
+        if (maxDistance >= Constants.MAX_COORD && k >= core.entityManager().getEntityCount()) {
+            for (var node : core.spatialIndex().values()) {
+                collectCandidates(node.getEntityIds(), queryPoint, k, maxDistance, candidates, addedToCandidates);
+            }
+            return;
+        }
         searchNodes(queryPoint, k, maxDistance, candidates, addedToCandidates);
         collectCandidates(core.entityManager().entitiesAwayFromNodes(), queryPoint, k, maxDistance, candidates,
                           addedToCandidates);
@@ -257,7 +267,7 @@ implements KnnProvider<Key, ID> {
 
         // A radius that spans the coordinate domain leaves nothing to prune
         if (maxDistance >= Constants.MAX_COORD) {
-            performFullScanKNN(queryPoint, k, maxDistance, candidates, addedToCandidates);
+            performNearestCellsKNN(queryPoint, k, maxDistance, candidates, addedToCandidates);
             return;
         }
 
@@ -267,7 +277,7 @@ implements KnnProvider<Key, ID> {
             var sfcRanges = rootKey.sfcRangesForKNN(queryPoint, maxDistance, spatialIndex.navigableKeySet());
             var iterator = sfcRanges.iterator();
             if (!iterator.hasNext()) {
-                performFullScanKNN(queryPoint, k, maxDistance, candidates, addedToCandidates);
+                performNearestCellsKNN(queryPoint, k, maxDistance, candidates, addedToCandidates);
                 return;
             }
 
@@ -285,25 +295,72 @@ implements KnnProvider<Key, ID> {
                 }
             } while (iterator.hasNext());
         } catch (RuntimeException e) {
+            if (propagateRangeFailures) {
+                throw e;
+            }
             log.warn("SFC range scan failed, scanning every node: {}", e.getMessage());
-            performFullScanKNN(queryPoint, k, maxDistance, candidates, addedToCandidates);
+            performNearestCellsKNN(queryPoint, k, maxDistance, candidates, addedToCandidates);
         }
     }
 
     /**
-     * Scan every node: for a {@code maxDistance} that spans the domain, and for key types without SFC ranges.
+     * Visit the nodes nearest cell first and stop at the first cell farther than {@code maxDistance} or than the k-th
+     * candidate: for a {@code maxDistance} that spans the domain, and for key types without SFC ranges.
      */
-    private void performFullScanKNN(Point3f queryPoint, int k, float maxDistance,
-                                    PriorityQueue<EntityDistance<ID>> candidates, Set<ID> addedToCandidates) {
-        // Iterate through all nodes in the spatial index
+    private void performNearestCellsKNN(Point3f queryPoint, int k, float maxDistance,
+                                        PriorityQueue<EntityDistance<ID>> candidates, Set<ID> addedToCandidates) {
+        var cells = new ArrayList<Cell<ID>>();
         for (var entry : core.spatialIndex().entrySet()) {
             var node = entry.getValue();
-            if (node == null) {
+            if (node == null || node.isEmpty()) {
                 continue;
             }
-
-            collectCandidates(node.getEntityIds(), queryPoint, k, maxDistance, candidates, addedToCandidates);
+            var distance = distanceToCell(geometry.getKnnCellBounds(entry.getKey()), queryPoint);
+            if (distance <= maxDistance) {
+                cells.add(new Cell<>(distance, node));
+            }
         }
+        var nearest = new PriorityQueue<>(cells);
+        while (!nearest.isEmpty()) {
+            var cell = nearest.poll();
+            // strictly farther: at the k-th distance a cell may still hold an entity that wins on its id
+            if (candidates.size() >= k && cell.distance() > candidates.peek().distance()) {
+                break;
+            }
+            collectCandidates(cell.node().getEntityIds(), queryPoint, k, maxDistance, candidates, addedToCandidates);
+        }
+    }
+
+    private record Cell<ID extends EntityID>(double distance, SpatialNodeImpl<ID> node) implements Comparable<Cell<ID>> {
+        @Override
+        public int compareTo(Cell<ID> other) {
+            return Double.compare(distance, other.distance);
+        }
+    }
+
+    /**
+     * A lower bound on the distance from {@code point} to anything the cell holds: the distance to its box, less the
+     * rounding of the coordinates. Zero for a cell without a box.
+     */
+    private static double distanceToCell(Spatial box, Point3f point) {
+        if (box instanceof Spatial.Cube cube) {
+            return distanceToBox(point, cube.originX(), cube.originY(), cube.originZ(), cube.originX() + cube.extent(),
+                                 cube.originY() + cube.extent(), cube.originZ() + cube.extent());
+        }
+        if (box instanceof Spatial.aabb aabb) { // its "extent" components are the far corner
+            return distanceToBox(point, aabb.originX(), aabb.originY(), aabb.originZ(), aabb.extentX(), aabb.extentY(),
+                                 aabb.extentZ());
+        }
+        return 0;
+    }
+
+    private static double distanceToBox(Point3f point, float minX, float minY, float minZ, float maxX, float maxY,
+                                        float maxZ) {
+        double dx = Math.max(0, Math.max(minX - point.x, point.x - maxX));
+        double dy = Math.max(0, Math.max(minY - point.y, point.y - maxY));
+        double dz = Math.max(0, Math.max(minZ - point.z, point.z - maxZ));
+        var slack = 1e-3 * (maxX - minX) + 4 * Math.ulp(Math.max(maxX, Math.max(maxY, maxZ)));
+        return Math.max(0, Math.sqrt(dx * dx + dy * dy + dz * dz) - slack);
     }
 
     // ---- Shared candidate accumulation ----------------------------------------------------------------------------
@@ -315,12 +372,13 @@ implements KnnProvider<Key, ID> {
             if (addedToCandidates.contains(entityId)) {
                 continue;
             }
-            var entityPos = geometry.getCachedEntityPosition(entityId);
+            // Read from the entity manager: a scan would churn the bounded entity cache for nothing
+            var entityPos = core.entityManager().getEntityPosition(entityId);
             if (entityPos == null) {
                 continue;
             }
             var distance = queryPoint.distance(entityPos);
-            if (distance <= maxDistance) {
+            if (distance <= maxDistance && (candidates.size() < k || distance <= candidates.peek().distance())) {
                 candidates.add(new EntityDistance<>(entityId, distance));
                 addedToCandidates.add(entityId);
 

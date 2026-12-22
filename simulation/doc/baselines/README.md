@@ -203,6 +203,12 @@ per-entity even though it visits 8× more entities.
 
 ### Per-cell speedup ratios — Dual-store F vs linear-scan baseline (level=18)
 
+**2026-12-22: the `findKNearest` rows, the thresholds that rest on them, and the statement that the cache-hit latency is
+real for production VoN are invalid.** The k-NN cache then keyed answers by the level-15 cell of the query point, so a
+query was answered with the neighbours of whichever point in that cell had been computed first. It now keys on the exact
+point, and a hit needs that exact point again with no write in between. Nothing here has been re-measured.
+`SpatialNeighborIndex.findKNearest` has used a linear scan since RDR-003's Phase 0 Step 5.
+
 | Op | N | Linear baseline | Dual-store F | Ratio |
 |---|---|---|---|---|
 | `findKNearest` | 1K | 103 μs | 0.45 μs | 228× (cache-hit dominated) |
@@ -254,6 +260,8 @@ The k-NN cache (`AbstractSpatialIndex.java:1429-1438`) keys queries at level 15
 cycles 128 query centers across `QUERY_CENTER_COUNT=128` → mean cache reuse ≈ 2×.
 After warmup every measurement iteration hits the cache. The 0.55 μs measurement
 is the cache lookup latency, not the cost of a cold k-NN computation.
+
+(2026-12-22: the next sentences are wrong. What that latency delivered was another point's answer.)
 
 This is REAL for production VoN: at 60 Hz tick and bubble speed << 64 units/tick,
 consecutive AoI queries from the same bubble stay in the same level-15 cell, and

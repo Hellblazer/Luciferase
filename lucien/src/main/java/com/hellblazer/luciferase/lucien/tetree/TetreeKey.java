@@ -22,7 +22,6 @@ import com.hellblazer.luciferase.lucien.SpatialKey;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.NavigableSet;
 import java.util.Objects;
@@ -588,64 +587,116 @@ public abstract class TetreeKey<K extends TetreeKey<K>> implements SpatialKey<Te
         return create(level, -1L, -1L);
     }
 
+    // How far below the coarse cover a cell that holds many keys is split, and what "many" is. Splitting trims the
+    // part of the cover that lies outside the search sphere; on a few keys it would cost more ranges than it saves.
+    private static final int REFINEMENT_LEVELS = 2;
+    private static final int SPLIT_ABOVE_KEYS  = 32;
+
     /**
      * {@inheritDoc}
      *
      * <p>For each level that has a key in {@code indexKeys}, the ranges hold every key of that level whose cube cell
-     * comes within {@code radius} (per axis) of {@code center}, so they hold every node with an entity within
-     * {@code radius}. The TM-index interleaves cube id and type per level, so a range between the keys of two corners
-     * of the box does not cover the box. The descendants of one tetrahedron are contiguous, though: the box is covered
-     * by the six tetrahedra of each of the (at most eight) cubes of a level coarse enough to span it, and each gives
-     * one range.
+     * comes within {@code radius} of {@code center}, so they hold every node with an entity within {@code radius}.
+     * The TM-index interleaves cube id and type per level, so a range between the keys of two corners of the query box
+     * does not cover the box. The descendants of one tetrahedron are contiguous, though. The box is covered by the six
+     * tetrahedra of each of the (at most eight) cubes of a level coarse enough to span it, one range each, so at most
+     * 48 ranges per level; a tetrahedron that holds more than {@value #SPLIT_ABOVE_KEYS} keys is split into its
+     * children, up to {@value #REFINEMENT_LEVELS} levels, and the children outside the sphere are dropped.
      */
     @Override
     public Iterable<SpatialKey.SFCRange<TetreeKey<? extends TetreeKey<?>>>> sfcRangesForKNN(
         Point3f center, float radius, NavigableSet<TetreeKey<? extends TetreeKey<?>>> indexKeys) {
-        if (radius <= 0) {
-            throw new IllegalArgumentException("Search radius must be positive, got: " + radius);
+        if (radius < 0) {
+            throw new IllegalArgumentException("Search radius must not be negative, got: " + radius);
         }
-        var levels = new LinkedHashSet<Byte>();
-        for (var key : indexKeys) {
-            levels.add(key.getLevel());
-        }
+        var levels = occupiedLevels(indexKeys);
         var ranges = new ArrayList<SpatialKey.SFCRange<TetreeKey<? extends TetreeKey<?>>>>();
         for (var level : levels) {
-            addCoveringRanges(center, radius, level, ranges);
+            addCoveringRanges(center, radius, level, indexKeys, ranges);
         }
         return ranges;
     }
 
-    private static void addCoveringRanges(Point3f center, float radius, byte level,
-                                          List<SpatialKey.SFCRange<TetreeKey<? extends TetreeKey<?>>>> ranges) {
-        // One unit wider than the sphere, so that a cell holding a point only on its closed face is included
-        var min = new double[] { Math.max(0, (double) center.x - radius - 1),
-                                 Math.max(0, (double) center.y - radius - 1),
-                                 Math.max(0, (double) center.z - radius - 1) };
-        var max = new double[] { Math.min(Constants.MAX_COORD, (double) center.x + radius + 1),
-                                 Math.min(Constants.MAX_COORD, (double) center.y + radius + 1),
-                                 Math.min(Constants.MAX_COORD, (double) center.z + radius + 1) };
-        var extent = Math.max(max[0] - min[0], Math.max(max[1] - min[1], max[2] - min[2]));
-
-        // The finest level, no finer than the storage level, whose cells are at least as wide as the box
-        var depth = level;
-        while (depth > 0 && Constants.lengthAtLevel(depth) < extent) {
-            depth--;
+    // Keys sort by level first: one jump per level, whatever the number of keys
+    private static List<Byte> occupiedLevels(NavigableSet<TetreeKey<? extends TetreeKey<?>>> keys) {
+        var levels = new ArrayList<Byte>();
+        var key = keys.isEmpty() ? null : keys.first();
+        while (key != null) {
+            var level = key.getLevel();
+            levels.add(level);
+            key = level >= Constants.getMaxRefinementLevel() ? null
+                                                             : keys.ceiling(create((byte) (level + 1), 0L, 0L));
         }
-        if (depth == 0) {
+        return levels;
+    }
+
+    private static void addCoveringRanges(Point3f center, float radius, byte level,
+                                          NavigableSet<TetreeKey<? extends TetreeKey<?>>> indexKeys,
+                                          List<SpatialKey.SFCRange<TetreeKey<? extends TetreeKey<?>>>> ranges) {
+        if (level == 0) {
             ranges.add(descendantRange(getRoot(), level));
             return;
         }
+        // One unit wider than the sphere, so that a cell holding a point only on its closed face is included
+        var reach = (double) radius + 1;
+        var min = new double[] { Math.max(0, center.x - reach), Math.max(0, center.y - reach),
+                                 Math.max(0, center.z - reach) };
+        var max = new double[] { Math.min(Constants.MAX_COORD, center.x + reach),
+                                 Math.min(Constants.MAX_COORD, center.y + reach),
+                                 Math.min(Constants.MAX_COORD, center.z + reach) };
+        var extent = Math.max(max[0] - min[0], Math.max(max[1] - min[1], max[2] - min[2]));
+
+        // The finest level, no finer than the storage level, whose cells are at least as wide as the box; level 1 for a
+        // box wider than half the domain
+        var depth = level;
+        while (depth > 1 && Constants.lengthAtLevel(depth) < extent) {
+            depth--;
+        }
+        var finest = (byte) Math.min(level, depth + REFINEMENT_LEVELS);
 
         var length = Constants.lengthAtLevel(depth);
         for (int x = (int) (min[0] / length) * length; x <= max[0]; x += length) {
             for (int y = (int) (min[1] / length) * length; y <= max[1]; y += length) {
                 for (int z = (int) (min[2] / length) * length; z <= max[2]; z += length) {
                     for (byte type = 0; type < 6; type++) {
-                        ranges.add(descendantRange(new Tet(x, y, z, depth, type).tmIndex(), level));
+                        addCover(new Tet(x, y, z, depth, type), center, reach, level, finest, indexKeys, ranges);
                     }
                 }
             }
         }
+    }
+
+    /** The ranges at {@code level} for the part of {@code tet} whose cube is within {@code reach} of the center. */
+    private static void addCover(Tet tet, Point3f center, double reach, byte level, byte finest,
+                                 NavigableSet<TetreeKey<? extends TetreeKey<?>>> indexKeys,
+                                 List<SpatialKey.SFCRange<TetreeKey<? extends TetreeKey<?>>>> ranges) {
+        double side = tet.length();
+        var dx = Math.max(0, Math.max(tet.x() - center.x, center.x - (tet.x() + side)));
+        var dy = Math.max(0, Math.max(tet.y() - center.y, center.y - (tet.y() + side)));
+        var dz = Math.max(0, Math.max(tet.z() - center.z, center.z - (tet.z() + side)));
+        if (dx * dx + dy * dy + dz * dz > reach * reach) {
+            return;
+        }
+        var range = descendantRange(tet.tmIndex(), level);
+        if (tet.l() < finest && holdsMoreThan(indexKeys, range, SPLIT_ABOVE_KEYS)) {
+            for (int child = 0; child < 8; child++) {
+                addCover(tet.child(child), center, reach, level, finest, indexKeys, ranges);
+            }
+        } else {
+            ranges.add(range);
+        }
+    }
+
+    private static boolean holdsMoreThan(NavigableSet<TetreeKey<? extends TetreeKey<?>>> keys,
+                                         SpatialKey.SFCRange<TetreeKey<? extends TetreeKey<?>>> range, int limit) {
+        var iterator = keys.subSet(range.lower(), true, range.upper(), false).iterator();
+        for (int count = 0; count < limit; count++) {
+            if (!iterator.hasNext()) {
+                return false;
+            }
+            iterator.next();
+        }
+        return iterator.hasNext();
     }
 
     /** The keys of {@code level} below {@code ancestor}: its first descendant up to, not including, past its last. */

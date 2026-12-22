@@ -140,4 +140,32 @@ class TetreeRegionCacheTest {
         assertNotNull(key128, "x=128 must be in cache");
         assertNotEquals(key64, key128, "distinct grid cells must have distinct cached keys");
     }
+    /**
+     * A batch costs what its entities cost: not what the box around them holds, which for these twenty points is more
+     * than 10^7 cells at the coarsest of the levels and more than 10^10 at the finest.
+     */
+    @org.junit.jupiter.api.Test
+    @org.junit.jupiter.api.Timeout(60)
+    void aSparseBatchAtAFineLevelCostsWhatItsEntitiesCost() {
+        var random = new java.util.Random(0x5BA7C4L);
+        for (byte level = 16; level <= 20; level++) {
+            var tetree = new Tetree<com.hellblazer.luciferase.lucien.entity.LongEntityID, String>(
+            new com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator());
+            var positions = java.util.stream.IntStream.range(0, 20)
+                                                      .mapToObj(i -> new javax.vecmath.Point3f(
+                                                      random.nextInt(5000), random.nextInt(5000),
+                                                      random.nextInt(5000)))
+                                                      .toList();
+
+            var ids = tetree.insertBatch(positions, java.util.Collections.nCopies(20, "e"), level);
+
+            org.junit.jupiter.api.Assertions.assertEquals(20, ids.size());
+            for (var position : positions) {
+                var found = tetree.kNearestNeighbors(position, 1, 0.5f);
+                org.junit.jupiter.api.Assertions.assertEquals(1, found.size(), "level " + level);
+                org.junit.jupiter.api.Assertions.assertEquals(position, tetree.getEntityPosition(found.get(0)));
+            }
+        }
+    }
+
 }

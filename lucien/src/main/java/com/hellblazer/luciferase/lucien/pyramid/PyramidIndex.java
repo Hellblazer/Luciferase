@@ -329,6 +329,27 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
     }
 
     /**
+     * The two root pyramids cover two thirds of the cube. A position in the rest is filed under the first child of the
+     * type-7 root, whose cube need not hold it, so that one cell cannot be pruned by distance.
+     */
+    @Override
+    protected Spatial getKnnCellBounds(PyramidKey index) {
+        return index.equals(UNOWNED_CELL) ? null : getNodeBounds(index);
+    }
+
+    private static final PyramidKey UNOWNED_CELL = unownedCell();
+
+    /** The key {@link #calculateSpatialIndex} gives a position that neither root pyramid owns. */
+    private static PyramidKey unownedCell() {
+        var root = new Pyramid(0, 0, 0, (byte) 0, Pyramid.TYPE_7);
+        int[] coordBits = new int[2];
+        int[] typeBits = new int[2];
+        coordBits[1] = TetreeConnectivity.PYRAMID_PARENT_TO_CHILD_CID[root.type() - Pyramid.TYPE_6][0];
+        typeBits[1] = TetreeConnectivity.PYRAMID_PARENT_TO_CHILD_TYPE[root.type() - Pyramid.TYPE_6][0];
+        return PyramidKey.fromLevels((byte) 1, coordBits, typeBits);
+    }
+
+    /**
      * The edge length of the surrounding cube at the given refinement level.
      *
      * @param level refinement level, 0..{@link PyramidKey#MAX_PYRAMID_LEVEL}

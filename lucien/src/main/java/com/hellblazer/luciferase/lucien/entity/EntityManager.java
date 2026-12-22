@@ -24,7 +24,9 @@ import com.hellblazer.luciferase.lucien.collision.CollisionShape;
 import javax.vecmath.Point3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -62,9 +64,12 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     // volatile the JMM permits a stale read across that unsynchronized write (Luciferase-3rvaj).
     private volatile boolean autoDynamicsEnabled = false;
 
-    // Counts the changes to what a search can see: the entities, their positions and their locations. Each mutator
+    // Counts the changes to what a search can see: the entities, their positions, bounds and locations. Each mutator
     // counts after its change. Cached query answers carry the count they were computed under.
     private final AtomicLong modifications = new AtomicLong();
+
+    // Told of every counted change, so that whatever caches entity data can drop it whichever way the change came
+    private final List<Consumer<ID>> changeListeners = new CopyOnWriteArrayList<>();
 
     // Entities whose position is in none of the cells that hold them: a spanning entity is stored by its bounds. A
     // search of the cells around a point does not reach them, so it has to look at them one by one.
@@ -97,7 +102,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.addLocation(spatialIndex);
-            modifications.incrementAndGet();
+            changed(entityId);
         }
     }
 
@@ -119,7 +124,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         entities.clear();
         entityDynamics.clear();
         awayFromNodes.clear();
-        modifications.incrementAndGet();
+        changed(null);
     }
 
     /**
@@ -128,7 +133,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      */
     public void markAwayFromNodes(ID entityId) {
         awayFromNodes.add(entityId);
-        modifications.incrementAndGet();
+        changed(entityId);
     }
 
     /** The entities recorded by {@link #markAwayFromNodes}; a live, unmodifiable view. */
@@ -144,6 +149,22 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         return modifications.get();
     }
 
+    /**
+     * Call {@code listener} after every change to an entity, its position, bounds, collision shape or locations, with
+     * the id of the entity, or {@code null} when all of them were cleared. It is called on the writing thread and must
+     * not write to this manager.
+     */
+    public void addChangeListener(Consumer<ID> listener) {
+        changeListeners.add(Objects.requireNonNull(listener, "listener cannot be null"));
+    }
+
+    private void changed(ID entityId) {
+        modifications.incrementAndGet();
+        for (var listener : changeListeners) {
+            listener.accept(entityId);
+        }
+    }
+
     // ===== Entity Retrieval =====
 
     /**
@@ -153,7 +174,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.clearLocations();
-            modifications.incrementAndGet();
+            changed(entityId);
         }
     }
 
@@ -196,7 +217,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             }
         }
         awayFromNodes.remove(entityId);
-        modifications.incrementAndGet();
+        changed(entityId);
 
         // Update dynamics if they exist (for existing entities) and auto-dynamics is enabled.
         // Always use wall-clock ms: EntityDynamics.calculateVelocity divides deltaTime by 1000 to
@@ -227,10 +248,21 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     }
 
     /**
-     * Generate a new entity ID
+     * The next id of the generator that no entity of this manager has: an entity inserted under an id of the caller's
+     * choosing is not replaced by a later insert that asks for a new one.
+     *
+     * @throws IllegalStateException if the generator repeats an id that is taken
      */
     public ID generateEntityId() {
-        return idGenerator.generateID();
+        var id = idGenerator.generateID();
+        while (entities.containsKey(id)) {
+            var next = idGenerator.generateID();
+            if (next.equals(id)) {
+                throw new IllegalStateException("The id generator repeats " + id + ", which is taken");
+            }
+            id = next;
+        }
+        return id;
     }
 
     /**
@@ -347,7 +379,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         entityDynamics.remove(entityId);
         var removed = entities.remove(entityId);
         awayFromNodes.remove(entityId);
-        modifications.incrementAndGet();
+        changed(entityId);
         return removed;
     }
 
@@ -360,7 +392,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.removeLocation(spatialIndex);
-            modifications.incrementAndGet();
+            changed(entityId);
         }
     }
 
@@ -374,6 +406,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.setBounds(bounds);
+            changed(entityId);
         }
     }
 
@@ -387,6 +420,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.setCollisionShape(shape);
+            changed(entityId);
         }
     }
 
@@ -409,7 +443,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         }
         entity.setPosition(newPosition);
         awayFromNodes.remove(entityId);
-        modifications.incrementAndGet();
+        changed(entityId);
 
         if (recordDynamics) {
             recordDynamicsSample(entityId, newPosition);
