@@ -57,6 +57,7 @@ import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
+import io.grpc.netty.shaded.io.netty.handler.codec.http2.Http2Exception;
 import org.joou.ULong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -142,12 +143,12 @@ class FirefliesGrpcSecurityTest {
     void tearDown() throws Exception {
         for (var channel : channels) {
             channel.shutdownNow();
-            channel.awaitTermination(5, TimeUnit.SECONDS);
+            assertTrue(channel.awaitTermination(60, TimeUnit.SECONDS), "timed out");
         }
         managers.forEach(GhostCommunicationManager::shutdown);
         for (var server : servers) {
             server.shutdownNow();
-            server.awaitTermination(5, TimeUnit.SECONDS);
+            assertTrue(server.awaitTermination(60, TimeUnit.SECONDS), "timed out");
         }
         services.forEach(BalanceCoordinatorServer::shutdown);
     }
@@ -212,7 +213,15 @@ class FirefliesGrpcSecurityTest {
         var manager = startGhostServer();
         var stub = ghostStub(manager.getPort(), GrpcCredentialFactory.insecureChannel());
         var ex = assertThrows(StatusRuntimeException.class, () -> stub.getGhostStats(statsRequest()));
-        assertEquals(Status.Code.UNAVAILABLE, ex.getStatus().getCode());
+
+        // The server speaks TLS only, so the call fails in the client's transport, and the status depends on which
+        // reaches the client first. A closed connection is UNAVAILABLE. A TLS alert read before the close is not an
+        // HTTP/2 frame, and gRPC reports that Http2Exception as INTERNAL. A status the server's service sent has no
+        // cause on the client, so an INTERNAL from a request that got through does not pass.
+        var status = ex.getStatus();
+        assertTrue(status.getCode() == Status.Code.UNAVAILABLE
+                   || status.getCode() == Status.Code.INTERNAL && status.getCause() instanceof Http2Exception,
+                   () -> "not a refusal by the transport: " + status + ", cause " + status.getCause());
     }
 
     @Test

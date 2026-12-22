@@ -155,7 +155,7 @@ class GridBubbleFactoryTest {
         var grid = GridBubbleFactory.createBubbles(config, spatialLevel, 16L);
 
         // Verify bubbles are created (spatial level is internal to EnhancedBubble)
-        assertNotNull(grid.getBubble(new BubbleCoordinate(0, 0)));
+        assertEquals(spatialLevel, grid.getBubble(new BubbleCoordinate(0, 0)).getSpatialLevel());
     }
 
     @Test
@@ -165,7 +165,7 @@ class GridBubbleFactoryTest {
         var grid = GridBubbleFactory.createBubbles(config, (byte) 10, targetFrameMs);
 
         // Verify bubbles are created
-        assertNotNull(grid.getBubble(new BubbleCoordinate(0, 0)));
+        assertEquals(targetFrameMs, grid.getBubble(new BubbleCoordinate(0, 0)).getTargetFrameMs());
     }
 
     /**

@@ -304,60 +304,40 @@ class MigrationStateListenerTest {
      * Test 8: Concurrent listener operations - add/remove/notify across multiple threads.
      */
     @Test
-    void testListenerConcurrency() throws InterruptedException {
-        var callCount = new AtomicInteger(0);
+    void testListenerConcurrency() throws Exception {
+        var churned = createTransitionListener(new CopyOnWriteArrayList<>());
+        var notified = new CopyOnWriteArrayList<TransitionEvent>();
+        fsm.addListener(createTransitionListener(notified));   // stays for the whole test
         var executorService = Executors.newFixedThreadPool(5);
-        var latch = new CountDownLatch(100);
-
-        // Create listener
-        MigrationStateListener listener = new MigrationStateListener() {
-            @Override
-            public void onEntityStateTransition(Object entityId, EntityMigrationState fromState,
-                                               EntityMigrationState toState,
-                                               EntityMigrationStateMachine.TransitionResult result) {
-                callCount.incrementAndGet();
-            }
-
-            @Override
-            public void onViewChangeRollback(int rolledBackCount, int ghostCount) {
-                // Not used in this test
-            }
-        };
 
         try {
-            // 100 concurrent operations: add listeners, remove listeners, trigger transitions
+            var tasks = new ArrayList<Future<?>>();
             for (int i = 0; i < 100; i++) {
                 var index = i;
-                executorService.submit(() -> {
-                    try {
-                        if (index % 3 == 0) {
-                            // Add listener
-                            fsm.addListener(listener);
-                        } else if (index % 3 == 1) {
-                            // Remove listener
-                            fsm.removeListener(listener);
-                        } else {
-                            // Trigger transition
-                            var entityId = "entity" + index;
-                            fsm.initializeOwned(entityId);
-                            fsm.transition(entityId, EntityMigrationState.MIGRATING_OUT);
-                        }
-                    } finally {
-                        latch.countDown();
+                tasks.add(executorService.submit(() -> {
+                    if (index % 3 == 0) {
+                        fsm.addListener(churned);
+                    } else if (index % 3 == 1) {
+                        fsm.removeListener(churned);
+                    } else {
+                        var entityId = "entity" + index;
+                        fsm.initializeOwned(entityId);
+                        fsm.transition(entityId, EntityMigrationState.MIGRATING_OUT);
                     }
-                });
+                }));
+            }
+            for (var task : tasks) {
+                task.get(60, TimeUnit.SECONDS);   // rethrows what the task threw
             }
 
-            // Wait for completion
-            assertTrue(latch.await(5, TimeUnit.SECONDS), "Operations should complete within 5 seconds");
-
-            // Verify no exceptions thrown and operations executed
-            assertTrue(callCount.get() >= 0, "Should have executed listener calls");
-            assertTrue(fsm.getListenerCount() >= 0, "Should have valid listener count");
-
+            // 33 entities moved, and the listener that stayed saw each once
+            assertEquals(33, notified.size());
+            assertEquals(33, notified.stream().map(e -> e.entityId).distinct().count());
+            // 34 adds and 33 removes of the churned listener leave at least one copy, beside the one that stayed
+            assertTrue(fsm.getListenerCount() >= 2 && fsm.getListenerCount() <= 35, "count: " + fsm.getListenerCount());
         } finally {
             executorService.shutdown();
-            executorService.awaitTermination(1, TimeUnit.SECONDS);
+            assertTrue(executorService.awaitTermination(60, TimeUnit.SECONDS), "the pool ended");
         }
     }
 

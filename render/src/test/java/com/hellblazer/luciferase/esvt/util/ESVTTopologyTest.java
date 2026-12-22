@@ -19,6 +19,10 @@ package com.hellblazer.luciferase.esvt.util;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import com.hellblazer.luciferase.esvt.traversal.ESVTChildGeometry;
+import com.hellblazer.luciferase.lucien.tetree.TetreeConnectivity;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -74,10 +78,56 @@ class ESVTTopologyTest {
     }
 
     @Test
-    void testFace0HasOctahedralChildren() {
-        var children = ESVTTopology.getChildrenAtFace(0);
-        assertArrayEquals(new int[]{4, 5, 6, 7}, children,
-            "Face 0 (opposite v0) should have octahedral children");
+    void testChildrenAtFaceMatchTheChildGeometry() {
+        for (int type = 0; type < 6; type++) {
+            var parent = new float[12];
+            ESVTChildGeometry.rootVertices(type, parent);
+            for (int face = 0; face < 4; face++) {
+                // a child lies on the face when three of its vertices are in the plane of the parent's other three
+                var expected = new ArrayList<Integer>();
+                var indices = new ArrayList<Byte>();
+                for (int bey = 0; bey < 8; bey++) {
+                    var child = new float[12];
+                    var index = TetreeConnectivity.BEY_NUMBER_TO_INDEX[type][bey];
+                    ESVTChildGeometry.childVertices(parent, index, type, child);
+                    var onFace = 0;
+                    for (int i = 0; i < 4; i++) {
+                        if (inFacePlane(parent, face, child, i)) {
+                            onFace++;
+                        }
+                    }
+                    if (onFace == 3) {
+                        expected.add(bey);
+                        indices.add(index);
+                    }
+                }
+                var where = "type " + type + ", face " + face;
+                assertArrayEquals(expected.stream().mapToInt(Integer::intValue).toArray(),
+                                  ESVTTopology.getChildrenAtFace(face), where);
+                // and they are the children lucien's table names for this type, which is in Morton order
+                assertEquals(java.util.Arrays.toString(TetreeConnectivity.getChildrenAtFace((byte) type, face)),
+                             indices.stream().sorted().toList().toString(), where);
+            }
+        }
+    }
+
+    /** Whether vertex {@code i} of the child is in the plane of the parent's face opposite vertex {@code face}. */
+    private static boolean inFacePlane(float[] parent, int face, float[] child, int i) {
+        var corner = new javax.vecmath.Point3f[3];
+        for (int v = 0, n = 0; v < 4; v++) {
+            if (v != face) {
+                corner[n++] = new javax.vecmath.Point3f(parent[3 * v], parent[3 * v + 1], parent[3 * v + 2]);
+            }
+        }
+        var a = new javax.vecmath.Vector3f();
+        a.sub(corner[1], corner[0]);
+        var b = new javax.vecmath.Vector3f();
+        b.sub(corner[2], corner[0]);
+        var normal = new javax.vecmath.Vector3f();
+        normal.cross(a, b);
+        var toVertex = new javax.vecmath.Vector3f(child[3 * i], child[3 * i + 1], child[3 * i + 2]);
+        toVertex.sub(corner[0]);
+        return Math.abs(normal.dot(toVertex)) < 1e-6f * normal.length();
     }
 
     @ParameterizedTest
@@ -112,19 +162,43 @@ class ESVTTopologyTest {
 
     @Test
     void testSiblingFaceSharing() {
-        // Test that face sharing returns valid data
-        for (int a = 0; a < 8; a++) {
-            var siblings = ESVTTopology.getShareFaceSiblings(a);
-            // Some children may have 0 siblings with shared faces, that's valid
-            assertTrue(siblings.size() >= 0 && siblings.size() <= 7,
-                "Sibling count should be 0-7");
-
-            for (var sharing : siblings) {
-                assertTrue(sharing.siblingIndex() >= 0 && sharing.siblingIndex() <= 7);
-                assertTrue(sharing.sharedFace() >= 0 && sharing.sharedFace() <= 3);
-                assertNotEquals(a, sharing.siblingIndex(), "Should not share face with self");
+        var interior = 0;
+        for (int type = 0; type < 6; type++) {
+            // The vertices of the eight children in Bey order, as the traversal and the builder compute them
+            var parent = new float[12];
+            ESVTChildGeometry.rootVertices(type, parent);
+            var children = new ArrayList<List<List<Float>>>();
+            for (int bey = 0; bey < 8; bey++) {
+                var v = new float[12];
+                ESVTChildGeometry.childVertices(parent, TetreeConnectivity.BEY_NUMBER_TO_INDEX[type][bey], type, v);
+                var child = new ArrayList<List<Float>>();
+                for (int i = 0; i < 4; i++) {
+                    child.add(List.of(v[3 * i], v[3 * i + 1], v[3 * i + 2]));
+                }
+                children.add(child);
+            }
+            for (int a = 0; a < 8; a++) {
+                var expected = new ArrayList<ESVTTopology.SiblingSharing>();
+                for (int b = 0; b < 8; b++) {
+                    // two children share a face when one vertex of a is not in b; face i is opposite vertex i
+                    var alone = new ArrayList<Integer>();
+                    for (int i = 0; i < 4; i++) {
+                        if (!children.get(b).contains(children.get(a).get(i))) {
+                            alone.add(i);
+                        }
+                    }
+                    var face = alone.size() == 1 ? alone.get(0) : -1;
+                    assertEquals(face, ESVTTopology.getSharedFace(a, b), "type " + type + ", children " + a + " and " + b);
+                    if (face >= 0) {
+                        expected.add(new ESVTTopology.SiblingSharing(b, face));
+                    }
+                }
+                assertEquals(expected, ESVTTopology.getShareFaceSiblings(a), "siblings of child " + a);
+                interior += expected.size();
             }
         }
+        // Of a parent's 32 child faces 16 lie on its own four faces; the other 16 pair up
+        assertEquals(6 * 16, interior);
     }
 
     @Test

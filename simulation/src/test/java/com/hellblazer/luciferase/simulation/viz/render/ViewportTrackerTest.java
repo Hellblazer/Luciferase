@@ -77,6 +77,7 @@ class ViewportTrackerTest {
 
     @Test
     void testUpdateViewport() {
+        regionManager.updateEntity("e1", 512f, 512f, 300f, "PREY");
         tracker.registerClient("client1");
 
         var viewport = new ClientViewport(
@@ -94,7 +95,8 @@ class ViewportTrackerTest {
 
         // Viewport update should enable visibility queries
         var visible = tracker.visibleRegions("client1");
-        assertNotNull(visible, "Visible regions query should succeed after viewport update");
+        assertEquals(java.util.List.of(regionManager.regionForPosition(512f, 512f, 300f)),
+                     visible.stream().map(v -> v.regionId()).toList(), "the region ahead of the eye is visible");
     }
 
     @Test
@@ -523,9 +525,10 @@ class ViewportTrackerTest {
         var diff = tracker.diffViewport("client1");
 
         // Rotating camera should change visible set (either removed or added or both)
-        assertTrue(diff.removed().isEmpty() && diff.added().isEmpty() ||
-                   !diff.removed().isEmpty() || !diff.added().isEmpty(),
-            "Diff should reflect viewport change");
+        // e2's region lies 700 units along +z; the second viewport looks across, at right angles to it
+        var farRegion = regionManager.regionForPosition(512f, 512f, 800f);
+        assertTrue(diff.removed().contains(farRegion), "turning away removes the far region: " + diff.removed());
+        assertEquals(java.util.Set.of(), diff.added(), "nothing comes into view");
     }
 
     @Test

@@ -117,10 +117,8 @@ class RayCoherenceAnalyzerTest {
         }
 
         var coherence = analyzer.analyzeCoherence(rays, testDAG);
-        // With minimal DAG, coherence may be high due to shared root
-        // Just verify it returns a valid value
-        assertTrue(coherence >= 0.0 && coherence <= 1.0,
-                   "Coherence should be in [0, 1], got: " + coherence);
+        // Each ray visits the root and one of the two leaves, and both leaves are hit: 128 visits to 3 nodes
+        assertEquals(125.0 / 128, coherence, 1e-12);
     }
 
     @Test
@@ -152,9 +150,8 @@ class RayCoherenceAnalyzerTest {
         }
 
         var coherence = analyzer.analyzeCoherence(rays, testDAG);
-        // Verify valid output range
-        assertTrue(coherence >= 0.0 && coherence <= 1.0,
-                   "Coherence should be in [0, 1], got: " + coherence);
+        // Each half of the batch stops in its own leaf: 128 visits to 3 nodes
+        assertEquals(125.0 / 128, coherence, 1e-12);
     }
 
     @Test
@@ -227,13 +224,10 @@ class RayCoherenceAnalyzerTest {
         }
         var differentCoherence = analyzer.analyzeCoherence(differentRays, testDAG);
 
-        // Verify both produce valid coherence values
-        assertTrue(highCoherence >= 0.0 && highCoherence <= 1.0,
-                   "High coherence should be in [0, 1]");
-        assertTrue(differentCoherence >= 0.0 && differentCoherence <= 1.0,
-                   "Different coherence should be in [0, 1]");
-        // Identical rays should have at least as much coherence as varied rays
-        assertTrue(highCoherence >= differentCoherence * 0.5,
-                   "Identical rays should show comparable or higher coherence");
+        // Identical rays: the root and one leaf each, 128 visits to 2 nodes
+        assertEquals(126.0 / 128, highCoherence, 1e-12);
+        // Spread rays: the 24 with y > 0.5 pass over both leaves and see the root alone; the other 40 reach one of
+        // the two leaves: 104 visits to 3 nodes
+        assertEquals(101.0 / 104, differentCoherence, 1e-12);
     }
 }

@@ -29,6 +29,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.AfterEach;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -56,6 +57,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class AppleGPUTest {
 
     private DAGOctreeData testDAG;
+
+    private final java.util.List<DAGOpenCLRenderer> renderers = new java.util.ArrayList<>();
 
     @BeforeEach
     void setUp() {
@@ -206,7 +209,7 @@ class AppleGPUTest {
         var openCLVersion = detector.getCapabilities().openCLVersion();
 
         // Apple supports OpenCL 1.2 (deprecated but still functional)
-        assertNotNull(openCLVersion, "OpenCL version should be available");
+        assertTrue(openCLVersion.startsWith("OpenCL 1.2"), "macOS stops at OpenCL 1.2: " + openCLVersion);
         System.out.println("Apple OpenCL version: " + openCLVersion);
 
         var renderer = createRendererForVendor(GPUVendor.APPLE);
@@ -331,7 +334,16 @@ class AppleGPUTest {
      * Create renderer configured for specific vendor
      */
     private DAGOpenCLRenderer createRendererForVendor(GPUVendor vendor) {
-        return new DAGOpenCLRenderer(512, 512);
+        var renderer = new DAGOpenCLRenderer(512, 512);
+        renderers.add(renderer);
+        renderer.initialize();
+        return renderer;
+    }
+
+    @AfterEach
+    void disposeRenderers() {
+        renderers.forEach(DAGOpenCLRenderer::dispose);
+        renderers.clear();
     }
 
     /**

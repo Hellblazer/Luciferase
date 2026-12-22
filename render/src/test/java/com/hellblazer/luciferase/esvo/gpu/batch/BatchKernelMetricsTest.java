@@ -270,10 +270,8 @@ class BatchKernelMetricsTest {
             100_000, 4, 0.0, 250_000, 50_000, true, 40.0, 0.75, TIMESTAMP
         );
 
-        // Throughput with zero latency should be Infinity or handled gracefully
-        double throughput = zeroLatencyMetrics.throughputRaysPerMicrosecond();
-        assertTrue(Double.isInfinite(throughput) || throughput == 0,
-            "Should handle zero latency gracefully");
+        // Zero latency reports no throughput instead of dividing by it
+        assertEquals(0.0, zeroLatencyMetrics.throughputRaysPerMicrosecond());
     }
 
     /**

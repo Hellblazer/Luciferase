@@ -304,31 +304,33 @@ class GhostPhysicsIntegrationTest {
      */
     @Test
     void testVelocityValidationDuringViewChanges() {
-        // Arrange: Create ghost
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
+        ghostStateManager.setClock(clock);
+        validator.setClock(clock);
+
         var entityId = new StringEntityID("rapid-view-change-entity");
         transitionToGhostState(entityId);
 
         var position = new Point3f(5, 5, 5);
         var velocity = new Point3f(10, 10, 10);
-        var event = new EntityUpdateEvent(entityId, position, velocity, System.currentTimeMillis(), 0L);
+        var event = new EntityUpdateEvent(entityId, position, velocity, clock.currentTimeMillis(), 0L);
         ghostStateManager.updateGhost(sourceBubbleId, event);
 
-        // Act: Trigger multiple rapid view changes
+        // Trigger multiple view changes while the ghost moves for 50 ms
         for (int i = 0; i < 5; i++) {
             membershipView.triggerViewChange(List.of(new Object()), List.of());
-            try {
-                Thread.sleep(10);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            clock.advance(10);
         }
 
-        // Validate during view changes
-        var report = validator.validateConsistency(entityId, position, new Vector3f(velocity.x, velocity.y, velocity.z));
+        // 10 units a second on each axis for 50 ms puts the ghost at 5.5
+        var report = validator.validateConsistency(entityId, new Point3f(5.5f, 5.5f, 5.5f),
+                                                   new Vector3f(velocity.x, velocity.y, velocity.z));
 
-        // Assert: Validation works despite view changes
-        assertNotNull(report, "Validation report should not be null");
-        assertTrue(report.positionValid() || !report.positionValid(), "Validation should complete without error");
+        assertEquals(1, ghostStateManager.getActiveGhostCount(), "view changes do not drop the ghost");
+        assertEquals(0f, report.positionDelta(), 1e-4f, report.message());
+        assertEquals(0f, report.velocityDelta(), 1e-4f, report.message());
+        assertTrue(report.positionValid(), report.message());
+        assertTrue(report.velocityValid(), report.message());
     }
 
     /**
@@ -510,5 +512,66 @@ class GhostPhysicsIntegrationTest {
                 listener.accept(change);
             }
         }
+    }
+    /**
+     * While a correction is being smoothed in, the drawn position lags the estimate. The validator compares the
+     * estimate, so the lag is not reported as an error and a real error still is.
+     */
+    @Test
+    void testValidatorMeasuresTheEstimateNotTheSmoothedPosition() {
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
+        ghostStateManager.setClock(clock);
+        validator.setClock(clock);
+        var entityId = new StringEntityID("corrected-entity");
+        transitionToGhostState(entityId);
+        var velocity = new Point3f(1, 0, 0);
+        ghostStateManager.updateGhost(sourceBubbleId, new EntityUpdateEvent(entityId, new Point3f(500, 100, 200),
+                                                                            velocity, 1_000L, 1L));
+        // 100 ms later the entity is 1 unit ahead of where the estimate had it
+        ghostStateManager.updateGhost(sourceBubbleId, new EntityUpdateEvent(entityId, new Point3f(501.1f, 100, 200),
+                                                                            velocity, 1_100L, 2L));
+        var expectedVelocity = new Vector3f(1, 0, 0);
+
+        for (int frame = 1; frame <= 6; frame++) {
+            var now = 1_100L + 10 * frame;
+            clock.setTime(now);
+            ghostStateManager.tick(now);
+            var truth = 501.1f + 0.01f * frame;
+
+            assertEquals(truth - 1f + 0.05f * frame, ghostStateManager.getGhostPosition(entityId, now).x, 1e-3f,
+                         "drawn, frame " + frame);
+            var report = validator.validateConsistency(entityId, new Point3f(truth, 100, 200), expectedVelocity);
+            assertEquals(0f, report.positionDelta(), 1e-3f, report.message());
+            assertTrue(report.positionValid(), report.message());
+
+            var wrong = validator.validateConsistency(entityId, new Point3f(truth + 0.2f, 100, 200), expectedVelocity);
+            assertEquals(0.2f, wrong.positionDelta(), 1e-3f, wrong.message());
+            assertFalse(wrong.positionValid(), wrong.message());
+        }
+    }
+
+    /**
+     * A ghost that has left this bubble's bounds is still where its updates say it is. The drawn position is clamped
+     * to the bounds; the estimate the validator compares must not be, or a correct estimate reads as an error.
+     */
+    @Test
+    void testValidatorDoesNotClampTheEstimateToTheBubble() {
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000L);
+        ghostStateManager.setClock(clock);
+        validator.setClock(clock);
+        var entityId = new StringEntityID("departed-entity");
+        transitionToGhostState(entityId);
+        var position = new Point3f(-5, 100, 200);
+        ghostStateManager.updateGhost(sourceBubbleId,
+                                      new EntityUpdateEvent(entityId, position, new Point3f(-1, 0, 0), 1_000L, 1L));
+        clock.setTime(1_100L);
+        var truth = new Point3f(-5.1f, 100, 200);
+
+        assertFalse(bounds.contains(truth), "the ghost is outside the bubble");
+        assertTrue(ghostStateManager.getGhostPosition(entityId, 1_100L).distance(truth) > 1f,
+                   "and is drawn at the bounds");
+        var report = validator.validateConsistency(entityId, truth, new Vector3f(-1, 0, 0));
+        assertEquals(0f, report.positionDelta(), 1e-3f, report.message());
+        assertTrue(report.positionValid(), report.message());
     }
 }

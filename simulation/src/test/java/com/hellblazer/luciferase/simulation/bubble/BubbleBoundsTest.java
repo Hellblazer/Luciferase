@@ -198,21 +198,18 @@ public class BubbleBoundsTest {
      */
     @Test
     public void testOverlapsAdjacent() {
-        // Create two potentially adjacent tetrahedra
-        var key1 = validKey((byte) 5, 0x10L);
-        var key2 = validKey((byte) 5, 0x11L);
+        // Two of the six tetrahedra of one cube: types 0 and 1 meet in a face
+        var tet1 = new com.hellblazer.luciferase.lucien.tetree.Tet(0, 0, 0, (byte) 5, (byte) 0);
+        var tet2 = new com.hellblazer.luciferase.lucien.tetree.Tet(0, 0, 0, (byte) 5, (byte) 1);
+        var shared = new java.util.HashSet<>(java.util.List.of(tet1.coordinates()));
+        shared.retainAll(java.util.List.of(tet2.coordinates()));
+        assertEquals(3, shared.size(), "the fixture's two cells must share a face");
 
-        var bounds1 = BubbleBounds.fromTetreeKey(key1);
-        var bounds2 = BubbleBounds.fromTetreeKey(key2);
+        var bounds1 = BubbleBounds.fromTetreeKey(tet1.tmIndex());
+        var bounds2 = BubbleBounds.fromTetreeKey(tet2.tmIndex());
 
-        // Adjacent tetrahedra should overlap (at least at shared boundary)
-        // This is a relaxed test - actual adjacency depends on TM-index structure
-        assertNotNull(bounds1, "First bounds should exist");
-        assertNotNull(bounds2, "Second bounds should exist");
-
-        // Overlap check should execute without error
-        assertDoesNotThrow(() -> bounds1.overlaps(bounds2),
-                          "Overlap check should not throw exception");
+        assertTrue(bounds1.overlaps(bounds2), "cells that share a face have overlapping bounds");
+        assertTrue(bounds2.overlaps(bounds1), "overlap is symmetric");
     }
 
     /**

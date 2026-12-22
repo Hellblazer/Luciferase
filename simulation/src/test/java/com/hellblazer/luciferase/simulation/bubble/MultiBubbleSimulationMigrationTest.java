@@ -60,7 +60,10 @@ class MultiBubbleSimulationMigrationTest {
 
     @Test
     void testMigrationMetricsAvailable() {
-        assertNotNull(simulation.getMigrationMetrics());
+        var metrics = simulation.getMigrationMetrics();
+
+        assertEquals(0, metrics.getTotalMigrations(), "nothing has ticked");
+        assertEquals(0, metrics.getUniquePairCount());
     }
 
     @Test

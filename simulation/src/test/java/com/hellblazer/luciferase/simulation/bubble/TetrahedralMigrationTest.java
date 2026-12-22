@@ -70,8 +70,10 @@ class TetrahedralMigrationTest {
 
     @Test
     void testMigrationCreation() {
-        assertNotNull(migration);
-        assertNotNull(migration.getMetrics());
+        var metrics = migration.getMetrics();
+
+        assertEquals(0, metrics.getTotalMigrations());
+        assertEquals(0, metrics.getUniquePairCount());
     }
 
     @Test
@@ -97,56 +99,42 @@ class TetrahedralMigrationTest {
 
     @Test
     void testCooldownPreventsRapidMigrations() {
-        // Get a bubble
-        var bubbles = bubbleGrid.getAllBubbles();
-        assertFalse(bubbles.isEmpty());
-        var bubble = bubbles.iterator().next();
+        var bubbles = cubeOfBubbles();
+        var first = bubbles.get(0).getValue();
+        var second = bubbles.get(1).getValue();
+        var third = bubbles.get(2).getValue();
 
-        // Add an entity outside bubble bounds (will trigger migration)
-        var entityId = "test-entity";
-        var position = new Point3f(1000.0f, 1000.0f, 1000.0f); // Far outside
-        bubble.addEntity(entityId, position, null);
-
-        // First migration check (tick 0)
+        first.addEntity("mover", centroid(bubbles.get(1).getKey()), null);
         migration.checkMigrations(0);
+        assertEquals(1, migration.getMetrics().getTotalMigrations());
+        assertEquals(1, second.getAllEntityRecords().size());
 
-        // Clear cooldowns and check metrics
-        var metrics1 = migration.getMetrics();
-        long migrations1 = metrics1.getTotalMigrations();
+        // It leaves again at once
+        second.updateEntityPosition("mover", centroid(bubbles.get(2).getKey()));
+        migration.checkMigrations(29);
 
-        // Second migration check within cooldown window (tick 10 < 30)
-        migration.checkMigrations(10);
-
-        var metrics2 = migration.getMetrics();
-        long migrations2 = metrics2.getTotalMigrations();
-
-        // Migrations should be the same (cooldown prevented second migration)
-        assertEquals(migrations1, migrations2, "Cooldown should prevent migration");
+        assertEquals(1, migration.getMetrics().getTotalMigrations(), "Cooldown should prevent migration");
+        assertEquals(1, second.getAllEntityRecords().size(), "the entity stays where it is");
     }
 
     @Test
     void testCooldownAllowsMigrationAfterDelay() {
-        // Get a bubble
-        var bubbles = bubbleGrid.getAllBubbles();
-        assertFalse(bubbles.isEmpty());
-        var bubble = bubbles.iterator().next();
+        var bubbles = cubeOfBubbles();
+        var first = bubbles.get(0).getValue();
+        var second = bubbles.get(1).getValue();
+        var third = bubbles.get(2).getValue();
 
-        // Add an entity outside bubble bounds
-        var entityId = "test-entity-2";
-        var position = new Point3f(1000.0f, 1000.0f, 1000.0f);
-        bubble.addEntity(entityId, position, null);
-
-        // First migration check (tick 0)
+        first.addEntity("mover", centroid(bubbles.get(1).getKey()), null);
         migration.checkMigrations(0);
-        long migrations1 = migration.getMetrics().getTotalMigrations();
+        assertEquals(1, migration.getMetrics().getTotalMigrations());
+        assertEquals(1, second.getAllEntityRecords().size());
 
-        // Wait for cooldown to expire (tick 40 > 30)
-        migration.checkMigrations(40);
-        long migrations2 = migration.getMetrics().getTotalMigrations();
+        // It leaves again at once
+        second.updateEntityPosition("mover", centroid(bubbles.get(2).getKey()));
+        migration.checkMigrations(30);
 
-        // Migrations could increase (if entity still out of bounds)
-        // This test validates that cooldown doesn't permanently block
-        assertTrue(migrations2 >= migrations1, "After cooldown, migrations should be allowed");
+        assertEquals(2, migration.getMetrics().getTotalMigrations(), "the cooldown of 30 ticks has passed");
+        assertEquals(1, third.getAllEntityRecords().size());
     }
 
     @Test
@@ -224,16 +212,22 @@ class TetrahedralMigrationTest {
 
     @Test
     void testMetricsTrackUniquePairs() {
+        var bubbles = cubeOfBubbles();
         var metrics = migration.getMetrics();
-
-        // Initially no pairs
         assertEquals(0, metrics.getUniquePairCount());
+        var source = bubbles.get(0).getValue();
 
-        // After migrations, pairs may be tracked
+        // One entity in the source, placed in the cell of another bubble
+        source.addEntity("first", centroid(bubbles.get(1).getKey()), null);
         migration.checkMigrations(0);
+        assertEquals(1, metrics.getUniquePairCount());
 
-        // Pair count should be >= 0
-        assertTrue(metrics.getUniquePairCount() >= 0);
+        // The same pair again, and a second destination
+        source.addEntity("second", centroid(bubbles.get(1).getKey()), null);
+        source.addEntity("third", centroid(bubbles.get(2).getKey()), null);
+        migration.checkMigrations(0);
+        assertEquals(3, metrics.getTotalMigrations());
+        assertEquals(2, metrics.getUniquePairCount(), "two source and destination pairs");
     }
 
     @Test
@@ -695,4 +689,25 @@ class TetrahedralMigrationTest {
                 "Source key must equal the bubble's own root key (direct O(1) lookup)");
         }
     }
+    /**
+     * Replaces the fixture's grid with one whose six bubbles partition a cube, so that every point in it has exactly
+     * one owner (the fixture's mixed-level grid resolves every point to its level 0 bubble). Returned in key order.
+     */
+    private java.util.List<java.util.Map.Entry<com.hellblazer.luciferase.lucien.tetree.TetreeKey<?>, EnhancedBubble>> cubeOfBubbles() {
+        bubbleGrid = new TetreeBubbleGrid((byte) 21);
+        bubbleGrid.createOneCubeBubbles(1024.0f, 16);
+        migration = new TetrahedralMigration(bubbleGrid, tetree);
+        return bubbleGrid.getBubblesWithKeys()
+                         .entrySet()
+                         .stream()
+                         .sorted((a, b) -> a.getKey().toString().compareTo(b.getKey().toString()))
+                         .toList();
+    }
+
+    private static Point3f centroid(com.hellblazer.luciferase.lucien.tetree.TetreeKey<?> key) {
+        var v = com.hellblazer.luciferase.lucien.tetree.Tet.tetrahedron(key).coordinates();
+        return new Point3f((v[0].x + v[1].x + v[2].x + v[3].x) / 4f, (v[0].y + v[1].y + v[2].y + v[3].y) / 4f,
+                           (v[0].z + v[1].z + v[2].z + v[3].z) / 4f);
+    }
+
 }

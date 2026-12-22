@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import javax.vecmath.Point3d;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -60,13 +61,21 @@ class RecoveryCoordinationTest {
     private TestFaultHandler faultHandler;
     private RecoveryIntegration integration;
     private TestClock clock;
+    private long rejoinMillis;
     private List<Event> capturedEvents;
 
     @BeforeEach
     void setup() {
         transportRegistry = LocalServerTransport.Registry.create();
         clock = new TestClock(1000L);
-        vonManager = new Manager(transportRegistry, SPATIAL_LEVEL, TARGET_FRAME_MS, AOI_RADIUS, clock);
+        rejoinMillis = 0;
+        vonManager = new Manager(transportRegistry, SPATIAL_LEVEL, TARGET_FRAME_MS, AOI_RADIUS, clock) {
+            @Override
+            public boolean joinAt(Bubble bubble, Point3d position) {
+                clock.advance(rejoinMillis);   // a rejoin takes this long on the clock
+                return super.joinAt(bubble, position);
+            }
+        };
         topology = new InMemoryPartitionTopology();
         faultHandler = new TestFaultHandler();
         capturedEvents = new CopyOnWriteArrayList<>();
@@ -230,6 +239,10 @@ class RecoveryCoordinationTest {
 
         addEntities(bubble, new Point3f(50.0f, 50.0f, 50.0f), 10);
         integration.registerBubble(bubble.id(), partitionId);
+        var second = vonManager.createBubble();
+        addEntities(second, new Point3f(55.0f, 55.0f, 50.0f), 10);
+        integration.registerBubble(second.id(), partitionId);
+        rejoinMillis = 1500;   // longer than the whole recovery timeout
 
         // Set short timeout for testing (1000ms instead of 30s)
         integration.setRecoveryTimeoutMs(1000L);
@@ -255,7 +268,10 @@ class RecoveryCoordinationTest {
 
         assertThat(recoveredEvents).hasSize(1);
         // Recovery time should be recorded
-        assertThat(recoveredEvents.get(0).recoveryTimeMs()).isGreaterThanOrEqualTo(0);
+        assertThat(recoveredEvents.get(0).recoveryTimeMs()).isEqualTo(1500);
+        assertThat(recoveredEvents.get(0).totalBubbles()).isEqualTo(2);
+        assertThat(recoveredEvents.get(0).successfulRejoins()).isEqualTo(1);
+        assertThat(recoveredEvents.get(0).failedRejoins()).isEqualTo(1);
     }
 
     // ========== Recovery Events (1 test) ==========
@@ -284,7 +300,7 @@ class RecoveryCoordinationTest {
         );
 
         // Simulate some time passing during recovery
-        clock.advance(500);  // 500ms recovery time
+        rejoinMillis = 500;
 
         faultHandler.fireEvent(recoveryEvent);
 
@@ -300,7 +316,7 @@ class RecoveryCoordinationTest {
         assertThat(recovered.totalBubbles()).isEqualTo(1);
         assertThat(recovered.successfulRejoins()).isEqualTo(1);
         assertThat(recovered.failedRejoins()).isEqualTo(0);
-        assertThat(recovered.recoveryTimeMs()).isGreaterThanOrEqualTo(0);
+        assertThat(recovered.recoveryTimeMs()).isEqualTo(500);
         assertThat(recovered.cascadeTriggered()).isFalse();
     }
 
@@ -319,6 +335,7 @@ class RecoveryCoordinationTest {
         integration.registerBubble(bubble.id(), partitionId);
 
         // When: Multiple recoveries occur
+        rejoinMillis = 250;
         for (int i = 0; i < 3; i++) {
             clock.advance(1000);
             var recoveryEvent = new PartitionChangeEvent(
@@ -335,8 +352,8 @@ class RecoveryCoordinationTest {
         var metrics = integration.getRecoveryMetrics(partitionId);
         assertThat(metrics).isNotNull();
         assertThat(metrics.recoveryCount()).isEqualTo(3);
-        assertThat(metrics.totalSuccessfulRejoins()).isGreaterThanOrEqualTo(3);  // 1 bubble x 3 recoveries
-        assertThat(metrics.averageRecoveryTimeMs()).isGreaterThanOrEqualTo(0);
+        assertThat(metrics.totalSuccessfulRejoins()).isEqualTo(3);  // 1 bubble x 3 recoveries
+        assertThat(metrics.averageRecoveryTimeMs()).isEqualTo(250.0);
     }
 
     // ========== Helper Methods ==========

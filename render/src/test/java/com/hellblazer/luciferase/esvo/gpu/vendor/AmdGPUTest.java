@@ -29,6 +29,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.AfterEach;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -58,6 +59,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class AmdGPUTest {
 
     private DAGOctreeData testDAG;
+
+    private final java.util.List<DAGOpenCLRenderer> renderers = new java.util.ArrayList<>();
 
     @BeforeEach
     void setUp() {
@@ -203,7 +206,9 @@ class AmdGPUTest {
             System.out.println("Detected AMD GPU: " + deviceName);
         }
 
-        assertNotNull(deviceName, "Device name should be available");
+        var capabilities = detector.getCapabilities();
+        assertTrue(capabilities.computeUnits() > 0, "compute units: " + capabilities.computeUnits());
+        assertTrue(capabilities.openCLVersion().startsWith("OpenCL "), capabilities.openCLVersion());
     }
 
     @EnabledIfEnvironmentVariable(named = "GPU_VENDOR", matches = "AMD")
@@ -400,7 +405,9 @@ class AmdGPUTest {
             System.out.println("Detected GCN architecture GPU");
         }
 
-        assertNotNull(deviceName, "Device name should be available");
+        var capabilities = detector.getCapabilities();
+        assertTrue(capabilities.computeUnits() > 0, "compute units: " + capabilities.computeUnits());
+        assertTrue(capabilities.openCLVersion().startsWith("OpenCL "), capabilities.openCLVersion());
     }
 
     // ==================== Clock Frequency Tests ====================
@@ -451,7 +458,16 @@ class AmdGPUTest {
      * Create renderer configured for specific vendor
      */
     private DAGOpenCLRenderer createRendererForVendor(GPUVendor vendor) {
-        return new DAGOpenCLRenderer(512, 512);
+        var renderer = new DAGOpenCLRenderer(512, 512);
+        renderers.add(renderer);
+        renderer.initialize();
+        return renderer;
+    }
+
+    @AfterEach
+    void disposeRenderers() {
+        renderers.forEach(DAGOpenCLRenderer::dispose);
+        renderers.clear();
     }
 
     /**

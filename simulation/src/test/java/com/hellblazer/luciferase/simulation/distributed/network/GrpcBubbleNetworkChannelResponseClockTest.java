@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Timeout;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -60,7 +61,7 @@ class GrpcBubbleNetworkChannelResponseClockTest {
 
             assertEquals(1_700_000_000_123L, response.getResponseTimestamp());
         } finally {
-            channel.shutdownNow().awaitTermination(10, TimeUnit.SECONDS);
+            assertTrue(channel.shutdownNow().awaitTermination(60, TimeUnit.SECONDS), "timed out");
             server.close();
         }
     }
@@ -79,7 +80,7 @@ class GrpcBubbleNetworkChannelResponseClockTest {
 
             assertEquals(1_700_000_000_000L, response.getResponseTimestamp());
         } finally {
-            channel.shutdownNow().awaitTermination(10, TimeUnit.SECONDS);
+            assertTrue(channel.shutdownNow().awaitTermination(60, TimeUnit.SECONDS), "timed out");
             server.close();
         }
     }

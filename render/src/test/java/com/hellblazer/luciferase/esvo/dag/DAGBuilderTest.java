@@ -241,10 +241,12 @@ class DAGBuilderTest {
                   .withProgressCallback(progressReports::add)
                   .build();
 
-        // All percentages should be in valid range
-        for (var progress : progressReports) {
-            assertTrue(progress.percentComplete() >= 0, "Percentage should be >= 0");
-            assertTrue(progress.percentComplete() <= 100, "Percentage should be <= 100");
+        // Percentages start at 0, never go back and stay at or below 100
+        assertEquals(0, progressReports.get(0).percentComplete(), "first report");
+        for (int i = 1; i < progressReports.size(); i++) {
+            assertTrue(progressReports.get(i).percentComplete() >= progressReports.get(i - 1).percentComplete(),
+                       "report " + i + " goes back");
+            assertTrue(progressReports.get(i).percentComplete() <= 100, "report " + i + " is past 100");
         }
 
         // Final progress should be COMPLETE at 100%
@@ -347,7 +349,8 @@ class DAGBuilderTest {
         // Check all metadata fields are populated
         assertTrue(metadata.uniqueNodeCount() > 0);
         assertTrue(metadata.originalNodeCount() > 0);
-        assertTrue(metadata.maxDepth() >= 0);
+        // root -> node 1 -> nodes 2 and 3
+        assertEquals(2, metadata.maxDepth());
         assertNotNull(metadata.sharingByDepth());
         assertNotNull(metadata.buildTime());
         assertEquals(HashAlgorithm.SHA256, metadata.hashAlgorithm());
@@ -444,15 +447,19 @@ class DAGBuilderTest {
     void testBuilderMethodChaining() {
         var octree = createOctreeWithDuplicateLeaves();
 
-        // Should support fluent method chaining
+        // Fluent method chaining: every chained setting reaches the build
+        var phases = new ArrayList<BuildPhase>();
         var dag = DAGBuilder.from(octree)
                             .withHashAlgorithm(HashAlgorithm.SHA256)
                             .withCompressionStrategy(CompressionStrategy.AGGRESSIVE)
                             .withValidation(true)
-                            .withProgressCallback(p -> {})
+                            .withProgressCallback(p -> phases.add(p.phase()))
                             .build();
 
-        assertNotNull(dag);
+        assertEquals(HashAlgorithm.SHA256, dag.getMetadata().hashAlgorithm());
+        assertEquals(CompressionStrategy.AGGRESSIVE, dag.getMetadata().strategy());
+        assertTrue(phases.contains(BuildPhase.VALIDATION), "validation was asked for: " + phases);
+        assertEquals(BuildPhase.COMPLETE, phases.get(phases.size() - 1));
     }
 
     @Test

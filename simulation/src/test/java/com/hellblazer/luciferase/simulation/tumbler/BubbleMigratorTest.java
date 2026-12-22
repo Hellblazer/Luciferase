@@ -528,7 +528,8 @@ class BubbleMigratorTest {
         // Arrange: source metrics prime with exactly 1 bubble / 2 entities
         var sourceMetrics = tumbler.getServerMetrics(sourceServerId);
         sourceMetrics.addBubble(2);
-        assertThat(sourceMetrics.bubbleCount()).isEqualTo(1);
+        sourceMetrics.addBubble(3);   // a second bubble, so that a double removal would show
+        assertThat(sourceMetrics.bubbleCount()).isEqualTo(2);
 
         var sourceBubble = new Bubble(UUID.randomUUID(), (byte) 5, 16L, mock(Transport.class));
         sourceBubble.addEntity("m1", new Point3f(1f, 0f, 0f), "c1");
@@ -551,8 +552,8 @@ class BubbleMigratorTest {
 
         // Metrics: removeBubble called exactly once
         assertThat(sourceMetrics.bubbleCount())
-            .as("bubbleCount must not go negative — removeBubble called exactly once")
-            .isGreaterThanOrEqualTo(0);
+            .as("removeBubble called exactly once")
+            .isEqualTo(1);
     }
 
     /**

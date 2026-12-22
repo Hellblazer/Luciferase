@@ -13,6 +13,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import com.hellblazer.luciferase.common.time.TestClock;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -129,7 +130,9 @@ class BubbleNetworkChannelTest {
     @Test
     @DisplayName("Network latency simulation")
     void testNetworkLatency() {
-        channel1.setNetworkLatency(50); // 50ms one-way
+        var clock = new TestClock(1000L);
+        channel1.setClock(clock);
+        channel1.setNetworkLatency(60_000); // one-way, far beyond the run of this test
 
         var entityId = UUID.randomUUID();
         var targetBubbleId = UUID.randomUUID();
@@ -139,16 +142,17 @@ class BubbleNetworkChannelTest {
         var received = new AtomicInteger(0);
         channel2.setEntityDepartureListener((sourceId, evt) -> received.incrementAndGet());
 
-        long startMs = System.currentTimeMillis();
         channel1.sendEntityDeparture(nodeId2, event);
-        channel2.flushPendingMessages(); // Immediate, but message should still be pending
+        channel1.flushPendingMessages(); // the latency has not passed on the channel's clock
 
-        long elapsedMs = System.currentTimeMillis() - startMs;
-        assertEquals(0, received.get(), "Message should not arrive immediately with 50ms latency");
+        assertEquals(0, received.get(), "Message should not arrive before its latency has passed");
+        assertEquals(1, channel1.getPendingMessageCount(), "it waits on the sending channel");
 
-        int pendingCount = channel2.getPendingMessageCount();
-        assertTrue(pendingCount >= 0, "Should track pending messages");
-        log.info("✓ Network latency: {}ms elapsed, {} pending messages", elapsedMs, pendingCount);
+        clock.advance(60_000);
+        channel1.flushPendingMessages();
+
+        assertEquals(1, received.get());
+        assertEquals(0, channel1.getPendingMessageCount());
     }
 
     @Test

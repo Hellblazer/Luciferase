@@ -35,6 +35,7 @@ import java.nio.file.Path;
 import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -163,6 +164,43 @@ class ESVTModesClockTest {
             assertTrue(text.contains("Time:          7.00 ms"), text);
         } finally {
             System.setIn(previousIn);
+        }
+    }
+    /**
+     * The benchmark's console lines and CSV report, ten comma-separated fields a row, have a decimal point under any
+     * default locale.
+     */
+    @Test
+    void benchmarkReportUsesADecimalPointUnderACommaLocale() throws Exception {
+        var file = traversableEsvtFile();
+        var config = config(file, null);
+        config.warmupIterations = 1;
+        config.benchmarkIterations = 3;
+        config.numRays = 50;
+        var report = java.nio.file.Files.createTempFile("esvt-benchmark", ".csv");
+        config.reportFile = report.toString();
+
+        var previous = java.util.Locale.getDefault();
+        try {
+            java.util.Locale.setDefault(java.util.Locale.GERMANY);
+            var text = capture(out -> new ESVTBenchmarkMode(config, out, SteppingClock.nanos(STEP_NS)).execute(), 0);
+            assertTrue(text.contains("Load time: 7.00 ms"), text);
+            assertTrue(text.contains("Min time:       7.00 ms"), text);
+            assertFalse(text.matches("(?s).*\\d,\\d.*"), "a decimal comma on the console: " + text);
+
+            var lines = java.nio.file.Files.readAllLines(report);
+            assertTrue(lines.size() > 1, "no data rows: " + lines);
+            for (var line : lines.subList(1, lines.size())) {
+                var fields = line.split(",");
+                assertEquals(10, fields.length, line);
+                assertTrue(fields[4].matches("[01]\\.\\d{4}"), line);
+                assertEquals("7.00", fields[7], line);
+                assertEquals("7.00", fields[8], line);
+                assertEquals("0.00", fields[9], line);
+            }
+        } finally {
+            java.util.Locale.setDefault(previous);
+            java.nio.file.Files.delete(report);
         }
     }
 }

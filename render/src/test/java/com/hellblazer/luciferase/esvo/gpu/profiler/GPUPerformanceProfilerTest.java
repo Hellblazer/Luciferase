@@ -56,8 +56,11 @@ class GPUPerformanceProfilerTest {
     @Test
     @DisplayName("Create profiler with default configuration")
     void testCreateProfiler() {
-        var profiler = new GPUPerformanceProfiler();
-        assertNotNull(profiler);
+        // The default model is seeded: two new profilers give the same estimate
+        var first = new GPUPerformanceProfiler().profileBaseline(testDAG, 100, true);
+        var second = new GPUPerformanceProfiler().profileBaseline(testDAG, 100, true);
+        assertEquals(first.latencyMicroseconds(), second.latencyMicroseconds());
+        assertEquals(first.gpuOccupancyPercent(), second.gpuOccupancyPercent());
     }
 
     @Test
@@ -192,8 +195,8 @@ class GPUPerformanceProfilerTest {
 
         var metrics = profiler.profileOptimized(testDAG, 1000, true);
 
-        assertTrue(metrics.gpuOccupancyPercent() >= 0.0f, "Occupancy >= 0%");
-        assertTrue(metrics.gpuOccupancyPercent() <= 100.0f, "Occupancy <= 100%");
+        // The model puts the optimized occupancy within a point of 85%
+        assertEquals(85.0f, metrics.gpuOccupancyPercent(), 1.0f);
     }
 
     @Test
@@ -262,9 +265,10 @@ class GPUPerformanceProfilerTest {
         var emptySVO = TestOctreeFactory.createEmpty();
         var emptyDAG = DAGBuilder.from(emptySVO).build();
 
-        // Should not throw, but may return zero metrics
+        // A root with no children is still one node: the model gives it its minimum depth of 4
         var metrics = profiler.profileBaseline(emptyDAG, 100, true);
-        assertNotNull(metrics);
+        assertEquals(100, metrics.rayCount());
+        assertEquals(4, metrics.averageTraversalDepth());
     }
 
     /**

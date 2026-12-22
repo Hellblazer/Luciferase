@@ -36,9 +36,8 @@ class MemoryPolicyTest {
 
     @Test
     void testEnumValuesDefined() {
-        assertNotNull(MemoryPolicy.STRICT);
-        assertNotNull(MemoryPolicy.WARN);
-        assertNotNull(MemoryPolicy.ADAPTIVE);
+        assertArrayEquals(new MemoryPolicy[] { MemoryPolicy.STRICT, MemoryPolicy.WARN, MemoryPolicy.ADAPTIVE },
+                          MemoryPolicy.values());
     }
 
     @Test

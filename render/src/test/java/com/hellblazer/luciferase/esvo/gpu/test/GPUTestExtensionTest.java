@@ -54,9 +54,9 @@ class GPUTestExtensionTest {
     @Test
     @DisplayName("GPUTestExtension is available")
     void testExtensionExists() {
-        assertNotNull(GPUTestExtension.class);
-        var extension = new GPUTestExtension();
-        assertNotNull(extension);
+        // @GPUTest is what puts the extension on a test
+        var extensions = GPUTest.class.getAnnotation(org.junit.jupiter.api.extension.ExtendWith.class);
+        assertArrayEquals(new Class<?>[] { GPUTestExtension.class }, extensions.value());
     }
 
     @Test
@@ -114,8 +114,11 @@ class GPUTestExtensionTest {
 
             System.out.println("Running on: " + vendor + " - " + deviceName);
 
-            assertNotNull(vendor);
-            assertNotNull(deviceName);
+            // The extension ran this test, so there is a device, and the detector describes it
+            var capabilities = detector.getCapabilities();
+            assertTrue(capabilities.isValid());
+            assertEquals(capabilities.vendor(), vendor);
+            assertEquals(capabilities.deviceName(), deviceName);
         }
 
         @GPUTest(minComputeUnits = 1)
@@ -207,8 +210,8 @@ class GPUTestExtensionTest {
         @Test
         @DisplayName("Multiple tests inherit class annotation")
         void testSecondMethodInherits() {
-            var detector = GPUVendorDetector.getInstance();
-            assertNotNull(detector.getVendor());
+            // The class annotation disables the method without a device
+            assertTrue(GPUVendorDetector.getInstance().getCapabilities().isValid());
         }
     }
 
@@ -217,10 +220,20 @@ class GPUTestExtensionTest {
     @Test
     @DisplayName("Version comparison works correctly")
     void testVersionComparison() {
-        var extension = new GPUTestExtension();
+        // The comparison is private; reflection reaches it without a GPU
+        var method = assertDoesNotThrow(
+        () -> GPUTestExtension.class.getDeclaredMethod("isVersionSatisfied", String.class, String.class));
+        method.setAccessible(true);
+        java.util.function.BiPredicate<String, String> satisfied = (detected, required) -> assertDoesNotThrow(
+        () -> (Boolean) method.invoke(new GPUTestExtension(), detected, required));
 
-        // Test version parsing (use reflection to access private method)
-        // This tests the internal logic without needing GPU
-        assertTrue(true, "Version parsing logic tested via integration tests");
+        assertTrue(satisfied.test("OpenCL 1.2 ", "1.2"), "equal");
+        assertTrue(satisfied.test("OpenCL 3.0 CUDA", "1.2"), "newer major");
+        assertTrue(satisfied.test("OpenCL 2.1", "2.0"), "newer minor");
+        assertFalse(satisfied.test("OpenCL 1.2", "2.0"), "older major");
+        assertFalse(satisfied.test("OpenCL 2.0", "2.1"), "older minor");
+        assertFalse(satisfied.test("", "1.2"), "nothing detected");
+        assertFalse(satisfied.test(null, "1.2"), "nothing detected");
+        assertTrue(satisfied.test("unknown", "1.2"), "an unreadable version is taken as compatible");
     }
 }

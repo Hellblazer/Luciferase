@@ -199,7 +199,8 @@ class HeapMonitorTest {
 
         for (var snapshot : snapshots) {
             assertTrue(snapshot.timestamp() > 0, "Snapshot timestamp should be valid");
-            assertTrue(snapshot.heapUsage() >= 0, "Heap usage should be non-negative");
+            assertTrue(snapshot.heapUsage() > 0 && snapshot.heapUsage() <= Runtime.getRuntime().maxMemory(),
+                       "Heap usage should be a reading of this JVM's heap: " + snapshot.heapUsage());
         }
     }
 

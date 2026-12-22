@@ -113,12 +113,12 @@ class DeadReckoningIntegrationTest {
     }
 
     @Test
-    @DisplayName("Error correction spread over 3 frames")
-    void testCorrectionSpreadOver3Frames() {
+    @DisplayName("A ghost at rest spreads a correction over 30 frames")
+    void testCorrectionSpreadOver30Frames() {
         // Given: Entity with initial position
         var entityId = "correcting-entity";
         var initialPosition = new Point3f(0, 0, 0);
-        var velocity = new Vector3f(5, 0, 0);
+        var velocity = new Vector3f(0, 0, 0);
         var startTime = 1000L;
 
         var ghost = new TestGhost(entityId, initialPosition, velocity, startTime);
@@ -136,23 +136,21 @@ class DeadReckoningIntegrationTest {
         assertTrue(estimator.hasActiveCorrection(new StringEntityID(entityId)),
                   "Should have active correction after prediction error");
 
-        // And: Correction applied over 3 frames
+        // And: Correction applied over 30 frames
         int framesWithCorrection = 0;
-        for (int frame = 0; frame < 5; frame++) {
+        for (int frame = 0; frame < 40; frame++) {
             if (estimator.hasActiveCorrection(new StringEntityID(entityId))) {
                 framesWithCorrection++;
             }
-            // Simulate frame advance (predict for next frame)
-            estimator.predict(updatedGhost, startTime + 200L + (frame * 16L));  // 16ms per frame ~60fps
+            estimator.advanceFrame();
         }
 
-        assertEquals(DeadReckoningEstimator.CORRECTION_FRAMES, framesWithCorrection,
-                    "Correction should span exactly " + DeadReckoningEstimator.CORRECTION_FRAMES + " frames");
+        assertEquals(30, framesWithCorrection, "Correction should span exactly 30 frames");
     }
 
     @Test
-    @DisplayName("Error clamping prevents position snapping")
-    void testErrorClampingPreventsJitter() {
+    @DisplayName("A large error on a slow ghost is taken in thirtieths, not snapped")
+    void testLargeErrorOnASlowGhostIsNotSnapped() {
         // Given: Entity with small velocity
         var entityId = "clamped-entity";
         var initialPosition = new Point3f(0, 0, 0);
@@ -167,24 +165,26 @@ class DeadReckoningIntegrationTest {
         var updatedGhost = new TestGhost(entityId, authoritativePosition, velocity, startTime + 100L);
         estimator.onAuthoritativeUpdate(updatedGhost, authoritativePosition);
 
-        // Then: Correction per frame is clamped
+        // Then: each frame takes a thirtieth of the error
+        estimator.advanceFrame();
         var predicted1 = estimator.predict(updatedGhost, startTime + 116L);  // First frame correction
+        estimator.advanceFrame();
         var predicted2 = estimator.predict(updatedGhost, startTime + 132L);  // Second frame correction
 
         var frameDelta = predicted2.distance(predicted1);
-        var maxCorrectionPerFrame = velocity.length() * DeadReckoningEstimator.MAX_CORRECTION_PER_FRAME;
+        var motion = velocity.length() * 0.016f;
+        var share = 9.9f / DeadReckoningEstimator.MAX_CORRECTION_FRAMES;    // 10 less the 0.1 predicted
 
-        assertTrue(frameDelta <= maxCorrectionPerFrame * 1.1f,  // Allow 10% tolerance for float arithmetic
-                  String.format("Frame delta %.3f should not exceed max correction %.3f",
-                               frameDelta, maxCorrectionPerFrame));
+        // 16 ms of motion plus one thirtieth of the correction, not a jump to the new position
+        assertEquals(motion + share, frameDelta, 1e-4f);
     }
 
     @Test
     @DisplayName("Configurable correction parameters control behavior")
     void testConfigurableCorrection() {
-        // Given: Default configuration uses CORRECTION_FRAMES=3, MAX_CORRECTION_PER_FRAME=0.05
-        assertEquals(3, DeadReckoningEstimator.CORRECTION_FRAMES,
-                    "Default correction frames should be 3");
+        // Given: Default configuration uses MAX_CORRECTION_FRAMES=30, MAX_CORRECTION_PER_FRAME=0.05
+        assertEquals(30, DeadReckoningEstimator.MAX_CORRECTION_FRAMES,
+                    "A correction should take at most 30 frames");
         assertEquals(0.05f, DeadReckoningEstimator.MAX_CORRECTION_PER_FRAME, 0.001f,
                     "Default max correction should be 5%");
 
