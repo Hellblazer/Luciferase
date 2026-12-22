@@ -37,10 +37,8 @@ class CompressionModeTest {
     @Test
     void testEnumValuesDefined() {
         // Verify each expected enum value exists
-        assertNotNull(CompressionMode.DISABLED);
-        assertNotNull(CompressionMode.EXPLICIT);
-        assertNotNull(CompressionMode.AUTO_ON_LOAD);
-        assertNotNull(CompressionMode.AUTO_ON_IDLE);
+        assertArrayEquals(new CompressionMode[] { CompressionMode.DISABLED, CompressionMode.EXPLICIT, CompressionMode.AUTO_ON_LOAD, CompressionMode.AUTO_ON_IDLE },
+                          CompressionMode.values());
     }
 
     @Test

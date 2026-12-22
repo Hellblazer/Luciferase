@@ -80,8 +80,8 @@ class ESVTOpenCLRendererTest {
             System.out.println("  - Sandbox restrictions (try RUN_GPU_TESTS=true)");
         }
 
-        // Don't fail - just report
-        assertTrue(true, "OpenCL status reported");
+        // Every other test here skips without a device, so a run that asked for GPU tests must have one
+        assertTrue(available, "RUN_GPU_TESTS=true but no OpenCL GPU: the other tests in this class all skip");
     }
 
     @Test

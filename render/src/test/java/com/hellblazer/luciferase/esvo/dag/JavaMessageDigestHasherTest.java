@@ -14,7 +14,11 @@ class JavaMessageDigestHasherTest {
     @Test
     void testHasherInterface() {
         Hasher hasher = new JavaMessageDigestHasher("SHA-256");
-        assertNotNull(hasher);
+        hasher.update((byte) 7);
+        hasher.update(9L);
+        var expected = assertDoesNotThrow(() -> java.security.MessageDigest.getInstance("SHA-256"))
+                       .digest(new byte[] { 7, 0, 0, 0, 0, 0, 0, 0, 9 });
+        assertArrayEquals(expected, hasher.digestBytes());
     }
 
     @Test
