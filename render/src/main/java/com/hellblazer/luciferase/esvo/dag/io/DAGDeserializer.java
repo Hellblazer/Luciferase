@@ -3,6 +3,7 @@ package com.hellblazer.luciferase.esvo.dag.io;
 import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.dag.CompressionStrategy;
 import com.hellblazer.luciferase.esvo.dag.DAGMetadata;
+import com.hellblazer.luciferase.esvo.dag.DAGLimits;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeDataImpl;
 import com.hellblazer.luciferase.esvo.dag.HashAlgorithm;
@@ -27,13 +28,7 @@ import java.util.Map;
  */
 public class DAGDeserializer {
     private static final int MAGIC_NUMBER = 0x44414721;
-    private static final int HEADER_SIZE = 32;
-
-    /**
-     * The largest file read: the whole file is read into memory, so a file larger than this is refused with a message
-     * before it is (a DAG of 100,000 scattered voxels is a few megabytes).
-     */
-    static final long MAX_FILE_BYTES = 1L << 30;
+    private static final int HEADER_SIZE = DAGLimits.HEADER_BYTES;
 
     /**
      * Deserialize a DAG octree from a .dag file.
@@ -47,8 +42,9 @@ public class DAGDeserializer {
         ByteBuffer in;
         try (var channel = FileChannel.open(file, StandardOpenOption.READ)) {
             long size = channel.size();
-            if (size > MAX_FILE_BYTES) {
-                throw new DAGFormatException("File too large: " + size + " bytes; this reader reads at most " + MAX_FILE_BYTES + " bytes");
+            var tooLarge = DAGLimits.fileSizeProblem(size);
+            if (tooLarge != null) {
+                throw new DAGFormatException(tooLarge);
             }
             in = ByteBuffer.allocate((int) size).order(ByteOrder.LITTLE_ENDIAN);
             while (in.hasRemaining() && channel.read(in) > 0) {
@@ -83,7 +79,9 @@ public class DAGDeserializer {
         byte strategyOrd = in.get();
         int pageShift = in.get();
         if (pageShift != DAGOctreeData.PAGE_SHIFT) {
-            throw new DAGFormatException("The file's page shift is " + pageShift + " and this reader reads " + DAGOctreeData.PAGE_SHIFT);
+            throw new DAGFormatException("The file's page shift is " + pageShift + " and this reader reads " + DAGOctreeData.PAGE_SHIFT
+                                         + (pageShift == 0 ? ": a version 2 file written before the page base table (that byte was reserved, 0); " : "; ")
+                                         + "rebuild the DAG and write it again");
         }
 
         int nodeCount = in.getInt();
@@ -96,8 +94,8 @@ public class DAGDeserializer {
         if (nodeCount <= 0) {
             throw new DAGFormatException("Invalid node count: " + nodeCount);
         }
-        if (nodeCount > 100_000_000) {
-            throw new DAGFormatException("Node count too large (possible corruption): " + nodeCount);
+        if (nodeCount > DAGLimits.MAX_NODES) {
+            throw new DAGFormatException("Node count too large (possible corruption): " + nodeCount + "; this reader reads at most " + DAGLimits.MAX_NODES);
         }
         if (hashAlgoOrd < 0 || hashAlgoOrd >= HashAlgorithm.values().length) {
             throw new DAGFormatException("Invalid hash algorithm: " + hashAlgoOrd);
@@ -120,13 +118,18 @@ public class DAGDeserializer {
 
         var childPointers = readTable(in, "child-pointer", Integer.MAX_VALUE);
         var pageBases = readTable(in, "page base", DAGOctreeData.pageCount(nodeCount));
+        if (pageBases.length != DAGOctreeData.pageCount(nodeCount)) {
+            // checked here, not left to the nodes-and-tables check: a short table makes the bytes after it read as the metadata
+            throw new DAGFormatException("The page base table has " + pageBases.length + " entries and " + nodeCount + " nodes need "
+                                         + DAGOctreeData.pageCount(nodeCount));
+        }
 
         // Read metadata JSON (length prefix)
         if (in.remaining() < 4) {
             throw new DAGFormatException("Missing JSON metadata length");
         }
         int jsonLength = in.getInt();
-        if (jsonLength < 0 || jsonLength > 1_000_000) {
+        if (jsonLength < 0 || jsonLength > DAGLimits.MAX_JSON_BYTES) {
             throw new DAGFormatException("Invalid JSON length: " + jsonLength);
         }
         if (in.remaining() < jsonLength) {

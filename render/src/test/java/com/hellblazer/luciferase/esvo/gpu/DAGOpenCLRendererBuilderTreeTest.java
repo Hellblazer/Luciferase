@@ -202,7 +202,9 @@ class DAGOpenCLRendererBuilderTreeTest {
             assertTrue(lit > 1000, "the kernel lights pixels: " + lit);
             assertEquals(readerHits, agreed, "every pixel the reader hits, the kernel lights");
             assertEquals(kernelOnly, kernelOnlyOnAVoxel, "a pixel the kernel lights and the reader misses is a graze: its hit point is on a voxel");
-            // 5 of 36,986 lit with 20,000 voxels and 21 of 170,653 with 100,000 (1 in 8,000)
+            // The bound is 4 times the rate measured on one device, the Apple OpenCL GPU of the laptop this was written on: 5 of
+            // 36,986 lit with 20,000 voxels and 21 of 170,653 with 100,000, about 1 in 8,000 (0 of 36,986 would be exact). Another
+            // device may graze more or less; a tolerance for it is set from a measurement on it, with the device named.
             assertTrue(kernelOnly <= Math.max(20, lit / 2000), "grazing rays only: " + kernelOnly + " of " + lit);
             assertTrue(point < 2e-3f && distance < 2e-2f, "hit point off by " + point + ", distance by " + distance);
             assertEquals(0, renderer.invalidRays());

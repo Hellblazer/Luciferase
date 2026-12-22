@@ -174,9 +174,15 @@ public class ESVOAmbientMode {
      */
     static float aoValue(ESVOTraversal.Tree tree, Vector3f vertex, Vector3f rawNormal, int samples, float radius, int level) {
         float length2 = rawNormal.x * rawNormal.x + rawNormal.y * rawNormal.y + rawNormal.z * rawNormal.z;
-        if (!Float.isFinite(length2) || length2 < 1.0e-12f) {
+        if (!Float.isFinite(rawNormal.x) || !Float.isFinite(rawNormal.y) || !Float.isFinite(rawNormal.z)) {
+            throw new IllegalArgumentException("the normal " + rawNormal + " has no direction (not a number or infinite)");
+        }
+        if (!Float.isFinite(length2)) {
+            throw new IllegalArgumentException("the normal " + rawNormal + " is too large: its squared length overflows a float, so its direction is not computed");
+        }
+        if (length2 < 1.0e-12f) {
             // no hemisphere: whatever a value were, it would read as open or as occluded for a vertex that has no side
-            throw new IllegalArgumentException("the normal " + rawNormal + " has no direction (zero, not a number or infinite)");
+            throw new IllegalArgumentException("the normal " + rawNormal + " has no direction (zero length: under 1e-6)");
         }
         var normal = new Vector3f(rawNormal);
         normal.normalize();

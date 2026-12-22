@@ -3,6 +3,7 @@ package com.hellblazer.luciferase.esvo.dag.io;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.core.OctreeBuilder;
 import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
+import com.hellblazer.luciferase.esvo.dag.DAGLimits;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeDataImpl;
 import com.hellblazer.luciferase.esvt.builder.ContourFixtures;
@@ -220,7 +221,8 @@ public class DAGFileChildPointersTest {
         var mutated = bytes.clone();
         putInt(mutated, at.pageCount(), dag.getPageBases().length - 1);
         var e = refused(mutated, dir.resolve("short-pages.dag"));
-        assertTrue(e.getMessage().contains("page base table") || e.getMessage().contains("metadata") || e.getMessage().contains("follow"), e.getMessage());
+        assertEquals("The page base table has " + (dag.getPageBases().length - 1) + " entries and " + dag.nodeCount() + " nodes need "
+                     + dag.getPageBases().length, e.getMessage());
     }
 
     @Test
@@ -264,17 +266,28 @@ public class DAGFileChildPointersTest {
         assertEquals(DAGOctreeData.PAGE_SHIFT, bytes[7], "the writer records its page shift in the header");
         bytes[7] = 10;
         var e = refused(bytes, dir.resolve("shift.dag"));
-        assertTrue(e.getMessage().contains("page shift is 10"), e.getMessage());
+        assertTrue(e.getMessage().contains("page shift is 10") && e.getMessage().contains("rebuild"), e.getMessage());
     }
 
+    /** A version 2 file written before the page base table has 0 in the byte that holds the page shift now. */
     @Test
-    void aFileLargerThanTheReaderReadsIsRefusedBeforeItIsReadWholeIntoMemory() throws IOException {
-        var file = dir.resolve("huge.dag");
-        try (var raf = new java.io.RandomAccessFile(file.toFile(), "rw")) {
-            raf.setLength(DAGDeserializer.MAX_FILE_BYTES + 1);      // sparse: no data is written
-        }
-        var e = assertThrows(DAGFormatException.class, () -> DAGDeserializer.deserialize(file));
-        assertTrue(e.getMessage().contains("File too large") && e.getMessage().contains(Long.toString(DAGDeserializer.MAX_FILE_BYTES)), e.getMessage());
+    void aVersion2DraftFileWithNoPageShiftIsRefusedWithTheReasonToRebuild() throws IOException {
+        var bytes = bytesOf(manyPages(), dir.resolve("ok.dag"));
+        bytes[7] = 0;
+        var e = refused(bytes, dir.resolve("draft.dag"));
+        assertTrue(e.getMessage().contains("page shift is 0") && e.getMessage().contains("before the page base table")
+                   && e.getMessage().contains("rebuild the DAG and write it again"), e.getMessage());
+    }
+
+    /** The cap is checked on the size, before the file is read: {@code DAGLimitsTest} tests it at 2^30 and 2^30 + 1 with no file of that size. */
+    @Test
+    void theReaderChecksTheSizeOfTheFileBeforeReadingItWhole() throws IOException {
+        var file = dir.resolve("ok.dag");
+        DAGSerializer.serialize(manyPages(), file);
+        assertTrue(Files.size(file) < DAGLimits.MAX_FILE_BYTES);
+        assertEquals("File too large: 1073741825 bytes; this reader reads at most 1073741824 bytes",
+                     DAGLimits.fileSizeProblem(DAGLimits.MAX_FILE_BYTES + 1));
+        assertEquals(null, DAGLimits.fileSizeProblem(Files.size(file)), "a file the writer made is within the cap");
     }
 
     @Test

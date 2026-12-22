@@ -146,7 +146,7 @@ public final class DAGOctreeDataImpl implements DAGOctreeData {
 
     @Override
     public ByteBuffer nodesToByteBuffer() {
-        var buffer = ByteBuffer.allocateDirect(nodes.length * ESVONodeUnified.SIZE_BYTES).order(ByteOrder.nativeOrder());
+        var buffer = ByteBuffer.allocateDirect(DAGLimits.nodeBufferBytes(nodes.length)).order(ByteOrder.nativeOrder());
         for (var node : nodes) {
             node.writeTo(buffer);
         }
@@ -187,6 +187,7 @@ public final class DAGOctreeDataImpl implements DAGOctreeData {
 
     @Override
     public int sizeInBytes() {
-        return nodes.length * ESVONodeUnified.SIZE_BYTES;
+        // in long: a DAG of 2^28 nodes or more is more bytes than an int holds, and the figure stops at the largest int
+        return (int) Math.min(Integer.MAX_VALUE, (long) nodes.length * ESVONodeUnified.SIZE_BYTES);
     }
 }

@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.esvo.gpu;
 
 import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
+import com.hellblazer.luciferase.esvo.dag.DAGLimits;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import com.hellblazer.luciferase.esvo.gpu.beam.BeamKernelSelector;
 import com.hellblazer.luciferase.esvo.gpu.beam.BeamOptimizationGate;
@@ -521,7 +522,7 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
     /** A buffer of the ints of {@code table}; OpenCL refuses a buffer of no bytes, so an empty table gets one zero uint. */
     private long uploadTable(int[] table) {
         int entries = table == null ? 0 : table.length;
-        var data = memAlloc(Math.max(1, entries) * Integer.BYTES);
+        var data = memAlloc(DAGLimits.tableBufferBytes(Math.max(1, entries)));
         data.order(ByteOrder.nativeOrder());
         try {
             for (int i = 0; i < entries; i++) {
@@ -543,7 +544,7 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
      */
     private ByteBuffer dagToByteBuffer(DAGOctreeData data) {
         int nodeCount = data.nodeCount();
-        var buffer = memAlloc(nodeCount * ESVONodeUnified.SIZE_BYTES);
+        var buffer = memAlloc(DAGLimits.nodeBufferBytes(nodeCount));
         buffer.order(ByteOrder.nativeOrder());
 
         // Get all nodes from DAG

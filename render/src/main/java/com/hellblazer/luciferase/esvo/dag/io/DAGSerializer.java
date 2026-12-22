@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.esvo.dag.io;
 
+import com.hellblazer.luciferase.esvo.dag.DAGLimits;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeDataImpl;
 
@@ -29,7 +30,8 @@ import java.nio.file.StandardOpenOption;
  * </ul>
  *
  * <p>All multi-byte integers use little-endian byte order for cross-platform compatibility. The writer refuses a DAG whose
- * tables and nodes do not make one (a child that is no node, a page base the child-pointer table lacks, a far flag, a cycle).
+ * tables and nodes do not make one (a child that is no node, a page base the child-pointer table lacks, a far flag, a cycle),
+ * and one the reader would refuse for its size ({@link DAGLimits}: 100,000,000 nodes, 1 GiB in all), before it writes anything.
  */
 public class DAGSerializer {
     private static final int MAGIC_NUMBER = 0x44414721; // "DAG!"
@@ -46,6 +48,28 @@ public class DAGSerializer {
     public static void serialize(DAGOctreeData dag, Path file) throws IOException {
         var childPointers = dag.getChildPointers();
         var pageBases = dag.getPageBases();
+        var metadata = dag.getMetadata();
+        var jsonBytes = """
+            {
+              "uniqueNodeCount": %d,
+              "originalNodeCount": %d,
+              "compressionRatio": %.2f,
+              "memorySavedBytes": %d,
+              "buildTime": "%s"
+            }
+            """.formatted(
+                metadata.uniqueNodeCount(),
+                metadata.originalNodeCount(),
+                metadata.compressionRatio(),
+                metadata.memorySavedBytes(),
+                metadata.buildTime()
+            ).getBytes(StandardCharsets.UTF_8);
+
+        // The ceilings of the reader first, from the counts alone (in long): a file it would refuse is not written
+        var tooBig = DAGLimits.fileProblem(dag.nodeCount(), childPointers.length, pageBases.length, jsonBytes.length);
+        if (tooBig != null) {
+            throw new IllegalArgumentException("the DAG cannot be written: " + tooBig);
+        }
         var problem = DAGOctreeDataImpl.problem(dag.nodes(), childPointers, pageBases);
         if (problem != null) {
             throw new IllegalArgumentException("the DAG cannot be written: " + problem);
@@ -57,7 +81,7 @@ public class DAGSerializer {
             StandardOpenOption.TRUNCATE_EXISTING)) {
 
             // Write 32-byte header
-            var header = ByteBuffer.allocate(32)
+            var header = ByteBuffer.allocate(DAGLimits.HEADER_BYTES)
                 .order(ByteOrder.LITTLE_ENDIAN);
             header.putInt(MAGIC_NUMBER);
             header.put(VERSION);
@@ -73,8 +97,8 @@ public class DAGSerializer {
             header.flip();
             writeAll(channel, header);
 
-            // Write node pool
-            var nodes = ByteBuffer.allocate(dag.nodeCount() * 8).order(ByteOrder.LITTLE_ENDIAN);
+            // Write node pool: at most 100,000,000 nodes, so under 1 GiB
+            var nodes = ByteBuffer.allocate(DAGLimits.nodeBufferBytes(dag.nodeCount())).order(ByteOrder.LITTLE_ENDIAN);
             for (int i = 0; i < dag.nodeCount(); i++) {
                 var node = dag.getNode(i);
                 nodes.putInt(node.getChildDescriptor());
@@ -88,23 +112,6 @@ public class DAGSerializer {
             writeTable(channel, pageBases);
 
             // Write metadata JSON
-            var metadata = dag.getMetadata();
-            var json = """
-                {
-                  "uniqueNodeCount": %d,
-                  "originalNodeCount": %d,
-                  "compressionRatio": %.2f,
-                  "memorySavedBytes": %d,
-                  "buildTime": "%s"
-                }
-                """.formatted(
-                    metadata.uniqueNodeCount(),
-                    metadata.originalNodeCount(),
-                    metadata.compressionRatio(),
-                    metadata.memorySavedBytes(),
-                    metadata.buildTime()
-                );
-            var jsonBytes = json.getBytes(StandardCharsets.UTF_8);
             var jsonLengthBuffer = ByteBuffer.allocate(4)
                 .order(ByteOrder.LITTLE_ENDIAN)
                 .putInt(jsonBytes.length);
@@ -115,7 +122,7 @@ public class DAGSerializer {
     }
 
     private static void writeTable(FileChannel channel, int[] table) throws IOException {
-        var buffer = ByteBuffer.allocate(4 + table.length * 4).order(ByteOrder.LITTLE_ENDIAN);
+        var buffer = ByteBuffer.allocate(4 + DAGLimits.tableBufferBytes(table.length)).order(ByteOrder.LITTLE_ENDIAN);
         buffer.putInt(table.length);
         for (int entry : table) {
             buffer.putInt(entry);

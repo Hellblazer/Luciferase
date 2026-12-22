@@ -16,22 +16,31 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * of the cube, one component 0 with its origin on a face of a child cell, missed in the ESVO kernel: {@code 0 * infinity}
  * is NaN, and {@code min}/{@code max} drop a NaN, so the ray went into neither of the two cells that share the plane.
  *
- * <p>Source-level pins run in CI, which has no OpenCL device: each reader is run on a ray with a zero and a tiny negative
- * component to find its rule, and each source is checked for that epsilon and that sign rule.
- * {@code ESVOAlgorithmValidationTest.theKernelHitsWhatTheReaderHitsFromTheEdgeCaseEyes} runs the ESVO kernel against the
- * reader on rays with exact zero components (a device is needed).
+ * <p>This is a text pin, and it shows three things only: each reader's rule (by running the reader), that each source holds
+ * that epsilon and that sign rule in code (comments are stripped before matching), and that the clamp comes before the first
+ * reciprocal of the direction (in the same function for the ESVO and DAG kernels; before the call into the cube test that
+ * takes the reciprocal, for the ESVT kernel and shader). It does not show that the compiled kernel computes it: a driver may
+ * compile the statement differently, and the statement may be right and still be passed the wrong ray. What shows that is a
+ * device: {@code ESVOAlgorithmValidationTest.theKernelHitsWhatTheReaderHitsFromTheEdgeCaseEyes} (the ESVO kernel, axis eyes
+ * with zero components), {@code DAGOpenCLRendererBuilderTreeTest} and {@code ESVTGPUCPUParityTest} (OpenCL, {@code RUN_GPU_TESTS=true}),
+ * and {@code ESVTGPUIntegrationTest} on the GL shader (Mesa job). CI has no OpenCL device, which is why this pin exists.
  */
 class KernelDirectionClampPinTest {
 
     private static String esvo, dag, esvt, esvtComp;
 
+    /** The source with its comments removed, so that a comment that quotes the statement cannot satisfy a match. */
+    private static String code(String source) {
+        return source.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//[^\n]*", "");
+    }
+
     @BeforeAll
     static void load() {
         ShaderResourceLoader.clearCache();
-        esvo = ShaderResourceLoader.loadShader("kernels/esvo_ray_traversal.cl");
-        dag = ShaderResourceLoader.loadShader("kernels/dag_ray_traversal.cl");
-        esvt = ShaderResourceLoader.loadShader("kernels/esvt_ray_traversal.cl");
-        esvtComp = ShaderResourceLoader.loadShader("shaders/raycast_esvt.comp");
+        esvo = code(ShaderResourceLoader.loadShader("kernels/esvo_ray_traversal.cl"));
+        dag = code(ShaderResourceLoader.loadShader("kernels/dag_ray_traversal.cl"));
+        esvt = code(ShaderResourceLoader.loadShader("kernels/esvt_ray_traversal.cl"));
+        esvtComp = code(ShaderResourceLoader.loadShader("shaders/raycast_esvt.comp"));
     }
 
     /** What ESVORay.prepareForTraversal does to a component: {x of +0.0, x of -0.0, x of a tiny negative}. */
@@ -106,5 +115,38 @@ class KernelDirectionClampPinTest {
                                          + ") < 0) ? -DIR_EPSILON : DIR_EPSILON;"), "raycast_esvt.comp, " + axis + ": the sign bit decides, as copySign");
         }
         assertTrue(!esvt.contains("rayDir.x = EPSILON;") && !esvtComp.contains("ray.direction.x = EPSILON;"), "the clamp that dropped the sign is gone");
+    }
+
+    private static int indexOf(String source, String what) {
+        int at = source.indexOf(what);
+        assertTrue(at >= 0, "not in the code (comments removed): " + what);
+        return at;
+    }
+
+    @Test
+    void theClampComesBeforeTheFirstReciprocalOfTheDirection() {
+        // ESVO and DAG: the clamp and the reciprocal are in one function, a few lines apart
+        int esvoClamp = indexOf(esvo, "dir.x = fabs(dir.x) < EPS_DIR");
+        int esvoReciprocal = indexOf(esvo, "1.0f / dir;");
+        assertTrue(esvoClamp < esvoReciprocal && esvoReciprocal - esvoClamp < 600, "esvo: clamp " + esvoClamp + ", reciprocal " + esvoReciprocal);
+        int dagClamp = indexOf(dag, "dir.x = fabs(dir.x) < EPS_DIR");
+        int dagReciprocal = indexOf(dag, "1.0f / dir;");
+        assertTrue(dagClamp < dagReciprocal && dagReciprocal - dagClamp < 600, "dag: clamp " + dagClamp + ", reciprocal " + dagReciprocal);
+
+        // ESVT: the reciprocal is in the cube test, which the entry point calls after the clamp, and nowhere before it
+        indexOf(esvt, "1.0f / rayDir.x");
+        int kernelClamp = indexOf(esvt, "rayDir.x = (as_int(rayDir.x) < 0)");
+        int kernelCall = indexOf(esvt, "intersectUnitCubeInplace(rayOrigin, rayDir,");
+        assertTrue(kernelClamp < kernelCall && kernelCall - kernelClamp < 2000, "esvt kernel: clamp " + kernelClamp + ", call " + kernelCall);
+        indexOf(esvtComp, "1.0 / rayDir;");
+        int shaderClamp = indexOf(esvtComp, "ray.direction.x = (floatBitsToInt(ray.direction.x) < 0)");
+        int shaderCall = indexOf(esvtComp, "intersectUnitCube(ray.origin, ray.direction)");
+        assertTrue(shaderClamp < shaderCall && shaderCall - shaderClamp < 2000, "esvt shader: clamp " + shaderClamp + ", call " + shaderCall);
+    }
+
+    @Test
+    void aCommentThatQuotesTheClampIsNotTheClamp() {
+        assertEquals("a   b", code("a /* x */ b"));
+        assertEquals("a \nb", code("a // dir.x = fabs(dir.x) < EPS_DIR\nb"));
     }
 }

@@ -332,7 +332,7 @@ public final class DAGBuilder {
         }
 
         // Step 2: Count total child pointers needed
-        var childPointerList = new ArrayList<Integer>();
+        var childPointerList = new IntList();
         var pageBases = new int[DAGOctreeData.pageCount(canonicalNodes.size())];
 
         // Step 3: Build compacted node array with child pointer indirection
@@ -367,10 +367,10 @@ public final class DAGBuilder {
                         "the run of node " + newIdx + " begins " + start + " entries after the base of its page, and a child pointer holds at most "
                         + DAGOctreeData.MAX_PAGE_OFFSET);
                 }
-                if (childPointerList.size() > Integer.MAX_VALUE - 16) {
+                if (childPointerList.size() > DAGLimits.MAX_BUILD_TABLE_ENTRIES) {
                     throw new DAGBuildException.InvalidInputException(
-                        "the child-pointer table of the DAG would pass the range of an int (" + childPointerList.size() + " entries at unique node "
-                        + newIdx + " of " + canonicalNodes.size() + ")");
+                        "the child-pointer table of the DAG would pass the " + DAGLimits.MAX_BUILD_TABLE_ENTRIES + " entries an array holds ("
+                        + childPointerList.size() + " entries at unique node " + newIdx + " of " + canonicalNodes.size() + ")");
                 }
                 newNode.setChildPtr(start);
 
@@ -402,7 +402,7 @@ public final class DAGBuilder {
         }
 
         // Convert child pointer list to array
-        var childPointers = childPointerList.stream().mapToInt(Integer::intValue).toArray();
+        var childPointers = childPointerList.toArray();
 
         return new CompactedDAGResult(compacted, childPointers, pageBases);
     }
@@ -616,6 +616,28 @@ public final class DAGBuilder {
     private void reportProgress(BuildPhase phase, int percent) {
         if (progressCallback != null) {
             progressCallback.accept(BuildProgress.of(phase, percent));
+        }
+    }
+
+    /** A growable int array: the child-pointer table of a large DAG is hundreds of millions of entries, which boxed would be several times the size. */
+    private static final class IntList {
+        private int[] data = new int[1024];
+        private int size;
+
+        int size() {
+            return size;
+        }
+
+        void add(int value) {
+            if (size == data.length) {
+                long grown = Math.min((long) data.length + (data.length >> 1) + 16, Integer.MAX_VALUE - 8L);
+                data = Arrays.copyOf(data, (int) grown);
+            }
+            data[size++] = value;
+        }
+
+        int[] toArray() {
+            return Arrays.copyOf(data, size);
         }
     }
 }

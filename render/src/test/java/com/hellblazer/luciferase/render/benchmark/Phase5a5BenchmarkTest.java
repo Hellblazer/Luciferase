@@ -163,13 +163,14 @@ class Phase5a5BenchmarkTest {
      * The run measures the frames from index {@code warmupIterations} on, one comparison each, and reports the average of their
      * node counts. The expected counts are computed here frame by frame with a comparator of the test's own.
      *
-     * <p>This test cannot tell a moving camera from a static one, and does not claim to: the BeamTree node counts depend on the
-     * structure of the ray grid, which a pan and a slide carry along, so every frame gives the same counts (measured: 1,365
-     * global and 1,280 tiled nodes, 256 coherent tiles, frames 2 to 9; the coherence differs between frames by under 1e-7).
-     * That the frames themselves differ is asserted by {@link #testCameraMovementResultIsValidOverMovingFrames}.
+     * <p>This test cannot tell a moving camera from a static one, and cannot tell the frames the runner measures from the
+     * ones it skips, and does not claim to: the BeamTree node counts depend on the structure of the ray grid, which a pan and
+     * a slide carry along, so every frame, 0 to 9, gives the same counts (measured: 1,365 global and 1,280 tiled nodes, 256
+     * coherent and 0 incoherent tiles; the coherence differs between frames by under 1e-7). That the frames themselves
+     * differ is asserted by {@link #testCameraMovementResultIsValidOverMovingFrames}.
      */
     @Test
-    void testCameraMovementReportsTheAverageOfTheFramesAfterWarmup() {
+    void testCameraMovementReportsTheAverageNodeCountsOfTheMeasuredFrames() {
         var result = runner.benchmarkCameraMovement();
 
         assertNotNull(result);
@@ -187,7 +188,7 @@ class Phase5a5BenchmarkTest {
             tiled += cmp.tiledNodes();
             measured++;
         }
-        assertEquals(frames.size() - config.warmupIterations(), measured, "the frames after warm-up are the ones measured");
+        assertEquals(frames.size() - config.warmupIterations(), measured, "one comparison per frame from the end of the warm-up");
         assertTrue(measured > 1, "more than one frame is measured: " + measured);
         assertTrue(global > 0 && tiled > 0, "the frames build real BeamTrees");
         assertEquals((int) (global / measured), result.globalNodes(), "the global node count is the average over the measured frames");

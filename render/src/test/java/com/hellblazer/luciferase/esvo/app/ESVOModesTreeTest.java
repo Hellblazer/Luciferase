@@ -611,6 +611,65 @@ class ESVOModesTreeTest {
         assertTrue(ESVOAmbientMode.skippedMessage(3).startsWith("Skipped vertices: 3 "), ESVOAmbientMode.skippedMessage(3));
     }
 
+    /**
+     * Normals computed from the mesh (the file has none): a degenerate triangle has no normal and adds none, so a vertex it
+     * shares with good triangles gets their normal, and a vertex only a degenerate triangle uses has zero length and is skipped.
+     * Before, the degenerate triangle's NaN normal went into every vertex it touched and failed the bake.
+     */
+    @Test
+    void aDegenerateTriangleDoesNotSpoilTheNormalsOfTheVerticesItSharesWithGoodOnes(@TempDir Path dir) throws Exception {
+        var obj = dir.resolve("degenerate.obj");
+        java.nio.file.Files.writeString(obj, """
+            v 0.2 0.2 0.5
+            v 0.8 0.2 0.5
+            v 0.8 0.8 0.5
+            v 0.2 0.8 0.5
+            v 0.5 0.2 0.5
+            vt 0 0
+            f 1/1/1 2/1/2 3/1/3
+            f 1/1/1 3/1/3 4/1/4
+            f 1/1/1 2/1/2 5/1/5
+            """);
+        var out = dir.resolve("degenerate_ao.txt");
+        var config = new ESVOCommandLine.Config();
+        config.inputFile = obj.toString();
+        config.outputFile = out.toString();
+        config.aoSamples = 16;
+        config.aoRadius = 0.3f;
+        config.numLevels = 4;
+        config.maxThreads = 2;
+
+        var bake = ESVOAmbientMode.computeAmbient(config);
+
+        // vertex 5 (index 4) lies on the edge 1-2 and only the degenerate triangle 1-2-5 uses it: zero normal, skipped. Vertices
+        // 1 and 2 are also in good triangles and are computed.
+        assertEquals(1, bake.skippedVertices());
+        assertEquals(5, bake.values().length);
+        assertEquals(1.0f, bake.values()[4], 0.0f);
+        assertTrue(java.nio.file.Files.readAllLines(out).stream().anyMatch(l -> l.startsWith("# Skipped vertices: 1")));
+    }
+
+    /** A finite normal too large to square is not "zero, not a number or infinite": the message says what it is. */
+    @Test
+    void aLargeFiniteNormalWhoseSquareOverflowsGetsAMessageThatSaysSo() {
+        var tree = flatPlane();
+        var vertex = new Vector3f(0.5f, 0.5f, 0.38f);
+        var large = new Vector3f(1e30f, 0, 0);
+        var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> ESVOAmbientMode.aoValue(tree, vertex, large, 8, 0.5f, 3));
+        assertTrue(e.getMessage().contains("overflow") && !e.getMessage().contains("zero"), e.getMessage());
+        // not a number or infinite keeps its message
+        var nan = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                                                                () -> ESVOAmbientMode.aoValue(tree, vertex, new Vector3f(Float.NaN, 0, 1), 8, 0.5f, 3));
+        assertTrue(nan.getMessage().contains("not a number or infinite"), nan.getMessage());
+        // the bake does not skip it: it is not a zero normal
+        var failed = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+            () -> ESVOAmbientMode.bake(tree, List.of(vertex), List.of(large), 8, 0.5f, 3, 1));
+        assertTrue(failed.getMessage().contains("overflow"), failed.getMessage());
+        // the threshold: a length under 1e-6 is zero (skipped), 1e-6 and over has a direction
+        assertTrue(ESVOAmbientMode.hasZeroLength(new Vector3f(9e-7f, 0, 0)));
+        assertFalse(ESVOAmbientMode.hasZeroLength(new Vector3f(1.1e-6f, 0, 0)));
+    }
+
     /** The vertex with no usable normal is named in the failure, and the computation stops: there is no value to write for it. */
     @Test
     void aVertexWithoutAUsableNormalFailsTheComputationNamingIt() {

@@ -59,4 +59,34 @@ class DAGScatterTest {
     void oneHundredThousandScatteredVoxelsBuildRoundTripAndAreRead() throws IOException {
         check(100_000, 7);
     }
+
+    /**
+     * The page of the node matters: on a DAG of more than 2048 nodes the same node with the index of a node of another page
+     * resolves to another child (or to no entry), so a reader that passed a wrong {@code parentIdx} would read the wrong tree.
+     */
+    @Test
+    void theChildOfANodeIsFoundThroughThePageOfItsIndex() {
+        var voxels = DAGFileChildPointersTest.scattered(20_000, 10, 5);
+        var dag = DAGBuilder.from(DAGBuilderTreeTest.tree(voxels, 10)).build();
+        assertTrue(dag.nodeCount() > 2 * DAGOctreeData.NODES_PER_PAGE, "more than two pages: " + dag.nodeCount());
+        int checked = 0;
+        for (int index = DAGOctreeData.NODES_PER_PAGE; index < dag.nodeCount() && checked < 500; index++) {
+            var node = dag.getNode(index);
+            if (node.getChildMask() == 0) {
+                continue;
+            }
+            int slot = Integer.numberOfTrailingZeros(node.getChildMask());
+            int right = dag.resolveChildIndex(index, node, slot);
+            int wrongIndex = index % DAGOctreeData.NODES_PER_PAGE;           // the same offset in page 0
+            int wrong;
+            try {
+                wrong = dag.resolveChildIndex(wrongIndex, node, slot);
+            } catch (IndexOutOfBoundsException e) {
+                wrong = -1;
+            }
+            assertTrue(wrong != right, "node " + index + " with the index " + wrongIndex + " of page 0 resolves to the same child " + right);
+            checked++;
+        }
+        assertTrue(checked >= 100, "nodes checked: " + checked);
+    }
 }
