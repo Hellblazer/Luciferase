@@ -369,6 +369,15 @@ public class MultiBubbleVisualizationServer {
     private void publishFrame(Long tick) {
         var json = frameToJson(snapshot.bubbles(), tick);
         publishedFrame = new EntityFrame(++frameSequence, json);
+        // Send it now, on the stream thread, so clients get frames at the publisher's pace. Left to the stream timer
+        // alone, a frame waits up to STREAM_INTERVAL_MS, and frames published 50 ms apart arrive 33 and 66 ms apart.
+        if (streaming.get()) {
+            try {
+                scheduler.execute(this::broadcastEntities);
+            } catch (java.util.concurrent.RejectedExecutionException stopped) {
+                // The server was stopped; there is no one to send to.
+            }
+        }
     }
 
     /**

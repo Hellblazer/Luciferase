@@ -9,6 +9,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';
+import { createEntityMotion } from './predator-prey-grid-motion.js';
 
 // ============================================================================
 // Constants
@@ -137,6 +138,7 @@ function applyWorldSize(size) {
     scene.add(worldLine);
 
     entityScale = ENTITY_WORLD_FRACTION * worldSize / ENTITY_SIZE;
+    entitiesDrawnSettled = false;  // redraw at the new scale
 
     // All in proportion to the world, so the view is the same at every world size.
     scene.fog.density = 0.15 / worldSize;
@@ -273,8 +275,12 @@ function createPredatorGeometry(size) {
 // ============================================================================
 
 const entityMeshes = {};
-const entityMaps = {};
-const entityVelocities = {};  // Store previous positions for velocity calculation
+// Positions between frames: the server sends about 20 frames a second, the page draws each entity on the way to the
+// newest one (predator-prey-grid-motion.js). An entity of a type with no mesh is drawn as DEFAULT if there is one.
+const entityMotion = createEntityMotion({
+    typeOf: (entity) => (entity.type in ENTITY_COLORS) ? entity.type : 'DEFAULT'
+});
+let entitiesDrawnSettled = true;
 const dummy = new THREE.Object3D();
 
 function createEntityMesh(type, color, size) {
@@ -306,7 +312,6 @@ function createEntityMesh(type, color, size) {
 // Create meshes for each entity type
 for (const [type, color] of Object.entries(ENTITY_COLORS)) {
     entityMeshes[type] = createEntityMesh(type, color, ENTITY_SIZES[type]);
-    entityMaps[type] = new Map(); // entityId -> instance index
 }
 
 // ============================================================================
@@ -1020,75 +1025,36 @@ const position = new THREE.Vector3();
 const rotation = new THREE.Quaternion();
 const scale = new THREE.Vector3(1, 1, 1);
 
-function updateEntities(entities) {
-    // Group by type
-    const byType = {};
-    for (const type of Object.keys(ENTITY_COLORS)) {
-        byType[type] = [];
+// Places every entity where it is at `now`, facing its heading (the boid geometry points along +Z). Once the entities
+// have reached the newest frame's positions, nothing is redrawn until the next frame arrives.
+function drawEntities(now) {
+    if (entitiesDrawnSettled) {
+        return;
     }
-
-    entities.forEach(entity => {
-        const type = entity.type || 'DEFAULT';
-        byType[type].push(entity);
-    });
-
-    // Update each type with velocity-based orientation
-    for (const [type, typeEntities] of Object.entries(byType)) {
-        const mesh = entityMeshes[type];
-        const entityMap = entityMaps[type];
-
-        const newMap = new Map();
-
-        typeEntities.forEach((entity, index) => {
-            const entityId = entity.id;
-
-            // Calculate velocity from position change
-            const currentPos = new THREE.Vector3(entity.x, entity.y, entity.z);
-            let velocity = new THREE.Vector3(0, 0, 1); // Default forward
-
-            if (entityVelocities[entityId]) {
-                velocity.subVectors(currentPos, entityVelocities[entityId]);
-                if (velocity.length() > 0.01) {  // Only update if moving
-                    velocity.normalize();
-                } else {
-                    // Use previous velocity if barely moving
-                    velocity = entityVelocities[entityId + '_vel'] || velocity;
-                }
+    for (const [type, mesh] of Object.entries(entityMeshes)) {
+        mesh.count = Math.min(MAX_ENTITIES_PER_TYPE, entityMotion.draw(type, now, (index, x, y, z, dx, dy, dz) => {
+            if (index >= MAX_ENTITIES_PER_TYPE) {
+                return;
             }
-
-            // Store current position and velocity for next frame
-            entityVelocities[entityId] = currentPos.clone();
-            entityVelocities[entityId + '_vel'] = velocity.clone();
-
-            // Set position
-            dummy.position.copy(currentPos);
-
-            // Orient boid to face movement direction
-            // The boid geometry points along +Z, so we need to rotate it to face velocity
-            const targetDir = velocity.clone().normalize();
-
-            // Create rotation that aligns +Z axis with velocity
-            // Use lookAt to orient the dummy object
-            const lookAtPos = currentPos.clone().add(targetDir);
-            dummy.lookAt(lookAtPos);
+            dummy.position.set(x, y, z);
+            dummy.lookAt(x + dx, y + dy, z + dz);
             dummy.scale.setScalar(entityScale);
-
-            // Update matrix for this instance
             dummy.updateMatrix();
             mesh.setMatrixAt(index, dummy.matrix);
-            newMap.set(entity.id, index);
-        });
-
-        mesh.count = typeEntities.length;
+        }));
         mesh.instanceMatrix.needsUpdate = true;
-
-        entityMaps[type] = newMap;
     }
+    entitiesDrawnSettled = entityMotion.settled(now);
+}
+
+function updateEntities(entities) {
+    entityMotion.frame(entities, performance.now());
+    entitiesDrawnSettled = false;
 
     // Update stats
-    const preyCount = byType['PREY'].length;
-    const predatorCount = byType['PREDATOR'].length;
-    const totalCount = entities.length;
+    const preyCount = entityMotion.count('PREY');
+    const predatorCount = entityMotion.count('PREDATOR');
+    const totalCount = Object.keys(ENTITY_COLORS).reduce((sum, type) => sum + entityMotion.count(type), 0);
 
     document.getElementById('stat-total').textContent = totalCount;
     document.getElementById('stat-prey').textContent = preyCount;
@@ -1413,6 +1379,8 @@ function animate() {
         frameCount = 0;
         fpsUpdateTime = currentTime;
     }
+
+    drawEntities(currentTime);
 
     // Animate bubble boundaries with subtle pulsing glow
     const time = currentTime * 0.001; // Convert to seconds
