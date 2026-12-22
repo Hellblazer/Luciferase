@@ -261,6 +261,172 @@ class ESVTRealBuildTest {
         assertTrue(failures.isEmpty(), String.join("; ", failures));
     }
 
+    // ---------------------------------------------------------------- the auto depth
+
+    private Built buildWithBudget(Path input, int grid, int depth, int maxLeaves, boolean quiet) throws IOException {
+        var config = new ESVTCommandLine.Config();
+        config.inputFile = input.toString();
+        var out = dir.resolve(input.getFileName() + "." + maxLeaves + "." + depth + ".esvt");
+        config.outputFile = out.toString();
+        config.gridResolution = grid;
+        config.maxDepth = depth;
+        config.quiet = quiet;
+        var bytes = new ByteArrayOutputStream();
+        var errBytes = new ByteArrayOutputStream();
+        int exit = new ESVTBuildMode(config, new PrintStream(bytes, true, StandardCharsets.UTF_8),
+                                     new PrintStream(errBytes, true, StandardCharsets.UTF_8),
+                                     com.hellblazer.luciferase.common.time.Clock.system(), maxLeaves).execute();
+        // the standard output, then what went to the error stream under a marker
+        return new Built(exit, bytes.toString(StandardCharsets.UTF_8) + "\n[stderr]" + errBytes.toString(StandardCharsets.UTF_8),
+                         out);
+    }
+
+    /** The depth the pitch rule gives, from first principles: the first d with 2^-d <= 0.8 / grid. */
+    private static int pitchDepthByDefinition(int grid) {
+        int d = 1;
+        while (Math.pow(2, -d) > 0.8 / grid) {
+            d++;
+        }
+        return d;
+    }
+
+    @Test
+    void theAutoDepthIsTheShallowestDepthWhoseLeafIsNoWiderThanAVoxel() {
+        for (int grid : new int[] {16, 24, 32, 40, 64, 100, 128, 256, 1000, 4096}) {
+            int d = ESVTBuilder.depthForVoxelPitch(grid);
+            assertEquals(pitchDepthByDefinition(grid), d, "grid " + grid);
+            assertTrue(Math.pow(2, -d) <= 0.8 / grid, "grid " + grid + ": a leaf at depth " + d + " is wider than a voxel");
+            assertTrue(d == 1 || Math.pow(2, -(d - 1)) > 0.8 / grid, "grid " + grid + ": depth " + (d - 1) + " would do");
+        }
+        assertEquals(5, ESVTBuilder.depthForVoxelPitch(24));
+        assertEquals(6, ESVTBuilder.depthForVoxelPitch(40));
+    }
+
+    @Test
+    void theAutoDepthIsAtLeastOneAndNeverPastTheTreesTwentyOneLevels() {
+        assertEquals(1, ESVTBuilder.depthForVoxelPitch(1));
+        assertEquals(2, ESVTBuilder.depthForVoxelPitch(2)); // 0.4 wide: a leaf of depth 1 is 0.5
+        assertEquals(2, ESVTBuilder.depthForVoxelPitch(3)); // 0.267 wide: a leaf of depth 2 is 0.25
+        assertEquals(3, ESVTBuilder.depthForVoxelPitch(4)); // 0.2 wide
+        // 2^-21 * grid = 0.8 at grid 1,677,721.6: the last grid whose pitch depth is 21 and then the cap
+        assertEquals(21, ESVTBuilder.depthForVoxelPitch(1_677_721));
+        assertEquals(ESVTBuilder.MAX_DEPTH, ESVTBuilder.depthForVoxelPitch(Integer.MAX_VALUE));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                                                      () -> ESVTBuilder.depthForVoxelPitch(0));
+    }
+
+    @Test
+    void withNoDepthASmallGridIsBuiltAtTheDepthTheVoxelPitchGives() throws Exception {
+        var obj = sphereInputs(24).get("sphere.obj");
+        var built = buildWithBudget(obj, 24, ESVTCommandLine.AUTO_DEPTH, ESVTBuilder.DEFAULT_MAX_LEAVES, false);
+        assertEquals(0, built.exit, built.output);
+        assertTrue(built.output.contains("Depth: 5 (auto: the shallowest depth whose leaf is no wider than one voxel of "
+                                         + "the grid of 24)"), built.output);
+        assertEquals(5, read(built.file).maxDepth(), built.output);
+        assertEquals("", built.output.substring(built.output.indexOf("[stderr]") + 8), "no warning on the error stream");
+        assertFalse(built.output.toLowerCase().contains("warn"), built.output);
+        // and the same under -q: the line is ordinary output, which -q drops, and still nothing on stderr
+        var quiet = buildWithBudget(obj, 24, ESVTCommandLine.AUTO_DEPTH, ESVTBuilder.DEFAULT_MAX_LEAVES, true);
+        assertEquals(0, quiet.exit);
+        assertEquals("", quiet.output.substring(quiet.output.indexOf("[stderr]") + 8));
+    }
+
+    @Test
+    void withNoDepthALargeGridIsBuiltAtTheDeepestDepthTheLeafBudgetAllows() throws Exception {
+        // grid 128 wants depth 8; with a budget of 300,000 leaves the shell fits at depth 6 or so and not deeper. (The
+        // default budget of 3,000,000 at the default grid 256 is the same rule at a size this test would take minutes for.)
+        int budget = 300_000;
+        var obj = sphereInputs(128).get("sphere.obj");
+        int pitch = ESVTBuilder.depthForVoxelPitch(128);
+        assertEquals(8, pitch);
+        var built = buildWithBudget(obj, 128, ESVTCommandLine.AUTO_DEPTH, budget, false);
+        assertEquals(0, built.exit, built.output);
+        var m = java.util.regex.Pattern.compile("Depth: (\\d+) \\(auto: the leaf budget of 300000 leaf tetrahedra allows "
+                                                + "no deeper; a leaf is wider than one voxel, which needs depth 8\\)")
+                                       .matcher(built.output);
+        assertTrue(m.find(), built.output);
+        int chosen = Integer.parseInt(m.group(1));
+        assertTrue(chosen >= 1 && chosen < pitch, "" + chosen);
+        var data = read(built.file);
+        assertEquals(chosen, data.maxDepth());
+        assertTrue(data.leafCount() <= budget, "within the budget: " + data.leafCount());
+        assertEquals("", built.output.substring(built.output.indexOf("[stderr]") + 8), "no warning on the error stream");
+        // under -q the progress line is dropped, and this one case, a tree coarser than a voxel, is said on stderr
+        var quiet = buildWithBudget(obj, 128, ESVTCommandLine.AUTO_DEPTH, budget, true);
+        assertEquals(0, quiet.exit, quiet.output);
+        var quietErr = quiet.output.substring(quiet.output.indexOf("[stderr]") + 8);
+        assertTrue(quietErr.contains("the leaf budget of 300000 leaf tetrahedra at grid 128 allows depth " + chosen
+                                     + ", a leaf wider than one voxel (depth 8)"), quietErr);
+        assertFalse(quiet.output.substring(0, quiet.output.indexOf("[stderr]")).contains("Depth:"), quiet.output);
+        // one level deeper does not fit: the budget decided
+        var voxels = com.hellblazer.luciferase.render.model.ModelLoader.load(obj, 128, ESVTCommandLine.GRID_OPTION)
+                                                                        .model().voxels();
+        var tooMany = new ESVTBuilder(ESVTBuilder.NO_CONTOURS, budget);
+        org.junit.jupiter.api.Assertions.assertThrows(ESVTBuilder.TreeTooLargeException.class,
+                                                      () -> tooMany.buildFromVoxels(voxels, chosen + 1, 128));
+        System.out.printf("AUTO DEPTH budget: grid 128, pitch depth %d, budget %d: built at %d with %d leaves%n", pitch,
+                          budget, chosen, data.leafCount());
+    }
+
+    @Test
+    void anExplicitDepthIsUsedAsAskedAndLoweredOnlyWithTheNoticeOnStandardError() throws Exception {
+        var obj = sphereInputs(24).get("sphere.obj");
+        var asked = buildWithBudget(obj, 24, 3, ESVTBuilder.DEFAULT_MAX_LEAVES, false);
+        assertEquals(0, asked.exit, asked.output);
+        assertEquals(3, read(asked.file).maxDepth());
+        assertTrue(asked.output.contains("Depth requested: 3") && asked.output.contains("Depth built: 3"), asked.output);
+        assertFalse(asked.output.contains("auto"), asked.output);
+        assertEquals("", asked.output.substring(asked.output.indexOf("[stderr]") + 8));
+        // deeper than the pitch rule gives (5): built as asked
+        var deep = buildWithBudget(obj, 24, 6, ESVTBuilder.DEFAULT_MAX_LEAVES, false);
+        assertEquals(6, read(deep.file).maxDepth(), deep.output);
+        // past the budget: lowered, said on standard error
+        var lowered = buildWithBudget(obj, 24, 6, 50_000, true);
+        assertEquals(0, lowered.exit, lowered.output);
+        var err = lowered.output.substring(lowered.output.indexOf("[stderr]") + 8);
+        assertTrue(err.contains("-d/--depth 6 needs more than 50000 leaf") && err.contains("built at depth"), err);
+    }
+
+    @Test
+    void theSphereOracleHoldsAtTheAutoDepthOnTwoGrids() throws Exception {
+        for (int grid : new int[] {40, 24}) {
+            var sphere = sphereOf(grid);
+            for (var e : sphereInputs(grid).entrySet()) {
+                var built = buildWithBudget(e.getValue(), grid, ESVTCommandLine.AUTO_DEPTH, ESVTBuilder.DEFAULT_MAX_LEAVES,
+                                            false);
+                var label = "grid " + grid + " auto " + e.getKey();
+                assertEquals(0, built.exit, label + ": " + built.output);
+                var data = read(built.file);
+                int depth = data.maxDepth();
+                assertEquals(ESVTBuilder.depthForVoxelPitch(grid), depth, label);
+                float leaf = 1.0f / (1 << depth);
+                int must = 0, may = 0, hits = 0, analytic = 0;
+                double worst = 0;
+                for (var d : DIRECTIONS) {
+                    float[] dir = d.clone();
+                    norm(dir);
+                    var r = cast(data, sphere, leaf, dir);
+                    assertEquals(0, r.missedInner, label + " dir " + java.util.Arrays.toString(d)
+                                                   + ": rays through the inscribed ball missed");
+                    assertEquals(0, r.hitOutside, label + " dir " + java.util.Arrays.toString(d)
+                                                  + ": hits outside the silhouette bound");
+                    must += r.mustHit;
+                    may += r.mayHit;
+                    hits += r.hits;
+                    analytic += r.analytic;
+                    worst = Math.max(worst, r.maxSurface);
+                }
+                float bound = 1.7320508f * (sphere.pitch + leaf) + MESH_DEVIATION;
+                System.out.printf("AUTO DEPTH %s: depth %d, %d leaves; of %d rays through the sphere, %d must hit and %d may; "
+                                  + "%d hit; farthest hit %.4f from the surface (bound %.4f)%n", label, depth,
+                                  data.leafCount(), analytic, must, may, hits, worst, bound);
+                assertTrue(hits >= must && hits <= may, label + ": " + hits + " hits, the silhouettes allow " + must + ".."
+                                                        + may);
+                assertTrue(worst <= bound, label + ": a hit " + worst + " from the surface, bound " + bound);
+            }
+        }
+    }
+
     @Test
     void theFourFormatsGiveTheSameShell() throws Exception {
         var counts = new LinkedHashMap<String, Integer>();

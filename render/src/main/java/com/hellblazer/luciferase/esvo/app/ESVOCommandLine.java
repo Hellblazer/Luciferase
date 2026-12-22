@@ -373,7 +373,9 @@ public class ESVOCommandLine {
         System.out.println();
         
         System.out.println("build <input> <output> [options]");
-        System.out.println("  --levels <n>         Octree levels (default: 10)");
+        System.out.println("  --levels <n>         Maximum octree levels (default: 10). A mesh is voxelized at 2^min(n, 9)");
+        System.out.println("                       voxels along its longest side, so the default builds a mesh at depth 9");
+        System.out.println("                       (512 voxels); a voxel file keeps its own size");
         System.out.println("  --no-contours        Disable contour generation");
         System.out.println("  --color-error <f>    Color error threshold (default: 0.01)");
         System.out.println("  --normal-error <f>   Normal error threshold (default: 0.05)");
