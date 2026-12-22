@@ -221,6 +221,77 @@ class CoherenceProfilerTest {
                      "Detailed analysis should match base coherence calculation");
     }
 
+    @Test
+    @DisplayName("A single ray reports what it visits, and nothing when it misses")
+    void testSingleRayMetrics() {
+        var dag = eightDistinctLeaves();
+        var through = new ESVORay[] { createRay(0.25f, 0.25f, -1.0f, 0.0f, 0.0f, 1.0f) };
+        var past = new ESVORay[] { createRay(2.0f, 2.0f, -1.0f, 0.0f, 0.0f, 1.0f) };
+
+        var hit = profiler.analyzeDetailed(through, dag);
+        assertEquals(1.0, hit.coherenceScore(), 0.0);
+        assertEquals(1.0, hit.upperLevelSharingPercent(), 0.0);
+        assertEquals(2, hit.uniqueNodesVisited());
+        assertEquals(2, hit.totalNodeVisits());
+        var rootThenLeaf = new double[32];
+        rootThenLeaf[0] = 1.0;
+        rootThenLeaf[1] = 1.0;
+        assertArrayEquals(rootThenLeaf, hit.depthDistribution(), 0.0);
+
+        var miss = profiler.analyzeDetailed(past, dag);
+        assertEquals(0.0, miss.coherenceScore(), 0.0);
+        assertEquals(0.0, miss.upperLevelSharingPercent(), 0.0);
+        assertEquals(0, miss.uniqueNodesVisited());
+        assertEquals(0, miss.totalNodeVisits());
+        assertArrayEquals(new double[32], miss.depthDistribution(), 0.0);
+        assertEquals(0.0, profiler.analyzeCoherence(past, dag), 0.0);
+    }
+
+    @Test
+    @DisplayName("A ray parallel to a face of the cube meets the closed cube")
+    void testParallelRaysOnTheFaces() {
+        var dag = eightDistinctLeaves();
+        // each runs along one axis with another coordinate, or two, on a face of the cube
+        var onAFace = new ESVORay[] { createRay(1.0f, 0.25f, -1.0f, 0.0f, 0.0f, 1.0f),
+                                      createRay(0.0f, 0.25f, -1.0f, 0.0f, 0.0f, 1.0f),
+                                      createRay(0.25f, 1.0f, -1.0f, 0.0f, 0.0f, 1.0f),
+                                      createRay(0.25f, 0.0f, -1.0f, 0.0f, 0.0f, 1.0f),
+                                      createRay(-1.0f, 1.0f, 0.25f, 1.0f, 0.0f, 0.0f),
+                                      createRay(0.25f, -1.0f, 1.0f, 0.0f, 1.0f, 0.0f),
+                                      createRay(1.0f, 1.0f, -1.0f, 0.0f, 0.0f, 1.0f) };
+        for (int i = 0; i < onAFace.length; i++) {
+            var metrics = profiler.analyzeDetailed(new ESVORay[] { onAFace[i] }, dag);
+            assertEquals(2, metrics.totalNodeVisits(), "ray " + i + ": the root and a leaf");
+        }
+        for (var outside : new float[] { 1.001f, -0.001f }) {
+            var ray = createRay(outside, 0.25f, -1.0f, 0.0f, 0.0f, 1.0f);
+            assertEquals(0, profiler.analyzeDetailed(new ESVORay[] { ray }, dag).totalNodeVisits(), "x = " + outside);
+        }
+    }
+
+    @Test
+    @DisplayName("Identical subtrees in different places are not shared")
+    void testScoreCountsPlacesNotDagNodes() {
+        // one DAG leaf stands for all eight
+        var dag = DAGBuilder.from(TestOctreeFactory.createSimpleTestOctree()).build();
+        var corners = new ESVORay[] { createRay(0.25f, 0.25f, -1.0f, 0.0f, 0.0f, 1.0f),
+                                      createRay(0.75f, 0.25f, -1.0f, 0.0f, 0.0f, 1.0f),
+                                      createRay(0.25f, 0.75f, -1.0f, 0.0f, 0.0f, 1.0f),
+                                      createRay(0.75f, 0.75f, -1.0f, 0.0f, 0.0f, 1.0f) };
+        var identical = new ESVORay[4];
+        java.util.Arrays.fill(identical, createRay(0.25f, 0.25f, -1.0f, 0.0f, 0.0f, 1.0f));
+
+        var apart = profiler.analyzeDetailed(corners, dag);
+        var together = profiler.analyzeDetailed(identical, dag);
+
+        assertEquals(2, apart.uniqueNodesVisited(), "two DAG nodes are read either way");
+        assertEquals(2, together.uniqueNodesVisited());
+        assertEquals(1.0 - 5.0 / 8, apart.coherenceScore(), 1e-12, "root and four leaf places");
+        assertEquals(1.0 - 2.0 / 8, together.coherenceScore(), 1e-12, "root and one leaf place");
+        assertEquals(0.5, apart.upperLevelSharingPercent(), 1e-12);
+        assertEquals(1.0, together.upperLevelSharingPercent(), 1e-12);
+    }
+
     // Helper methods
 
     /** A root with eight leaf children, each with its own contour mask so the DAG keeps all eight. */

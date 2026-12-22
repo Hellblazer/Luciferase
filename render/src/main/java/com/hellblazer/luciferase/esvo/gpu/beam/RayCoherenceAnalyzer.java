@@ -27,34 +27,38 @@ import java.util.*;
 /**
  * Stream C Phase 1: Ray Coherence Detection
  *
- * Analyzes ray batches to determine coherence at upper tree levels.
- * Coherence = (shared_upper_node_count) / (total_rays × average_depth)
- *
- * High coherence (>0.5) indicates potential for beam optimization.
+ * Analyzes ray batches to determine how much of their traversal the rays have in common.
+ * <p>
+ * The score is {@code 1 - distinct places / visits}, taken over the rays that hit the tree. A visit is one ray
+ * passing through one cell of the tree; a place is a cell, identified by where it is and its depth, so two rays
+ * that walk identical subtrees in different parts of a deduplicated DAG share nothing. Rays that miss add no
+ * visits. So {@code n} identical rays score {@code (n - 1) / n}, which approaches 1 and does not reach it, and
+ * rays with no cell in common score 0. Two special cases: a batch of one ray that hits scores 1, and an empty
+ * batch, or one in which no ray hits, scores 0.
+ * <p>
+ * High coherence (&gt;0.5) indicates potential for beam optimization.
  *
  * @author hal.hildebrand
  */
 public class RayCoherenceAnalyzer {
     private static final Logger log = LoggerFactory.getLogger(RayCoherenceAnalyzer.class);
 
-    // Nodes recorded per ray at most; a ray that backtracks this often is analysed on what it visited first
-    private static final int MAX_VISITS_PER_RAY = 32;
+    /**
+     * Nodes recorded per ray at most; a ray that backtracks this often is analysed on what it visited first. No
+     * visit's level reaches it, since a cell is visited after all its ancestors.
+     */
+    protected static final int MAX_VISITS_PER_RAY = 32;
 
     // Recent coherence measurements for logging
     private final List<Double> recentCoherenceValues = new ArrayList<>();
     private final Map<String, CoherenceStats> sceneStats = new HashMap<>();
 
     /**
-     * Analyze coherence of a ray batch against a DAG structure.
-     *
-     * Algorithm:
-     * 1. Trace each ray through the DAG, recording visited nodes
-     * 2. Count how many nodes are shared across rays (weighted by depth)
-     * 3. Compute coherence = shared_nodes / (total_rays × avg_depth)
+     * Analyze coherence of a ray batch against a DAG structure. See the class comment for what the score is.
      *
      * @param rays ray batch to analyze
      * @param dag DAG octree structure
-     * @return coherence score [0.0, 1.0] where 1.0 = perfect coherence
+     * @return coherence score [0.0, 1.0]
      * @throws NullPointerException if rays or dag is null
      */
     public double analyzeCoherence(ESVORay[] rays, DAGOctreeData dag) {
@@ -66,44 +70,28 @@ public class RayCoherenceAnalyzer {
             return 0.0;
         }
 
-        // Single ray: perfect coherence
+        // Single ray: coherent with itself, if it meets the tree at all
         if (rays.length == 1) {
-            return 1.0;
+            return traceRay(rays[0], dag).isEmpty() ? 0.0 : 1.0;
         }
 
-        // Trace all rays and count the visits to each node
-        var nodeVisitCounts = new HashMap<Integer, Integer>();
-        var totalDepth = 0;
-
+        var places = new HashSet<Place>();
+        var totalVisits = 0;
         for (var ray : rays) {
             var visits = traceRay(ray, dag);
-            totalDepth += visits.size();
+            totalVisits += visits.size();
             for (var visit : visits) {
-                nodeVisitCounts.merge(visit.nodeIndex(), 1, Integer::sum);
+                places.add(visit.place());
             }
         }
 
         // No ray meets the tree: nothing is shared
-        if (totalDepth == 0) {
+        if (totalVisits == 0) {
             return 0.0;
         }
 
-        // Calculate average depth
-        var avgDepth = totalDepth / (double) rays.length;
-
-        // Count shared nodes (visited by multiple rays)
-        var sharedNodeCount = 0;
-        for (var visitCount : nodeVisitCounts.values()) {
-            if (visitCount > 1) {
-                sharedNodeCount += visitCount - 1; // Count extra visits beyond first
-            }
-        }
-
-        // Coherence = shared node count / (total rays × average depth)
-        var coherence = sharedNodeCount / (rays.length * avgDepth);
-
-        // Normalize to [0, 1] range
-        coherence = Math.min(1.0, Math.max(0.0, coherence));
+        // The share of visits made to a place some earlier visit had already been to
+        var coherence = (totalVisits - places.size()) / (double) totalVisits;
 
         // Store for logging
         recentCoherenceValues.add(coherence);
@@ -146,7 +134,7 @@ public class RayCoherenceAnalyzer {
             if (node == null || !node.isValid()) {
                 continue;
             }
-            visits.add(new Visit(nodeIdx, cell.level()));
+            visits.add(new Visit(nodeIdx, cell.level(), new Place(cell.x(), cell.y(), cell.z(), cell.level())));
 
             var childMask = node.getChildMask();
             if (childMask == 0) {
@@ -172,24 +160,38 @@ public class RayCoherenceAnalyzer {
         return visits;
     }
 
-    /** Whether the ray, from its origin on, meets the closed cube with this minimum corner and edge. */
+    /**
+     * Whether the ray, from its origin on, meets the closed cube with this minimum corner and edge. A direction
+     * component no larger than {@link ESVORay#EPSILON} counts as zero: the ray runs parallel to those two faces, and
+     * meets the cube only if its origin lies between them or on one.
+     */
     private static boolean meets(ESVORay ray, float x, float y, float z, float size) {
-        var tx1 = (x - ray.originX) / ray.directionX;
-        var tx2 = (x + size - ray.originX) / ray.directionX;
-        var ty1 = (y - ray.originY) / ray.directionY;
-        var ty2 = (y + size - ray.originY) / ray.directionY;
-        var tz1 = (z - ray.originZ) / ray.directionZ;
-        var tz2 = (z + size - ray.originZ) / ray.directionZ;
-        var near = Math.max(Math.max(Math.min(tx1, tx2), Math.min(ty1, ty2)), Math.min(tz1, tz2));
-        var far = Math.min(Math.min(Math.max(tx1, tx2), Math.max(ty1, ty2)), Math.max(tz1, tz2));
-        return far >= Math.max(near, 0.0f);
+        var span = new float[] { 0.0f, Float.POSITIVE_INFINITY };
+        return clip(span, ray.originX, ray.directionX, x, size) && clip(span, ray.originY, ray.directionY, y, size)
+               && clip(span, ray.originZ, ray.directionZ, z, size);
+    }
+
+    /** Narrow the span of ray parameters to those between the planes {@code min} and {@code min + size}. */
+    private static boolean clip(float[] span, float origin, float direction, float min, float size) {
+        if (Math.abs(direction) <= ESVORay.EPSILON) {
+            return origin >= min && origin <= min + size;
+        }
+        var t1 = (min - origin) / direction;
+        var t2 = (min + size - origin) / direction;
+        span[0] = Math.max(span[0], Math.min(t1, t2));
+        span[1] = Math.min(span[1], Math.max(t1, t2));
+        return span[0] <= span[1];
     }
 
     private record Cell(int nodeIndex, int level, float x, float y, float z, float size) {
     }
 
-    /** A node a ray passes through, and its depth below the root. */
-    protected record Visit(int nodeIndex, int level) {
+    /** A node a ray passes through, its depth below the root, and the cell it stands for there. */
+    protected record Visit(int nodeIndex, int level, Place place) {
+    }
+
+    /** A cell of the tree: the minimum corner of its cube in the [0,1] cube, and its depth below the root. */
+    protected record Place(float x, float y, float z, int level) {
     }
 
     /**

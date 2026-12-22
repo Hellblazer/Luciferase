@@ -43,7 +43,7 @@ public class CoherenceProfiler extends RayCoherenceAnalyzer {
     private static final int UPPER_LEVEL_DEPTH_THRESHOLD = 4;
 
     // Maximum depth for analysis
-    private static final int MAX_DEPTH = 32;
+    private static final int MAX_DEPTH = MAX_VISITS_PER_RAY;
 
     /**
      * Analyze ray batch coherence with detailed metrics.
@@ -67,13 +67,8 @@ public class CoherenceProfiler extends RayCoherenceAnalyzer {
             return new CoherenceMetrics(0.0, 0.0, new double[0], 0, 0);
         }
 
-        // Single ray: perfect coherence
-        if (rays.length == 1) {
-            return new CoherenceMetrics(1.0, 1.0, new double[]{1.0}, 1, 1);
-        }
-
         // Track node visits by depth and overall
-        var nodeVisitsAtDepth = new HashMap<Integer, Map<Integer, Integer>>(); // depth -> (nodeIdx -> count)
+        var visitsByDepth = new HashMap<Integer, Map<Place, Integer>>(); // depth -> (place -> count)
         var allNodeVisits = new HashMap<Integer, Integer>(); // nodeIdx -> count
         var depthCounts = new int[MAX_DEPTH];
 
@@ -81,8 +76,8 @@ public class CoherenceProfiler extends RayCoherenceAnalyzer {
         for (var ray : rays) {
             for (var visit : traceRay(ray, dag)) {
                 // Track by depth; a ray records at most MAX_DEPTH nodes, so no level reaches MAX_DEPTH
-                nodeVisitsAtDepth.computeIfAbsent(visit.level(), k -> new HashMap<>())
-                                 .merge(visit.nodeIndex(), 1, Integer::sum);
+                visitsByDepth.computeIfAbsent(visit.level(), k -> new HashMap<>())
+                             .merge(visit.place(), 1, Integer::sum);
 
                 // Track overall
                 allNodeVisits.merge(visit.nodeIndex(), 1, Integer::sum);
@@ -96,7 +91,9 @@ public class CoherenceProfiler extends RayCoherenceAnalyzer {
         var coherenceScore = super.analyzeCoherence(rays, dag);
 
         // Calculate upper-level sharing percentage
-        var upperLevelSharing = calculateUpperLevelSharing(nodeVisitsAtDepth, rays.length);
+        // One ray that meets the tree shares with itself, as its score says
+        var upperLevelSharing = rays.length == 1 ? coherenceScore
+                                                 : calculateUpperLevelSharing(visitsByDepth, rays.length);
 
         // Create depth distribution (normalized by ray count)
         var depthDistribution = new double[MAX_DEPTH];
@@ -130,13 +127,13 @@ public class CoherenceProfiler extends RayCoherenceAnalyzer {
      *
      * Upper-level sharing is a strong indicator of beam optimization potential.
      */
-    private double calculateUpperLevelSharing(Map<Integer, Map<Integer, Integer>> nodeVisitsAtDepth, int rayCount) {
+    private double calculateUpperLevelSharing(Map<Integer, Map<Place, Integer>> visitsByDepth, int rayCount) {
         var sharedNodeCount = 0;
         var totalUpperLevelVisits = 0;
 
         // Examine depths 0 through UPPER_LEVEL_DEPTH_THRESHOLD
         for (int depth = 0; depth < UPPER_LEVEL_DEPTH_THRESHOLD; depth++) {
-            var visitsAtDepth = nodeVisitsAtDepth.get(depth);
+            var visitsAtDepth = visitsByDepth.get(depth);
             if (visitsAtDepth == null) {
                 continue;
             }

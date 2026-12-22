@@ -94,9 +94,12 @@ class ProfilerIntegrationTest {
 
         // Step 2: Analyze ray coherence
         var coherence = coherenceProfiler.analyzeDetailed(testRays, testDAG);
-        // The analysis met the tree, and its score is the base analyzer's for the same rays
-        assertTrue(coherence.totalNodeVisits() > 0);
-        assertEquals(new CoherenceProfiler().analyzeCoherence(testRays, testDAG), coherence.coherenceScore(), 1e-12);
+        // 100 rays along +x at z = 0.5: the first, at y = 0.5, stops in the leaf at low y and the other 99 in the one
+        // above it. The DAG holds those two identical leaves as one node.
+        assertEquals(200, coherence.totalNodeVisits());
+        assertEquals(2, coherence.uniqueNodesVisited());
+        assertEquals(1.0 - 3.0 / 200, coherence.coherenceScore(), 1e-12);
+        assertEquals(199.0 / 200, coherence.upperLevelSharingPercent(), 1e-12);
 
         // Step 3: Generate report with coherence
         var report = new PerformanceReport(baseline, optimized, coherence);
