@@ -19,6 +19,10 @@ package com.hellblazer.luciferase.esvt.util;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import com.hellblazer.luciferase.esvt.traversal.ESVTChildGeometry;
+import com.hellblazer.luciferase.lucien.tetree.TetreeConnectivity;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -112,19 +116,43 @@ class ESVTTopologyTest {
 
     @Test
     void testSiblingFaceSharing() {
-        // Test that face sharing returns valid data
-        for (int a = 0; a < 8; a++) {
-            var siblings = ESVTTopology.getShareFaceSiblings(a);
-            // Some children may have 0 siblings with shared faces, that's valid
-            assertTrue(siblings.size() >= 0 && siblings.size() <= 7,
-                "Sibling count should be 0-7");
-
-            for (var sharing : siblings) {
-                assertTrue(sharing.siblingIndex() >= 0 && sharing.siblingIndex() <= 7);
-                assertTrue(sharing.sharedFace() >= 0 && sharing.sharedFace() <= 3);
-                assertNotEquals(a, sharing.siblingIndex(), "Should not share face with self");
+        var interior = 0;
+        for (int type = 0; type < 6; type++) {
+            // The vertices of the eight children in Bey order, as the traversal and the builder compute them
+            var parent = new float[12];
+            ESVTChildGeometry.rootVertices(type, parent);
+            var children = new ArrayList<List<List<Float>>>();
+            for (int bey = 0; bey < 8; bey++) {
+                var v = new float[12];
+                ESVTChildGeometry.childVertices(parent, TetreeConnectivity.BEY_NUMBER_TO_INDEX[type][bey], type, v);
+                var child = new ArrayList<List<Float>>();
+                for (int i = 0; i < 4; i++) {
+                    child.add(List.of(v[3 * i], v[3 * i + 1], v[3 * i + 2]));
+                }
+                children.add(child);
+            }
+            for (int a = 0; a < 8; a++) {
+                var expected = new ArrayList<ESVTTopology.SiblingSharing>();
+                for (int b = 0; b < 8; b++) {
+                    // two children share a face when one vertex of a is not in b; face i is opposite vertex i
+                    var alone = new ArrayList<Integer>();
+                    for (int i = 0; i < 4; i++) {
+                        if (!children.get(b).contains(children.get(a).get(i))) {
+                            alone.add(i);
+                        }
+                    }
+                    var face = alone.size() == 1 ? alone.get(0) : -1;
+                    assertEquals(face, ESVTTopology.getSharedFace(a, b), "type " + type + ", children " + a + " and " + b);
+                    if (face >= 0) {
+                        expected.add(new ESVTTopology.SiblingSharing(b, face));
+                    }
+                }
+                assertEquals(expected, ESVTTopology.getShareFaceSiblings(a), "siblings of child " + a);
+                interior += expected.size();
             }
         }
+        // Of a parent's 32 child faces 16 lie on its own four faces; the other 16 pair up
+        assertEquals(6 * 16, interior);
     }
 
     @Test

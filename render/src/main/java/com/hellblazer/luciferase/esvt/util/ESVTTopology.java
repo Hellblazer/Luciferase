@@ -95,26 +95,28 @@ public final class ESVTTopology {
     public static final int[] OCTAHEDRAL_CHILDREN = {4, 5, 6, 7};
 
     /**
-     * Face sharing between siblings.
-     * [childA][childB] = face index shared by childA and childB, or -1 if none
+     * Face sharing between siblings, children in Bey order.
+     * [childA][childB] = face index of childA shared with childB, or -1 if none. Face i is opposite vertex i.
+     * A corner child shares its one interior face with one octahedral child; an octahedral child shares three or four
+     * of its faces. 16 of the 32 child faces are interior.
      */
     public static final int[][] SIBLING_FACE_SHARING = {
         // Child 0 (corner v0)
-        {-1, -1, -1, -1, 1, 2, 3, -1},
-        // Child 1 (corner v1)
-        {-1, -1, -1, -1, -1, 0, -1, 2},
-        // Child 2 (corner v2)
-        {-1, -1, -1, -1, -1, -1, 0, 1},
-        // Child 3 (corner v3)
         {-1, -1, -1, -1, 0, -1, -1, -1},
+        // Child 1 (corner v1)
+        {-1, -1, -1, -1, -1, 1, -1, -1},
+        // Child 2 (corner v2)
+        {-1, -1, -1, -1, -1, -1, -1, 2},
+        // Child 3 (corner v3)
+        {-1, -1, -1, -1, -1, -1, 3, -1},
         // Child 4 (octahedral)
-        {1, -1, -1, 0, -1, 3, 2, -1},
+        {3, -1, -1, -1, -1, 2, 0, -1},
         // Child 5 (octahedral)
-        {2, 0, -1, -1, 3, -1, -1, 1},
+        {-1, 1, -1, -1, 2, -1, -1, 0},
         // Child 6 (octahedral)
-        {3, -1, 0, -1, 2, -1, -1, 0},
+        {-1, -1, -1, 0, 3, -1, -1, 1},
         // Child 7 (octahedral)
-        {-1, 2, 1, -1, -1, 1, 0, -1}
+        {-1, -1, 2, -1, -1, 3, 1, -1}
     };
 
     /**
