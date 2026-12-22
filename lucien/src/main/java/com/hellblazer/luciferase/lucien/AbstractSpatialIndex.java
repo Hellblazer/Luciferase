@@ -248,7 +248,7 @@ implements SpatialIndex<Key, ID, Content>,
         // The `knn` argument below satisfies KnnProvider<Key,ID> (P3-main moved this role off the façade); the
         // second `this` is the façade back-reference the ghost subsystem (GhostBoundaryDetector +
         // DistributedGhostManager) needs in their ctors.
-        this.ghost = new GhostCoordinator<>(core, knn, this);
+        this.ghost = new GhostCoordinator<>(core, knn, this, indexClock);
     }
 
     @Override
