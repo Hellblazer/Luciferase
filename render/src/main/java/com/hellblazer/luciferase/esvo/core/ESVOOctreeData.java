@@ -211,7 +211,10 @@ public class ESVOOctreeData implements SpatialData, CompressibleOctreeData {
             return;
         }
         if (!nodes.containsKey(0)) {
-            throw new IllegalStateException("the tree has " + nodes.size() + " nodes but no node 0: there is no root to measure the depth from");
+            // A sparse file may hold nodes at other indices and none at 0 (the serializer round-trips one); the loader calls this
+            // method, so it reports and does not throw. The depth stays 0 because it cannot be measured, and the log says so.
+            log.warn("The tree has {} nodes but no node 0: there is no root to measure the depth from, so maxDepth is left at 0", nodes.size());
+            return;
         }
         var shape = shape();
         if (shape.invalidEdges() > 0) {

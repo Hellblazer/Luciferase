@@ -88,12 +88,24 @@ class ESVOOctreeDataStatisticsTest {
         }
     }
 
+    /** A sparse file may hold nodes and no node 0 and must still load (the serializer round-trips one): the data says it cannot measure. */
     @Test
-    void aTreeWithNodesAndNoRootThrowsInsteadOfReportingDepthZero() {
-        var data = new ESVOOctreeData(1 << 10);
-        data.setNode(3, new ESVONodeUnified((byte) 0xFF, (byte) 0, false, 0, (byte) 0, 0));
-        var thrown = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, data::updateStatistics);
-        assertTrue(thrown.getMessage().contains("no node 0"), thrown.getMessage());
+    void aTreeWithNodesAndNoRootSaysItCannotMeasureTheDepth() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ESVOOctreeData.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var data = new ESVOOctreeData(1 << 10);
+            data.setNode(3, new ESVONodeUnified((byte) 0xFF, (byte) 0, false, 0, (byte) 0, 0));
+            data.updateStatistics();
+            assertEquals(0, data.maxDepth());
+            var warning = appender.list.stream().map(e -> e.getFormattedMessage()).filter(m -> m.contains("no node 0")).findFirst();
+            assertTrue(warning.isPresent(), "a 0 that is not a measurement is not quiet");
+            assertTrue(warning.get().contains("maxDepth is left at 0"), warning.get());
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     @Test
