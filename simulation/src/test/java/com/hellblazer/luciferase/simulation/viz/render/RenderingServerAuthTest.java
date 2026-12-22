@@ -10,8 +10,12 @@ package com.hellblazer.luciferase.simulation.viz.render;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.instruction.InvokeInstruction;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -168,79 +172,30 @@ class RenderingServerAuthTest {
 
     @Test
     void testConcurrentAuthAttempts_MixedKeys() throws Exception {
-        // Given: Multiple clients with different auth credentials
+        // Given: Multiple clients with different auth credentials, half right and half wrong
         int clientCount = 10;
         var executor = Executors.newFixedThreadPool(clientCount);
-        var latch = new CountDownLatch(clientCount);
-        var rejectedCount = new AtomicInteger(0);
-        var acceptedCount = new AtomicInteger(0);
+        try {
+            var attempts = new ArrayList<Future<Attempt>>();
+            for (int i = 0; i < clientCount; i++) {
+                var key = i % 2 == 0 ? API_KEY : WRONG_API_KEY;
+                attempts.add(executor.submit(() -> attempt("/ws/render", "Bearer " + key)));
+            }
 
-        for (int i = 0; i < clientCount; i++) {
-            final int index = i;
-            executor.submit(() -> {
-                try {
-                    var client = HttpClient.newHttpClient();
-                    // Half use correct key, half use wrong key
-                    var authKey = (index % 2 == 0) ? API_KEY : WRONG_API_KEY;
-                    var closeLatch = new CountDownLatch(1);
-                    var closeStatus = new AtomicInteger(-1);
-                    var messageSent = new CompletableFuture<Void>();
-
-                    var ws = client.newWebSocketBuilder()
-                        .header("Authorization", "Bearer " + authKey)
-                        .buildAsync(URI.create("ws://localhost:" + port + "/ws/render"), new WebSocket.Listener() {
-                            @Override
-                            public void onOpen(WebSocket webSocket) {
-                                // Try to send a message - will only succeed if auth passed
-                                webSocket.sendText("{\"type\": \"PING\"}", true)
-                                    .thenRun(() -> messageSent.complete(null))
-                                    .exceptionally(ex -> {
-                                        messageSent.completeExceptionally(ex);
-                                        return null;
-                                    });
-                                WebSocket.Listener.super.onOpen(webSocket);
-                            }
-
-                            @Override
-                            public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-                                closeStatus.set(statusCode);
-                                closeLatch.countDown();
-                                return null;
-                            }
-                        })
-                        .get(5, TimeUnit.SECONDS);
-
-                    // Wait for close
-                    closeLatch.await(2, TimeUnit.SECONDS);
-
-                    // If closed with 4003, it was rejected
-                    if (closeStatus.get() == 4003) {
-                        rejectedCount.incrementAndGet();
-                    } else {
-                        // Otherwise, check if message was sent successfully
-                        try {
-                            messageSent.get(100, TimeUnit.MILLISECONDS);
-                            acceptedCount.incrementAndGet();
-                            ws.sendClose(1000, "Normal close");
-                        } catch (TimeoutException e) {
-                            // Connection closed before message could be sent
-                            rejectedCount.incrementAndGet();
-                        }
-                    }
-                } catch (Exception e) {
-                    // Expected for some rejected connections
-                } finally {
-                    latch.countDown();
+            // Then: each client with the key gets a session that answers, each other one is closed with 4003
+            for (int i = 0; i < clientCount; i++) {
+                var a = attempts.get(i).get(60, TimeUnit.SECONDS);
+                if (i % 2 == 0) {
+                    assertEquals(-1, a.closeStatus.get(), "client " + i + " has the key");
+                    assertNotNull(a.reply, "client " + i + " has the key and must be answered");
+                } else {
+                    assertEquals(4003, a.closeStatus.get(), "client " + i + " has a wrong key");
+                    assertNull(a.reply, "client " + i + " has a wrong key and must not be answered");
                 }
-            });
+            }
+        } finally {
+            executor.shutdownNow();
         }
-
-        // Then: Half accepted, half rejected
-        assertTrue(latch.await(10, TimeUnit.SECONDS), "All attempts should complete");
-        executor.shutdown();
-
-        assertEquals(clientCount / 2, acceptedCount.get(), "Half should be accepted");
-        assertEquals(clientCount / 2, rejectedCount.get(), "Half should be rejected with 4003");
     }
 
     @Test
@@ -253,140 +208,134 @@ class RenderingServerAuthTest {
         // 1. Multiple clients attempt connection with wrong auth
         // 2. Server calls ctx.closeSession(4003) during onConnect
         // 3. If any pending sends exist (unlikely but possible), 89g0 ensures no deadlock
-        //
-        // Expected: All auth rejections complete quickly without hanging
+        rejectConcurrently(50);
+    }
 
-        int clientCount = 50;
-        var executor = Executors.newFixedThreadPool(clientCount);
-        var latch = new CountDownLatch(clientCount);
-        var rejectedCount = new AtomicInteger(0);
+    @Test
+    @Tag("performance")
+    void testAuthRejectionNoDeadlock_completesQuickly() throws Exception {
         var startTime = System.nanoTime();
 
-        for (int i = 0; i < clientCount; i++) {
-            executor.submit(() -> {
-                try {
-                    var client = HttpClient.newHttpClient();
-                    var closeLatch = new CountDownLatch(1);
+        rejectConcurrently(50);
 
-                    var ws = client.newWebSocketBuilder()
+        var durationSeconds = (System.nanoTime() - startTime) / 1_000_000_000.0;
+        assertTrue(durationSeconds < 10.0, "Should complete quickly (no deadlock), took " + durationSeconds + "s");
+    }
+
+    /** Connect {@code clientCount} clients with a wrong key at once; every one must be closed with 4003. */
+    private void rejectConcurrently(int clientCount) throws Exception {
+        var executor = Executors.newFixedThreadPool(clientCount);
+        try {
+            var attempts = new ArrayList<Future<Integer>>();
+            for (int i = 0; i < clientCount; i++) {
+                attempts.add(executor.submit(() -> {
+                    var closed = new CompletableFuture<Integer>();
+                    HttpClient.newHttpClient().newWebSocketBuilder()
                         .header("Authorization", "Bearer wrong-key")
                         .buildAsync(URI.create("ws://localhost:" + port + "/ws/render"), new WebSocket.Listener() {
                             @Override
                             public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-                                if (statusCode == 4003) {
-                                    rejectedCount.incrementAndGet();
-                                }
-                                closeLatch.countDown();
+                                closed.complete(statusCode);
                                 return null;
                             }
                         })
-                        .get(5, TimeUnit.SECONDS);
+                        .get(60, TimeUnit.SECONDS);
+                    return closed.get(60, TimeUnit.SECONDS);
+                }));
+            }
 
-                    assertTrue(closeLatch.await(60, TimeUnit.SECONDS), "timed out");
-                } catch (Exception e) {
-                    // Expected for rejected connections
-                } finally {
-                    latch.countDown();
-                }
-            });
+            for (int i = 0; i < clientCount; i++) {
+                assertEquals(4003, attempts.get(i).get(60, TimeUnit.SECONDS), "client " + i);
+            }
+        } finally {
+            executor.shutdownNow();
         }
-
-        // Then: All rejections complete without deadlock
-        assertTrue(latch.await(15, TimeUnit.SECONDS), "All auth rejections should complete");
-        executor.shutdown();
-
-        var duration = System.nanoTime() - startTime;
-        var durationSeconds = duration / 1_000_000_000.0;
-
-        assertEquals(clientCount, rejectedCount.get(), "All should be rejected");
-        assertTrue(durationSeconds < 10.0, "Should complete quickly (no deadlock), took " + durationSeconds + "s");
     }
+
+    /** A wrong key that shares the first ten characters of the right one. */
+    private static final String PREFIXED_WRONG_KEY = API_KEY.substring(0, 10) + "WRONG";
 
     @Test
     void testTimingAttackResistance_ConstantTimeComparison() throws Exception {
-        // This test validates fix for Luciferase-8gdp: Timing attack vulnerability
-        //
-        // Before fix: String.equals() was timing-dependent (early exit on first mismatch)
-        // After fix: MessageDigest.isEqual() is constant-time
-        //
-        // Test approach:
-        // 1. Measure auth time for correct key (100 attempts)
-        // 2. Measure auth time for wrong key with matching prefix (100 attempts)
-        // 3. Verify timing variance is minimal (no significant timing leak)
-        //
-        // Note: This is a statistical test - absolute times vary with CPU, but the
-        // relative variance should be minimal for constant-time comparison.
+        // Luciferase-8gdp: the key was compared with String.equals(), which returns at the first mismatch.
+        // Constant time is a property of the method called, so that is what is checked; the measured version
+        // is below, under the performance tag.
+        var wrong = attempt("/ws/render", "Bearer " + PREFIXED_WRONG_KEY);
+        assertEquals(4003, wrong.closeStatus.get());
+        assertEquals("Unauthorized", wrong.closeReason);
+        assertNull(wrong.reply);
 
-        int samples = 100;
-        var correctKeyTimes = new long[samples];
-        var wrongKeyTimes = new long[samples];
+        var right = attempt("/ws/render", "Bearer " + API_KEY);
+        assertEquals(-1, right.closeStatus.get());
+        assertNotNull(right.reply);
 
-        // Measure correct key authentication times
-        for (int i = 0; i < samples; i++) {
-            final int index = i;  // Final variable for lambda capture
-            var closeLatch = new CountDownLatch(1);
-            var startTime = System.nanoTime();
+        assertEquals(2, methodsCalling(RenderingServer.class, "java/security/MessageDigest", "isEqual"),
+                     "the REST filter and the WebSocket upgrade both compare with MessageDigest.isEqual");
+    }
 
-            var client = HttpClient.newHttpClient();
-            var ws = client.newWebSocketBuilder()
-                .header("Authorization", "Bearer " + API_KEY)
-                .buildAsync(URI.create("ws://localhost:" + port + "/ws/render"), new WebSocket.Listener() {
-                    @Override
-                    public void onOpen(WebSocket webSocket) {
-                        correctKeyTimes[index] = System.nanoTime() - startTime;
-                        closeLatch.countDown();
-                        WebSocket.Listener.super.onOpen(webSocket);
-                    }
-                })
-                .get(5, TimeUnit.SECONDS);
+    /** How many methods of the class, lambda bodies included, contain a call to {@code owner.name}. */
+    private static long methodsCalling(Class<?> type, String owner, String name) throws IOException {
+        byte[] bytes;
+        try (var in = type.getResourceAsStream(type.getSimpleName() + ".class")) {
+            bytes = in.readAllBytes();
+        }
+        return ClassFile.of().parse(bytes).methods().stream()
+                        .filter(method -> method.code()
+                                                .map(code -> code.elementStream()
+                                                                 .anyMatch(e -> e instanceof InvokeInstruction call
+                                                                                && call.owner().asInternalName().equals(owner)
+                                                                                && call.name().equalsString(name)))
+                                                .orElse(false))
+                        .count();
+    }
 
-            assertTrue(closeLatch.await(60, TimeUnit.SECONDS), "timed out");
-            ws.sendClose(1000, "Normal close").get(1, TimeUnit.SECONDS);
+    @Test
+    @Tag("performance")
+    void testTimingAttackResistance_rejectionTimeDoesNotDependOnThePrefix() throws Exception {
+        // Both samples are rejections, timed to the server's close. The rate limiter blocks an address after ten
+        // failures, without comparing anything, so a correct key resets it every five pairs.
+        int pairs = 100;
+        var prefixedTimes = new long[pairs];
+        var unrelatedTimes = new long[pairs];
+        var unrelated = "#".repeat(PREFIXED_WRONG_KEY.length());
+
+        for (int i = 0; i < pairs; i++) {
+            if (i % 5 == 0) {
+                var reset = attempt("/ws/render", "Bearer " + API_KEY);
+                assertNotNull(reset.reply, "the right key resets the limiter");
+            }
+            prefixedTimes[i] = timeRejection(PREFIXED_WRONG_KEY);
+            unrelatedTimes[i] = timeRejection(unrelated);
         }
 
-        // Measure wrong key authentication times (with matching prefix to maximize timing leak potential)
-        var wrongKeyWithPrefix = API_KEY.substring(0, Math.min(10, API_KEY.length())) + "WRONG";
-        for (int i = 0; i < samples; i++) {
-            final int index = i;  // Final variable for lambda capture
-            var closeLatch = new CountDownLatch(1);
-            var startTime = System.nanoTime();
+        var prefixedAvg = average(prefixedTimes);
+        var unrelatedAvg = average(unrelatedTimes);
+        var difference = Math.abs(prefixedAvg - unrelatedAvg);
+        var noiseThreshold = 2.0 * Math.max(standardDeviation(prefixedTimes, prefixedAvg),
+                                            standardDeviation(unrelatedTimes, unrelatedAvg));
+        assertTrue(difference < noiseThreshold,
+                   String.format("Timing leak detected: diff=%.2fus exceeds threshold=%.2fus",
+                                 difference / 1000.0, noiseThreshold / 1000.0));
+    }
 
-            var client = HttpClient.newHttpClient();
-            var ws = client.newWebSocketBuilder()
-                .header("Authorization", "Bearer " + wrongKeyWithPrefix)
-                .buildAsync(URI.create("ws://localhost:" + port + "/ws/render"), new WebSocket.Listener() {
-                    @Override
-                    public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-                        wrongKeyTimes[index] = System.nanoTime() - startTime;
-                        closeLatch.countDown();
-                        return null;
-                    }
-                })
-                .get(5, TimeUnit.SECONDS);
-
-            assertTrue(closeLatch.await(60, TimeUnit.SECONDS), "timed out");
-        }
-
-        // Compute timing statistics
-        var correctAvg = average(correctKeyTimes);
-        var correctStdDev = standardDeviation(correctKeyTimes, correctAvg);
-        var wrongAvg = average(wrongKeyTimes);
-        var wrongStdDev = standardDeviation(wrongKeyTimes, wrongAvg);
-
-        // The key metric: timing difference should be within noise threshold
-        // For constant-time comparison, difference should be < 2 standard deviations
-        var timingDifference = Math.abs(correctAvg - wrongAvg);
-        var noiseThreshold = 2.0 * Math.max(correctStdDev, wrongStdDev);
-
-        System.out.printf("Timing attack resistance test:%n");
-        System.out.printf("  Correct key avg: %.2f μs (σ=%.2f)%n", correctAvg / 1000.0, correctStdDev / 1000.0);
-        System.out.printf("  Wrong key avg:   %.2f μs (σ=%.2f)%n", wrongAvg / 1000.0, wrongStdDev / 1000.0);
-        System.out.printf("  Timing diff:     %.2f μs%n", timingDifference / 1000.0);
-        System.out.printf("  Noise threshold: %.2f μs%n", noiseThreshold / 1000.0);
-
-        assertTrue(timingDifference < noiseThreshold,
-            String.format("Timing leak detected: diff=%.2fμs exceeds threshold=%.2fμs",
-                timingDifference / 1000.0, noiseThreshold / 1000.0));
+    /** Nanoseconds from connecting with a wrong key to the server's close, which must follow the comparison. */
+    private long timeRejection(String key) throws Exception {
+        var closed = new CompletableFuture<String>();
+        var start = System.nanoTime();
+        HttpClient.newHttpClient().newWebSocketBuilder()
+            .header("Authorization", "Bearer " + key)
+            .buildAsync(URI.create("ws://localhost:" + port + "/ws/render"), new WebSocket.Listener() {
+                @Override
+                public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+                    closed.complete(reason);
+                    return null;
+                }
+            })
+            .get(60, TimeUnit.SECONDS);
+        var reason = closed.get(60, TimeUnit.SECONDS);
+        var elapsed = System.nanoTime() - start;
+        assertEquals("Unauthorized", reason, "blocked attempts are not compared");
+        return elapsed;
     }
 
     private static double average(long[] values) {
