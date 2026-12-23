@@ -350,21 +350,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             return tetIndices[0];
         }
 
-        // Convert indices to Tets for TetreeBits processing
-        Tet[] tets = new Tet[tetIndices.length];
-        for (int i = 0; i < tetIndices.length; i++) {
-            tets[i] = Tet.tetrahedron(tetIndices[i]);
-        }
-
-        // Find common ancestor using pairwise comparisons
-        Tet ancestor = tets[0];
-        for (int i = 1; i < tets.length; i++) {
-            byte lcaLevel = TetreeBits.lowestCommonAncestorLevel(ancestor, tets[i]);
-            // Get the ancestor at that level from the first tet
-            ancestor = ancestor;
-            while (ancestor.l() > lcaLevel) {
-                ancestor = ancestor.parent();
-            }
+        // pairwise on the tetrahedra: cells of different level 1 cells meet only in the level 0 node
+        Tet ancestor = Tet.tetrahedron(tetIndices[0]);
+        for (int i = 1; i < tetIndices.length; i++) {
+            ancestor = TetreeFamily.findCommonAncestor(ancestor, Tet.tetrahedron(tetIndices[i]));
         }
 
         return ancestor.tmIndex();

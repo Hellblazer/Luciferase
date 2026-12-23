@@ -101,19 +101,23 @@ public class Tet implements Spatial.aabt, HybridElement {
     }
 
     /** A level 0 tetrahedron of any type; see {@link #rootTetrahedron}. */
-    private Tet(byte rootType) {
+    private Tet(byte rootType, byte minTetLevel) {
         this.x = 0;
         this.y = 0;
         this.z = 0;
         this.l = 0;
         this.type = rootType;
-        this.minTetLevel = NO_TET_ANCESTOR;
+        this.minTetLevel = minTetLevel;
     }
 
     /**
-     * The level 0 tetrahedron of the given type: one of the six root trees that fill the root cube, and the parent of
-     * that tree's level 1 cells. The public constructors accept only type 0 at level 0. The level 0 tree key is one for
-     * all six and decodes to the type 0 tetrahedron, which there stands for the whole cube.
+     * The tetrahedron of root tree {@code type}: one sixth of the root cube, whose {@link #child children} are that
+     * tree's eight level 1 cells. The public constructors accept only type 0 at level 0.
+     * <p>
+     * It is not a node of its own. There is one level 0 node, the whole root cube, with one key
+     * ({@link #ROOT_TET}); {@link #parent()} of every level 1 cell is its tetrahedron, the type 0 one, and
+     * {@link TetreeFamily} takes any level 0 tetrahedron as that node, an ancestor of every cell. The geometry methods
+     * of this class answer for the tetrahedron, not for the node.
      *
      * @param type 0 to 5
      */
@@ -121,7 +125,7 @@ public class Tet implements Spatial.aabt, HybridElement {
         if (type < 0 || type > 5) {
             throw new IllegalArgumentException("Type must be 0-5, got: " + type);
         }
-        return new Tet(type);
+        return new Tet(type, NO_TET_ANCESTOR);
     }
 
     /**
@@ -1011,8 +1015,7 @@ public class Tet implements Spatial.aabt, HybridElement {
             return type;
         }
         if (level == 0) {
-            // Level 0 as one node, the whole root cube, as in the tree key: type 0 for all six root trees. parent()
-            // of a level 1 cell, in contrast, is the tetrahedron of its own tree (rootTetrahedron).
+            // one node at level 0, the whole root cube, as parent() and the tree key have it: type 0
             return 0;
         }
 
@@ -1043,7 +1046,7 @@ public class Tet implements Spatial.aabt, HybridElement {
      * <p><b>CRITICAL: what the index is unique within.</b> It is unique among the tetrahedra of one level that
      * descend from the same level 0 tetrahedron, and in each such tree it takes the values {@code 0} to
      * {@code 8^level - 1}. There are six level 0 tetrahedra, one per type, filling the root cube
-     * ({@link #parent()} of a level 1 cell is the one of its tree, {@link #rootTetrahedron}). The index records the local index at
+     * ({@link #rootTetrahedron}). The index records the local index at
      * levels 1 to {@code level} and not the type at level 0, so six tetrahedra of a level, one in each tree, share
      * every value. It is also not unique across levels, so it does <b>not</b> implement a space
      * filling curve.</p>
@@ -1736,7 +1739,18 @@ public class Tet implements Spatial.aabt, HybridElement {
     }
 
     /**
-     * @return the parent Tet
+     * The parent whose children are this cell's family: {@link #parent()}, except at level 1, where the parent is the
+     * level 0 node with 48 cells and the family is that of this cell's own root tree.
+     */
+    Tet familyParent() {
+        if (l == 1 && minTetLevel != l) {
+            return new Tet(computeParentType(), minTetLevel);
+        }
+        return parent();
+    }
+
+    /**
+     * @return the parent Tet; for a level 1 cell, of any of the six root trees, the one level 0 node
      */
     public Tet parent() {
         if (l == 0) {
@@ -1787,8 +1801,8 @@ public class Tet implements Spatial.aabt, HybridElement {
             TetreeLevelCache.cacheParentType(x, y, z, l, type, parentType);
         }
 
-        Tet parent = parentLevel == 0 ? rootTetrahedron(parentType)
-                                      : new Tet(parentX, parentY, parentZ, parentLevel, parentType);
+        // one node at level 0, whichever root tree the cell is in
+        Tet parent = new Tet(parentX, parentY, parentZ, parentLevel, parentLevel == 0 ? (byte) 0 : parentType);
 
         // Cache the complete parent for future lookups
         TetreeLevelCache.cacheParent(x, y, z, l, type, parent);
@@ -1982,8 +1996,7 @@ public class Tet implements Spatial.aabt, HybridElement {
             throw new IllegalStateException("Root tetrahedron has no siblings");
         }
 
-        // Get parent and then get the requested child
-        var parentTet = parent();
+        var parentTet = familyParent();
         return parentTet.child(siblingIndex);
     }
 

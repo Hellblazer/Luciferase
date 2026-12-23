@@ -22,38 +22,56 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Parents and families in all six root trees. The six tetrahedra of type 0-5 at level 0 fill the root cube, and each
- * level 1 cell lies in one of them. The oracle is geometric: a root tetrahedron is the level 1 tetrahedron of its type
- * at the origin, twice the size.
+ * Parents and families in all six root trees. The six tetrahedra of type 0-5 at level 0 fill the root cube, each level 1
+ * cell lies in one of them, and the six together are the one level 0 node. The oracle for which tree a cell is in is
+ * geometric: a root tetrahedron is the level 1 tetrahedron of its type at the origin, twice the size.
  *
  * @author hal.hildebrand
  */
 class TetRootTreeFamilyTest {
 
     private static final int HALF = Constants.lengthAtLevel((byte) 1);
+    private static final Tet NODE = new Tet(0, 0, 0, (byte) 0, (byte) 0);
 
+    /**
+     * There is one level 0 node, the root cube, and it is the parent of all 48 level 1 cells; below it a parent is the
+     * tetrahedron that contains the cell.
+     */
     @Test
-    void theParentOfEveryCellContainsIt() {
+    void theOneLevelZeroNodeIsTheParentOfEveryLevelOneCell() {
         var random = new Random(17);
-        var wrong = new ArrayList<String>();
-        var trees = levelOneCells();
-        for (var tree : trees.entrySet()) {
-            assertEquals(8, tree.getValue().size(), "level 1 cells of tree " + tree.getKey());
-            for (var levelOne : tree.getValue()) {
+        levelOneCells().forEach((tree, cells) -> {
+            assertEquals(8, cells.size(), "level 1 cells of tree " + tree);
+            for (var levelOne : cells) {
                 var parent = levelOne.parent();
-                if (parent.l() != 0 || parent.type() != tree.getKey() || !holds(parent, centroid(levelOne))) {
-                    wrong.add(levelOne + " of tree " + tree.getKey() + " has parent " + parent);
-                }
+                assertEquals(NODE, parent, "parent of " + levelOne + " of tree " + tree);
+                assertTrue(TetreeFamily.isParentOf(parent, levelOne));
                 var cell = levelOne;
                 for (int level = 2; level <= 10; level++) {
                     var child = cell.child(random.nextInt(8));
                     assertTrue(holds(cell, centroid(child)), child + " lies in " + cell);
                     assertEquals(cell, child.parent());
+                    assertTrue(TetreeFamily.isAncestorOf(NODE, child), "the node is an ancestor of " + child);
                     cell = child;
                 }
             }
+        });
+        var levelOne = new HashSet<Tet>();
+        levelOneCells().values().forEach(levelOne::addAll);
+        assertEquals(levelOne, new HashSet<>(Arrays.asList(TetreeFamily.getDescendantsAtLevel(NODE, (byte) 1))));
+    }
+
+    /** Every level 0 tetrahedron names the one node, whose key they share. */
+    @Test
+    void theRootTreeTetrahedraNameTheOneNode() {
+        for (byte tree = 0; tree < 6; tree++) {
+            var root = Tet.rootTetrahedron(tree);
+            assertEquals(NODE.tmIndex(), root.tmIndex());
+            for (var cell : levelOneCells().get((byte) ((tree + 1) % 6))) {
+                assertTrue(TetreeFamily.isAncestorOf(root, cell) && TetreeFamily.isParentOf(root, cell),
+                           root + " names the node above " + cell);
+            }
         }
-        assertEquals(0, wrong.size(), () -> wrong.size() + " wrong, first " + wrong.getFirst());
     }
 
     @Test
@@ -70,24 +88,34 @@ class TetRootTreeFamilyTest {
         });
     }
 
-    /** Cells of different root trees meet only in the root cube, which the type 0 root stands for. */
+    /**
+     * The common ancestor of two cells is an ancestor of both, on the tetrahedra and on their keys: the one node for
+     * cells of different level 1 cells, of one tree or two, and the level 1 cell for two of its own children.
+     */
     @Test
-    void theCommonAncestorHoldsBothCells() {
-        var trees = levelOneCells();
-        var cube = new Tet(0, 0, 0, (byte) 0, (byte) 0);
-        trees.forEach((tree, cells) -> {
-            var first = cells.iterator().next().child(2);
-            var second = cells.stream().skip(1).findFirst().orElseThrow();
-            var common = TetreeFamily.findCommonAncestor(first, second);
-            assertEquals(0, common.l());
-            assertTrue(holds(common, centroid(first)) && holds(common, centroid(second)),
-                       common + " holds " + first + " and " + second);
-            if (tree != 0) {
-                var there = trees.get((byte) 0).iterator().next();
-                assertEquals(cube, TetreeFamily.findCommonAncestor(first, there));
-                assertFalse(TetreeFamily.isAncestorOf(cube, first));
+    void theCommonAncestorIsAnAncestorOfBothCells() {
+        var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var random = new Random(19);
+        var cells = new ArrayList<Tet>();
+        levelOneCells().values().forEach(cells::addAll);
+        var wrong = new ArrayList<String>();
+        for (var one : cells) {
+            for (var other : cells) {
+                var first = one.child(random.nextInt(8));
+                var second = other.child(random.nextInt(8));
+                if (first.equals(second)) {
+                    continue;
+                }
+                var expected = one.equals(other) ? one : NODE;
+                var common = TetreeFamily.findCommonAncestor(first, second);
+                var key = tetree.findCommonAncestor(first.tmIndex(), second.tmIndex());
+                if (!common.equals(expected) || !key.equals(expected.tmIndex()) || !TetreeFamily.isAncestorOf(common, first)
+                || !TetreeFamily.isAncestorOf(common, second)) {
+                    wrong.add(first + " and " + second + " gave " + common + " and key level " + key.getLevel());
+                }
             }
-        });
+        }
+        assertEquals(0, wrong.size(), () -> wrong.size() + " wrong, first " + wrong.getFirst());
     }
 
     @Test
