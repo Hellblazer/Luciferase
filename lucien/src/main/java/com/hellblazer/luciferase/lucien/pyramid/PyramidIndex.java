@@ -1002,30 +1002,28 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
     // ===== Abstract geometry methods — Phase-E frustum/knn/collision/neighbor cluster =====
 
     /**
-     * Test whether a frustum intersects the pyramid at {@code nodeIndex}.
+     * Test whether a frustum may hold an entity filed under {@code nodeIndex}.
      *
-     * <p>Uses the standard convex-hull separating-plane test: if all five pyramid vertices
-     * lie on the outside (negative-distance) half of any single frustum plane, the pyramid
-     * and frustum are separated on that axis, so there is no intersection. Because the
-     * pyramid is convex, this sufficient (no false negatives).
+     * <p>The test is on the cell's cube, not on the pyramid or tetrahedron in it: a position in the part of the domain
+     * that neither root pyramid covers is filed by cube, so the shape need not hold the entities of its cell. The cell
+     * of {@link #UNOWNED_CELL} is always admitted, since its cube need not hold them either.
+     *
+     * <p>The inside of a {@link Frustum3D} plane is its negative side, and a cube that only touches the frustum is
+     * admitted, as a point on a face is inside it.
      */
     @Override
     protected boolean doesFrustumIntersectNode(PyramidKey nodeIndex, Frustum3D frustum) {
-        var pyramid = pyramidFromKey(nodeIndex);
-        if (pyramid == null) {
-            return false;
+        if (nodeIndex.equals(UNOWNED_CELL)) {
+            return true;
         }
-        var vertices = pyramid.coordinates();
+        var cube = (Spatial.Cube) getNodeBounds(nodeIndex);
+        float extent = cube.extent();
         for (var plane : frustum.getPlanes()) {
-            // If ALL vertices are on the outside (negative distance) of this plane, no intersection.
-            boolean allOutside = true;
-            for (var v : vertices) {
-                if (plane.distanceToPoint(new Point3f(v.x, v.y, v.z)) >= 0) {
-                    allOutside = false;
-                    break;
-                }
-            }
-            if (allOutside) {
+            // the corner furthest inside this plane; all eight are outside exactly when this one is
+            var corner = new Point3f(plane.a() > 0 ? cube.originX() : cube.originX() + extent,
+                                     plane.b() > 0 ? cube.originY() : cube.originY() + extent,
+                                     plane.c() > 0 ? cube.originZ() : cube.originZ() + extent);
+            if (plane.distanceToPoint(corner) > 0) {
                 return false;
             }
         }
