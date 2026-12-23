@@ -59,10 +59,8 @@ public class TetreeSFCRayTraversal<ID extends EntityID, Content> {
         List<TetreeKey<? extends TetreeKey<?>>> intersectedNodes = new ArrayList<>();
 
         for (TetreeKey<? extends TetreeKey<?>> nodeIndex : allNodes) {
-            // The ExtendedTetreeKey already contains the level information
-            // Check if ray intersects this tetrahedron at its specific level
-            var intersection = TetrahedralGeometry.rayIntersectsTetrahedron(ray, nodeIndex);
-            if (intersection.intersects) {
+            // the tree's own node test, which takes the level 0 node as the root cube
+            if (tree.doesRayIntersectNode(nodeIndex, ray)) {
                 intersectedNodes.add(nodeIndex);
             }
         }
@@ -380,22 +378,8 @@ public class TetreeSFCRayTraversal<ID extends EntityID, Content> {
         Map<TetreeKey<? extends TetreeKey<?>>, Float> distances = new HashMap<>();
 
         for (TetreeKey<? extends TetreeKey<?>> index : indices) {
-            Tet tet = Tet.tetrahedron(index);
-            Point3i[] vertices = tet.coordinates();
-
-            // Use centroid for distance calculation
-            float cx = (vertices[0].x + vertices[1].x + vertices[2].x + vertices[3].x) / 4.0f;
-            float cy = (vertices[0].y + vertices[1].y + vertices[2].y + vertices[3].y) / 4.0f;
-            float cz = (vertices[0].z + vertices[1].z + vertices[2].z + vertices[3].z) / 4.0f;
-
-            Point3f centroid = new Point3f(cx, cy, cz);
-
-            // Project centroid onto ray to get distance
-            Vector3f toCenter = new Vector3f();
-            toCenter.sub(centroid, ray.origin());
-            float distance = toCenter.dot(ray.direction());
-
-            distances.put(index, distance);
+            // by where the ray enters the node: rayIntersectFirst stops at the first node entered beyond its best hit
+            distances.put(index, tree.getRayNodeIntersectionDistance(index, ray));
         }
 
         // Sort by distance

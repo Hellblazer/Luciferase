@@ -892,10 +892,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         var aabb = queryBound.toVolumeBounds();
         lock.readLock().lock();
         try {
-            var results = spatialRangeQuery(aabb, true).filter(entry -> {
-                var tet = Tet.tetrahedron(entry.getKey());
-                return tet.intersectsBound(queryBound);
-            }).map(entry -> new SpatialIndex.SpatialNode<TetreeKey<? extends TetreeKey<?>>, ID>(entry.getKey(),
+            // the scan over the AABB has already tested the root node as the root cube
+            var results = spatialRangeQuery(aabb, true).filter(
+            entry -> isRootCube(entry.getKey()) || Tet.tetrahedron(entry.getKey()).intersectsBound(queryBound)).map(entry -> new SpatialIndex.SpatialNode<TetreeKey<? extends TetreeKey<?>>, ID>(entry.getKey(),
                                                                                                 new HashSet<>(
                                                                                                 entry.getValue()
                                                                                                      .getEntityIds()))).toList();
@@ -1510,25 +1509,24 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         if (bounds == null) {
             return false;
         }
-        var tet = Tet.tetrahedron(tetIndex);
-        return tet.intersects12DOP(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(),
-                                   bounds.maxZ());
+        return nodeIntersectsBox(tetIndex, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(),
+                                 bounds.maxZ());
     }
 
     // ===== Frustum Intersection Implementation =====
 
     @Override
     protected boolean doesPlaneIntersectNode(TetreeKey<? extends TetreeKey<?>> nodeIndex, Plane3D plane) {
-        // Check if plane intersects with the tetrahedron
-        Tet tet = Tet.tetrahedron(nodeIndex);
-        return planeIntersectsTetrahedron(plane, tet);
+        return planeSeparatesCorners(plane, isRootCube(nodeIndex) ? rootCubeCorners() : Tet.tetrahedron(nodeIndex)
+                                                                                           .coordinates());
     }
 
     @Override
     protected boolean doesRayIntersectNode(TetreeKey<? extends TetreeKey<?>> nodeIndex, Ray3D ray) {
-        // Use TetrahedralGeometry for ray-tetrahedron intersection
-        var intersection = TetrahedralGeometry.rayIntersectsTetrahedron(ray, nodeIndex);
-        return intersection.intersects;
+        if (isRootCube(nodeIndex)) {
+            return rayRootCubeDistance(ray) >= 0;
+        }
+        return TetrahedralGeometry.rayIntersectsTetrahedron(ray, nodeIndex).intersects;
     }
 
     @Override
@@ -1732,7 +1730,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     @Override
     protected float getRayNodeIntersectionDistance(TetreeKey<? extends TetreeKey<?>> nodeIndex, Ray3D ray) {
-        // Get ray-tetrahedron intersection distance
+        if (isRootCube(nodeIndex)) {
+            var distance = rayRootCubeDistance(ray);
+            return distance >= 0 ? distance : Float.MAX_VALUE;
+        }
         var intersection = TetrahedralGeometry.rayIntersectsTetrahedron(ray, nodeIndex);
         return intersection.intersects ? intersection.distance : Float.MAX_VALUE;
     }
@@ -2067,8 +2068,13 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     @Override
     protected boolean isNodeContainedInVolume(TetreeKey<? extends TetreeKey<?>> tetIndex, Spatial volume) {
-        Tet tet = Tet.tetrahedron(tetIndex);
-        return Tet.tetrahedronContainedInVolume(tet, volume);
+        if (isRootCube(tetIndex)) {
+            var bounds = VolumeBounds.from(volume);
+            var edge = Constants.lengthAtLevel((byte) 0);
+            return bounds != null && bounds.minX() <= 0 && bounds.minY() <= 0 && bounds.minZ() <= 0
+            && bounds.maxX() >= edge && bounds.maxY() >= edge && bounds.maxZ() >= edge;
+        }
+        return Tet.tetrahedronContainedInVolume(Tet.tetrahedron(tetIndex), volume);
     }
 
     @Override
@@ -2339,14 +2345,12 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         // For each existing tetrahedron in our index
         int checked = 0;
         for (var tetKey : spatialIndex.keySet()) {
-            // Get the tetrahedron
-            var tet = Tet.tetrahedron(tetKey);
-            
-            // Check if this tetrahedron intersects the query bounds
-            if (tetrahedronIntersectsBounds(tet, entityBounds)) {
+            // Check if this node intersects the query bounds
+            if (nodeIntersectsBox(tetKey, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(),
+                                  bounds.maxZ())) {
                 candidates.add(tetKey);
                 if (debug && checked < 3) {
-                    log.debug("  Found intersecting tet: {}", tet);
+                    log.debug("  Found intersecting node: {}", tetKey);
                 }
             }
             checked++;
@@ -2843,36 +2847,51 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     }
 
     /**
-     * Check if plane intersects with a tetrahedron
+     * Whether the node is the level 0 node. It holds entities anywhere in the root cube, those of all six root trees, so
+     * every node test takes it as that cube and not as the type 0 tetrahedron its key decodes to.
      */
-    private boolean planeIntersectsTetrahedron(Plane3D plane, Tet tet) {
-        var vertices = tet.coordinates();
+    static boolean isRootCube(TetreeKey<?> nodeIndex) {
+        return nodeIndex.getLevel() == 0;
+    }
 
-        // Calculate signed distances from each vertex to the plane
-        float[] distances = new float[4];
-        for (int i = 0; i < 4; i++) {
-            distances[i] = plane.distanceToPoint(new Point3f(vertices[i].x, vertices[i].y, vertices[i].z));
+    /** Whether the node's cell, the root cube or a tetrahedron, meets the box. */
+    static boolean nodeIntersectsBox(TetreeKey<? extends TetreeKey<?>> nodeIndex, float minX, float minY, float minZ,
+                                     float maxX, float maxY, float maxZ) {
+        if (isRootCube(nodeIndex)) {
+            var edge = Constants.lengthAtLevel((byte) 0);
+            return maxX >= 0 && maxY >= 0 && maxZ >= 0 && minX <= edge && minY <= edge && minZ <= edge;
         }
+        return Tet.tetrahedron(nodeIndex).intersects12DOP(minX, minY, minZ, maxX, maxY, maxZ);
+    }
 
-        // Check if vertices span both sides of the plane
+    private static float rayRootCubeDistance(Ray3D ray) {
+        var edge = Constants.lengthAtLevel((byte) 0);
+        return SpatialDistanceCalculator.rayIntersectsAABB(ray, 0, 0, 0, edge, edge, edge);
+    }
+
+    private static Point3i[] rootCubeCorners() {
+        var edge = Constants.lengthAtLevel((byte) 0);
+        var corners = new Point3i[8];
+        for (int i = 0; i < corners.length; i++) {
+            corners[i] = new Point3i((i & 1) * edge, (i >> 1 & 1) * edge, (i >> 2 & 1) * edge);
+        }
+        return corners;
+    }
+
+    /** Whether the plane has corners of the cell strictly on both of its sides. */
+    private static boolean planeSeparatesCorners(Plane3D plane, Point3i[] corners) {
         boolean hasPositive = false;
         boolean hasNegative = false;
-
-        for (float distance : distances) {
+        for (var corner : corners) {
+            var distance = plane.distanceToPoint(new Point3f(corner.x, corner.y, corner.z));
             if (distance > 1e-6f) {
                 hasPositive = true;
             } else if (distance < -1e-6f) {
                 hasNegative = true;
             }
         }
-
-        // If vertices are on both sides, the tetrahedron intersects the plane
         return hasPositive && hasNegative;
     }
-
-
-
-
 
     /**
      * Check if a tetrahedron intersects with entity bounds using proper tetrahedral geometry.
