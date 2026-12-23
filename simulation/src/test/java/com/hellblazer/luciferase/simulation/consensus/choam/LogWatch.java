@@ -1,0 +1,54 @@
+/*
+ * Copyright (C) 2026 Hal Hildebrand. All rights reserved.
+ *
+ * This file is part of the Luciferase.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.luciferase.simulation.consensus.choam;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
+import org.slf4j.LoggerFactory;
+
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * The messages a Delos class logs, with the message of any exception logged with them, while a test runs. Several of the
+ * things phase 1 of RDR-025 asks about show only there: CHOAM has no accessor for them.
+ *
+ * @author hal.hildebrand
+ */
+final class LogWatch implements AutoCloseable {
+
+    private final Logger                      logger;
+    private final CopyOnWriteArrayList<String> messages = new CopyOnWriteArrayList<>();
+    private final AppenderBase<ILoggingEvent> appender  = new AppenderBase<>() {
+        @Override
+        protected void append(ILoggingEvent event) {
+            var thrown = event.getThrowableProxy();
+            messages.add(thrown == null ? event.getFormattedMessage()
+                                        : "%s | %s: %s".formatted(event.getFormattedMessage(), thrown.getClassName(),
+                                                                  thrown.getMessage()));
+        }
+    };
+
+    LogWatch(String loggerName) {
+        this.logger = (Logger) LoggerFactory.getLogger(loggerName);
+        appender.start();
+        logger.addAppender(appender);
+    }
+
+    /** The messages so far that contain the text. */
+    List<String> containing(String text) {
+        return messages.stream().filter(m -> m.contains(text)).toList();
+    }
+
+    @Override
+    public void close() {
+        logger.detachAppender(appender);
+        appender.stop();
+    }
+}
