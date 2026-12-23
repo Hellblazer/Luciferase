@@ -109,6 +109,15 @@ public interface EntityLifecycleHost<Key extends SpatialKey<Key>, ID extends Ent
     /** Notify the ghost coordinator that a bulk insert just landed (triggers the configured update strategy). */
     void triggerGhostUpdateAfterBulkInsert();
 
+    /**
+     * Asked, under the write lock, once a batch is stored: false when the caller of a parallel insert has given up the
+     * region the batch is, which then takes it out again. After true the region is waited for.
+     */
+    boolean keepBatch();
+
+    /** A batch that was to be kept is being taken out after all, so the region may be given up while it is. */
+    void dropBatch();
+
     /** Run the auto-balancing check after a structural mutation; no-op when auto-balance is disabled. */
     void checkAutoBalance();
 

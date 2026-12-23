@@ -94,6 +94,17 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     }
 
     /**
+     * Drop every listing of an entity but the first. An insert under an id the index holds may list it again, and
+     * {@link #removeEntity} takes out one listing.
+     */
+    public void listOnce(ID entityId) {
+        for (var last = entityIds.lastIndexOf(entityId); last > entityIds.indexOf(entityId);
+             last = entityIds.lastIndexOf(entityId)) {
+            entityIds.remove(last);
+        }
+    }
+
+    /**
      * Clear a bit in the children mask when a child is removed
      *
      * @param childIndex the child index (0-7)

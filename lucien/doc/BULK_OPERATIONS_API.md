@@ -42,21 +42,34 @@ if (result.hasErrors()) {
 }
 ```
 
-An `insertBatch` that throws stores nothing: it takes out what it had stored, and so does each region of a parallel
-insert. `insertBatchWithSpanning` and `insertAll` do not. `getFailedInputs()` lists the positions in the input of the entities that were not inserted, whether or not the
-index tracks ids. None of them is in the index, so they can be inserted again.
+An `insertBatch` or `insertBatchWithSpanning` that throws stores nothing: it takes out what it had stored, and so does
+each region of a parallel insert. The rollback is visible to change listeners, which are told of the entities as they
+are added and again as they are removed; a listener that throws again does not stop it.
+
+`insertAll` takes the caller's ids and does not roll back: the entries before the failing one stay stored, and the
+failing one may be partly stored. Inserting the same list again completes it, since a node lists an id once however
+often it is inserted.
+
+For a parallel insert, `getFailedInputs()` lists the positions in the input of the entities that were not inserted,
+whether or not the index tracks ids. None of them is in the index, or will be, so they can be inserted again.
 
 A parallel insert of fewer than `threadCount * taskThreshold` inputs is one `insertBatch` call on the calling thread,
 which waits for the index's lock however long it takes. The lock timeout (`ParallelConfig.withLockTimeout`) does not
 apply to it. A larger batch is split into regions. A region that has not begun to store is given up, and stores nothing,
 when the call has made no progress for the lock timeout, that is, none of its regions stored or finished. A region that
-has begun is waited for without a timeout.
+has begun is waited for however long it takes, unless it is waiting for the caller (below).
 
 An interrupt of the caller gives up the regions that have not begun, waits for those that have, and leaves the thread's
 interrupt status set. `insertBatchParallel` declares `InterruptedException` but does not throw it.
 
-For a batch split into regions, change listeners run on the pool's threads, so a caller that holds a monitor which a
-change listener also takes will hang.
+For a batch split into regions, change listeners run on the pool's threads. A listener that takes a monitor, or an
+exclusive `java.util.concurrent` lock, that the calling thread holds cannot go on while the call waits for it. The call
+finds this within the lock timeout, gives up that region and the ones not begun, and returns with their inputs failed
+and an error saying why; regions already stored stay. The stuck region removes what it stored once the caller releases
+the lock, before it releases the index's lock, so until then the caller must not read or write the index. It is not
+found, and the call hangs, when the lock has no single owner (a read lock, a semaphore, a latch), when a virtual thread
+is involved, which the JVM's thread management does not report, or when the listener waits for the caller by other
+means.
 
 ## Configuration
 

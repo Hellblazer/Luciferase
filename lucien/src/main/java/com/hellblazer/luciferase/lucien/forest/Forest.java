@@ -32,6 +32,7 @@ import javax.vecmath.Point3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -285,6 +286,9 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * entities only from the unit cube at the origin regardless of the
      * caller's actual query (Luciferase-lgs).
      * <p>
+     * An entity a direct write of a tree's entity manager moved is not in the nodes around its position, nor counted in
+     * the tree's global bounds, so each tree's such entities are tested whatever its bounds and nodes say.
+     * <p>
      * Results are deduplicated across trees by entity ID. Currently supports
      * {@link Spatial.Cube}, {@link Spatial.Sphere}, {@link Spatial.aabb},
      * {@link Spatial.Parallelepiped}, and any {@link Spatial.aabt}; other
@@ -300,6 +304,17 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         for (var tree : treeMap.values()) {
             var spatialIndex = tree.getSpatialIndex();
             var bounds = tree.getGlobalBounds();
+            Consumer<ID> test = id -> {
+                if (!seen.add(id)) {
+                    return;
+                }
+                var position = spatialIndex.getEntityPosition(id);
+                if (position != null && regionContainsPoint(region, position)) {
+                    results.add(id);
+                }
+            };
+
+            spatialIndex.getEntityManager().entitiesAwayFromNodes().forEach(test);
 
             // Quick AABB-vs-AABB overlap check; if the tree has no explicit
             // global bounds (e.g. unbounded / not yet computed), skip the
@@ -308,17 +323,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
                 continue;
             }
 
-            spatialIndex.bounding(region).forEach(node -> {
-                for (var id : node.entityIds()) {
-                    if (!seen.add(id)) {
-                        continue;
-                    }
-                    var position = spatialIndex.getEntityPosition(id);
-                    if (position != null && regionContainsPoint(region, position)) {
-                        results.add(id);
-                    }
-                }
-            });
+            spatialIndex.bounding(region).forEach(node -> node.entityIds().forEach(test));
         }
 
         return results;

@@ -21,6 +21,9 @@ import com.hellblazer.luciferase.lucien.FrameManager;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import javax.vecmath.Point3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -38,6 +41,8 @@ import java.util.stream.Collectors;
  * @author hal.hildebrand
  */
 public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
+
+    private static final Logger log = LoggerFactory.getLogger(EntityManager.class);
 
     // Entity storage: Entity ID → Entity (content, locations, position, bounds)
     private final Map<ID, Entity<Key, Content>> entities;
@@ -433,14 +438,43 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         if (listener != null) {
             listener.accept(entityId);
         }
-        entityDynamics.remove(entityId);
-        Entity<Key, Content> removed;
-        synchronized (awayFromNodes) {
-            removed = entities.remove(entityId);
-            awayFromNodes.remove(entityId);
-        }
+        var removed = drop(entityId);
         changed(entityId);
         return removed;
+    }
+
+    /**
+     * {@link #removeEntity} for an entity of a batch that failed: it removes the entity whatever the listeners do. The
+     * listener that failed the batch may throw again here, so each is called on its own, and one that throws keeps
+     * neither the removal from happening nor another listener from hearing of it.
+     */
+    void discardEntity(ID entityId) {
+        var reset = entityResetListener;
+        if (reset != null) {
+            tellDiscarded(reset, entityId);
+        }
+        drop(entityId);
+        modifications.incrementAndGet();
+        for (var listener : changeListeners) {
+            tellDiscarded(listener, entityId);
+        }
+    }
+
+    private Entity<Key, Content> drop(ID entityId) {
+        entityDynamics.remove(entityId);
+        synchronized (awayFromNodes) {
+            var removed = entities.remove(entityId);
+            awayFromNodes.remove(entityId);
+            return removed;
+        }
+    }
+
+    private void tellDiscarded(Consumer<ID> listener, ID entityId) {
+        try {
+            listener.accept(entityId);
+        } catch (Throwable t) { // whatever it throws, the rest of the batch still has to be removed
+            log.warn("A listener failed while {} of a failed batch was removed: {}", entityId, t.toString());
+        }
     }
 
     // ===== Spatial Region Queries =====

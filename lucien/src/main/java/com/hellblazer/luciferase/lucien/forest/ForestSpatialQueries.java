@@ -134,8 +134,14 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
             new Point3f(center.x + radius, center.y + radius, center.z + radius)
         );
         
-        // Route query to relevant trees
-        var relevantTrees = forest.routeQuery(bounds).collect(Collectors.toList());
+        // Route query to relevant trees, and to any tree holding an entity a direct write moved: such an entity is not
+        // counted in its tree's global bounds
+        var routed = forest.routeQuery(bounds).collect(Collectors.toSet());
+        var relevantTrees = forest.getAllTrees()
+                                  .stream()
+                                  .filter(tree -> routed.contains(tree)
+                                  || !tree.getSpatialIndex().getEntityManager().entitiesAwayFromNodes().isEmpty())
+                                  .collect(Collectors.toList());
         
         if (relevantTrees.isEmpty()) {
             return Collections.emptyList();
