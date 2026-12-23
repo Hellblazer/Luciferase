@@ -8,15 +8,13 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import org.junit.jupiter.api.Tag;
 
 /**
- * Simple test to verify performance test infrastructure is working
+ * The arithmetic of PerformanceMetrics and the point counts and bounds of SpatialDistribution.
  *
  * @author hal.hildebrand
  */
-@Tag("performance")
-public class PerformanceTestRunner {
+class PerformanceMetricsTest {
 
     @Test
     @DisplayName("Test PerformanceMetrics calculations")
