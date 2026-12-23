@@ -1,6 +1,6 @@
 name: Weekly JavaFX (hellmini)
 
-# Weekly run of the @Tag("javafx") tests of the portal module (Luciferase-8znoq.71).
+# Weekly run of the @Tag("javafx") tests of the portal module.
 # maven.yml excludes the tag (-Dportal.excludedGroups= | javafx), so without this job they
 # run only in a local build. They need the native JavaFX toolkit, so the job runs on the
 # macOS pool runner (label lab-mac-m, host hellmini), not under a headless renderer.

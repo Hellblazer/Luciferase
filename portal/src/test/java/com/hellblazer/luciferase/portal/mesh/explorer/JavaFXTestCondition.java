@@ -26,8 +26,8 @@ import java.util.function.UnaryOperator;
 /**
  * Skips a {@code @RequiresJavaFX} test where the JavaFX toolkit is not to be started: when {@code CI} is
  * {@code "true"}, as the other CI gates read it; when {@code -Dskip.javafx.tests=true}; and on Linux or Unix with no
- * {@code DISPLAY} under {@code java.awt.headless=true}. {@code GITHUB_ACTIONS} and other CI variables are not read,
- * so a GitHub job that sets {@code CI=false} runs the test.
+ * {@code DISPLAY} under {@code java.awt.headless=true}; and when the JavaFX classes are absent. {@code GITHUB_ACTIONS}
+ * and other CI variables are not read.
  * 
  * @author hal.hildebrand
  */

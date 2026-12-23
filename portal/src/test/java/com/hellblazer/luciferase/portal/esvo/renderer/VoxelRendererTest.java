@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * @author hal.hildebrand
  */
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Requires JavaFX display not available in CI")
+        disabledReason = "maven.yml excludes the javafx tag from portal; weekly-javafx.yml runs it")
 class VoxelRendererTest extends JavaFXTestBase {
 
     /** Off the grid's center and different on each axis, so each material scheme colors it differently. */

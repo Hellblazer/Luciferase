@@ -49,7 +49,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @Tag("javafx")
 @ExtendWith(ApplicationExtension.class)
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Requires JavaFX display not available in CI")
+        disabledReason = "maven.yml excludes the javafx tag from portal; weekly-javafx.yml runs it")
 class ViewportControllerTest {
 
     private ViewportController controller;

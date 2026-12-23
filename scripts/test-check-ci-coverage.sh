@@ -899,7 +899,7 @@ expect "-DexcludedGroups in a with: input fails" 1 "$D" "outside a .run:. comman
 new runargs;   edit "$W" "      - run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml" "      - run: MAVEN_ARGS=-Dx=y ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml"
 expect "MAVEN_ARGS on a run: line is read by the guards and passes" 0 "$D" "MAVEN_ARGS outside run:=0"
 
-# --- the weekly javafx job's figure matches the javafx-tagged tests (Luciferase-8znoq.71) ---
+# --- the weekly javafx job's figure matches the javafx-tagged tests ---
 # add_portal N: a module "portal" with a javafx-tagged base class, two tests that inherit the tag, one tagged
 # method in an untagged class, and three that the job does not execute; weekly-javafx.yml expects N tests.
 add_portal() {

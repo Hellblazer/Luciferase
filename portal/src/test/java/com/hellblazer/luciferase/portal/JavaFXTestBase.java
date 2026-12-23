@@ -94,7 +94,7 @@ public abstract class JavaFXTestBase {
      * @throws IllegalStateException if the toolkit did not start, in this call and in every later one
      */
     public static void ensureStarted() {
-        // Skip JavaFX initialization in CI (the javafx tag is excluded there; no display available).
+        // In CI the toolkit is not started: maven.yml excludes the javafx tag from portal.
         if ("true".equals(System.getenv("CI"))) {
             skippedInCi = true;
             return;

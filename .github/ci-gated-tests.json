@@ -69,7 +69,7 @@
    "assumes": 0,
    "conditions": 0,
    "reasons": [],
-   "decision": "accepted: helper class; it implements the gate that other tests use, and holds no tests of its own. (owner, 2026-12-22)"
+   "decision": "proposed: abstract base class for tests that need the JavaFX toolkit; it holds no tests of its own. When CI is \"true\" it does not start the toolkit, and it skips no test. Its @Tag(\"javafx\") is inherited, so maven.yml leaves its subclasses out of portal's run; weekly-javafx.yml runs them with CI=false."
   },
   "portal/src/test/java/com/hellblazer/luciferase/portal/esvo/renderer/VoxelRendererTest.java": {
    "annotations": 1,
@@ -80,9 +80,9 @@
    "assumes": 0,
    "conditions": 0,
    "reasons": [
-    "Requires JavaFX display not available in CI"
+    "maven.yml excludes the javafx tag from portal; weekly-javafx.yml runs it"
    ],
-   "decision": "proposed: needs the native JavaFX toolkit. @DisabledIfEnvironmentVariable(named = \"CI\") disables the class where CI=true, and maven.yml excludes the javafx tag from portal. weekly-javafx.yml is the job that runs it, on hellmini with CI=false and -Dgroups=javafx (Luciferase-8znoq.71)."
+   "decision": "proposed: extends JavaFXTestBase and runs its renderer calls on the FX thread, so as written it needs a started toolkit. maven.yml excludes the javafx tag from portal, and @DisabledIfEnvironmentVariable disables the class where CI is \"true\". weekly-javafx.yml runs it on hellmini with CI=false (the owner, 2026-12-23: \"scheduled job on hellmini, confirm they pass headed first\"). The renderer only builds scene-graph nodes: the same nine assertions passed with no toolkit on Linux with no DISPLAY (qwent, 2026-12-23), so this class could run in default CI."
   },
   "portal/src/test/java/com/hellblazer/luciferase/portal/mesh/explorer/JavaFXTestCondition.java": {
    "annotations": 0,
@@ -93,7 +93,7 @@
    "assumes": 0,
    "conditions": 0,
    "reasons": [],
-   "decision": "proposed: helper class that holds no tests of its own. It implements @RequiresJavaFX, which no test carries since 2026-12-23 (Luciferase-8znoq.71); it and the annotation stay for a test that needs them. It skips such a test when CI is \"true\", when -Dskip.javafx.tests=true, and on Linux or Unix with no DISPLAY under java.awt.headless=true. It does not read GITHUB_ACTIONS, so a GitHub job that sets CI=false runs the test."
+   "decision": "proposed: helper class that holds no tests of its own. It implements @RequiresJavaFX, which no test carries since 2026-12-23; it and the annotation stay for a test that needs them. It skips such a test when CI is \"true\", when -Dskip.javafx.tests=true, on Linux or Unix with no DISPLAY under java.awt.headless=true, and when the JavaFX classes are absent. It does not read GITHUB_ACTIONS."
   },
   "portal/src/test/java/com/hellblazer/luciferase/portal/overlay/MetricsIntegrationTest.java": {
    "annotations": 1,
@@ -104,9 +104,9 @@
    "assumes": 0,
    "conditions": 0,
    "reasons": [
-    "Requires JavaFX display not available in CI"
+    "maven.yml excludes the javafx tag from portal; weekly-javafx.yml runs it"
    ],
-   "decision": "proposed: needs the native JavaFX toolkit. @DisabledIfEnvironmentVariable(named = \"CI\") disables the class where CI=true, and maven.yml excludes the javafx tag from portal. weekly-javafx.yml is the job that runs it, on hellmini with CI=false and -Dgroups=javafx (Luciferase-8znoq.71)."
+   "decision": "proposed: needs the JavaFX toolkit and a stage (TestFX ApplicationExtension). maven.yml excludes the javafx tag from portal, and @DisabledIfEnvironmentVariable disables the class where CI is \"true\". weekly-javafx.yml runs it on hellmini with CI=false (the owner, 2026-12-23: \"scheduled job on hellmini, confirm they pass headed first\")."
   },
   "portal/src/test/java/com/hellblazer/luciferase/portal/overlay/ViewportControllerTest.java": {
    "annotations": 1,
@@ -117,9 +117,9 @@
    "assumes": 0,
    "conditions": 0,
    "reasons": [
-    "Requires JavaFX display not available in CI"
+    "maven.yml excludes the javafx tag from portal; weekly-javafx.yml runs it"
    ],
-   "decision": "proposed: needs the native JavaFX toolkit. @DisabledIfEnvironmentVariable(named = \"CI\") disables the class where CI=true, and maven.yml excludes the javafx tag from portal. weekly-javafx.yml is the job that runs it, on hellmini with CI=false and -Dgroups=javafx (Luciferase-8znoq.71)."
+   "decision": "proposed: needs the JavaFX toolkit and a stage (TestFX ApplicationExtension). maven.yml excludes the javafx tag from portal, and @DisabledIfEnvironmentVariable disables the class where CI is \"true\". weekly-javafx.yml runs it on hellmini with CI=false (the owner, 2026-12-23: \"scheduled job on hellmini, confirm they pass headed first\")."
   },
   "portal/src/test/java/com/hellblazer/luciferase/portal/web/GpuEndpointTest.java": {
    "annotations": 0,
@@ -537,7 +537,7 @@
     "GLFW initialization failed",
     "GLFW initialization failed"
    ],
-   "decision": "proposed: needs a GL context and RUN_GPU_TESTS=true. The mesa-software-test job runs it that way as a best-effort, non-gating step (gpu-shader-validation.yml, 'Run ESVT GPU rendering test with Mesa'); the maven.yml jobs skip it."
+   "decision": "proposed: 11 of its 17 tests carry @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true) and are skipped in maven.yml, which runs the other 6. The mesa-software-test job sets the variable and runs the class as a best-effort, non-gating step (gpu-shader-validation.yml, 'Run ESVT GPU rendering test with Mesa'). The gated tests that open a window also need a GL context."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvt/gpu/ESVTGPUMemoryTest.java": {
    "annotations": 0,

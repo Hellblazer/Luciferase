@@ -93,7 +93,7 @@ Exit 1 when
      no profile (Luciferase-8znoq.70).
  17. the figures weekly-javafx.yml states (EXACT_EXECUTED_TESTS, MIN_EXECUTED_TESTS) are not the
      number of portal's javafx-tagged test methods, or that number cannot be read off the source: a
-     javafx test that is not a plain @Test (Luciferase-8znoq.71).
+     javafx test that is not a plain @Test.
 Exit 2 when an input cannot be read or parsed (a truncated pom, a missing file) or a
 non-vacuity floor is not met (a check that examined too little must not pass).
 
@@ -179,7 +179,7 @@ UNNAMED_TEST_ALLOWLIST = [
 # ungated or tagged the wrongly treated ones (floor 60); 56, 2026-12-22, after the defect-disabled and
 # wrongly gated tests in lucien, portal, simulation and render were fixed and run in CI (floor 56, set to the
 # count by the owner's decision of 2026-12-22); 53, 2026-12-23
-# (Luciferase-8znoq.71; floor 53, the reason is beside the value); test classes whose selection check 15 examines: 1451,
+# (PR 452; floor 53, the reason is beside the value); test classes whose selection check 15 examines: 1451,
 # 2026-12-23 (floor 1200). A change that
 # legitimately lowers one of these (SU-4.1 merged geometry into common: modules
 # 10 to 9, with tests 9 to 8; SU-4.4 moved dyada-java to its own repository:
