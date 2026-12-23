@@ -245,7 +245,7 @@ class PredatorPreyGridPageMotionTest {
     void aReversalTurnsNoFasterThanTheSpeciesAllows() {
         // Along +X, then straight back, at 20 units a second (1 unit a tick).
         var renders = play("{ frames: 80, entities: one((k) => [k < 30 ? 2 * k : 116 - 2 * k, 0, 0]) }");
-        double bound = 3.0 * RENDER_SECONDS * 1.2;          // the prey's 3 rad/s, with room for a catching-up render
+        double bound = 4.5 * RENDER_SECONDS * 1.2;          // the prey's 4.5 rad/s, with room for a catching-up render
         double largest = 0;
         for (int i = 20; i < renders.length; i++) {
             double turned = angle(renders[i - 1].prey()[0], renders[i].prey()[0], FX);
@@ -289,7 +289,7 @@ class PredatorPreyGridPageMotionTest {
         // A loop in the vertical plane with a slight drift, at about 16 units a second: straight up, over, straight down.
         var renders = play("{ frames: 200, entities: one((k) => { const a = k * 0.05; "
                            + "return [0.01 * k, 32 * (1 - Math.cos(a)), 32 * Math.sin(a)]; }) }");
-        double bound = (3.0 + 2.0) * RENDER_SECONDS * 1.2;   // turn and roll together
+        double bound = (4.5 + 2.0) * RENDER_SECONDS * 1.2;   // turn and roll together
         double highest = 0, lowest = 0;
         for (int i = 20; i < renders.length; i++) {
             var row = renders[i].prey()[0];
@@ -707,8 +707,8 @@ class PredatorPreyGridPageMotionTest {
 
     @Test
     void atAHighPlaybackSpeedABodyTurnsNoFasterAndTheSameAtAnyFrameRate() {
-        // Speed 8: eight ticks a frame, a unit a tick, along +X and then straight back. A prey's 3 rad per simulation
-        // second would be 24 a second on screen; the limit at this speed is 6 * sqrt(8 / 2) = 12.
+        // Speed 8: eight ticks a frame, a unit a tick, along +X and then straight back. A prey's 4.5 rad per simulation
+        // second would be 36 a second on screen; the limit at this speed is 9 * sqrt(8 / 2) = 18.
         double[] half = new double[2];
         for (int f = 0; f < 2; f++) {
             int hz = f == 0 ? 30 : 60;
@@ -719,7 +719,7 @@ class PredatorPreyGridPageMotionTest {
             int began = -1, halfway = -1;
             for (int i = hz / 3; i < renders.length; i++) {
                 double turned = angle(renders[i - 1].prey()[0], renders[i].prey()[0], FX);
-                assertTrue(turned <= 12.0 / hz + 1e-3, hz + " Hz, render " + i + " turned " + turned);
+                assertTrue(turned <= 18.0 / hz + 1e-3, hz + " Hz, render " + i + " turned " + turned);
                 largest = Math.max(largest, turned);
                 if (began < 0 && turned > 1e-3) {
                     began = i;
@@ -728,7 +728,7 @@ class PredatorPreyGridPageMotionTest {
                     halfway = i;
                 }
             }
-            assertTrue(largest > 0.9 * 12 / hz, hz + " Hz: it turns as fast as it may: " + largest * hz + " rad/s");
+            assertTrue(largest > 0.9 * 18 / hz, hz + " Hz: it turns as fast as it may: " + largest * hz + " rad/s");
             half[f] = (halfway - began) / (double) hz;
         }
         assertEquals(half[0], half[1], 0.08, "seconds to come half way round at 30 and at 60 Hz");
@@ -736,19 +736,22 @@ class PredatorPreyGridPageMotionTest {
 
     @Test
     void atPlaybackSpeedTwoTheSpeciesRateIsTheLimit() {
-        // A prey's 3 rad per simulation second is 6 a second on screen at speed 2; at 30 Hz that is 0.2 a render.
+        // A prey's 4.5 rad per simulation second is 9 a second on screen at speed 2; at 30 Hz that is 0.3 a render.
         var renders = play("{ hz: 30, frames: 80, entities: one((k) => [k < 30 ? 2 * k : 116 - 2 * k, 0, 0]) }");
         double largest = 0;
         for (int i = 10; i < renders.length; i++) {
             largest = Math.max(largest, angle(renders[i - 1].prey()[0], renders[i].prey()[0], FX));
         }
-        assertEquals(0.2, largest, 0.01);
+        assertEquals(0.3, largest, 0.01);
     }
 
     @Test
     void theRollIsBoundedByTheRenderToo() {
         // Speed 8, a unit a tick: level, then a half loop that leaves the fish on its back, then straight and level, so
-        // it has a half turn to roll.
+        // it has a half turn to roll. A limit of 6 a second on screen here, under what the species may roll at this
+        // speed, so that it is the render limit that bounds it.
+        motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion")
+                     .execute(page.eval("({ maxTurnRate: 6 })"));
         var renders = play("{ frames: 70, tick: (k) => 8 * k, entities: one((k) => { const t = 8 * k; "
                            + "if (t < 100) return [t - 100, 0, 0]; "
                            + "if (t < 150) return [16 * Math.sin((t - 100) / 16), 16 * (1 - Math.cos((t - 100) / 16)), 0]; "

@@ -84,7 +84,8 @@ class PredatorPreyGridBehaviourTest {
                         double angle = Math.atan2(cross.length(), before.dot(after));
                         turned = Math.max(turned, angle);
                         assertTrue(angle <= (prey ? PREY_TURN : PREDATOR_TURN) + 1e-3,
-                                   "tick " + t + " " + r.type() + " turned " + Math.toDegrees(angle) + " degrees");
+                                   "tick " + t + " " + r.type() + " turned " + Math.toDegrees(angle) + " degrees, at "
+                                   + r.position() + " from " + before + " to " + after);
                     }
                     var p = r.position();
                     float wall = Math.min(Math.min(Math.min(p.x, p.y), p.z),

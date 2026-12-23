@@ -50,9 +50,9 @@ class NeighbourPartitionPinTest {
     private static final int         CASES = 3000;
 
     private static final long PREY_DIGEST = 6056253867201383230L;
-    private static final long PACK_DIGEST = -4040026275655443169L;
-    private static final long CROWDED_PACK_DIGEST = 720929727107615243L;
-    private static final long HOLDING_DIGEST = -6004888431984531702L;
+    private static final long PACK_DIGEST = -9172448090077292288L;
+    private static final long CROWDED_PACK_DIGEST = 5085647760913016747L;
+    private static final long HOLDING_DIGEST = 5111033248585481062L;
 
     /** One entity and its neighbourhood: the entity is in it, as it is in a snapshot query. */
     private record Case(List<EntityRecord> records, Point3f at, Vector3f velocity) {}

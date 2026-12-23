@@ -397,9 +397,13 @@ public class PackHuntingBehavior implements EntityBehavior {
 
         Steering.avoidWalls(want, position, velocity, worldBounds, WALL_MARGIN);
         // It turns too wide to meet a wall at speed, so it goes no faster than it can still turn in the room it has.
-        wantSpeed = Math.min(wantSpeed, Math.max(WALL_SPEED_FRACTION * maxSpeed,
-                                                 Steering.roomAhead(position, velocity, worldBounds) * TURN_RATE
-                                                 * WALL_TURN_SHARE));
+        float inRoom = Math.max(WALL_SPEED_FRACTION * maxSpeed,
+                                Steering.roomAhead(position, velocity, worldBounds) * TURN_RATE * WALL_TURN_SHARE);
+        if (inRoom < wantSpeed) {
+            // And brakes as hard as it chases.
+            wantSpeed = inRoom;
+            thrust = Math.max(thrust, maxForce * (deltaTime / PreyBehavior.NOMINAL_TICK) * CHASE_THRUST);
+        }
 
         if (speed <= 1e-4f && want.lengthSquared() < 1e-12f) {
             // At rest with nothing to go by: any direction.

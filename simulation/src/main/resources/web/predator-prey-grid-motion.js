@@ -41,14 +41,13 @@ const TWO_PI = 2 * Math.PI;
  * over the recent speed adds the whole of beatBurst and amplitudeBurst for a moment. So a prey cruising at 1.5 body
  * lengths a second beats 2 times a second and one bursting at 4.5 beats 4.4 times, with nearly twice the sweep.
  * <p>
- * The prey's 3.0 rad/s is just above what the demo's recorded prey do (at speed 1 their paths turn at 1.4 rad/s at the
- * 99th percentile and 2.9 at the 99.9th), so a heading keeps up with its path but for one step in a thousand, and a slow
- * fish whose velocity swings round still does not spin. A shark is longer and is held to 2.0, under what its path does
- * in the sharpest few turns in a hundred (2.4 rad/s at the 99th percentile): it swings wide rather than snapping.
+ * The limits sit at or above what the demo's animals can do (`PreyBehavior.TURN_RATE` 4.5 rad/s, which fleeing prey
+ * reach, and `PackHuntingBehavior.TURN_RATE` 1.6), so a heading keeps up with its path, and a slow fish whose velocity
+ * swings round still does not spin.
  */
 export const SPECIES = {
     PREY: {
-        length: 6, maxTurn: 3.0, maxRoll: 2.0, maxBank: 0.7, bankGain: 0.55,
+        length: 6, maxTurn: 4.5, maxRoll: 2.0, maxBank: 0.7, bankGain: 0.55,
         beat: 0.8, beatPerLength: 0.8, beatBurst: 2.0, maxPace: 6, surge: 0.5,
         amplitude: 0.04, amplitudePerLength: 0.016, amplitudeBurst: 0.02,
         bendGain: 0.09, maxBend: 0.22
@@ -90,11 +89,11 @@ const QUEUED_MS = 25;
 // Once the interval is known (three gaps), a gap of this many intervals is a pause, if it is also over maxIntervalMs;
 // so a slow stream, whose ordinary gap is seconds long, is not read as one pause after another.
 const PAUSE_FRAMES = 4;
-// The most a heading or a roll turns in a second of wall time, radians (0.1 in a 60th of a second), at playback speeds
+// The most a heading or a roll turns in a second of wall time, radians (0.15 in a 60th of a second), at playback speeds
 // up to TURN_SPEED. The rates in SPECIES are per simulation second, so a fast playback would otherwise snap a body
 // round. Above TURN_SPEED it grows with the square root of the speed: the paths turn faster on screen too, and a limit
 // that stayed put would leave bodies sideways to them.
-const MAX_TURN_RATE = 6, TURN_SPEED = 2;
+const MAX_TURN_RATE = 9, TURN_SPEED = 2;
 
 // Offsets into a track's state array.
 const FX = 0, FY = 1, FZ = 2;            // unit heading

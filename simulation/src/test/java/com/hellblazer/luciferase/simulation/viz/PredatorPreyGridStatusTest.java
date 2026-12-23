@@ -251,7 +251,7 @@ class PredatorPreyGridStatusTest {
     void aLeafsRefusalCountGoesWhenTheLeafIsRemoved() {
         // A world of 256: the base leaves (edge 256) split into children (edge 128, clearance 73.9 above R_max 45), and a
         // crowded child cannot split again (edge 64, clearance 36.95). Two refinement levels are allowed, so it is refused.
-        var crowded = new PredatorPreyGridSimulation.Config(7L, 256f, 1, 80, 0.01f, 0, 0, 40, 16, 10, 20, 2);
+        var crowded = new PredatorPreyGridSimulation.Config(7L, 256f, 1, 200, 0.01f, 0, 0, 40, 16, 10, 20, 2);
         try (var sim = new PredatorPreyGridSimulation(crowded)) {
             com.hellblazer.luciferase.simulation.bubble.EnhancedBubble refused = null;
             for (int t = 1; t <= 80 && refused == null; t++) {

@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * The split-then-collapse sequence runs on {@link #SMALL}, which is the demo's code path with the entity
  * counts, thresholds and tick-based hold-offs scaled down. Per-tick cost grows with the square of the
  * entities in a bubble, so the demo's own configuration (2,000 entities, a 15 s hold-off before the first
- * collapse, whose first collapse falls at tick 780 and which takes minutes to reach a steady cost) is not run to its first
+ * collapse, whose first collapse falls at tick 600 and which takes minutes to reach a steady cost) is not run to its first
  * collapse here; {@link #SMALL} needs well under a second.
  * <p>
  * What is not tested: {@link #defaultConfigSplitsAndConservesEntities} runs the demo's configuration for 100 ticks and
@@ -46,7 +46,7 @@ class PredatorPreyGridSimulationTest {
      * splits; 8 sibling leaves under 16 in total collapse; topology is checked every 10 ticks; a new leaf set cannot collapse
      * for 20 ticks. The world is 512. Nothing steers a prey but its behaviour, so the groups fill a cell and then
      * spread as they flock and flee, and a cell empties on its own. The first
-     * split is at tick 10 and the first collapse at tick 80; both are asserted. Both were read from a run of this
+     * split is at tick 10 and the first collapse at tick 180; both are asserted. Both were read from a run of this
      * configuration, once with ghosts on (10 and 80) and once with them switched off (10 and 230), as step 3b did; the ghosts
      * move the collapse and not the split, as before. Step 1c of RDR-024 (Luciferase-rfxk9.3) changed the trajectory on purpose: neighbours are summed in id order and
      * each entity draws from a stream of its own. Step 1d (Luciferase-rfxk9.4) changed it again: every entity senses the state
@@ -96,7 +96,7 @@ class PredatorPreyGridSimulationTest {
         }
     }
 
-    static final int DEFAULT_FIRST_SPLITS = 3;
+    static final int DEFAULT_FIRST_SPLITS = 4;
 
     /** Splits, then collapses once the groups have spread, with entities conserved and owned by the right leaf throughout. */
     @Test
@@ -158,7 +158,7 @@ class PredatorPreyGridSimulationTest {
             // did not follow the setting (spawn span, group placement, wall reflection, the behaviours'
             // bounds) moves the collapse tick.
             assertEquals(10, splitTick, "first split tick");
-            assertEquals(80, collapseTick, "first collapse tick");
+            assertEquals(180, collapseTick, "first collapse tick");
             assertTrue(sim.splitsSucceeded() >= 3, "expected at least 3 splits, got " + sim.splitsSucceeded());
             assertEquals(0, sim.splitsFailed(), "no split may fail");
             assertEquals(0, sim.collapsesFailed(), "no collapse may fail");

@@ -101,7 +101,7 @@ class PredatorPreyGridOracleLongTest {
         assertTrue(splits >= 39 && collapses >= 24, "in 4,800 ticks: " + counted);
     }
 
-    /** The browser demo's configuration: 2,000 entities, 1500 ticks, which pass the first collapse (tick 1340). */
+    /** The browser demo's configuration: 2,000 entities, 1500 ticks, which pass the first collapse (tick 600). */
     @Test
     void theDefaultConfiguration() {
         var result = OracleHarness.compare("default, 2,000 entities", PredatorPreyGridSimulation.Config.defaults(), 1500);

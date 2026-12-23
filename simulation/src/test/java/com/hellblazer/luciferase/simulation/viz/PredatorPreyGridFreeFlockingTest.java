@@ -348,10 +348,10 @@ class PredatorPreyGridFreeFlockingTest {
                 assertEquals(position, now.position(), "position at tick " + t);
                 travelled += expected.length() * dt;
             }
-            // 100 ticks at under 18.2 per second is under 91 units; the run never came within the wall margin, so no wall touched it.
-            assertTrue(travelled < 91f);
+            // 100 ticks at about a cruise is about 160 units; the prey never reached a wall, so nothing put it back.
+            assertTrue(travelled < 1.05f * 5 * DemoScale.PREY_CRUISE, "travelled " + travelled);
             for (float v : new float[] { position.x, position.y, position.z }) {
-                assertTrue(v > 100f && v < 924f, "the prey stayed clear of the walls: " + position);
+                assertTrue(v > 1f && v < 1023f, "the prey stayed clear of the walls: " + position);
             }
         }
     }

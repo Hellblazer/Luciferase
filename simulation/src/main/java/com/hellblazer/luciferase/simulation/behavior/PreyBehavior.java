@@ -41,7 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *       recovered, so a wave dies out.</li>
  *   <li><b>Struck</b>: a hunter within {@link #getStruckRadius()} flings it into a fresh burst whether or not it has
  *       recovered.</li>
- *   <li><b>Walls</b> turn it away before it reaches them.</li>
+ *   <li><b>Walls</b> turn it away before it reaches them, and it slows to a speed it can turn at.</li>
  * </ul>
  * The burst is the only thing a prey remembers ({@link BehaviourMemory}). A prey whose perception has no memory
  * starts none, since nothing would end it.
@@ -114,6 +114,9 @@ public class PreyBehavior implements EntityBehavior {
 
     /** Distance from a wall at which a prey starts to turn away. */
     private static final float WALL_MARGIN = 80.0f;
+
+    /** Facing a wall, a prey swims no faster than covers its room in {@code 1 / (TURN_RATE * WALL_TURN_SHARE)} seconds. */
+    private static final float WALL_TURN_SHARE = 0.6f;
 
     // Weights of the wanted heading; the constructor's weights scale the school's and the flight's
     private static final float HEADING_WEIGHT = 1.0f;
@@ -466,6 +469,13 @@ public class PreyBehavior implements EntityBehavior {
         perception.remember(BehaviourMemory.of(null, 0, burst, recovery));
 
         Steering.avoidWalls(want, position, velocity, worldBounds, WALL_MARGIN);
+        // At a burst it turns too wide to meet a wall, so facing one it goes no faster than it can still turn in the
+        // room it has, and brakes as hard as it bursts.
+        float inRoom = Steering.roomAhead(position, velocity, worldBounds) * TURN_RATE * WALL_TURN_SHARE;
+        if (inRoom < wantSpeed) {
+            wantSpeed = inRoom;
+            thrust = Math.max(thrust, maxForce * (deltaTime / NOMINAL_TICK) * BURST_THRUST);
+        }
         wantSpeed = Math.max(MIN_SPEED_FRACTION * maxSpeed, Math.min(panicSpeed, wantSpeed));
 
         if (speed <= 1e-4f && want.lengthSquared() < 1e-12f) {

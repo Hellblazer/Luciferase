@@ -549,6 +549,22 @@ class DemoBehaviourPropertiesTest {
         assertTrue(near < samples * 0.01, "no one loiters at a wall: " + near + " of " + samples + " within 10 units");
     }
 
+    @Test
+    void aPreyBurstingAtAWallWithAHunterBehindItBrakesAndTurnsOff() {
+        var sea = new Sea();
+        // Flat out at the wall, the hunter right behind driving it on: at a burst it could not turn in the room it has.
+        var prey = sea.add("prey", EntityType.PREY, new Point3f(20, 512, 512),
+                           new Vector3f(-DemoScale.PREY_BURST, 0, 0));
+        prey.memory = BehaviourMemory.of(null, 0, 30, 0);
+        sea.add("shark", EntityType.PREDATOR, new Point3f(64, 512, 512), new Vector3f(-DemoScale.HUNTER_CRUISE, 0, 0));
+        float nearest = prey.at.x;
+        for (int t = 1; t <= 20; t++) {
+            sea.step();
+            nearest = Math.min(nearest, prey.at.x);
+        }
+        assertTrue(nearest > 4f, "came within " + nearest + " of the wall");
+    }
+
     /** Neighbours of each prey within {@code radius}, averaged. */
     private static double crowding(List<Animal> prey, float radius) {
         int n = 0;
