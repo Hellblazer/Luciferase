@@ -41,7 +41,7 @@ concurrency:
 jobs:
   failsafe-integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: read
     env:
@@ -181,7 +181,8 @@ jobs:
       # -Dtest overrides the group exclusion. The first eight took 129 s on a GitHub
       # runner (2026-12-20). The three added with predation (Luciferase-rfxk9) include a
       # population bounds run of four seeds for 48,000 ticks each; the whole class took
-      # 735 s on hellmini and has not been timed on a GitHub runner. It runs after the
+      # 735 s on hellmini and 1897 s on a GitHub runner (run 51341937191, 2026-12-23),
+      # where the job took 36 minutes; the job limit is 75. It runs after the
       # failsafe step whatever that step's outcome, and reuses this job's build, so the
       # schedule pays for one build.
       - name: Run full-length oracle tests
