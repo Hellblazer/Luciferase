@@ -121,6 +121,7 @@ class ForestStaleBoundsQueryTest {
         var eye = new Point3f(1_000, 1_000, 100);
         var at = new Point3f(1_000, 1_000, 1_000);
         sound.insert(at, LEVEL, "found by a sound tree");
+        broken.insert(at, LEVEL, "so that the query reaches the tree");
         forest.addTree(sound);
         forest.addTree(broken);
         var ray = new Ray3D(eye, new Vector3f(0, 0, 1), 2_000);

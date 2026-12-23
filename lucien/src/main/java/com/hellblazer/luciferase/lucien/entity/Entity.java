@@ -52,6 +52,8 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     private volatile EntityBounds   bounds;
     private volatile CollisionShape collisionShape;
     private volatile EntityDynamics dynamics; // Optional dynamics tracking
+    private          PositionOwner  owner;    // guarded by this
+    private          boolean        managed;  // guarded by this: the write in progress is the owner's
 
     /**
      * Create an entity with content and position
@@ -190,15 +192,54 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     }
 
     /**
-     * Update the entity's position. Synchronized on this entity: {@code EntityManager} holds that monitor to change the
-     * position together with the record of whether the entity is in the nodes of it, and {@code DsocController} holds
-     * it while it applies a deferred move, so that a write made during the apply waits for it and is not overwritten by
-     * the older move. Lock order: an index's write lock, then this monitor, which is otherwise the innermost but for
-     * the manager's away record.
+     * Update the entity's position. The write is made under this entity's monitor: {@code EntityManager} holds that
+     * monitor to change the position together with the record of whether the entity is in the nodes of it, and
+     * {@code DsocController} holds it while it applies a deferred move, so that a write made during the apply waits for
+     * it and is not overwritten by the older move. Lock order: an index's write lock, then this monitor, which is
+     * otherwise the innermost but for the manager's away record.
+     * <p>
+     * A call from outside the manager moves no nodes, so the manager that holds this entity records it as away from
+     * them, as for {@link EntityManager#updateEntityPosition}, and tells its change listeners.
      */
-    public synchronized void setPosition(Point3f newPosition) {
-        this.position = new Point3f(newPosition);
-        POSITION_VERSION.incrementAndGet(this);
+    public void setPosition(Point3f newPosition) {
+        PositionOwner told = null;
+        synchronized (this) {
+            if (owner != null) {
+                var direct = !managed;
+                owner.writing(newPosition, direct && !newPosition.equals(position));
+                told = direct ? owner : null;
+            }
+            this.position = new Point3f(newPosition);
+            POSITION_VERSION.incrementAndGet(this);
+        }
+        if (told != null) {
+            told.written(); // outside the monitor: a listener may take an index's lock
+        }
+    }
+
+    /** The manager's own write, which keeps the away record itself and tells the listeners itself. */
+    synchronized void writeManaged(Point3f newPosition) {
+        managed = true;
+        try {
+            setPosition(newPosition);
+        } finally {
+            managed = false;
+        }
+    }
+
+    /** Name the manager that holds this entity, before the entity is published by it. */
+    synchronized void heldBy(PositionOwner holder) {
+        holder.writing(position, false);
+        this.owner = holder;
+    }
+
+    /** What the holder of an entity is told of the writes of its position. */
+    interface PositionOwner {
+        /** Before {@code position} is written; {@code unfiled} says the entity's nodes are not moved with it. */
+        void writing(Point3f position, boolean unfiled);
+
+        /** After a write that did not come from the owner. */
+        void written();
     }
 
     /**

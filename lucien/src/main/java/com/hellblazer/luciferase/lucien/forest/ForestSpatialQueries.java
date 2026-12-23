@@ -128,8 +128,12 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      * @return list of entities within the radius
      */
     public List<ID> findEntitiesWithinDistance(Point3f center, float radius) {
-        // Every tree's index is asked: a tree's global bounds do not follow what is written through its index
-        var relevantTrees = forest.getAllTrees();
+        // The trees with a position the query may reach, by the extent of what has been written to each index
+        var reach = Forest.reach(center, radius);
+        var relevantTrees = forest.getAllTrees()
+                                  .stream()
+                                  .filter(tree -> Forest.mayHoldIn(tree, reach))
+                                  .collect(Collectors.toList());
 
         if (relevantTrees.isEmpty()) {
             return Collections.emptyList();

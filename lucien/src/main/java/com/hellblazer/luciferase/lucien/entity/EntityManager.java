@@ -80,10 +80,14 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     // search of the cells around a point does not reach them, so it has to look at them one by one.
     private final Set<ID> awayFromNodes = ConcurrentHashMap.newKeySet();
 
+    // Holds every position written; null when the storage is the caller's, which may be written behind this manager
+    private final PositionExtent positionExtent;
+
     /**
      * Create an entity manager with thread-safe storage
      */
     public EntityManager(EntityIDGenerator<ID> idGenerator) {
+        this.positionExtent = new PositionExtent();
         this.entities = new ConcurrentHashMap<>();
         this.idGenerator = Objects.requireNonNull(idGenerator, "ID generator cannot be null");
         this.entityDynamics = new ConcurrentHashMap<>();
@@ -93,6 +97,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * Create an entity manager with custom storage implementation
      */
     public EntityManager(EntityIDGenerator<ID> idGenerator, Map<ID, Entity<Key, Content>> storageMap) {
+        this.positionExtent = null;
         this.entities = Objects.requireNonNull(storageMap, "Storage map cannot be null");
         this.idGenerator = Objects.requireNonNull(idGenerator, "ID generator cannot be null");
         this.entityDynamics = new ConcurrentHashMap<>();
@@ -156,6 +161,43 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     /** The entities recorded by {@link #markAwayFromNodes}; a live, unmodifiable view. */
     public Set<ID> entitiesAwayFromNodes() {
         return Collections.unmodifiableSet(awayFromNodes);
+    }
+
+    /**
+     * A box that holds the position of every entity this manager holds, and of every one it has held: it only grows.
+     * Every write of a position covers it first, so a query that finds no overlap may skip this manager. Null when no
+     * position has been written. A manager over a caller's storage map cannot know what is written to the map, and
+     * answers with all of space.
+     */
+    public EntityBounds positionExtent() {
+        if (positionExtent == null) {
+            var infinity = Float.POSITIVE_INFINITY;
+            return new EntityBounds(new Point3f(-infinity, -infinity, -infinity),
+                                    new Point3f(infinity, infinity, infinity));
+        }
+        return positionExtent.bounds();
+    }
+
+    /** One entity's tie to this manager. */
+    private final class Held implements Entity.PositionOwner {
+        private final ID entityId;
+
+        private Held(ID entityId) {
+            this.entityId = entityId;
+        }
+
+        @Override
+        public void writing(Point3f position, boolean unfiled) {
+            positionExtent.cover(position);
+            if (unfiled) {
+                recordAway(entityId);
+            }
+        }
+
+        @Override
+        public void written() {
+            changed(entityId);
+        }
     }
 
     /**
@@ -244,6 +286,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
                 awayFromNodes.remove(entityId);
             }
             entity = bounds != null ? new Entity<>(content, position, bounds) : new Entity<>(content, position);
+            if (positionExtent != null) {
+                entity.heldBy(new Held(entityId));
+            }
             entities.put(entityId, entity);
         } else {
             // The record and the position change together, under the monitor every writer of a position takes: an
@@ -255,7 +300,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
                 } else if (!entity.getPosition().equals(position)) {
                     recordAway(entityId);
                 }
-                entity.setPosition(position);
+                entity.writeManaged(position);
             }
             if (bounds != null) {
                 entity.setBounds(bounds);
@@ -557,7 +602,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             } else {
                 awayFromNodes.remove(entityId);
             }
-            entity.setPosition(newPosition);
+            entity.writeManaged(newPosition);
         }
         changed(entityId);
 
