@@ -31,11 +31,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
@@ -104,15 +107,29 @@ class BubbleMigratorWalFaultTest {
         BEFORE_WRITE, MID_WRITE, AFTER_WRITE
     }
 
-    /** Counts record writes and forces, injects one fault, and copies the log directory to model a dead process. */
+    /**
+     * Counts record writes and forces, injects one fault, and copies the log directory to model a dead process. For a
+     * power loss it keeps apart what forcing a file puts on the disk, that file's bytes, and what forcing the directory
+     * puts there, which names lead to which files. A power loss leaves the names of the last directory force, each with
+     * the bytes of its file's last force, less the newest delete since: a delete may reach the disk ahead of anything
+     * that was not forced, and of the deletes before it.
+     */
     private static final class Disk implements WriteAheadLog.Io {
         private final Path walDir;
-        private final Map<String, Long> forced = new HashMap<>();
+        /** By file identity, what its last force put on the disk. */
+        private final Map<Object, byte[]> forcedData = new HashMap<>();
+        /** Segment names and the files they led to at the last directory force. */
+        private Map<String, Object> forcedNames = new HashMap<>();
+        private String unforcedDelete;
+        /** Hard links to every file seen, so that its identity is not given to a later one. */
+        private final Path pins;
+        private final Set<Object> pinned = new HashSet<>();
         private Fault fault = Fault.NONE;
         private int faultAt;
         private int writes;
         private int syncs;
         private boolean dead;
+        private int alsoFailWriteAt;
 
         private CrashPoint crashPoint;
         private int crashAtWrite;
@@ -124,12 +141,57 @@ class BubbleMigratorWalFaultTest {
         /** When set, the directory is copied before each delete: the states a process dying there leaves. */
         private Supplier<Path> deleteStates;
         private final List<Path> beforeDeletes = new ArrayList<>();
+        /** When set, what a power loss right after each delete would leave. */
+        private Supplier<Path> powerLossStates;
+        private final List<Path> powerLostAtDeletes = new ArrayList<>();
         private int directoryForces;
         private int failDirectoryForceAt;
         private int failingTruncates;
 
-        private Disk(Path walDir) {
+        /** What is in the directory when the disk is put under the log is on the disk. */
+        private Disk(Path walDir) throws IOException {
             this.walDir = walDir;
+            pins = Files.createTempDirectory(walDir.getParent(), "pins");
+            if (Files.isDirectory(walDir)) {
+                forcedNames = segments();
+                for (var name : forcedNames.keySet()) {
+                    force(walDir.resolve(name));
+                }
+            }
+        }
+
+        private Object identity(Path file) throws IOException {
+            var key = Objects.requireNonNull(Files.readAttributes(file, BasicFileAttributes.class).fileKey());
+            if (pinned.add(key)) {
+                Files.createLink(pins.resolve(String.valueOf(pinned.size())), file);
+            }
+            return key;
+        }
+
+        private void force(Path file) throws IOException {
+            forcedData.put(identity(file), Files.readAllBytes(file));
+        }
+
+        private Map<String, Object> segments() throws IOException {
+            var names = new HashMap<String, Object>();
+            try (var files = Files.list(walDir)) {
+                for (var file : files.filter(f -> f.toString().endsWith(".log")).toList()) {
+                    names.put(file.getFileName().toString(), identity(file));
+                }
+            }
+            return names;
+        }
+
+        /** The log directory as a power loss now would leave it, written to {@code target}. */
+        private Path powerLost(Path target) throws IOException {
+            Files.createDirectories(target);
+            for (var entry : forcedNames.entrySet()) {
+                if (!entry.getKey().equals(unforcedDelete)) {
+                    Files.write(target.resolve(entry.getKey()),
+                                forcedData.getOrDefault(entry.getValue(), new byte[0]));
+                }
+            }
+            return target;
         }
 
         @Override
@@ -147,7 +209,7 @@ class BubbleMigratorWalFaultTest {
             if (gone()) {
                 throw new IOException("injected: disk is gone at write " + writes);
             }
-            if (fault == Fault.WRITE_FAILS && writes == faultAt) {
+            if ((fault == Fault.WRITE_FAILS && writes == faultAt) || writes == alsoFailWriteAt) {
                 throw new IOException("injected: write " + writes + " failed");
             }
             if (fault == Fault.WRITE_TORN && writes == faultAt) {
@@ -161,7 +223,7 @@ class BubbleMigratorWalFaultTest {
         }
 
         @Override
-        public void sync(FileDescriptor fd) throws IOException {
+        public void sync(Path path, FileDescriptor fd) throws IOException {
             syncs++;
             if (fault == Fault.SYNC_FAILS && syncs == faultAt) {
                 throw new IOException("injected: force " + syncs + " failed");
@@ -171,11 +233,7 @@ class BubbleMigratorWalFaultTest {
                 throw new IOException("injected: disk is gone at force " + syncs);
             }
             fd.sync();
-            try (var files = Files.list(walDir)) {
-                for (var file : files.toList()) {
-                    forced.put(file.getFileName().toString(), Files.size(file));
-                }
-            }
+            force(path);
         }
 
         private boolean gone() {
@@ -199,6 +257,10 @@ class BubbleMigratorWalFaultTest {
             }
             directoryEvents.add("delete " + file.getFileName());
             Files.deleteIfExists(file);
+            unforcedDelete = file.getFileName().toString();
+            if (powerLossStates != null) {
+                powerLostAtDeletes.add(powerLost(powerLossStates.get()));
+            }
         }
 
         @Override
@@ -208,21 +270,21 @@ class BubbleMigratorWalFaultTest {
                 throw new IOException("injected: directory force " + directoryForces + " failed");
             }
             directoryEvents.add("force");
+            forcedNames = segments();
+            unforcedDelete = null;
             WriteAheadLog.Io.super.syncDirectory(directory);
         }
 
-        /** What a restarted process would find: a copy of the directory now, cut to what was forced on power loss. */
+        /** What a restarted process would find: the directory as it is, or as a power loss would leave it. */
         private void crash() throws IOException {
+            if (powerLoss) {
+                powerLost(crashDir);
+                return;
+            }
             Files.createDirectories(crashDir);
             try (var files = Files.list(walDir)) {
                 for (var file : files.toList()) {
-                    var copy = crashDir.resolve(file.getFileName());
-                    Files.copy(file, copy);
-                    if (powerLoss && file.toString().endsWith(".log")) {
-                        try (var raf = new RandomAccessFile(copy.toFile(), "rw")) {
-                            raf.setLength(forced.getOrDefault(file.getFileName().toString(), 0L));
-                        }
-                    }
+                    Files.copy(file, crashDir.resolve(file.getFileName()));
                 }
             }
         }
@@ -326,14 +388,6 @@ class BubbleMigratorWalFaultTest {
         return states;
     }
 
-    /** The entities recovery reports as in doubt: a commit record with no confirmation that its force succeeded. */
-    private Set<String> inDoubt(Path walDir) throws IOException {
-        var copy = copyOf(walDir);
-        try (var pm = new PersistenceManager(nodeId, copy)) {
-            return pm.recover().inDoubt();
-        }
-    }
-
     private Path copyOf(Path walDir) throws IOException {
         var copy = directory();
         Files.createDirectories(copy);
@@ -399,7 +453,7 @@ class BubbleMigratorWalFaultTest {
     void aFailedRecordWriteLeavesEveryEntityOnTheSource() throws Exception {
         var writes = countOperations(true)[0];
         for (var fault : List.of(Fault.WRITE_FAILS, Fault.WRITE_TORN)) {
-            for (var k = 1; k < writes; k++) {          // the last write only confirms a commit
+            for (var k = 1; k <= writes; k++) {
                 failedMigrationThenHealthyOne(fault, k);
             }
         }
@@ -408,8 +462,8 @@ class BubbleMigratorWalFaultTest {
     @Test
     void aFailedForceLeavesEveryEntityOnTheSource() throws Exception {
         var syncs = countOperations(true)[1];
-        assertTrue(syncs >= 3, "departures, commit and confirmation are each forced: " + syncs);
-        for (var k = 1; k < syncs; k++) {
+        assertEquals(2, syncs, "the departures and the commit are each forced");
+        for (var k = 1; k <= syncs; k++) {
             failedMigrationThenHealthyOne(Fault.SYNC_FAILS, k);
         }
     }
@@ -439,9 +493,11 @@ class BubbleMigratorWalFaultTest {
     @Test
     void aDeadDiskNeverLeavesAnEntityLoggedAsDeparted() throws Exception {
         var operations = countOperations(true);
-        for (var k = 1; k < operations[0]; k++) {
+        for (var k = 1; k <= operations[0]; k++) {
             deadDisk(Fault.DISK_DIES, k);
         }
+        // A disk that dies at the last force, the commit's, leaves the record in the file: see
+        // aCommitThatCanBeNeitherCutOutNorAbortedLeavesTheBubbleInDoubt.
         for (var k = 1; k < operations[1]; k++) {
             deadDisk(Fault.DISK_DIES_AT_FORCE, k);
         }
@@ -477,19 +533,19 @@ class BubbleMigratorWalFaultTest {
                 node.disk.crashAtWrite = k;
                 node.disk.crashDir = directory();
                 var ids = entityIds();
-                assertTrue(node.migrate(sourceBubble(ids), bubble()).success(), at);
+                var source = sourceBubble(ids);
+                // The order the migrator logs the departures in.
+                var logged = source.getAllEntityRecords().stream().map(r -> r.id()).toList();
+                assertTrue(node.migrate(source, bubble()).success(), at);
 
                 var states = replay(node.disk.crashDir);
-                // The commit is the last record but one, its confirmation the last.
-                var confirmed = k == writes && point == CrashPoint.AFTER_WRITE;
-                var unconfirmed = (k == writes - 1 && point == CrashPoint.AFTER_WRITE)
-                                  || (k == writes && point != CrashPoint.AFTER_WRITE);
-                if (confirmed) {
+                if (k == writes && point == CrashPoint.AFTER_WRITE) {
                     assertEquals(all(ids, EntityMigrationState.DEPARTED), states, at);
                 } else {
-                    states.values().forEach(s -> assertEquals(EntityMigrationState.MIGRATING_OUT, s, at));
+                    // The commit is the last write; before it, the k-th departure is there only once wholly written.
+                    var departures = k == writes ? ENTITIES : point == CrashPoint.AFTER_WRITE ? k : k - 1;
+                    assertEquals(all(logged.subList(0, departures), EntityMigrationState.MIGRATING_OUT), states, at);
                 }
-                assertEquals(unconfirmed ? Set.copyOf(ids) : Set.of(), inDoubt(node.disk.crashDir), at);
 
                 // The restarted node goes on writing to that log, and the next restart still reads it.
                 var restarted = new Node(node.disk.crashDir);
@@ -507,7 +563,7 @@ class BubbleMigratorWalFaultTest {
         var writes = countOperations(true)[0];
         var node = new Node(directory());
         node.disk.crashPoint = CrashPoint.BEFORE_WRITE;
-        node.disk.crashAtWrite = writes - 1;      // the commit record
+        node.disk.crashAtWrite = writes;          // the commit record
         node.disk.crashDir = directory();
         node.disk.powerLoss = true;
         var ids = entityIds();
@@ -552,32 +608,29 @@ class BubbleMigratorWalFaultTest {
 
             assertInSourceOnly(ids, source, target);
             assertEquals(all(ids, EntityMigrationState.MIGRATING_OUT), replay(node.dir), "write " + k);
-            assertEquals(Set.of(), inDoubt(node.dir), "no commit record: it is not committed, and that can be told");
         }
     }
 
     @Test
-    void aRollbackThatCannotBeRecordedLeavesTheBubbleInDoubt() throws Exception {
+    void anAbortThatCannotBeWrittenAfterNoCommitLeavesTheDeparturesOpen() throws Exception {
         var writes = countOperations(false)[0];
         var node = new Node(directory());
         node.disk.fault = Fault.WRITE_FAILS;
         node.disk.faultAt = writes;                  // the abort
-        var source = sourceBubble(entityIds());
+        var ids = entityIds();
+        var source = sourceBubble(ids);
 
         var result = node.migrate(source, unacknowledgedTarget());
 
         assertFalse(result.success());
-        assertTrue(result.message().startsWith("IN DOUBT"), result.message());
-        assertTrue(node.migrator.isInDoubt(source.id()));
-        var written = node.disk.writes;
-        var again = node.migrate(source, bubble());
-        assertFalse(again.success(), "a bubble in doubt is not moved again");
-        assertTrue(again.message().startsWith("IN DOUBT"), again.message());
-        assertEquals(written, node.disk.writes, "and nothing more is logged for it");
+        assertFalse(result.message().startsWith("IN DOUBT"), result.message());
+        assertFalse(node.migrator.isInDoubt(source.id()), "nothing says these entities moved");
+        assertEquals(all(ids, EntityMigrationState.MIGRATING_OUT), replay(node.dir));
+        assertTrue(node.migrate(source, bubble()).success(), "so the bubble can be moved");
     }
 
     @Test
-    void aCommitWhoseForceWasNeverConfirmedIsInDoubtNotCommitted() throws Exception {
+    void aCommitThatCanBeNeitherCutOutNorAbortedLeavesTheBubbleInDoubt() throws Exception {
         var node = new Node(directory());
         node.disk.fault = Fault.DISK_DIES_AT_FORCE;
         node.disk.faultAt = 2;                      // the commit: departures are forced first
@@ -587,52 +640,46 @@ class BubbleMigratorWalFaultTest {
 
         var result = node.migrate(source, target);
 
-        // Force, cut-back and abort all failed: the commit record is in the file and nothing can take it back.
         assertFalse(result.success());
         assertTrue(result.message().startsWith("IN DOUBT"), result.message());
         assertTrue(node.migrator.isInDoubt(source.id()));
         assertInSourceOnly(ids, source, target);
-        assertEquals(all(ids, EntityMigrationState.MIGRATING_OUT), replay(node.dir), "not reported as committed");
-        assertEquals(Set.copyOf(ids), inDoubt(node.dir));
+        // The doubt: the record is in the file, and a commit record is terminal.
+        assertEquals(all(ids, EntityMigrationState.DEPARTED), replay(node.dir));
+        var written = node.disk.writes;
+        var again = node.migrate(source, bubble());
+        assertFalse(again.success(), "a bubble in doubt is not moved again");
+        assertTrue(again.message().startsWith("IN DOUBT"), again.message());
+        assertEquals(written, node.disk.writes, "and nothing more is logged for it");
 
-        // The process dies. The doubt is not lost to the next one's compaction or clean stop.
-        var after = new Node(copyOf(node.dir));
-        after.pm.compact();
-        assertEquals(Set.copyOf(ids), inDoubt(after.dir), "after compaction");
-        after.pm.closeClean();
-        assertEquals(Set.copyOf(ids), inDoubt(after.dir), "after a clean stop");
-        assertEquals(all(ids, EntityMigrationState.MIGRATING_OUT), replay(after.dir));
-
-        // A later confirmed move of the same entities settles it.
-        assertTrue(new Node(after.dir).migrate(source, bubble()).success());
-        assertEquals(Set.of(), inDoubt(after.dir));
-        assertEquals(all(ids, EntityMigrationState.DEPARTED), replay(after.dir));
-
-        // A process that lives on, and gets its disk back, cuts the record out instead: then it did not happen.
+        // A process that gets its disk back before it stops cuts the record out.
         node.disk.fault = Fault.NONE;
         node.disk.dead = false;
         node.pm.compact();
-        assertEquals(Set.of(), inDoubt(node.dir));
         assertEquals(all(ids, EntityMigrationState.MIGRATING_OUT), replay(node.dir));
     }
 
     @Test
-    void aCommitThatCannotBeConfirmedStillMovesAndRecoversInDoubt() throws Exception {
-        var writes = countOperations(true)[0];
-        var node = new Node(directory());
-        node.disk.fault = Fault.WRITE_FAILS;
-        node.disk.faultAt = writes;                  // the confirmation
-        var ids = entityIds();
-        var source = sourceBubble(ids);
-        var target = bubble();
+    void aCommitNotCutOutAtOnceIsCutOutAheadOfTheAbort() throws Exception {
+        for (var abortFails : List.of(false, true)) {
+            var writes = countOperations(true)[0];
+            var node = new Node(directory());
+            node.disk.fault = Fault.SYNC_FAILS;
+            node.disk.faultAt = 2;                      // the commit
+            node.disk.failingTruncates = 1;             // and its cut-back, but not the retry
+            node.disk.alsoFailWriteAt = abortFails ? writes + 1 : 0;
+            var ids = entityIds();
+            var source = sourceBubble(ids);
+            var target = bubble();
 
-        var result = node.migrate(source, target);
+            var result = node.migrate(source, target);
 
-        assertTrue(result.success(), "the commit record was forced: " + result.message());
-        assertInTargetOnly(ids, target);
-        assertFalse(node.migrator.isInDoubt(source.id()), "this process knows the force succeeded");
-        assertEquals(all(ids, EntityMigrationState.MIGRATING_OUT), replay(node.dir));
-        assertEquals(Set.copyOf(ids), inDoubt(node.dir), "the next one cannot");
+            var at = "abort fails: " + abortFails;
+            assertFalse(result.success(), at);
+            assertInSourceOnly(ids, source, target);
+            assertFalse(node.migrator.isInDoubt(source.id()), at + ": no commit record stands");
+            assertEquals(abortFails ? all(ids, EntityMigrationState.MIGRATING_OUT) : Map.of(), replay(node.dir), at);
+        }
     }
 
     @Test
@@ -646,7 +693,7 @@ class BubbleMigratorWalFaultTest {
         node.pm.compact();
 
         assertFalse(node.disk.beforeDeletes.isEmpty(), "compaction deletes the segments it replaced");
-        assertOwners(node, moved, open);
+        assertOwners(withEnd(node.disk.beforeDeletes, node.dir), moved, open);
     }
 
     @Test
@@ -661,7 +708,7 @@ class BubbleMigratorWalFaultTest {
             node.pm.closeClean();
 
             assertFalse(node.disk.beforeDeletes.isEmpty(), "a clean stop deletes segments");
-            assertOwners(node, moved, open);
+            assertOwners(withEnd(node.disk.beforeDeletes, node.dir), moved, open);
         }
     }
 
@@ -678,18 +725,22 @@ class BubbleMigratorWalFaultTest {
         for (var id : uuids(open.subList(open.size() / 2, open.size()))) {
             node.pm.logEntityDeparture(id, nextUuid(), nextUuid());
         }
+        node.pm.force();
+    }
+
+    private static List<Path> withEnd(List<Path> states, Path end) {
+        var all = new ArrayList<>(states);
+        all.add(end);
+        return all;
     }
 
     /** At every state the log was in, and at the end: nothing committed reads as open, nothing open is lost. */
-    private void assertOwners(Node node, List<String> moved, List<String> open) throws IOException {
-        var states = new ArrayList<>(node.disk.beforeDeletes);
-        states.add(node.dir);
+    private void assertOwners(List<Path> states, List<String> moved, List<String> open) throws IOException {
         for (var state : states) {
             var replayed = replay(state);
             assertEquals(all(open, EntityMigrationState.MIGRATING_OUT), only(replayed, open), state.toString());
             assertFalse(only(replayed, moved).containsValue(EntityMigrationState.MIGRATING_OUT),
                         state + ": " + replayed);
-            assertEquals(Set.of(), inDoubt(state), state.toString());
 
             // Opening the log there removes what the compacted segment replaced, and changes nothing else.
             var reopened = copyOf(state);
@@ -699,6 +750,76 @@ class BubbleMigratorWalFaultTest {
                 assertTrue(files.filter(f -> f.toString().endsWith(".log")).count() <= 2, state.toString());
             }
         }
+    }
+
+    @Test
+    void aRecordForcedIntoASegmentSurvivesPowerLoss() throws Exception {
+        var dir = directory();
+        var disk = new Disk(dir);
+        var ids = entityIds();
+        try (var wal = new WriteAheadLog(nodeId, dir, Long.MAX_VALUE, disk)) {
+            wal.appendDurably(record("MIGRATION_COMMIT", ids.get(0)));
+            assertEquals(all(ids.subList(0, 1), EntityMigrationState.DEPARTED), replay(disk.powerLost(directory())),
+                         "in the first segment");
+
+            wal.append(record("MIGRATION_COMMIT", ids.get(1)));     // not forced: leaving the segment forces it
+            wal.rotate();
+            wal.appendDurably(record("MIGRATION_COMMIT", ids.get(2)));
+            assertEquals(all(ids.subList(0, 3), EntityMigrationState.DEPARTED), replay(disk.powerLost(directory())),
+                         "in a segment rotated to");
+
+            wal.truncate();
+            wal.appendDurably(record("MIGRATION_COMMIT", ids.get(3)));
+            assertEquals(all(ids.subList(3, 4), EntityMigrationState.DEPARTED), replay(disk.powerLost(directory())),
+                         "in the segment a truncation starts");
+        }
+    }
+
+    @Test
+    void powerLossWhileCompactionReplacesSegmentsLosesNothing() throws Exception {
+        var node = new Node(directory());
+        var moved = entityIds();
+        var open = entityIds();
+        departedThenCommittedInALaterSegment(node, moved, open);
+        node.disk.powerLossStates = this::directory;
+
+        node.pm.compact();
+
+        assertFalse(node.disk.powerLostAtDeletes.isEmpty(), "compaction deletes the segments it replaced");
+        assertOwners(withEnd(node.disk.powerLostAtDeletes, node.disk.powerLost(directory())), moved, open);
+    }
+
+    @Test
+    void powerLossDuringACleanStopNeitherLosesAnOpenMoveNorReopensACommittedOne() throws Exception {
+        for (var openCount : List.of(0, ENTITIES)) {
+            var node = new Node(directory());
+            var moved = entityIds();
+            var open = entityIds().subList(0, openCount);
+            departedThenCommittedInALaterSegment(node, moved, open);
+            node.disk.powerLossStates = this::directory;
+
+            node.pm.closeClean();
+
+            assertFalse(node.disk.powerLostAtDeletes.isEmpty(), "a clean stop deletes segments");
+            assertOwners(withEnd(node.disk.powerLostAtDeletes, node.disk.powerLost(directory())), moved, open);
+        }
+    }
+
+    @Test
+    void aRenameNeverForcedIsForcedBeforeTheSegmentsItReplacedAreDeleted() throws Exception {
+        var node = new Node(directory());
+        var moved = entityIds();
+        var open = entityIds();
+        departedThenCommittedInALaterSegment(node, moved, open);
+        node.disk.failDirectoryForceAt = node.disk.directoryForces + 2;    // compaction's rename, after its rotation
+        assertThrows(IOException.class, node.pm::compact);
+        node.pm.close();
+        node.disk.powerLossStates = this::directory;
+
+        new WriteAheadLog(nodeId, node.dir, Long.MAX_VALUE, node.disk).close();
+
+        assertFalse(node.disk.powerLostAtDeletes.isEmpty(), "reopening deletes what was replaced");
+        assertOwners(withEnd(node.disk.powerLostAtDeletes, node.disk.powerLost(directory())), moved, open);
     }
 
     @Test

@@ -41,7 +41,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * to provide durable state management with crash recovery.
  *
  * FEATURES:
- * - Clean-shutdown checkpoint + truncate compaction (closeClean; no periodic checkpoint — RDR-019 gate O1)
+ * - Clean-shutdown checkpoint and compaction (closeClean; no periodic checkpoint — RDR-019 gate O1): the log is
+ *   truncated when nothing is open, else it keeps the open departures
  * - Batch fsync for non-critical events (every 100ms)
  * - Immediate fsync for critical events (migration commit)
  * - Recovery from crash with integrity validation
@@ -125,9 +126,8 @@ public class PersistenceManager implements AutoCloseable {
         // RDR-019 (Luciferase-punhr, gate O1): there is NO periodic checkpoint scheduler. A periodic
         // checkpoint at the live sequence with no durable snapshot behind it silently bounded recovery
         // replay (recover() skipped events at/below the checkpoint), dropping in-flight migrations on
-        // restart. The ONLY checkpoint is closeClean()'s, which is structurally always followed by
-        // truncate() — so every checkpoint is truncation-backed and recovery can safely full-replay
-        // the retained log.
+        // restart. The ONLY checkpoint is closeClean()'s. closeClean() truncates when nothing is open and
+        // otherwise keeps the open departures; replay is full either way, so no checkpoint bounds it.
         //
         // Precise hazard (Phase 1 vs Phase 2): under Phase 1 full-replay, a mid-run checkpoint() call is
         // harmless on its own — it only updates the metadata sequence and does NOT bound replay
@@ -260,7 +260,8 @@ public class PersistenceManager implements AutoCloseable {
      * Log migration commit (critical event - fsync immediately).
      *
      * @param entityId Entity being committed
-     * @throws IOException if log write fails; the record is then not in the log
+     * @throws IOException if the write fails, or the force after it. Either way the record is cut back out of the log,
+     *                     unless that fails too
      */
     public void logMigrationCommit(UUID entityId) throws IOException {
         Objects.requireNonNull(entityId, "entityId must not be null");
@@ -275,33 +276,25 @@ public class PersistenceManager implements AutoCloseable {
 
     /**
      * Log the commit of one migration of several entities, as ONE record: the log holds the commit of all of them or of
-     * none. The record is forced to disk and then confirmed by a second record ({@code MIGRATION_CONFIRM}). Recovery
-     * takes a commit as done only with its confirmation; without one it reports the entities as in doubt
-     * ({@link RecoveredState#inDoubt()}), because the process may have died, or lost the disk, before the force
-     * succeeded.
+     * none. The record is forced to disk before this returns. A commit record in the log is terminal (RDR-019): recovery
+     * reads its entities as departed.
      *
      * @param entityIds entities being committed, at least one
-     * @throws IOException if the commit record cannot be written and forced. It has then been cut back out of the log,
-     *                     unless that failed too, in which case it stays there unconfirmed
+     * @throws IOException if the write fails, or the force after it. Either way the record is cut back out of the log;
+     *                     if the cut-back fails too it stays there, see {@link #holdsFailedRecord()}
      */
     public void logMigrationCommit(Collection<UUID> entityIds) throws IOException {
-        var commit = migrationOutcome("MIGRATION_COMMIT", entityIds);
-        var commitId = UUID.randomUUID().toString();
-        commit.put("commitId", commitId);
         // Durably or not at all: the caller rolls back when this throws, so the record must not stay.
-        writeAheadLog.appendDurably(commit);
-
-        // The commit is on the disk, so nothing from here on may tell the caller it failed.
-        var confirm = createEvent("MIGRATION_CONFIRM");
-        confirm.put("commitId", commitId);
-        try {
-            writeAheadLog.append(confirm);
-            writeAheadLog.flush();
-        } catch (IOException e) {
-            log.error("MIGRATION_COMMIT of {} is on the disk but its confirmation could not be written: "
-                      + "recovery will report these entities as in doubt", entityIds, e);
-        }
+        writeAheadLog.appendDurably(migrationOutcome("MIGRATION_COMMIT", entityIds));
         log.debug("Logged MIGRATION_COMMIT: {} entities (fsynced)", entityIds.size());
+    }
+
+    /**
+     * @return whether a record that failed is still in the log because it could not be cut back out. The next write or
+     * rotation tries again.
+     */
+    public boolean holdsFailedRecord() {
+        return writeAheadLog.holdsFailedRecord();
     }
 
     /**
@@ -309,7 +302,9 @@ public class PersistenceManager implements AutoCloseable {
      * completed nor open, and a commit record before it is cancelled.
      *
      * @param entityIds entities whose departure is cancelled, at least one
-     * @throws IOException if the write or the force fails; after a failed force alone the record is still written
+     * @throws IOException if the write fails: the record is then not in the log (unless the cut-back also fails) and the
+     *                     departures stay open. Or if the force after it fails: the record is then in the log, where
+     *                     recovery reads it, but a power loss may lose it
      */
     public void logMigrationAbort(Collection<UUID> entityIds) throws IOException {
         // Written, then forced, not appendDurably: the rollback happens whatever this throws, so a record that could not
@@ -374,10 +369,6 @@ public class PersistenceManager implements AutoCloseable {
 
             log.info("Recovery completed: {} events replayed, {} skipped, {} corrupt WAL lines",
                     recovered.totalEventsReplayed(), recovered.skippedEvents(), recovered.skippedCorrupt());
-            if (!recovered.inDoubt().isEmpty()) {
-                log.error("Recovery: the commit of these entities was never confirmed on disk, so they are IN DOUBT, "
-                          + "not committed: {}", recovered.inDoubt());
-            }
 
             return recovered;
         } finally {
@@ -495,23 +486,20 @@ public class PersistenceManager implements AutoCloseable {
     }
 
     /**
-     * Clean-shutdown close (RDR-017 P3, gate O1): checkpoint at the current sequence, truncate the WAL
-     * segments, then close.
+     * Clean-shutdown close (RDR-017 P3, gate O1): checkpoint at the current sequence, compact the log to what is still
+     * open, then close. The log is truncated when nothing is open.
      * <p>
      * <b>Why this is safe under RDR-019 full-replay.</b> Recovery always FULL-replays the retained log
-     * (it does NOT skip pre-checkpoint events). Truncation after the checkpoint is safe not because
-     * recovery skips events, but because the truncated log is <em>empty</em> — so a full replay reads
-     * zero events. The checkpoint metadata survives truncate() to carry the high-water sequence forward
-     * (see {@link WriteAheadLog#truncate()} / {@code restoreSequenceCounter}). This is the only
-     * truncation-backed checkpoint in the system (gate O1).
+     * (it does NOT skip pre-checkpoint events), so the checkpoint bounds nothing: what a clean stop removes is removed
+     * from disk. The checkpoint metadata survives to carry the high-water sequence forward
+     * (see {@link WriteAheadLog#truncate()} / {@code restoreSequenceCounter}).
      * <p>
-     * <b>Retention semantics.</b> A clean shutdown drops every closed migration and everything else, and keeps only
-     * departures that no commit or abort record closed, and commit records that were never confirmed: with the migrator
-     * drained first (RDR-017 P2) those come from an earlier run that died in the middle of a move, or from a rollback
-     * whose abort could not be written. With none, the
-     * log is left empty and the next start recovers nothing. This is distinct from {@link #close()} (the crash-safe path), which
-     * flushes and closes WITHOUT checkpoint/truncate so a crash retains the full WAL tail for recovery.
-     * Use this from the lifecycle stop path; use {@link #close()} on abort/error paths.
+     * <b>Retention semantics.</b> A clean shutdown drops every closed migration and every other record, and keeps only
+     * departures that no commit or abort record closed: with the migrator drained first (RDR-017 P2) those come from an
+     * earlier run that died in the middle of a move, or from a rollback whose abort could not be written. With none, the
+     * log is left empty and the next start recovers nothing. This is distinct from {@link #close()} (the crash-safe
+     * path), which flushes and closes WITHOUT checkpoint or compaction so a crash retains the full WAL tail for
+     * recovery. Use this from the lifecycle stop path; use {@link #close()} on abort/error paths.
      * <p>
      * Idempotent: a no-op if the manager is already closed.
      *
@@ -591,7 +579,7 @@ public class PersistenceManager implements AutoCloseable {
      * bound replay. Disabled when the threshold is {@code <= 0}. Invoked from the batch-flush scheduler,
      * so it runs on the same single scheduler thread (never concurrently with itself); {@code compact()}
      * seals the active segment and is synchronized on the WAL, so it is safe against in-flight appends
-     * (gate S2). A clean shutdown compacts maximally via {@code closeClean()}'s checkpoint+truncate.
+     * (gate S2). A clean shutdown compacts maximally in {@code closeClean()}: all but the open departures goes.
      */
     private void maybeCompact() {
         var threshold = compactionThresholdBytes;

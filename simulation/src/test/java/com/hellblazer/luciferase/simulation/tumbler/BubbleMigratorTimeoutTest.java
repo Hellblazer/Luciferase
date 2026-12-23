@@ -84,8 +84,13 @@ class BubbleMigratorTimeoutTest {
             migrator.setPersistenceManager(pm);
             var migration = migrator.migrate(source, UUID.randomUUID(), UUID.randomUUID());
             assertTrue(waiting.await(30, TimeUnit.SECONDS));
+            assertEquals(BubbleMigrator.Waited.RUNNING, migrator.awaitOutcome(migration, Duration.ofMillis(10)));
+            var cancelled = new CompletableFuture<BubbleMigrator.MigrationResult>();
+            cancelled.cancel(false);
+            assertEquals(BubbleMigrator.Waited.FINISHED, migrator.awaitOutcome(cancelled, Duration.ZERO));
 
             deadlines.take().run();
+            assertEquals(BubbleMigrator.Waited.FINISHED, migrator.awaitOutcome(migration, Duration.ofMillis(10)));
 
             var result = migration.get(30, TimeUnit.SECONDS);
             assertFalse(result.success(), result.message());
@@ -127,12 +132,15 @@ class BubbleMigratorTimeoutTest {
             deadlines.take().run();
 
             assertFalse(migration.isDone(), "the move is being committed: it has not failed");
+            assertEquals(BubbleMigrator.Waited.COMMIT_IN_PROGRESS,
+                         migrator.awaitOutcome(migration, Duration.ofMillis(10)));
+            assertFalse(migration.isDone(), "a caller that gives up waiting changes nothing");
             release.countDown();
+            assertEquals(BubbleMigrator.Waited.FINISHED, migrator.awaitOutcome(migration, Duration.ofSeconds(30)));
             var result = migration.get(30, TimeUnit.SECONDS);
             assertTrue(result.success(), result.message());
             assertEquals(IDS.size(), target.entityCount());
-            assertEquals(List.of("ENTITY_DEPARTURE", "ENTITY_DEPARTURE", "MIGRATION_COMMIT", "MIGRATION_CONFIRM"),
-                         types(pm));
+            assertEquals(List.of("ENTITY_DEPARTURE", "ENTITY_DEPARTURE", "MIGRATION_COMMIT"), types(pm));
         }
     }
 

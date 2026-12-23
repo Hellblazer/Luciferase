@@ -38,8 +38,6 @@ import java.util.Objects;
  *       {@link EntityMigrationState#DEPARTED}.</li>
  *   <li>{@code MIGRATION_ABORT} — the migration was rolled back; the entity's state is removed, as if it had not
  *       departed.</li>
- *   <li>A {@code MIGRATION_COMMIT} that was never confirmed — in doubt; the state stays
- *       {@link EntityMigrationState#MIGRATING_OUT}, not {@code DEPARTED}.</li>
  *   <li>{@code DEFERRED_UPDATE} — positional update replayed; no FSM state change (the
  *       entity store is updated when the live consumer is wired in).</li>
  *   <li>{@code VIEW_SYNC_ACK} — ack replayed; no FSM state change (view membership is
@@ -77,11 +75,10 @@ public class MigrationRecoveryStateSink implements RecoveryStateSink {
     /**
      * {@inheritDoc}
      *
-     * <p>Forces the entity to {@link EntityMigrationState#MIGRATING_OUT}, indicating that when
-     * the node crashed, the entity had started its outbound migration but the commit had not yet
-     * been confirmed.  If a {@code MIGRATION_COMMIT} for the same entity is also present in the
-     * WAL, it will be replayed next and will overwrite this state with
-     * {@link EntityMigrationState#DEPARTED}.
+     * <p>Forces the entity to {@link EntityMigrationState#MIGRATING_OUT}: the log holds its departure. A later
+     * {@code MIGRATION_COMMIT} record overwrites this with {@link EntityMigrationState#DEPARTED}; a later
+     * {@code MIGRATION_ABORT} record removes the entity's state. With neither, the move was never closed: the node
+     * stopped in the middle of it, or could not write the abort.
      */
     @Override
     public void onEntityDeparture(String entityId, String sourceBubble, String targetBubble) {
@@ -99,15 +96,6 @@ public class MigrationRecoveryStateSink implements RecoveryStateSink {
     public void onMigrationCommit(String entityId) {
         log.debug("Recovery: MIGRATION_COMMIT for {}", entityId);
         fsm.recoverEntityState(entityId, EntityMigrationState.DEPARTED);
-    }
-
-    /**
-     * {@inheritDoc} <p>The state machine has no state for doubt: the entity is left {@code MIGRATING_OUT}, neither
-     * departed nor settled, and recovery lists it in {@link RecoveredState#inDoubt()}.
-     */
-    @Override
-    public void onMigrationInDoubt(String entityId) {
-        fsm.recoverEntityState(entityId, EntityMigrationState.MIGRATING_OUT);
     }
 
     /** {@inheritDoc} <p>Removes the entity's state: it is on this node and in no migration. */

@@ -27,7 +27,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.*;
-import java.util.stream.Collectors;
 
 /**
  * EventRecovery - Log replay mechanism for crash recovery (Phase 7G Day 2)
@@ -116,12 +115,10 @@ public class EventRecovery {
         // MIGRATING_OUT (the RDR-019 data-loss regression, driving bug Luciferase-n6jrh.3).
         //
         // RDR-019 removes the periodic checkpoint (PersistenceManager): the ONLY checkpoint is
-        // closeClean()'s, which is structurally always followed by WriteAheadLog.truncate(). So after a
-        // clean shutdown the log segments are gone and a full replay reads nothing; after a crash the
-        // full log is retained and a full replay reconstructs every in-flight migration. Either way,
-        // full replay is correct — the checkpoint is "truncation-backed" by construction, so there is
-        // never a need to bound. Bounded-WAL size is handled by Phase-2 compaction, not by skipping
-        // durably-logged events on replay.
+        // closeClean()'s. closeClean() truncates the log when nothing is open and otherwise keeps the
+        // open departures; after a crash the full log is retained. Replay is full either way, so there
+        // is never a need to bound it. Bounded-WAL size is handled by Phase-2 compaction, not by
+        // skipping durably-logged events on replay.
         //
         // Luciferase-sc6pl: use a READ-ONLY reader, never a full WriteAheadLog. Constructing a
         // WriteAheadLog here opens the same JSONL log file with a second writable append-mode
@@ -148,12 +145,6 @@ public class EventRecovery {
         var validEvents = new ArrayList<Map<String, Object>>();
         var skippedCount = 0;
         var seenMigrations = new HashSet<String>();
-        // A commit record with a commitId counts only with its confirmation, which follows it in the log.
-        var confirmed = allEvents.stream()
-                                 .filter(e -> "MIGRATION_CONFIRM".equals(e.get("type")))
-                                 .map(e -> e.get("commitId"))
-                                 .collect(Collectors.toSet());
-        var inDoubt = new HashSet<String>();
 
         for (var event : allEvents) {
             if (isValidEvent(event)) {
@@ -171,7 +162,6 @@ public class EventRecovery {
                     continue;
                 }
 
-                noteDoubt(inDoubt, event, confirmed);
                 validEvents.add(event);
                 if (migrationKey != null) {
                     seenMigrations.add(migrationKey);
@@ -193,7 +183,7 @@ public class EventRecovery {
         }
 
         // Replay valid events — capture per-event exception-skip count (M3)
-        skippedCount += replayEvents(validEvents, confirmed);
+        skippedCount += replayEvents(validEvents);
 
         // RDR-019 (Luciferase-punhr): replay is now FULL (no checkpoint bound), so every replayed
         // event is counted directly. The previous "checkpointedPrefix + tail" arithmetic existed only
@@ -201,8 +191,7 @@ public class EventRecovery {
         // to add back. Kept as a long for headroom on long-lived logs.
         long totalReplayed = (long) validEvents.size();
 
-        var recovered = new RecoveredState(checkpoint, validEvents, totalReplayed, skippedCount, skippedCorrupt,
-                                           inDoubt);
+        var recovered = new RecoveredState(checkpoint, validEvents, totalReplayed, skippedCount, skippedCorrupt);
 
         // M1 — wire the integrity gate: a non-monotonic replayed sequence indicates a corrupt or
         // double-opened WAL. Fail loud; same rationale as C1 (Luciferase-7wzml.209).
@@ -236,13 +225,6 @@ public class EventRecovery {
      * @return number of events skipped due to per-event dispatch exceptions
      */
     public int replayEvents(List<Map<String, Object>> events) {
-        return replayEvents(events, events.stream()
-                                          .filter(e -> "MIGRATION_CONFIRM".equals(e.get("type")))
-                                          .map(e -> e.get("commitId"))
-                                          .collect(Collectors.toSet()));
-    }
-
-    private int replayEvents(List<Map<String, Object>> events, Set<Object> confirmed) {
         var exceptionSkipped = 0;
         for (var event : events) {
             try {
@@ -252,10 +234,7 @@ public class EventRecovery {
                     case "ENTITY_DEPARTURE" -> replayEntityDeparture(event);
                     case "VIEW_SYNC_ACK" -> replayViewSynchronyAck(event);
                     case "DEFERRED_UPDATE" -> replayDeferredUpdate(event);
-                    case "MIGRATION_COMMIT" -> replayMigrationCommit(event, confirmed);
-                    case "MIGRATION_CONFIRM" -> {
-                        // read ahead of the replay: see replayMigrationCommit
-                    }
+                    case "MIGRATION_COMMIT" -> replayMigrationCommit(event);
                     case "MIGRATION_ABORT" -> replayMigrationAbort(event);
                     // RDR-017 P3 (§Approach.5a): the four consensus event types are WRITTEN by
                     // PersistenceManager but no FSM consumes them on recovery — consensus-event RECOVERY
@@ -406,7 +385,6 @@ public class EventRecovery {
         return switch (type) {
             case "ENTITY_DEPARTURE", "VIEW_SYNC_ACK" -> event.containsKey("entityId");
             case "MIGRATION_COMMIT", "MIGRATION_ABORT" -> !WriteAheadLog.entityIds(event).isEmpty();
-            case "MIGRATION_CONFIRM" -> event.containsKey("commitId");
             case "DEFERRED_UPDATE" ->
                 event.containsKey("entityId") && event.containsKey("position");
             default -> true; // Unknown types are valid but logged
@@ -448,37 +426,10 @@ public class EventRecovery {
         stateSink.onDeferredUpdate(entityId, toFloatArray(posRaw), toFloatArray(velRaw));
     }
 
-    private void replayMigrationCommit(Map<String, Object> event, Set<Object> confirmed) {
-        var unconfirmed = unconfirmed(event, confirmed);
+    private void replayMigrationCommit(Map<String, Object> event) {
         for (var entityId : WriteAheadLog.entityIds(event)) {
-            if (unconfirmed) {
-                log.debug("Replaying unconfirmed MIGRATION_COMMIT: entity={}", entityId);
-                stateSink.onMigrationInDoubt(entityId);
-            } else {
-                log.debug("Replaying MIGRATION_COMMIT: entity={}", entityId);
-                stateSink.onMigrationCommit(entityId);
-            }
-        }
-    }
-
-    private static boolean unconfirmed(Map<String, Object> commit, Set<Object> confirmed) {
-        return commit.get("commitId") instanceof String id && !confirmed.contains(id);
-    }
-
-    /** An unconfirmed commit puts its entities in doubt; any later word about an entity ends that. */
-    private static void noteDoubt(Set<String> inDoubt, Map<String, Object> event, Set<Object> confirmed) {
-        switch ((String) event.get("type")) {
-            case "MIGRATION_COMMIT" -> {
-                var ids = WriteAheadLog.entityIds(event);
-                if (unconfirmed(event, confirmed)) {
-                    inDoubt.addAll(ids);
-                } else {
-                    ids.forEach(inDoubt::remove);
-                }
-            }
-            case "MIGRATION_ABORT", "ENTITY_DEPARTURE" -> WriteAheadLog.entityIds(event).forEach(inDoubt::remove);
-            default -> {
-            }
+            log.debug("Replaying MIGRATION_COMMIT: entity={}", entityId);
+            stateSink.onMigrationCommit(entityId);
         }
     }
 

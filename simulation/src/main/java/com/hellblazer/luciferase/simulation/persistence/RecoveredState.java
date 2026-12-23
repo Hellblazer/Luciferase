@@ -20,14 +20,10 @@ package com.hellblazer.luciferase.simulation.persistence;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 /**
  * State recovered from write-ahead log during crash recovery.
  * Contains the recovered events and metadata about the recovery process.
- * <p>
- * {@code inDoubt} holds the entities with a commit record that has no confirmation and that nothing later settled. The
- * log cannot say whether that record's force succeeded: they are not taken as committed.
  *
  * @author hal.hildebrand
  */
@@ -36,14 +32,12 @@ public record RecoveredState(
     List<Map<String, Object>> events,
     long totalEventsReplayed,
     int skippedEvents,
-    int skippedCorrupt,
-    Set<String> inDoubt
+    int skippedCorrupt
 ) {
 
     public RecoveredState {
         Objects.requireNonNull(checkpoint, "checkpoint must not be null");
         Objects.requireNonNull(events, "events must not be null");
-        inDoubt = Set.copyOf(inDoubt);
         if (totalEventsReplayed < 0) {
             throw new IllegalArgumentException("totalEventsReplayed must be non-negative");
         }
@@ -53,11 +47,6 @@ public record RecoveredState(
         if (skippedCorrupt < 0) {
             throw new IllegalArgumentException("skippedCorrupt must be non-negative");
         }
-    }
-
-    public RecoveredState(CheckpointMetadata checkpoint, List<Map<String, Object>> events,
-                          long totalEventsReplayed, int skippedEvents, int skippedCorrupt) {
-        this(checkpoint, events, totalEventsReplayed, skippedEvents, skippedCorrupt, Set.of());
     }
 
     /**

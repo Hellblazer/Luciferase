@@ -41,12 +41,41 @@ import java.util.concurrent.atomic.AtomicLong;
  * Provides append-only log file with thread-safe operations, fsync on critical events,
  * and log rotation by size. Uses JSONL format (JSON Lines) for human readability.
  *
- * LOG FORMAT (JSONL):
- * {"version":1,"timestamp":"2026-01-10T05:47:00Z","type":"ENTITY_DEPARTURE",...}
- * {"version":1,"timestamp":"2026-01-10T05:47:01Z","type":"VIEW_SYNC_ACK",...}
+ * LOG FORMAT:
+ * JSON Lines, one record a line, in segments node-{id}.log, node-{id}-1.log, ... read in that order.
+ * {"version":1,"type":"ENTITY_DEPARTURE","timestamp":"2026-01-10T05:47:00Z","sequence":1,...}
+ * Every record has version (1) and type; every one but SEGMENTS_REPLACED also has timestamp and sequence.
+ * <ul>
+ * <li>ENTITY_DEPARTURE: entityId, sourceBubble, targetBubble, state.</li>
+ * <li>MIGRATION_COMMIT: entityIds, one record for a whole migration ({@code BubbleMigrator}), or entityId
+ *     ({@link PersistenceManager#logMigrationCommit(UUID)}). Terminal: its entities have departed.</li>
+ * <li>MIGRATION_ABORT: entityIds. The departures before it are not moves.</li>
+ * <li>VIEW_SYNC_ACK: entityId, sourceBubble, success. DEFERRED_UPDATE: entityId, position, velocity.</li>
+ * <li>ELECTION_START: candidateId, term. VOTE_CAST: voterId, candidateId, term, vote. LEADER_ELECTED: leaderId, term.
+ *     TERM_INCREMENT: term.</li>
+ * <li>SEGMENTS_REPLACED: no other field. The first line of a segment that compaction wrote, or a clean stop that kept
+ *     open departures: no segment before it counts any longer.</li>
+ * </ul>
+ * <p>
+ * Reading a log that earlier code wrote (up to commit 14acc1b8, which had no MIGRATION_ABORT, no entityIds and no
+ * SEGMENTS_REPLACED): departures and single-entity commits read as they did. A compaction of that code cut short between
+ * its rename and its deletes has no marker to go by: both copies are read, and recovery can refuse the log for a
+ * non-monotonic sequence, as that code does.
+ * <p>
+ * That earlier code reading a log this code wrote:
+ * <ul>
+ * <li>ignores MIGRATION_ABORT, so a rolled-back move reads as open;</li>
+ * <li>skips a MIGRATION_COMMIT that has entityIds, so those moves read as open;</li>
+ * <li>never compacts such a move's records away;</li>
+ * <li>ignores SEGMENTS_REPLACED, so it reads a log caught between a rename and the deletes whole, and can refuse it;</li>
+ * <li>deletes the whole log at a clean stop, open departures included.</li>
+ * </ul>
+ * Do not downgrade a node whose log still holds records. The version stays 1: that code checks only that the field is
+ * there, never its value, so a new number would not make it refuse the log.
  *
  * DURABILITY:
- * - Every record is written through to the file as it is appended; a write that fails is cut back out of the file
+ * - Every record is written through to the file as it is appended; a record whose write or force fails is cut back out
+ *   of the file, unless the cut-back also fails
  * - Critical events (migration commit and abort) fsync immediately; the migrator forces its departures
  * - Non-critical events batch fsync every 100ms
  * - Log rotation at 10MB file size; a segment is forced before it is left
@@ -90,7 +119,8 @@ public class WriteAheadLog implements AutoCloseable {
             out.write(line);
         }
 
-        default void sync(FileDescriptor fd) throws IOException {
+        /** Force {@code file}, open as {@code fd}. */
+        default void sync(Path file, FileDescriptor fd) throws IOException {
             fd.sync();
         }
 
@@ -177,7 +207,8 @@ public class WriteAheadLog implements AutoCloseable {
      * Append event to log (thread-safe).
      * Automatically adds "sequence" field to event for ordering and filtering.
      * <p>
-     * The record is written to the file, not forced to disk. It is in the file whole, or, when this throws, not at all.
+     * The record is written to the file, not forced to disk. It is in the file whole, or, when this throws, not at all,
+     * unless the cut-back also fails: then whatever was written stays until a later append or rotation removes it.
      *
      * @param event Event data as map
      * @throws IOException if write fails
@@ -188,7 +219,8 @@ public class WriteAheadLog implements AutoCloseable {
     }
 
     /**
-     * {@link #append(Map)}, forced to disk before it returns. When this throws, the record is not in the file.
+     * {@link #append(Map)}, forced to disk before it returns. When this throws, because the write or the force failed, the
+     * record is not in the file, unless the cut-back also fails.
      *
      * @param event Event data as map
      * @throws IOException if the write or the force fails
@@ -221,18 +253,20 @@ public class WriteAheadLog implements AutoCloseable {
             // Half a line would be glued to the next record, and a record the caller was told had failed would be
             // replayed as done.
             try {
-                io.truncate(segment, before);
+                if (segment.length() > before) {
+                    io.truncate(segment, before);
+                    if (durably) {
+                        try {
+                            sync();          // the cut, too, should be on the disk
+                        } catch (IOException force) {
+                            e.addSuppressed(force);
+                        }
+                    }
+                }
             } catch (IOException truncation) {
                 uncut = before;
                 e.addSuppressed(truncation);
                 log.error("A failed record could not be cut back out of {}", currentLogFile, truncation);
-            }
-            if (durably && uncut < 0) {
-                try {
-                    sync();          // the cut, too, should be on the disk
-                } catch (IOException force) {
-                    e.addSuppressed(force);
-                }
             }
             throw e;
         }
@@ -249,6 +283,14 @@ public class WriteAheadLog implements AutoCloseable {
     }
 
     /**
+     * @return whether a record that failed is still in the file because it could not be cut back out. The next append,
+     * rotation or truncation tries again.
+     */
+    synchronized boolean holdsFailedRecord() {
+        return uncut >= 0;
+    }
+
+    /**
      * Force fsync to disk (thread-safe).
      *
      * @throws IOException if flush fails
@@ -260,7 +302,7 @@ public class WriteAheadLog implements AutoCloseable {
 
     private void sync() throws IOException {
         var startTime = clock.nanoTime();
-        io.sync(segment.getFD());
+        io.sync(currentLogFile, segment.getFD());
         var elapsed = clock.nanoTime() - startTime;
         log.trace("fsync completed in {}ns", elapsed);
     }
@@ -480,7 +522,7 @@ public class WriteAheadLog implements AutoCloseable {
             log.warn("Cutting a torn last record off {} ({} bytes)", currentLogFile, bytes.length - start);
             segment.setLength(start);
         }
-        segment.getFD().sync();
+        io.sync(currentLogFile, segment.getFD());
     }
 
     /**
@@ -533,8 +575,9 @@ public class WriteAheadLog implements AutoCloseable {
 
     /**
      * Truncate the write-ahead log: delete all log segment files and start an empty base log, retaining
-     * the checkpoint metadata. RDR-017 P3 (gate O1) clean-shutdown compaction — called by
-     * {@code PersistenceManager.closeClean()} after a head-sequence checkpoint. Under RDR-019 full-replay
+     * the checkpoint metadata. RDR-017 P3 (gate O1) clean-shutdown compaction: {@code PersistenceManager.closeClean()}
+     * reaches it through {@link #truncateKeepingOpenDepartures()} when nothing is open, after a head-sequence
+     * checkpoint. Under RDR-019 full-replay
      * semantics, recovery replays the ENTIRE retained log (it does not skip pre-checkpoint events);
      * discarding the segments here is safe because it leaves the log <em>empty</em>, so the next start's
      * full replay reads zero events — not because recovery would skip them. The high-water sequence
@@ -562,10 +605,9 @@ public class WriteAheadLog implements AutoCloseable {
     }
 
     /**
-     * {@link #truncate()} that keeps what no commit or abort record has closed: a departure of a move that nobody
-     * finished (a run that died in the middle of it, or could not write its abort), and a commit record whose force was
-     * never confirmed. Both are still there after a clean stop. With nothing to keep this is {@code truncate()}. A log
-     * with a corrupt line is left as it is, for recovery to refuse.
+     * {@link #truncate()} that keeps the departures no commit or abort record has closed: a move that nobody finished (a
+     * run that died in the middle of it, or could not write its abort) is still open after a clean stop. With nothing
+     * open this is {@code truncate()}. A log with a corrupt line is left as it is, for recovery to refuse.
      *
      * @throws IOException if the log cannot be read or rewritten
      */
@@ -574,14 +616,12 @@ public class WriteAheadLog implements AutoCloseable {
         cutBack();
 
         var logFiles = findLogFiles();
-        var closes = new Closes();
+        var lastClose = new HashMap<String, Integer>();
         var open = new ArrayList<Map<String, Object>>();
         try {
-            forEachEvent(logFiles, closes::note);
+            forEachEvent(logFiles, (position, event) -> noteClose(lastClose, position, event));
             forEachEvent(logFiles, (position, event) -> {
-                var type = event.get("type");
-                if (("ENTITY_DEPARTURE".equals(type) || "MIGRATION_COMMIT".equals(type))
-                    && !closes.spent(position, event)) {
+                if ("ENTITY_DEPARTURE".equals(event.get("type")) && !closedDeparture(lastClose, position, event)) {
                     open.add(event);
                 }
             });
@@ -601,7 +641,7 @@ public class WriteAheadLog implements AutoCloseable {
             for (var event : open) {
                 out.write((MAPPER.writeValueAsString(event) + System.lineSeparator()).getBytes(StandardCharsets.UTF_8));
             }
-            out.getFD().sync();
+            io.sync(tempFile, out.getFD());
         }
         segment.close();
         publish(tempFile, currentLogFile);
@@ -609,7 +649,7 @@ public class WriteAheadLog implements AutoCloseable {
         currentSize.set(segment.length());
         replaceWith(currentLogFile, logFiles);
 
-        log.warn("WriteAheadLog truncated for node {}, keeping {} open record(s)", nodeId, open.size());
+        log.warn("WriteAheadLog truncated for node {}, keeping {} open departure(s)", nodeId, open.size());
     }
 
     private byte[] replacementLine() throws IOException {
@@ -650,57 +690,24 @@ public class WriteAheadLog implements AutoCloseable {
         return single == null ? List.of() : List.of(single.toString());
     }
 
-    /**
-     * What the commit and abort records of a log, or of a part of it, have closed. A commit record that carries a
-     * {@code commitId} closes nothing until the {@code MIGRATION_CONFIRM} of that id is seen: it says its force
-     * succeeded. An abort record, and a commit record without an id, close by themselves.
-     */
-    private static final class Closes {
-        private final Map<String, Integer> lastClose = new HashMap<>();
-        private final Map<String, Map.Entry<Integer, List<String>>> unconfirmed = new HashMap<>();
+    private static boolean closesMoves(Map<String, Object> event) {
+        var type = event.get("type");
+        return "MIGRATION_COMMIT".equals(type) || "MIGRATION_ABORT".equals(type);
+    }
 
-        void note(int position, Map<String, Object> event) {
-            var type = event.get("type");
-            if ("MIGRATION_ABORT".equals(type)) {
-                close(position, entityIds(event));
-            } else if ("MIGRATION_COMMIT".equals(type)) {
-                if (event.get("commitId") instanceof String id) {
-                    unconfirmed.put(id, Map.entry(position, entityIds(event)));
-                } else {
-                    close(position, entityIds(event));
-                }
-            } else if ("MIGRATION_CONFIRM".equals(type)) {
-                var commit = unconfirmed.remove(String.valueOf(event.get("commitId")));
-                if (commit != null) {
-                    close(commit.getKey(), commit.getValue());
-                }
-            }
+    /** Keep, for each entity, the position of its last commit or abort record: it closes every departure before it. */
+    private static void noteClose(Map<String, Integer> lastClose, int position, Map<String, Object> event) {
+        if (closesMoves(event)) {
+            entityIds(event).forEach(id -> lastClose.put(id, position));
         }
+    }
 
-        private void close(int position, List<String> ids) {
-            ids.forEach(id -> lastClose.merge(id, position, Math::max));
+    private static boolean closedDeparture(Map<String, Integer> lastClose, int position, Map<String, Object> event) {
+        if (!"ENTITY_DEPARTURE".equals(event.get("type"))) {
+            return false;
         }
-
-        boolean closedNothing() {
-            return lastClose.isEmpty();
-        }
-
-        /** Whether the record at {@code position} has nothing left to say, once every record has been noted. */
-        boolean spent(int position, Map<String, Object> event) {
-            var type = event.get("type");
-            if ("MIGRATION_ABORT".equals(type) || "MIGRATION_CONFIRM".equals(type)) {
-                return true;
-            }
-            if ("MIGRATION_COMMIT".equals(type)
-                && !(event.get("commitId") instanceof String id && unconfirmed.containsKey(id))) {
-                return true;
-            }
-            if (!"MIGRATION_COMMIT".equals(type) && !"ENTITY_DEPARTURE".equals(type)) {
-                return false;
-            }
-            var ids = entityIds(event);
-            return !ids.isEmpty() && ids.stream().allMatch(id -> lastClose.getOrDefault(id, -1) > position);
-        }
+        var ids = entityIds(event);
+        return !ids.isEmpty() && lastClose.getOrDefault(ids.getFirst(), -1) > position;
     }
 
     private interface EventVisitor {
@@ -786,20 +793,19 @@ public class WriteAheadLog implements AutoCloseable {
             return new CompactionStats(0, 0, 0, 0, false);
         }
 
-        // Pass 1: what each entity's commit and abort records close. Departures are closed by position, not by count: an
-        // abort, or a departure left open by a crash, would make a count of departures and commits keep the wrong one.
-        // A close cannot be sealed while its departure is still in the active segment: the departure precedes it. A
-        // commit whose confirmation is not sealed yet closes nothing this time and is kept.
-        var closes = new Closes();
+        // Pass 1: where each entity's last commit or abort is. Departures are closed by position, not by count: an abort,
+        // or a departure left open by a crash, would make a count of departures and commits keep the wrong one. A close
+        // cannot be sealed while its departure is still in the active segment: the departure precedes it.
+        var lastClose = new HashMap<String, Integer>();
         int total;
         try {
-            total = forEachEvent(sealed, closes::note);
+            total = forEachEvent(sealed, (position, event) -> noteClose(lastClose, position, event));
         } catch (CompactionAbortException e) {
             log.warn("Compaction aborted for node {}: {} — leaving log intact for fail-loud recovery",
                      nodeId, e.getMessage());
             return new CompactionStats(sealed.size(), 0, 0, 0, true);
         }
-        if (closes.closedNothing()) {
+        if (lastClose.isEmpty()) {
             // Nothing closed anywhere in sealed → nothing prunable (every departure is open).
             // The seal already happened (harmless empty active segment).
             return new CompactionStats(sealed.size(), 0, total, 0, false);
@@ -809,11 +815,10 @@ public class WriteAheadLog implements AutoCloseable {
         var tempFile = logDirectory.resolve("node-" + nodeId + ".compact.tmp");
         var counts = new long[3]; // pruned, retained, watermark
         try (var fos = new FileOutputStream(tempFile.toFile(), false);
-             var ch = fos.getChannel();
              var out = new BufferedWriter(new OutputStreamWriter(fos, StandardCharsets.UTF_8))) {
             out.write(new String(replacementLine(), StandardCharsets.UTF_8));
             forEachEvent(sealed, (position, event) -> {
-                if (closes.spent(position, event)) {
+                if (closesMoves(event) || closedDeparture(lastClose, position, event)) {
                     counts[0]++;
                     if (event.get("sequence") instanceof Number n) {
                         counts[2] = Math.max(counts[2], n.longValue());
@@ -825,7 +830,7 @@ public class WriteAheadLog implements AutoCloseable {
                 counts[1]++;
             });
             out.flush();
-            ch.force(true);
+            io.sync(tempFile, fos.getFD());
         } catch (CompactionAbortException e) {
             log.warn("Compaction aborted (pass 2) for node {}: {} — leaving log intact", nodeId, e.getMessage());
             Files.deleteIfExists(tempFile);
