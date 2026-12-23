@@ -26,6 +26,7 @@ import com.hellblazer.luciferase.lucien.SubdivisionStrategy;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityManager;
+import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.balancing.NoOpTreeBalancer;
 import com.hellblazer.luciferase.lucien.balancing.TreeBalancer;
 import com.hellblazer.luciferase.lucien.geometry.AABBIntersector;
@@ -61,9 +62,6 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
 
     /** Maximum subdivision level */
     public static final int MAX_LEVEL = 21;
-
-    /** The most cells one bounded entity is filed in: a box reaching more of them is filed in coarser cells. */
-    private static final long MAX_SPANNING_CELLS = 1_000_000;
     
     private final float worldSize;
     private final int maxLevel;
@@ -393,8 +391,9 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     }
     
     /**
-     * File a bounded entity in every prism its box reaches. A box reaching more than {@value #MAX_SPANNING_CELLS} prisms
-     * at the level is filed in the prisms of a coarser one, and a box wholly outside the world at its position.
+     * File a bounded entity in every prism its box reaches. A box whose grid squares hold more prisms at the level than
+     * the spanning policy lets one entity span ({@link EntitySpanningPolicy#getMaxSpanNodes()}) is filed in the prisms
+     * of a coarser level, and a box wholly outside the world at its position.
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
@@ -408,6 +407,7 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
         var low = new int[3];
         var high = new int[3];
         var cellLevel = level;
+        var most = spanningPolicy.getMaxSpanNodes();
         while (true) {
             var cells = 1 << cellLevel;
             for (var axis = 0; axis < 3; axis++) {
@@ -416,7 +416,7 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
             }
             // two prisms to a square of the grid
             var count = 2.0 * (high[0] - low[0] + 1) * (high[1] - low[1] + 1) * (high[2] - low[2] + 1);
-            if (count <= MAX_SPANNING_CELLS || cellLevel == 0) {
+            if (count <= most || cellLevel == 0) {
                 break;
             }
             cellLevel--;

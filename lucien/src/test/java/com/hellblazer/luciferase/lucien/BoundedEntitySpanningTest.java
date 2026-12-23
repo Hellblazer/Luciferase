@@ -243,9 +243,18 @@ class BoundedEntitySpanningTest {
         // a box reaching out of the world is listed in the cells inside it
         var index = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), world, 21);
         var id = new LongEntityID(100);
-        index.insert(id, new Point3f(1, 1, 1), level, "box",
-                     new EntityBounds(new Point3f(-50, -50, -50), new Point3f(50, 50, 50)));
-        assertTrue(index.getEntitySpanCount(id) == keys.size(), "every cell: " + index.getEntitySpanCount(id));
+        var everywhere = new EntityBounds(new Point3f(-50, -50, -50), new Point3f(50, 50, 50));
+        index.insert(id, new Point3f(1, 1, 1), (byte) 2, "box", everywhere);
+        assertEquals(cellsAt(world, (byte) 2).size(), index.getEntitySpanCount(id), "every cell");
+
+        // one reaching more cells than an entity may span is listed in coarser cells
+        var coarse = new LongEntityID(101);
+        index.insert(coarse, new Point3f(1, 1, 1), (byte) 12, "box", everywhere);
+        var most = com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy.withSpanning().getMaxSpanNodes();
+        var spanned = index.getEntitySpanCount(coarse);
+        assertTrue(spanned > 1 && spanned <= most, "within the policy's limit of " + most + ": " + spanned);
+        assertTrue(index.bounding(new Spatial.Cube(15, 15, 15, 0.5f))
+                        .anyMatch(node -> node.entityIds().contains(coarse)), "the far corner lists it");
     }
 
     /** The keys of all the prisms at the level. */
