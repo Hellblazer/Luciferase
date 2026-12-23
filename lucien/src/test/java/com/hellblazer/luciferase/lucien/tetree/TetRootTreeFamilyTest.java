@@ -229,4 +229,37 @@ class TetRootTreeFamilyTest {
         double cx = p[3][0] - p[0][0], cy = p[3][1] - p[0][1], cz = p[3][2] - p[0][2];
         return ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
     }
+
+    /**
+     * A tet rooted hybrid tetrahedron (minimum tet level 0) may be in any of the six root trees, and its parent is the
+     * same one level 0 node.
+     */
+    @Test
+    void theOneNodeIsTheParentOfTetRootedHybridCellsToo() {
+        for (byte type = 0; type < 6; type++) {
+            var tree = Tet.rootTetrahedron(type).withMinTetLevel((byte) 0);
+            assertEquals(type, tree.type());
+            assertEquals(0, tree.minTetLevel());
+            assertEquals(type, tree.withMinTetLevel((byte) -1).type());
+            for (int child = 0; child < 8; child++) {
+                var cell = tree.child(child).withMinTetLevel((byte) 0);
+                var parent = cell.parent();
+                assertEquals(NODE, parent, "parent of " + cell);
+                assertEquals(0, parent.minTetLevel(), "the parent stays tet rooted");
+            }
+        }
+        var tets = 0;
+        var root = new Tet(0, 0, 0, (byte) 0, (byte) 0, (byte) 0);
+        for (int child = 0; child < 8; child++) {
+            for (int face = 0; face < 4; face++) {
+                var neighbor = root.child(child).withMinTetLevel((byte) 0).faceNeighborElement(face);
+                if (neighbor != null && neighbor.element() instanceof Tet tet) {
+                    assertEquals(NODE, tet.parent(), "parent of " + tet);
+                    tets++;
+                }
+            }
+        }
+        assertTrue(tets > 0, "some face neighbour is a tetrahedron");
+    }
+
 }

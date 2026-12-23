@@ -968,7 +968,16 @@ public class Tet implements Spatial.aabt, HybridElement {
      * This tetrahedron with a different {@code minTetLevel} (same geometry). RDR-010 metadata carrier.
      */
     public Tet withMinTetLevel(byte newMinTetLevel) {
-        return newMinTetLevel == minTetLevel ? this : new Tet(x, y, z, l, type, newMinTetLevel);
+        if (newMinTetLevel == minTetLevel) {
+            return this;
+        }
+        if (l == 0) {
+            // the public constructors accept only type 0 at level 0, and this may be another root tree's tetrahedron
+            assert newMinTetLevel == NO_TET_ANCESTOR || newMinTetLevel == 0 : "minTetLevel must be -1 or 0, got: "
+            + newMinTetLevel;
+            return new Tet(type, newMinTetLevel);
+        }
+        return new Tet(x, y, z, l, type, newMinTetLevel);
     }
 
     /**
@@ -1774,8 +1783,10 @@ public class Tet implements Spatial.aabt, HybridElement {
             int parentY = y & ~h;
             int parentZ = z & ~h;
             byte parentLevel = (byte) (l - 1);
-            byte parentType = computeParentType();
-            return new Tet(parentX, parentY, parentZ, parentLevel, parentType, minTetLevel);
+            // one node at level 0, whichever root tree the cell is in; a tet at level 1 here has minimum tet level 0
+            return parentLevel == 0 ? new Tet((byte) 0, minTetLevel)
+                                    : new Tet(parentX, parentY, parentZ, parentLevel, computeParentType(),
+                                              minTetLevel);
         }
 
         // Check if we have cached the parent of this Tet
