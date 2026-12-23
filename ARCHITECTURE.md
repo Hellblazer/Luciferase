@@ -206,7 +206,7 @@ Application code that wants them must construct them itself. `simulation/doc/ARC
 #### Entity migration
 
 - `CrossProcessMigration` implements the two-phase protocol, prepare and then commit. Its message types are in `simulation/von/MigrationProtocolMessages.java`.
-- `EntityMigrationStateMachine` has six states: `OWNED`, `MIGRATING_OUT`, `DEPARTED`, `GHOST`, `MIGRATING_IN` and `ROLLBACK_OWNED`. Listeners implement `MigrationStateListener`. A migration that times out or sees a view change rolls back.
+- `EntityMigrationStateMachine` has six states: `OWNED`, `MIGRATING_OUT`, `DEPARTED`, `GHOST`, `MIGRATING_IN` and `ROLLBACK_OWNED`. Listeners implement `MigrationStateListener`. A migration that times out or sees a view change rolls back, except that a view change leaves an outbound entity recovered from a log (no migration context) in `MIGRATING_OUT`. A rolled-back outbound entity returns to `OWNED` once the listeners have been told; an inbound one becomes `GHOST`. After `1 + maxRetries` rolled-back migrations (4 by default) an entity stays `OWNED` and is not sent again until `onViewChange()` or `resetRetries()`; nothing in `src/main` calls either yet (`Luciferase-ut59r`).
 - The default migration timeout is 8 seconds (`EntityMigrationStateMachine.Configuration`, `migrationTimeoutMs = 8000`).
 - `MigrationCoordinator` bridges the state machine and the two-phase protocol.
 - `EventReprocessor` detects gaps with a default gap timeout of 30 seconds (`Configuration.gapTimeoutMs`), keeps a bounded lookahead window (100 to 500 ms in its class example), and replays events in causal order.

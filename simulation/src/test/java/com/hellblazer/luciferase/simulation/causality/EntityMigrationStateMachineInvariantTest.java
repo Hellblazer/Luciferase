@@ -165,12 +165,14 @@ class EntityMigrationStateMachineInvariantTest {
     void getStateCountsHandlesRollbackOwnedWithoutThrowing() {
         var entityId = UUID.randomUUID();
         fsm.initializeOwned(entityId);
+        var duringRollback = countsDuringRollback();
         assertTrue(fsm.transition(entityId, EntityMigrationState.MIGRATING_OUT).success);
         assertTrue(fsm.transition(entityId, EntityMigrationState.ROLLBACK_OWNED).success);
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId));
 
         // Must not throw IllegalArgumentException (regression: total counted ROLLBACK_OWNED but no bucket did).
-        var counts = assertDoesNotThrow(fsm::getStateCounts);
+        // The entity is ROLLBACK_OWNED only while the listeners are being told, so the snapshot is taken there.
+        var counts = duringRollback.get();
+        assertNotNull(counts, "getStateCounts must succeed while an entity is ROLLBACK_OWNED");
         assertEquals(1, counts.rollbackOwned(), "ROLLBACK_OWNED entity must be counted");
         assertEquals(1, counts.total());
         assertEquals(0, counts.owned());
@@ -183,10 +185,12 @@ class EntityMigrationStateMachineInvariantTest {
         fsm.initializeOwned(entityId);
         assertTrue(fsm.transition(entityId, EntityMigrationState.MIGRATING_OUT).success);
 
+        var duringRollback = countsDuringRollback();
         fsm.onViewChange();
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId));
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId));
 
-        var counts = assertDoesNotThrow(fsm::getStateCounts);
+        var counts = duringRollback.get();
+        assertNotNull(counts, "getStateCounts must succeed while an entity is ROLLBACK_OWNED");
         assertEquals(1, counts.rollbackOwned());
         assertEquals(1, counts.total());
     }
@@ -203,14 +207,16 @@ class EntityMigrationStateMachineInvariantTest {
         fsm.initializeOwned(rollback);
         fsm.initializeOwned(migrating);
 
-        // rollback: OWNED -> MIGRATING_OUT -> ROLLBACK_OWNED (neither requires view stability)
-        assertTrue(fsm.transition(rollback, EntityMigrationState.MIGRATING_OUT).success);
-        assertTrue(fsm.transition(rollback, EntityMigrationState.ROLLBACK_OWNED).success);
-
         // migrating: OWNED -> MIGRATING_OUT (in-transition state)
         assertTrue(fsm.transition(migrating, EntityMigrationState.MIGRATING_OUT).success);
 
-        var counts = assertDoesNotThrow(fsm::getStateCounts);
+        // rollback: OWNED -> MIGRATING_OUT -> ROLLBACK_OWNED (neither requires view stability), seen from a listener
+        var duringRollback = countsDuringRollback();
+        assertTrue(fsm.transition(rollback, EntityMigrationState.MIGRATING_OUT).success);
+        assertTrue(fsm.transition(rollback, EntityMigrationState.ROLLBACK_OWNED).success);
+
+        var counts = duringRollback.get();
+        assertNotNull(counts);
         assertEquals(3, counts.total());
         assertEquals(counts.total(),
             counts.owned() + counts.migratingOut() + counts.departed()
@@ -218,5 +224,25 @@ class EntityMigrationStateMachineInvariantTest {
         assertEquals(1, counts.owned());
         assertEquals(1, counts.rollbackOwned());
         assertEquals(1, counts.migratingOut());
+    }
+
+    /** The state counts as a listener sees them at the moment of a rollback. */
+    private java.util.concurrent.atomic.AtomicReference<EntityMigrationStateMachine.StateCounts> countsDuringRollback() {
+        var seen = new java.util.concurrent.atomic.AtomicReference<EntityMigrationStateMachine.StateCounts>();
+        fsm.addListener(new MigrationStateListener() {
+            @Override
+            public void onEntityStateTransition(Object entityId, EntityMigrationState fromState,
+                                                EntityMigrationState toState,
+                                                EntityMigrationStateMachine.TransitionResult result) {
+                if (toState == EntityMigrationState.ROLLBACK_OWNED) {
+                    seen.set(fsm.getStateCounts());
+                }
+            }
+
+            @Override
+            public void onViewChangeRollback(int rolledBackCount, int ghostCount) {
+            }
+        });
+        return seen;
     }
 }
