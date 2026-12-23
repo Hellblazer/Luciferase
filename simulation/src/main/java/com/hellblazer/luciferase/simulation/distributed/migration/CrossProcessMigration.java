@@ -468,15 +468,16 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                       attempt.requestId, attempt.entityId, result, exception, e);
         }
         concluding.add(attempt);  // before it leaves the map, so that stop() finds it in one or the other
-        attempts.remove(attempt.requestId, attempt);
         var thread = Thread.currentThread();
         attempt.tellers.add(thread);  // the record's dependents are callers' futures too
         try {
+            // The record is complete before the attempt leaves the map: a repeat reads the outcome there
             if (exception != null) {
                 attempt.record.completeExceptionally(exception);
             } else {
                 attempt.record.complete(result);
             }
+            attempts.remove(attempt.requestId, attempt);
             tell(attempt, result, exception);
         } finally {
             attempt.tellers.remove(thread);

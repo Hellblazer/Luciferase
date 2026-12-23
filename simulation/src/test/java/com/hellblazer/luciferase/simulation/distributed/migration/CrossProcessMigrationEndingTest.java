@@ -332,6 +332,36 @@ class CrossProcessMigrationEndingTest {
         assertTrue(await(migration.migrate(id, ENTITY, a, b)).success(), "its real outcome is what was recorded");
     }
 
+    /**
+     * A repeat reads the outcome from the request's record. An attempt that left the count before its record was
+     * complete let such a repeat, made once the count had dropped, still be told the outcome was unknown.
+     */
+    @Test
+    void anAttemptIsTrackedUntilARepeatCanReadItsOutcome() throws Exception {
+        migration.stop();
+        var record = new AtomicReference<CompletableFuture<MigrationResult>>();
+        coordinator(new IdempotencyStore(60_000L) {
+            @Override
+            Claim claim(UUID requestId, String entityId, UUID sourceId, UUID destId, long now) {
+                var claim = super.claim(requestId, entityId, sourceId, destId, now);
+                if (claim.owner()) {
+                    record.set(claim.future());
+                }
+                return claim;
+            }
+        }, MigrationConfig.defaults());
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.onAdd = () -> block(inAdd, release);
+        migration.migrate(UUID.randomUUID(), ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var tracked = record.get().thenApply(result -> migration.getActiveEntityCount());
+
+        release.countDown();
+
+        assertEquals(1, tracked.get(60, TimeUnit.SECONDS), "left the count before its outcome could be read");
+    }
+
     @Test
     void anErrorFromTheStartFailsTheRequestAndIsRethrown() throws Exception {
         var id = UUID.randomUUID();
