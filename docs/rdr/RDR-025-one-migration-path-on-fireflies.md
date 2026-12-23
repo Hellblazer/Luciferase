@@ -930,6 +930,7 @@ does.
 | One member of four is silent | Decisions take about ten seconds until the membership changes (E2). Then three are left, and the path stops proposing (D9). What CHOAM does with batches already submitted is not known (E3); their entities stay frozen and are reported |
 | Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, except those already in an undecided batch or frozen for placement, which stay frozen. They are counted and reported |
 | The smaller side of a split | The same, for as long as it is cut off |
+| A node cannot apply a batch: applying it fails, or its `format` is unknown to the node | The node logs the reason, stops running every entity and exits. Fireflies removes it from the view, it is reported absent, and an operator can reassign its entities (D10). If every node fails on the same batch, all of them exit and the world ends |
 | Two processes are started on one identity directory | They would be one member twice: each opening batch closes the other's run, and both would run the same entities. The process holds a lock on a lock file in the directory while it runs (`FileChannel.tryLock`), and a second one on it does not start. A copy of the directory on another machine is not caught. Its sign is a node whose run is closed again and again, which is reported |
 | The log is lost while some nodes still run, because too few members stayed up | Transfers end for this cluster. Each node goes on running what its last map gives it. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A restarted node never forms a genesis by itself |
 
@@ -1417,8 +1418,8 @@ at the target, and both nodes run the entity for a moment.
   and E3 measure it.
 - **Risk**: an executor that differs between nodes splits the map silently.
   **Mitigation**: the rules read no outside state; the map writes a digest that
-  tests compare; the executor catches its own exceptions and stops the node's
-  transfers instead of going on.
+  tests compare; the executor catches its own exceptions, and the node then
+  stops running every entity and exits (see "Failures").
 - **Risk**: CHOAM refuses to reconfigure when more than 85% of the heap is in
   use (`support/ReconfigurationCoordinator.java:92-95`, `:145-157`), and a large
   simulation can reach that. **Mitigation**: an alert below that level.
@@ -1438,7 +1439,8 @@ at the target, and both nodes run the entity for a moment.
   repeats and resubmissions, entities whose owner and bubbles whose node are not
   in the view, transfers refused for too few members, repeated entity
   identifiers, a run closed by another opening, a padding mark that disagrees
-  with the placement.
+  with the placement. A node that exits because it cannot apply a batch says so
+  in its log output; the others report it as absent.
 - **Silent if done wrong**: a timer that gives a frozen entity back; an
   executor that reads the current view; a node that acts before its first batch
   is applied. The tests target all three.
@@ -1988,8 +1990,9 @@ The owner has not ruled on these. Accepting the RDR accepts them.
 13. If the log is lost while some nodes still run, transfers end until every
     node restarts as a new world (D5).
 14. A reassignment is refused when the lost node is in the current Fireflies
-    view, unless the request carries an explicit override, and when the
-    receiving node is not in it (D10).
+    view, unless the request carries an explicit override, and when the receiving node is not in it (D10).
+15. A node that cannot apply a batch stops running every entity and exits, and a
+    change of `format` needs a full stop and a new world.
 
 ### Contradiction Check
 
@@ -2038,9 +2041,9 @@ entity stores, and splits and merges.
 
 - **Versioning**: a new proto file. All nodes of a cluster must run the same
   rules for applying a batch, so a change of the rules needs a new `format`
-  value and a stop of transfers during an upgrade. The checkpoint carries the
-  same field. A node that meets a value it does not know stops applying batches
-  and proposing moves, and reports it.
+  value, a full stop and a new world. The checkpoint carries the same field. A
+  node that meets a value it does not know stops running every entity and exits
+  (see "Failures").
 - **Build tool compatibility**: the enforcer passed; `dependency:analyze` needs
   test scope in phase 1 and compile scope with the CHOAM `OwnershipLog` and the
   bootstrap in phase 3.
