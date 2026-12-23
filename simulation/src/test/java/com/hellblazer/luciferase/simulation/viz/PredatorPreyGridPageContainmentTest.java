@@ -54,7 +54,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * {@code HUNTER_BURST} for 50 ms, about 6 units) and {@code n} the ticks to a frame:
  * <ul>
  * <li>a settled entity (in one leaf at every tick around the instant) is inside that leaf's drawn box, exactly when
- *     there is a frame every tick, and within {@code n} ticks' travel otherwise;
+ *     there is a frame every tick, and within one tick's travel otherwise;
  * <li>an entity changing leaf is within {@code n} ticks' travel of the drawn box of a leaf it was in around that instant,
  *     unless one of those leaves is no longer listed (split, collapsed away or left empty);
  * <li>no entity is further than {@code n} ticks' travel from every outline. A box is the tight box of a leaf's records,
@@ -397,7 +397,7 @@ class PredatorPreyGridPageContainmentTest {
                    + result.getMember("gone").asInt() + " of them with a leaf gone)";
         assertTrue(renders > 100 && settled > settledAtLeast && changing > changingAtLeast, seen);
         double frame = travel * stride + 1e-3;
-        assertTrue(figure(result, "settledMax") <= (stride == 1 ? 1e-3 : frame), seen);
+        assertTrue(figure(result, "settledMax") <= (stride == 1 ? 1e-3 : travel), seen);
         assertTrue(figure(result, "ownMax") <= frame, seen);
         assertTrue(figure(result, "between") <= frame, seen);
         assertTrue(figure(result, "between") > 0.5, "some entity is between two boxes, so there is something to cover: "
@@ -412,7 +412,7 @@ class PredatorPreyGridPageContainmentTest {
         page.eval(SYNTHETIC);
         var stream = page.eval("globalThis").getMember("synthetic").execute(stride);
         assertContained("synthetic, " + stride + " ticks a frame",
-                        measure(stream.getMember("frames"), stream.getMember("ticks")), stride, SYNTHETIC_TRAVEL, 4000,
+                        measure(stream.getMember("frames"), stream.getMember("ticks")), stride, SYNTHETIC_TRAVEL, 5000,
                         200);
     }
 
