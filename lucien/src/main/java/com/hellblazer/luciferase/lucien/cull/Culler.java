@@ -109,7 +109,7 @@ implements FrustumCullProvider<Key, ID, Content> {
                 if (node == null || node.isEmpty()) {
                     return;
                 }
-                if (!frustumAdmitsNode(nodeIndex, node.getEntityIds(), frustum)) {
+                if (!frustumAdmitsNode(nodeIndex, node, frustum)) {
                     return;
                 }
                 node.getEntityIds().forEach(test);
@@ -149,16 +149,8 @@ implements FrustumCullProvider<Key, ID, Content> {
                         intersections.add(intersection);
                     }
                 };
-                callback.getFrustumTraversalOrder(frustum, cameraPosition).forEach(nodeIndex -> {
-                    var node = core.spatialIndex().get(nodeIndex);
-                    if (node == null || node.isEmpty()) {
-                        return;
-                    }
-                    if (!frustumAdmitsNode(nodeIndex, node.getEntityIds(), frustum)) {
-                        return;
-                    }
-                    node.getEntityIds().forEach(test);
-                });
+                callback.getFrustumAdmittedNodes(frustum, cameraPosition)
+                        .forEach(node -> node.getEntityIds().forEach(test));
                 // Entities a direct write moved are not in the nodes around their positions
                 core.entityManager().entitiesAwayFromNodes().forEach(test);
                 Collections.sort(intersections);
@@ -173,36 +165,21 @@ implements FrustumCullProvider<Key, ID, Content> {
     }
 
     @Override
-    public boolean frustumAdmitsNode(Key nodeIndex, java.util.Collection<ID> entityIds, Frustum3D frustum) {
+    public boolean frustumAdmitsNode(Key nodeIndex, SpatialNodeImpl<ID> node, Frustum3D frustum) {
         if (callback.doesFrustumIntersectNode(nodeIndex, frustum)) {
             return true;
         }
         // The cell is outside the frustum. An entity with a box may still reach in: it is filed under the cell of its
         // position, and its box is not limited to that cell. Test the union of the boxes (one conservative test; each
-        // entity gets its exact test afterwards). An entity without a box is a point in the cell, which the cell test
-        // has rejected, so an index that has never held a box has nothing to look at.
+        // entity gets its exact test afterwards), which the node keeps until its list or one of the boxes changes. An
+        // entity without a box is a point in the cell, which the cell test has rejected, so an index that has never
+        // held a box has nothing to look at.
         if (!core.entityManager().mayHaveBoundedEntities()) {
             return false;
         }
-        float loX = Float.MAX_VALUE, loY = Float.MAX_VALUE, loZ = Float.MAX_VALUE;
-        float hiX = -Float.MAX_VALUE, hiY = -Float.MAX_VALUE, hiZ = -Float.MAX_VALUE;
-        boolean any = false;
-        for (var entityId : entityIds) {
-            // The entity manager's own bounds, not the entity cache: a node that is rejected has entities the cull
-            // never otherwise reads, and filling a bounded cache with them evicts the entities it does read.
-            var bounds = core.entityManager().getEntityBounds(entityId);
-            if (bounds == null) {
-                continue;
-            }
-            any = true;
-            loX = Math.min(loX, bounds.getMinX());
-            loY = Math.min(loY, bounds.getMinY());
-            loZ = Math.min(loZ, bounds.getMinZ());
-            hiX = Math.max(hiX, bounds.getMaxX());
-            hiY = Math.max(hiY, bounds.getMaxY());
-            hiZ = Math.max(hiZ, bounds.getMaxZ());
-        }
-        return any && frustum.intersectsBounds(loX, loY, loZ, hiX, hiY, hiZ);
+        var union = node.boundsUnion(core.entityManager()::getEntityBounds);
+        return union != null && frustum.intersectsBounds(union.getMinX(), union.getMinY(), union.getMinZ(),
+                                                         union.getMaxX(), union.getMaxY(), union.getMaxZ());
     }
 
     @Override

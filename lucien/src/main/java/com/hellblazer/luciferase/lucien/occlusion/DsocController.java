@@ -771,7 +771,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                     if (node == null || node.isEmpty()) {
                         continue;
                     }
-                    if (!cullProvider.frustumAdmitsNode(nodeIndex, node.getEntityIds(), frustum)) {
+                    if (!cullProvider.frustumAdmitsNode(nodeIndex, node, frustum)) {
                         continue;
                     }
 
