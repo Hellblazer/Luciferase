@@ -599,16 +599,19 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
         || bounds.maxY() > worldSize || bounds.maxZ() > worldSize) {
             return null;
         }
-        // Only the prism holding the centre can hold the box, at each level
+        // Only a prism holding the centre, or for a flat box a point just below it, can hold the box, at each level
         var below = Math.nextDown(worldSize);
         var centre = new Point3f(Math.min(below, (bounds.minX() + bounds.maxX()) / 2),
                                  Math.min(below, (bounds.minY() + bounds.maxY()) / 2),
                                  Math.min(below, (bounds.minZ() + bounds.maxZ()) / 2));
+        var probes = holdingProbes(centre, bounds);
         for (int level = maxDepth; level >= 0; level--) {
-            var key = calculateSpatialIndex(centre, (byte) level);
-            var node = spatialIndex.get(key);
-            if (node != null && !node.isEmpty() && holds(key, bounds)) {
-                return new SpatialIndex.SpatialNode<>(key, new HashSet<>(node.getEntityIds()));
+            for (var probe : probes) {
+                var key = calculateSpatialIndex(probe, (byte) level);
+                var node = spatialIndex.get(key);
+                if (node != null && !node.isEmpty() && holds(key, bounds)) {
+                    return new SpatialIndex.SpatialNode<>(key, new HashSet<>(node.getEntityIds()));
+                }
             }
         }
         return null;

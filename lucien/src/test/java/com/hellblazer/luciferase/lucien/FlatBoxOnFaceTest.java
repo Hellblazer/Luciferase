@@ -88,6 +88,36 @@ class FlatBoxOnFaceTest {
         assertEquals(List.of(), missed.stream().limit(12).toList(), missed.size() + " queries missed the box");
     }
 
+    /**
+     * {@code enclosing} of a flat query box on a face whose only occupied cell is the one below it: the box is on that
+     * cell's far face, and its centre is filed in the cell above.
+     */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void enclosingFindsTheOccupiedCellBelowAFlatQuery(Index kind) {
+        var missed = new ArrayList<String>();
+        for (var face : FACES) {
+            for (var axis = 0; axis < 3; axis++) {
+                var low = new float[] { 2 * 2048 + 1500, 7 * 2048 + 100, 3 * 2048 + 500 };
+                var high = new float[] { low[0] + 100, low[1] + 100, low[2] + 100 };
+                low[axis] = face;
+                high[axis] = face;
+                var below = new float[] { (low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2 };
+                below[axis] -= 10;
+
+                var index = kind.create(false);
+                var id = new LongEntityID(1);
+                index.insert(id, point(below), kind.level, "below");
+
+                var enclosing = index.enclosing(new Spatial.aabb(low[0], low[1], low[2], high[0], high[1], high[2]));
+                if (enclosing == null || !enclosing.entityIds().contains(id)) {
+                    missed.add("axis " + axis + " face " + face);
+                }
+            }
+        }
+        assertEquals(List.of(), missed);
+    }
+
     private static void check(Index kind, boolean spanning, float[] low, float[] high, String what,
                               List<String> missed) {
         var index = kind.create(spanning);

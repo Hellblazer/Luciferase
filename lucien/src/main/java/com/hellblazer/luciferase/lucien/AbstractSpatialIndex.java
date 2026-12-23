@@ -2249,7 +2249,7 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * The finest occupied node whose cell holds the box, for an index whose cells of one level do not overlap: from the
-     * finest level that can hold the box up to the root, only the cell at the box's inner centre can.
+     * finest level that can hold the box up to the root, only a cell at one of the box's {@link #holdingProbes} can.
      *
      * @param box   the bounds to hold
      * @param holds whether the node's cell holds the whole of the box
@@ -2266,14 +2266,44 @@ implements SpatialIndex<Key, ID, Content>,
         var last = Math.nextDown(size);
         var centre = box.innerCentre();
         centre.set(Math.min(centre.x, last), Math.min(centre.y, last), Math.min(centre.z, last));
+        var probes = holdingProbes(centre, box);
         for (int level = findMinimumContainingLevel(box); level >= 0; level--) {
-            var key = calculateSpatialIndex(centre, (byte) level);
-            var node = spatialIndex.get(key);
-            if (node != null && !node.isEmpty() && holds.test(key, box)) {
-                return new SpatialIndex.SpatialNode<>(key, new HashSet<>(node.getEntityIds()));
+            for (var probe : probes) {
+                var key = calculateSpatialIndex(probe, (byte) level);
+                var node = spatialIndex.get(key);
+                if (node != null && !node.isEmpty() && holds.test(key, box)) {
+                    return new SpatialIndex.SpatialNode<>(key, new HashSet<>(node.getEntityIds()));
+                }
             }
         }
         return null;
+    }
+
+    /**
+     * The points at which the cells that may hold the box are looked up: its centre, and where the box is flat, the
+     * point just below the centre in each flat axis. A flat box on a face between cells is held by the cells on both
+     * sides of it, and the centre is filed in the upper one only.
+     */
+    protected static List<Point3f> holdingProbes(Point3f centre, VolumeBounds box) {
+        var probes = new ArrayList<Point3f>(8);
+        probes.add(centre);
+        var flat = new boolean[] { box.minX() == box.maxX(), box.minY() == box.maxY(), box.minZ() == box.maxZ() };
+        for (var axis = 0; axis < 3; axis++) {
+            var at = axis == 0 ? centre.x : axis == 1 ? centre.y : centre.z;
+            if (!flat[axis] || at <= 0) {
+                continue;
+            }
+            for (var i = probes.size() - 1; i >= 0; i--) {
+                var below = new Point3f(probes.get(i));
+                switch (axis) {
+                    case 0 -> below.x = Math.nextDown(at);
+                    case 1 -> below.y = Math.nextDown(at);
+                    default -> below.z = Math.nextDown(at);
+                }
+                probes.add(below);
+            }
+        }
+        return probes;
     }
 
     /** Whether the cube holds the whole of the box. */
