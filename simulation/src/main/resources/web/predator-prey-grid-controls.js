@@ -5,14 +5,15 @@
 
 /**
  * A switch for things in the scene that are made anew from time to time: the leaf outlines, the spheres and their labels,
- * the grid. They show when the switch is on and, when there is a `showToggle` checkbox, that is checked too. `objects()`
- * gives the things there are now, each with `visible`. `flip()` turns the switch over and returns it; `apply(object)` is
- * for one just made, so that a rebuild does not show what was hidden. `visible` is how the switch starts.
+ * the grid. They show when the switch is on; those of them that `isBox(object)` names, all by default, only while the
+ * `showToggle` checkbox, when there is one, is checked too. `objects()` gives the things there are now, each with
+ * `visible`. `flip()` turns the switch over and returns it; `apply(object)` is for one just made, so that a rebuild does
+ * not show what was hidden. `visible` is how the switch starts.
  */
-export function createLayerSwitch({ objects, visible = true, showToggle }) {
+export function createLayerSwitch({ objects, visible = true, showToggle, isBox = () => true }) {
     let on = visible;
     const apply = (object) => {
-        object.visible = on && (!showToggle || showToggle.checked === true);
+        object.visible = on && (!showToggle || !isBox(object) || showToggle.checked === true);
     };
     const applyAll = () => objects().forEach(apply);
     showToggle?.addEventListener('change', applyAll);
@@ -39,6 +40,36 @@ export function keyCommand(event) {
         return null;
     }
     return KEYS[String(event.key).toLowerCase()] ?? null;
+}
+
+/**
+ * The page's keydown listener: S turns the spheres over, B the leaf outlines, and X clicks the Show boxes checkbox, so
+ * that all that listens to it hears. B does nothing while the boxes are off, there being nothing to see it by.
+ */
+export function createKeyHandler({ spheres, boundaries, showToggle, log = () => {} }) {
+    const say = (what, on, key) => log(`${what} ${on ? 'shown' : 'hidden'} (press '${key}' to toggle)`);
+    return (event) => {
+        const command = keyCommand(event);
+        if (command === 'spheres') {
+            say('Bubble spheres', spheres.flip(), 'S');
+        } else if (command === 'boundaries' && showToggle.checked === true) {
+            say('Bubble outlines', boundaries.flip(), 'B');
+        } else if (command === 'boxes') {
+            showToggle.click();
+        }
+    };
+}
+
+/**
+ * Disables `dependents`, the controls that change only boxes, while the Show boxes checkbox is off. Nothing else of them
+ * changes, so each comes back as it was left.
+ */
+export function disableWithoutBoxes(showToggle, dependents) {
+    const apply = () => dependents.forEach((control) => {
+        control.disabled = showToggle.checked !== true;
+    });
+    showToggle.addEventListener('change', apply);
+    apply();
 }
 
 /**
@@ -105,6 +136,55 @@ export function createRecordingPanel({ buttons, status, time, now, setTimer, cle
                 status.style.display = 'none';
                 time.textContent = '00:00';
             }
+        }
+    };
+}
+
+/**
+ * One of the two recorders, `name` on the recording panel. `create(stream)` makes its MediaRecorder and `save(chunks)`
+ * keeps what was recorded. `start(stream)` records the stream; should the recorder not be made or not start, the
+ * stream's tracks are stopped, so that the browser stops capturing, the panel's buttons come back and the error is thrown
+ * on. A recorder also ends by itself (sharing ended from the browser, a failed encoder), and then does as `stop()` does.
+ */
+export function createCapture({ panel, name, create, save }) {
+    let current = null;
+    let source = null;
+    const release = (stream) => stream.getTracks().forEach((track) => track.stop());
+    return {
+        start: (stream) => {
+            let recorder;
+            const chunks = [];
+            try {
+                recorder = create(stream);
+                recorder.ondataavailable = (event) => {
+                    if (event.data.size > 0) {
+                        chunks.push(event.data);
+                    }
+                };
+                recorder.onstop = () => {
+                    // A later recording is not this one's to end.
+                    if (recorder === current) {
+                        release(stream);
+                        panel.stopped(name);
+                    }
+                    save(chunks);
+                };
+                recorder.start(100);   // data every 100 ms
+            } catch (error) {
+                release(stream);
+                panel.failed(name);
+                throw error;
+            }
+            current = recorder;
+            source = stream;
+            panel.started(name);
+        },
+        stop: () => {
+            if (current && current.state !== 'inactive') {
+                current.stop();
+                release(source);
+            }
+            panel.stopped(name);
         }
     };
 }
