@@ -672,12 +672,13 @@ it counts padding members like any other.
   after a checkpoint is restored. If a bubble is placed on a node with the mark,
   every node reports it and no node runs the bubble. The deployment corrects its
   list, or that node's setting, and starts again.
-- *Change.* A view change does nothing to the map. The only change that this
-  RDR makes is the one in an operator's reassignment, where the entry also holds
-  the lost node and its `source_run`. It is skipped if that run has changed, if
-  the bubble is no longer placed on the lost node, or if the receiving node is a
-  padding member or has no open run. Every other change belongs to the RDR on
-  bubble placement (D12).
+- *Change.* A view change does nothing to the map. The only change that this RDR
+  makes is the one in an operator's reassignment, where the entry also holds the
+  lost node and its `source_run`. It is skipped if that run has changed, if the
+  bubble is no longer placed on the lost node, or if the receiving node is a
+  padding member or has no open run. These rules read no view; the command does,
+  before it submits. Every other change belongs to the RDR on bubble placement
+  (D12).
 - *Lookup.* The node for a position is the one in the entry whose cell
   contains the position. A split refines a cell (RDR-018), so its bubbles stay
   on the node of the entry. Nothing here merges bubbles of two nodes.
@@ -1028,7 +1029,9 @@ The operator has to make sure that the lost node has stopped. A node that is cut
 off and still running goes on running its entities, and does not learn of the
 reassignment before it sees the log again. Until then two nodes run them. This
 is a way around "at most one owner", and the command says so before it does
-anything.
+anything. It also reads the current Fireflies view when it starts. It refuses a
+lost node that is in the view, unless the request carries an explicit override
+apart from `confirm`, and it refuses a receiving node that is not in the view.
 
 A cluster of four that has lost one node has three members, and D9 applies to
 the reassignment too: it has to wait until a fourth member has joined. If that
@@ -1048,7 +1051,7 @@ under `viz` already serve HTTP with Javalin (`viz/BubbleBoundsServer`,
 |---|---|
 | `GET /api/ownership`, `/api/placement`, `/api/batches`, each with an optional identifier | The List, Info and Verify columns of "Day 2 Operations", from the maps and the undecided batches of the node that is asked. The digest of a map comes with the node's current height |
 | `GET /api/reports` | The counters of "Failure Modes" and the latest reports |
-| `POST /api/reassign`, with the lost node and the receiving node | What it would move, and the warning above. With `confirm` it starts the command, whose progress and end are in the reports |
+| `POST /api/reassign`, with the lost node and the receiving node | What it would move, whether each of the two nodes is in the view, and the warning above. With `confirm` it starts the command, whose progress and end are in the reports, or refuses it as described above. A lost node that is in the view needs the override as well |
 
 - *Which node.* Any node answers for its reports and its undecided batches. The
   maps and a reassignment need a member that has applied its opening batch. It
@@ -1425,8 +1428,9 @@ at the target, and both nodes run the entity for a moment.
   before the approved removals are. The classes held under R10 stay unwired, so
   one path is in use.
 - **Risk**: an operator reassigns the entities of a node that still runs.
-  **Mitigation**: the command shows a warning and acts only when it is
-  confirmed; the automatic rule comes with bubble placement (D10).
+  **Mitigation**: the command shows a warning, acts only when it is confirmed,
+  and refuses a lost node that is in the view unless the operator overrides
+  that; the automatic rule comes with bubble placement (D10).
 
 ### Failure Modes
 
@@ -1713,9 +1717,12 @@ or a time.
   no step do two nodes run one, however far either lags, and an entity that
   never moved does not come back.
 - **Scenario**: the command is given at the entry point without `confirm`, with
-  it, with a `Host` that is not loopback and with an `Origin`. **Verify**: only
-  the second changes a map, the last two are refused, and the end of the command
-  is in the reports.
+  it, with a `Host` that is not loopback, with an `Origin`, with `confirm` for a
+  lost node that is in the view, the same with the override, and with `confirm`
+  for a receiving node that is not in the view. **Verify**: only the second and
+  the one with the override change a map, the others apart from the first are
+  refused, the first shows whether each node is in the view, and the end of the
+  command is in the reports.
 - **Scenario**: an operator reassigns the entities of a node that is cut off and
   still running. **Verify**: that node stops running them when it applies the
   block, and the maps are equal.
@@ -1980,6 +1987,9 @@ The owner has not ruled on these. Accepting the RDR accepts them.
     Fireflies view, and both must hold (D9).
 13. If the log is lost while some nodes still run, transfers end until every
     node restarts as a new world (D5).
+14. A reassignment is refused when the lost node is in the current Fireflies
+    view, unless the request carries an explicit override, and when the
+    receiving node is not in it (D10).
 
 ### Contradiction Check
 
@@ -1987,7 +1997,8 @@ The owner has not ruled on these. Accepting the RDR accepts them.
   as enough members stay up.
 - D3's "no entity lost" and in-memory stores: settled by D6.
 - D3's "at most one owner" and the reassignment of a lost node's entities:
-  settled by D10. The operator makes sure that the node has stopped.
+  settled by D10. The operator makes sure that the node has stopped, and the
+  command refuses one that is in the view unless he overrides that.
 - The owner approved the removal of `MigrationLogPersistence` (R1) and held that
   of the two-phase commit classes (R10), which use it. So it is removed together
   with them, or stays if they stay.
