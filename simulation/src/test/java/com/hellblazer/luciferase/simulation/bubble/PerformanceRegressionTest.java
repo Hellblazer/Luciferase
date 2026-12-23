@@ -14,6 +14,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Arrays;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -31,6 +32,19 @@ import static org.mockito.Mockito.*;
 class PerformanceRegressionTest {
 
     private static final Logger log = LoggerFactory.getLogger(PerformanceRegressionTest.class);
+
+    /** Untimed passes before the timed ones, so the timed ones run compiled code. */
+    private static final int QUEUE_WARMUP_PASSES = 5;
+    /** Odd, so the median is one of the samples. */
+    private static final int QUEUE_TIMED_PASSES  = 11;
+    /**
+     * Bound on the median pass of {@link #testPerformance1000QueueOps()} (Luciferase-8znoq.71). Rule: twice the median
+     * of the samples on the host of the weekly run, rounded up to one significant figure, and above the worst sample.
+     * A sample is one JVM's median pass. hellmini, lab-mac-m, 2026-12-23, 12 samples: median 26.2 ms, worst 26.9 ms
+     * (7 more under the weekly run's -Pperformance and 4 forks: worst 28.8 ms).
+     * Most of the time is the console appender: an overflowing queue logs two warnings for each update.
+     */
+    private static final double QUEUE_MEDIAN_BOUND_MS = 60;
 
     private OptimisticMigrator migrator;
     private FirefliesViewMonitor viewMonitor;
@@ -72,21 +86,47 @@ class PerformanceRegressionTest {
 
     @Test
     @Tag("performance")
-    @DisplayName("Performance target: <50ms for 1000 queue operations")
+    @DisplayName("Performance target: median time of 1000 queue operations after warm-up")
     void testPerformance1000QueueOps() {
-        var entity = UUID.randomUUID();
+        var warmupMs = new double[QUEUE_WARMUP_PASSES];
+        for (int pass = 0; pass < warmupMs.length; pass++) {
+            warmupMs[pass] = time1000QueueOps(pass);
+        }
+        var passMs = new double[QUEUE_TIMED_PASSES];
+        for (int pass = 0; pass < passMs.length; pass++) {
+            passMs[pass] = time1000QueueOps(warmupMs.length + pass);
+        }
+
+        var medianMs = median(passMs);
+        log.info("1000 queue ops: median {} ms; timed passes {}; warm-up passes {}", medianMs,
+                 Arrays.toString(passMs), Arrays.toString(warmupMs));
+
+        assertTrue(medianMs < QUEUE_MEDIAN_BOUND_MS,
+                   "1000 queues should be <" + QUEUE_MEDIAN_BOUND_MS + "ms, median was " + medianMs);
+    }
+
+    /** Times 1000 deferred updates to one freshly migrating entity; the setup and the checks are outside the clock. */
+    private double time1000QueueOps(int pass) {
+        var entity = new UUID(0L, pass);
         migrator.initiateOptimisticMigration(entity, bubbles[0].id());
 
         long startNs = System.nanoTime();
         for (int i = 0; i < 1000; i++) {
-            migrator.queueDeferredUpdate(entity, 
+            migrator.queueDeferredUpdate(entity,
                 new float[]{1.0f, 2.0f, 3.0f},
                 new float[]{0.0f, 0.0f, 0.0f});
         }
-        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+        long elapsedNs = System.nanoTime() - startNs;
 
-        assertTrue(elapsedMs < 50, "1000 queues should be <50ms, got " + elapsedMs);
-        log.info("✓ 1000 queue ops: {}ms", elapsedMs);
+        assertEquals(100, migrator.getDeferredQueueSize(entity), "the updates were queued, to the limit of 100");
+        migrator.discardDeferredUpdates(entity);
+        return elapsedNs / 1_000_000.0;
+    }
+
+    private static double median(double[] values) {
+        var sorted = values.clone();
+        Arrays.sort(sorted);
+        return sorted[sorted.length / 2];
     }
 
     @Test
