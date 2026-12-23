@@ -519,13 +519,13 @@ module defines it.
 | Field | Meaning |
 |---|---|
 | `format` | The version of the batch format and of the rules that apply it |
-| `node`, `run`, `sequence` | The batch identifier. `node` is the *member digest*, the hash of the member's identifier by which Delos names it; it survives a restart (D17). `run` is a random value chosen when the node starts; `sequence` counts batches in that run. Batch 0 holds no moves and *opens* the run |
+| `node`, `run`, `sequence` | The batch identifier. `node` is the *member digest*, the digest in the member's identifier, by which Delos names it; it survives a restart (D17). `run` is a random value chosen when the node starts; `sequence` counts batches in that run. Batch 0 holds no moves and *opens* the run |
 | `padding` | In batch 0 only: whether the node is a padding member, one that hosts no bubbles (D9) |
 | `placement` | A list of placement entries: the seed, in a batch 0, or the changes of a reassignment. Empty in every other batch |
 | `view_id`, `tick` | The Fireflies view and the source's tick. For logs and reports; no rule reads them |
 | `moves` | A list of moves |
 | `removals` | A list of removals |
-| `seen` | The height of the last block that the node had applied when it filled the batch. Rule 5 reads it |
+| `seen` | The height of the last applied block in the copy of the maps from which the node filled the batch. Rule 5 reads it |
 
 A *move* holds the entity identifier, the *ownership version* the source
 believes is current, the source and target nodes, the target bubble as the
@@ -719,19 +719,20 @@ entry, as the demo's stops at its base cells
 *Run* means that the node computes behaviour, moves the entity, or lets anything
 act on it. The source stops running the entity before it submits. The target
 starts after the block that decides. No node runs it in between, so no two nodes
-run it at once, whichever of them applies the block first. This assumes that one
-process has a node's identity (see "Failures"). The rule fails in one case, when
-an operator reassigns the entities of a node that is cut off and still running;
-see "Reassigning a lost node's entities".
+run it at once, whichever of them applies the block first. The rule fails in two
+cases. An operator reassigns the entities of a node that is cut off and still
+running (see "Reassigning a lost node's entities"), or two processes run on
+copies of one identity directory (see "Failures").
 
 A node that owns an entity whose bubble is placed on another node keeps it
 frozen and proposes it to that node. The entity is *frozen for placement*. This
 happens after a reassignment only. A node that comes back after one may host no
 bubble that could hold the entity. It keeps such entities in a list of its own,
-built from the snapshots in the map, and proposes them from there. The target
-bubble is the entry that the ownership map names for the entity or, if it never
-moved, the entry that covers the bubble that held it; the target node is the one
-on which that entry is placed.
+built from the snapshots in the map and from its own stores, which hold those
+that never moved, and proposes them from there. The target bubble is the entry
+that the ownership map names for the entity or, if it never moved, the entry
+that covers the bubble that held it; the target node is the one on which that
+entry is placed.
 
 #### The entity between proposal and decision
 
@@ -825,18 +826,24 @@ computes no behaviour. The tick that computes behaviour is
 in one process that holds the whole world.
 
 The node has one tick for all its bubbles. A `RealTimeController` of its own
-drives it, since the node may host no bubble to borrow one from. Each step ends
-for every bubble before the next begins:
+drives it, since the node may host no bubble to borrow one from. At its start
+the tick takes one copy of the two maps, with the height of the last applied
+block, and reads no other. Each step ends for every bubble before the next
+begins:
 
 1. Snapshot, advertise and send, as in RDR-024, among the bubbles of this node.
 2. Sense: behaviour is computed for the entities that the node runs.
 3. Apply: positions and velocities are written. An entity that left its cell for
    another bubble of this node moves there. One that left for a bubble of
-   another node is frozen and enters the batch. Removals and births happen in
-   this step too.
-4. The node submits the batch.
+   another node is frozen and enters the batch, but only in a world with a log
+   and four members. Births and removals happen in this step too; the behaviours
+   ask for them (`Perception.intend`, `behavior/Perception.java:244`). A removal
+   of an entity that is in the map freezes it and enters the batch, and step 5
+   deletes it. Only an entity that never moved is deleted at once.
+4. The node submits the batch, if it filled one.
 5. The effects of the blocks decided since the last tick are carried out on the
-   entity stores.
+   entity stores, and the bubbles that a seed or a reassignment gives to the
+   node or takes from it are built or dropped.
 
 RDR-024's code supplies steps 1 and 2: `BubbleSnapshot`, `Perception`,
 `EntityBehavior`, `GhostRule`, and `BubbleExchange` with its in-process
@@ -848,11 +855,14 @@ splits and merges in a cluster to their own RDR.
 
 #### Per tick: batching and back-pressure
 
-- A node submits at most one batch per tick, at the end of the apply phase. A
-  tick without crossings and removals submits nothing, with two exceptions: a
-  tombstone waits for the node and no undecided batch will release it (rule 5),
-  or the node has an entity that is frozen for placement and in no undecided
-  batch.
+- A node fills at most one new batch per tick, at the end of the apply phase. It
+  holds the crossings and removals of the tick, entities that are frozen for
+  placement and in no undecided batch, and the entries and moves of a
+  reassignment that the node was told to make. An undecided batch that is
+  submitted again, a withdrawal and the batch that opens a run are not counted.
+  A tick with nothing to put into a batch fills none, except when a tombstone
+  waits for the node and no undecided batch will release it (rule 5). An entity
+  frozen for placement calls for a batch only when the node may propose it now.
 - With a decision at 40 to 140 ticks, a node with crossings in every tick has
   that many batches undecided. A limit on undecided batches, set from the phase
   1 measurement, keeps this bounded. At the limit a node stops proposing.
@@ -926,7 +936,7 @@ does.
 
 A node keeps its identity across restarts (D17): its keys, its KERL (the log of
 the identifier's key events) and the identifier itself. The two maps name nodes
-by member digest, computed from that identifier (Delos
+by member digest, which is part of that identifier (Delos
 `ControlledIdentifierMember.java:33-36`), so a node gets its bubbles and
 entities back only under the same digest. `NodeBootstrap.resolveNodeId`
 (`von/NodeBootstrap.java:74-88`) derives the node UUID from the digest and is
@@ -983,14 +993,14 @@ members as rings (Delos `support/CombinerFSM.java:147-167`; read, not run).
 
 Only an operator does this (D10). He names the lost node and the node that gets
 its entities. The member that takes the command (see "The operator's entry
-point") submits an ordinary batch. Its placement entries put the lost node's
-bubbles on the receiving node, so that the entities have somewhere to run, and
-its moves have the lost node as their source, with the versions and snapshots
-from the submitter's map. Both carry the lost node's current run as
-`source_run`. The receiving node creates the bubbles empty and fills them from
-the snapshots. Rule 2 compares the source of a move with the map and does not
-ask who submitted the batch. Entities that never moved are not in the map and
-cannot be reassigned.
+point") submits ordinary batches, one per tick. Placement entries in the first
+put the lost node's bubbles on the receiving node, so that the entities have
+somewhere to run, and the moves have the lost node as their source, with the
+versions and snapshots from the submitter's map. Both carry the lost node's
+current run as `source_run`. The receiving node creates the bubbles empty and
+fills them from the snapshots. Rule 2 compares the source of a move with the map
+and does not ask who submitted the batch. Entities that never moved are not in
+the map and cannot be reassigned.
 
 The lost node can come back while the reassignment is undecided. The log then
 settles which of the two counts. If the reassignment comes first, the lost node
@@ -1000,22 +1010,25 @@ and the entries and moves are skipped: it keeps its bubbles and entities, and
 the command reports that they were not reassigned.
 
 A reassignment of any size goes on until the submitter's map gives the lost node
-no bubble and no entity. The first batch holds all placement entries. Later ones
-take the entities that did not fit and those that a move gave to the lost node
-between the filling of the first batch and its place in the log. Every batch
-carries the `source_run` with which the command started. The command stops, and
-reports what it has reassigned and what not, when the submitter's map shows
-another run for the lost node or when the bubble of a move is not placed on the
-receiving node, because its entry was skipped. The lost node can come back
-between two of these batches. Then it hosts no bubble and still owns some
-entities, which it proposes to the receiving node. A node that comes back after
-a reassignment hosts no bubbles until the RDR on bubble placement gives it some.
+no bubble and no entity but those left out. The first batch holds all placement
+entries. Until it is applied the command puts nothing into later batches and
+does not decide whether to stop. Later ones take the entities that did not fit
+and those that a move gave to the lost node between the filling of the first
+batch and its place in the log. Every batch carries the `source_run` with which
+the command started. An entity whose bubble is placed on a third node is left
+out. The command stops when the submitter's map shows another run for the lost
+node, or still places a bubble of the first batch on it, because the entry was
+skipped. The report at the end lists what was not reassigned. The lost node can
+come back between two of these batches. Then it hosts no bubble and still owns
+some entities, which it proposes to the receiving node. A node that comes back
+after a reassignment hosts no bubbles until another reassignment or the RDR on
+bubble placement gives it some.
 
 The operator has to make sure that the lost node has stopped. A node that is cut
 off and still running goes on running its entities, and does not learn of the
 reassignment before it sees the log again. Until then two nodes run them. This
-is the one way around "at most one owner", and the command says so before it
-does anything.
+is a way around "at most one owner", and the command says so before it does
+anything.
 
 A cluster of four that has lost one node has three members, and D9 applies to
 the reassignment too: it has to wait until a fourth member has joined. If that
@@ -1105,9 +1118,9 @@ machines keep running.
   bubble, the entity enters the batch of this tick instead. This replaces the
   migration oracle's cube grid.
 - *Applying.* Blocks arrive on CHOAM's thread. The map changes there. The
-  effects on the entity store are queued and carried out at the end of the tick,
-  after the batch is submitted, so the behaviour of a tick sees one state, as
-  RDR-024 requires.
+  effects on the entity stores and on the set of bubbles are queued and carried
+  out at the end of the tick, after the batch is submitted, so the behaviour of
+  a tick sees one state, as RDR-024 requires.
 - *Ghosts.* The source keeps the frozen entity in its store and goes on
   advertising it, so its neighbours still sense it. A bubble that takes
   ownership drops any ghost it holds of that entity, as RDR-024 phase 5 says.
@@ -1115,8 +1128,8 @@ machines keep running.
   both have the entity in their stores. No ghost goes from node to node in this
   RDR, so no third node sees it twice. The exchange of ghosts between nodes,
   which RDR-024 leaves as future work behind `BubbleExchange`, will need a rule
-  for it: accept a ghost only from the node that one's own map names as the
-  owner. RDR-024 itself does not change.
+  for it: accept a ghost of an entity that is in the map only from the node that
+  one's own map names as the owner. RDR-024 itself does not change.
 - *Not supplied.* An entity can be transferred before ghosts are exchanged
   between nodes, but bubbles on different nodes will not sense each other's
   entities until then.
@@ -1140,7 +1153,7 @@ Timeouts and view changes no longer roll an entity back.
 
 | Requirement (D3) | Met by |
 |---|---|
-| At most one owner | One order of moves for all nodes; the source stops before it proposes and the target starts after it applied. Limit: a reassignment while the lost node still runs (D10) |
+| At most one owner | One order of moves for all nodes; the source stops before it proposes and the target starts after it applied. Limits: a reassignment while the lost node still runs (D10), and two processes on copies of one identity directory |
 | No entity lost by a transfer | The state is in the log and in every map before the source deletes the entity. Limits: the log lasts as long as enough members stay up (D5), and a crash loses what was only in memory (D6) |
 | A late or repeated message cannot act on a newer attempt | Batch identifier and ownership version |
 | In-doubt entity resolved by who holds it | The log says who owns it. A restarted node reads the log up to its own first batch before it acts |
@@ -1192,11 +1205,12 @@ The reason for a removal is that the one path does the same job; the lack of a
 caller is not the reason.
 
 New code is small and has one job each: an `OwnershipLog` interface (submit a
-batch; deliver applied batches in order) with a CHOAM implementation in main
-code and a scripted one in the test tree; the ownership and placement maps with
-their rules; the node's tick over a set of bubbles, which fills a batch and
-applies decided ones; the operator's entry point; and the bootstrap that starts
-a member process.
+batch; deliver applied batches in order; state CHOAM's membership and the height
+of the last applied block) with a CHOAM implementation in main code and a
+scripted one in the test tree; the ownership and placement maps with their
+rules; the node's tick over a set of bubbles, which fills a batch and applies
+decided ones; the operator's entry point; and the bootstrap that starts a member
+process.
 
 #### Path 1
 
@@ -1499,8 +1513,9 @@ that phase 3 calls and does not write again:
   time its submission ends, until the map records it as applied or its run as
   closed; a withdrawal; or an empty batch for a tombstone. Inputs: the same,
   with the height of the last applied block, the crossings and removals of the
-  tick, the entities frozen for placement, which submissions have ended, the
-  members of the view and of CHOAM, and the limit on undecided batches.
+  tick, the entries and moves of a reassignment, the entities frozen for
+  placement, which submissions have ended, the members of the view and of CHOAM,
+  and the limit on undecided batches.
 
 No CHOAM, no threads, no `DistributedBubbleNode`. The minimum viable validation
 passes at the end. It loses submissions, so it needs the second function.
@@ -1598,8 +1613,9 @@ phase 3 builds.
 
 Invariants, stated so that a test can check them after every step:
 
-- **I1**: at most one node runs an entity. The one exception is a reassignment
-  while the lost node still runs (D10).
+- **I1**: at most one node runs an entity. The exceptions are a reassignment
+  while the lost node still runs (D10) and two processes on copies of one
+  identity directory.
 - **I2**: an entity that is in the map and was not removed is run by one node,
   or frozen at the owner by an undecided batch, or frozen for placement at the
   owner without one, or owned in the map by a node that has not caught up, is
