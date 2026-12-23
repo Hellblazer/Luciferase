@@ -207,20 +207,25 @@ class PredatorPreyGridBehaviourTest {
     private static final int COLLAPSE_FLOOR = 10, EVENT_FLOOR = 20;
 
     /**
-     * A hundred seconds of the demo (at the speed of its page): young ones have been born, neither species has run away
-     * or died back, and every animal born, taken and starved is accounted for. The long run is
-     * {@link PredatorPreyGridOracleLongTest}'s.
+     * 2,000 ticks of the demo, which is 100 simulated seconds and 50 s on its page: young of both kinds have been born,
+     * hunters have starved, neither species has run away or died back, and every animal born, taken and starved is
+     * accounted for. So short a run cannot tell the demo's rules from rules a little off them, which
+     * {@code PopulationRulesTest} pins; the long run is {@link PredatorPreyGridOracleLongTest}'s.
      */
     @Test
     @Timeout(value = 180, unit = TimeUnit.SECONDS)
     void theDemosPopulationsHoldAndTheirBooksBalance() throws Exception {
         var defaults = PredatorPreyGridSimulation.Config.defaults();
         int prey = defaults.groupCount() * defaults.preyPerGroup() + defaults.scatteredPrey();
-        for (var run : demoRuns()) {
+        var runs = demoRuns();
+        // Hunters are born seldom enough that a seed may see none this early.
+        assertTrue(runs.stream().mapToLong(DemoRun::hunterBirths).sum() > 0, "no hunter born: " + runs);
+        for (var run : runs) {
             assertEquals(prey + run.preyBirths() - run.catches(), run.prey(), run.toString());
             assertEquals(defaults.predators() + run.hunterBirths() - run.starved(), run.hunters(), run.toString());
             assertTrue(run.consistent(), run.toString());
             assertTrue(run.preyBirths() > 0 && run.catches() > 0, run.toString());
+            assertTrue(run.starved() > 0, run.toString());
             assertTrue(run.prey() > 1_700 && run.prey() < 2_300, run.toString());
             assertTrue(run.hunters() > 15 && run.hunters() < 60, run.toString());
         }

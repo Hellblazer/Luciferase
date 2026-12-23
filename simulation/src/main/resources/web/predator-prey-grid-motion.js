@@ -109,7 +109,9 @@ const YAW = 8;                           // smoothed yaw rate, positive turning 
 const PHASE = 9, BURST = 10, AMPLITUDE = 11, BEND = 12;
 const AGE = 13;                          // ms the entity has been shown
 const PX = 14, PY = 15, PZ = 16;         // position at the playhead
-const STATE_SIZE = 17;
+// ms of playback since the display reached the frame without the entity, over which it shrinks away; -1 until then
+const SHRINKING = 17;
+const STATE_SIZE = 18;
 
 // Offsets into the scratch array. The draw loop's helpers hand numbers to each other through it: a JavaScript engine
 // may put every fraction passed to or returned from a function it has not inlined on the heap.
@@ -139,7 +141,7 @@ function hash(id) {
  *   delayIntervals   how many frame intervals behind the newest frame the display runs (2)
  *   secondsPerTick   simulation seconds in one tick of the frame's tick number (0.05)
  *   minSpeed         slower than this, in units per second, an entity keeps its heading (1.5)
- *   scaleInMs        how long a new entity takes to grow to full size (400)
+ *   scaleInMs        how long a new entity takes to grow to full size, and one that has gone to shrink to nothing (400)
  *   species          per type, how it swims and turns ({@link SPECIES}; DEFAULT for a type it does not name)
  *   typeOf           entity -> the name of the group it is drawn in (its `type`, or 'DEFAULT')
  */
@@ -158,7 +160,7 @@ export function createEntityMotion(options = {}) {
 
     const tracks = new Map();       // id -> track
     let groups = new Map();         // type -> tracks in the newest frame, in its order
-    let leaving = new Map();        // type -> tracks the newest frame has not, still ahead of the playhead
+    let leaving = new Map();        // type -> tracks the newest frame has not, still to be drawn
     let skipped = 0;
 
     // The frames: their place on the timeline (ticks, or frame counts when a frame has no tick), newest at `seq`.
@@ -190,6 +192,7 @@ export function createEntityMotion(options = {}) {
     let simDt = 0;                  // simulation seconds the last advance moved
     let wallDt = 0;                 // wall ms the last advance covered
     let turnLimit = 0;              // the most a body turns in the last advance, whatever the simulation covered
+    let playedMs = 0;               // how much of the timeline the last advance played, as ms of the stream
 
     // The pair of frames the playhead is between, and the pairs either side of it that give the velocity.
     let atLo = 0, atHi = 0, atA = 0;
@@ -308,8 +311,8 @@ export function createEntityMotion(options = {}) {
     /**
      * Takes a frame's entities ({id, x, y, z, type}) that arrived at `now` (ms), with the frame's tick number if it has
      * one and whatever else of the frame is to be drawn on the same clock ({@link attached}). A new entity starts at its
-     * position; one not in the frame goes on being drawn until the playhead gets to the frame. An entry without an id or
-     * with a coordinate that is not a finite number is left out and counted by skipped().
+     * position; one not in the frame goes on being drawn until the playhead gets to the frame, and there shrinks away.
+     * An entry without an id or with a coordinate that is not a finite number is left out and counted by skipped().
      */
     function frame(entities, now, tick, attachment = null) {
         const hasTick = isNumber(tick);
@@ -375,11 +378,14 @@ export function createEntityMotion(options = {}) {
             }
             if (track.gone < 0) {
                 track.gone = seq;
+                track.goneTime = time;
             }
+            const shrunk = track.state[SHRINKING];
             // Nothing to wait for before the first render or after a restart, or for one that no earlier frame held, or
-            // once the history it would be drawn from has been written over.
-            if (restart || advancedAt === null || track.born >= track.gone || seq - track.gone >= HISTORY - 3
-                || (playhead !== null && playhead >= times[track.gone % HISTORY])) {
+            // that has shrunk to nothing. One the display has not reached is dropped once the history it would be drawn
+            // from has been written over, and one that was shrinking when the renders stopped some time after that.
+            if (restart || advancedAt === null || track.born >= track.gone || shrunk >= scaleInMs
+                || seq - track.gone >= (shrunk < 0 ? HISTORY - 3 : 2 * HISTORY)) {
                 tracks.delete(id);
             } else {
                 add(leaving, track.type, track);
@@ -404,9 +410,11 @@ export function createEntityMotion(options = {}) {
         state[FZ] = Math.cos(TWO_PI * random);
         state[UY] = 1;
         state[PHASE] = TWO_PI * random;
-        // born, seen, gone: the first and last frames that held it, and the first that did not (-1 while it is in the newest).
-        return { state, history: new Float64Array(3 * HISTORY), born: seq, seen: seq, gone: -1, type: '', serial: 0,
-                 step: 0 };
+        state[SHRINKING] = -1;
+        // born, seen, gone: the first and last frames that held it, and the first that did not (-1 while it is in the
+        // newest), with goneTime that frame's place on the timeline.
+        return { state, history: new Float64Array(3 * HISTORY), born: seq, seen: seq, gone: -1, goneTime: 0, type: '',
+                 serial: 0, step: 0 };
     }
 
     // The newest frame at or before `time`, as frame indices lo, hi and the fraction between them.
@@ -457,6 +465,7 @@ export function createEntityMotion(options = {}) {
             }
         }
         simDt = moved * (ticked ? secondsPerTick : msPerUnit / 1000);
+        playedMs = moved * msPerUnit;
         // Simulation seconds per wall second, as the stream has it: 1 without ticks, where the two are the same.
         const speed = ticked ? secondsPerTick * 1000 / msPerUnit : 1;
         turnLimit = maxTurnRate * Math.sqrt(Math.max(1, speed / TURN_SPEED)) * wallDt / 1000;
@@ -638,7 +647,7 @@ export function createEntityMotion(options = {}) {
 
     /**
      * Writes the entities of `type` as they are at `now`, in the order of the newest frame and then those that have left
-     * it since the playhead: for each, a column-major 4x4
+     * it and have not yet shrunk away: for each, a column-major 4x4
      * matrix into `matrices` (16 numbers: the body's +Z along its heading, +Y up, scaled by `scale`) and its body motion
      * into `swim` (3 numbers: tail-beat phase in radians, amplitude and bend as fractions of body length). An entity
      * that is not visible yet has scale 0. At most `max` are written. Returns how many.
@@ -652,17 +661,28 @@ export function createEntityMotion(options = {}) {
         let n = 0;
         for (let k = 0; k < all && n < max; k++) {
             const track = k < present ? group[k] : gone[k - present];
-            // The playhead has reached the frame that does not hold it.
-            if (k >= present && playhead !== null && playhead >= times[track.gone % HISTORY] - 1e-9) {
+            const s = track.state;
+            // The playhead has reached the frame that does not hold it: it stays as it last was and shrinks away.
+            const reached = k >= present && playhead !== null && playhead >= track.goneTime - 1e-9;
+            if (track.step !== step) {
+                if (!reached) {
+                    update(track, kind, bodyLength);
+                } else if (s[SHRINKING] < 0) {
+                    update(track, kind, bodyLength);        // once more, to bring it to its last place
+                    s[SHRINKING] = Math.max(0, playhead - track.goneTime) * msPerUnit;
+                } else {
+                    track.step = step;
+                    s[SHRINKING] += playedMs;
+                }
+            }
+            if (s[SHRINKING] >= scaleInMs) {
                 continue;
             }
             const i = n++;
-            if (track.step !== step) {
-                update(track, kind, bodyLength);
-            }
-            const s = track.state;
+            // Growing in and shrinking away follow the same curve.
             const grown = Math.min(1, s[AGE] / scaleInMs);
-            const size = scale * grown * grown * (3 - 2 * grown);
+            const left = 1 - Math.max(0, s[SHRINKING]) / scaleInMs;
+            const size = scale * grown * grown * (3 - 2 * grown) * left * left * (3 - 2 * left);
             const m = 16 * i;
             // Columns: right-handed side (up x heading), up, heading, position.
             matrices[m] = (s[UY] * s[FZ] - s[UZ] * s[FY]) * size;

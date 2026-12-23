@@ -228,6 +228,19 @@ class PredatorPreyGridPageBoxesTest {
                      rows(call("statusRows", status)));
     }
 
+    /** Born, caught and starved go beside the two counts, and are not shown a second time among the other rows. */
+    @Test
+    void thePredationRowsStandBesideTheCounts() {
+        var panels = call("statusPanels", call("statusRows", json("{\"tick\":4,\"bubbles\":[],\"catches\":7,\"births\":2,"
+                                                                 + "\"starved\":1}")));
+        assertEquals("Born=2;Caught=7;Starved=1;", rows(panels.getMember("beside")));
+        var below = rows(panels.getMember("below"));
+        assertTrue(below.startsWith("Tick=4;") && !below.contains("Born") && !below.contains("Caught")
+                   && !below.contains("Starved"), below);
+        assertEquals("", rows(call("statusPanels", call("statusRows", json("{\"bubbles\":[]}"))).getMember("beside")),
+                     "a status without the counters");
+    }
+
     @Test
     void theSpeedRowShowsTheSpeedAskedForAndWhatWasReachedWhenBehind() {
         assertEquals("Speed=3x", rows(call("statusRows", json("{\"bubbles\":[],\"playback\":{\"speed\":3,\"behind\":false}}")))

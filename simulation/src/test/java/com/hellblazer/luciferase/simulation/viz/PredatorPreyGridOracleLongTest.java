@@ -129,7 +129,8 @@ class PredatorPreyGridOracleLongTest {
     private record Bounds(long seed, long fewestPrey, long mostPrey, long fewestHunters, long mostHunters, long prey,
                           long hunters) {}
 
-    private static final long[] BOUNDS_SEEDS = { 42L, 1L, 2L, 3L, 5L, 7L };
+    // 42 is the page's seed; the rules were not tuned on the other three.
+    private static final long[] BOUNDS_SEEDS = { 42L, 23L, 101L, 1009L };
     private static final int    BOUNDS_TICKS = 48_000;
 
     private static Bounds bounds(long seed) {
@@ -165,9 +166,14 @@ class PredatorPreyGridOracleLongTest {
     }
 
     /**
-     * Luciferase-rfxk9: over twenty minutes of the demo at the speed of its page (48,000 ticks), on six seeds, neither
+     * Luciferase-rfxk9: over twenty minutes of the demo at the speed of its page (48,000 ticks), on four seeds, neither
      * species dies out or comes near to, and the prey stay well under the page's starting room of 2,500 of a kind. No
-     * rule of the demo reads a count of either species; these bounds are what its local rules come to.
+     * rule of the demo reads a count of either species; these bounds are what its local rules come to. A set that was
+     * turned down (a meal of 0.8 and a crowd of 50) takes the hunters past their ceiling.
+     * <p>
+     * The seeds run side by side, as many as there are processors, and there are four so that they run in one round on a
+     * GitHub runner of 4 vCPUs. A seed takes about 6 minutes on a Mac mini; on that runner expect 12 to 18 minutes (an
+     * estimate, not measured there), inside this class's 30-minute limit on a method.
      */
     @Test
     void theDemosPopulationsStayWithinBounds() throws Exception {

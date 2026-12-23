@@ -469,7 +469,8 @@ class PredatorPreyGridPageMotionTest {
 
     @Test
     void entitiesAreGroupedByTypeInFrameOrderAndGoneOnesAreForgotten() {
-        // Gone ones leave the count at once, and the drawing when the display reaches the frame without them.
+        // Gone ones leave the count at once, and the drawing once the display has reached the frame without them and
+        // played on while they shrink.
         var frame = motion.getMember("frame");
         var render = page.eval("globalThis").getMember("render");
         frame.execute(page.eval("[{ id: 'a', x: 1, y: 0, z: 0, type: 'PREY' }, { id: 'p', x: 7, y: 0, z: 0, "
@@ -487,28 +488,31 @@ class PredatorPreyGridPageMotionTest {
         assertEquals(0, motion.getMember("count").execute("PREDATOR").asInt());
         assertEquals(2, rows(render.execute(motion, "PREY", 50)).length, "the display has not got there");
         assertEquals(1, rows(render.execute(motion, "PREDATOR", 50)).length);
-        for (int now = 66; now <= 400; now += 16) {
+        for (int now = 66; now <= 800; now += 16) {
+            if (now % 48 == 2) {
+                frame.execute(page.eval("[{ id: 'a', x: 1, y: 0, z: 0, type: 'PREY' }]"), now, now / 24);
+            }
             render.execute(motion, "PREY", now);
         }
-        assertEquals(1, rows(render.execute(motion, "PREY", 401)).length, "and now it has");
-        assertEquals(0, rows(render.execute(motion, "PREDATOR", 401)).length);
+        assertEquals(1, rows(render.execute(motion, "PREY", 801)).length, "and now it has");
+        assertEquals(0, rows(render.execute(motion, "PREDATOR", 801)).length);
 
         // b comes back somewhere else: it is new, not on its way from where it was.
         frame.execute(page.eval("[{ id: 'a', x: 1, y: 0, z: 0, type: 'PREY' }, { id: 'b', x: 90, y: 0, z: 0, "
-                                + "type: 'PREY' }]"), 402, 18);
-        assertEquals(0, rows(render.execute(motion, "PREY", 402))[1][SIZE], "not shown until the display gets there");
-        for (int now = 416; now <= 900; now += 16) {
+                                + "type: 'PREY' }]"), 802, 36);
+        assertEquals(0, rows(render.execute(motion, "PREY", 802))[1][SIZE], "not shown until the display gets there");
+        for (int now = 816; now <= 1300; now += 16) {
             var b = rows(render.execute(motion, "PREY", now))[1];
             if (b[SIZE] > 0) {
                 assertEquals(90, b[X], 1e-4, "at " + now);
             }
         }
-        assertTrue(rows(render.execute(motion, "PREY", 1000))[1][SIZE] > 0);
+        assertTrue(rows(render.execute(motion, "PREY", 1400))[1][SIZE] > 0);
     }
 
-    /** A prey taken is drawn until the display reaches the frame without it, not a frame longer, and never further. */
+    /** A prey taken is whole until the display reaches the frame without it, and never goes further. */
     @Test
-    void anEntityThatIsGoneIsDrawnUntilTheDisplayReachesTheFrameWithoutIt() {
+    void anEntityThatIsGoneIsDrawnWholeUntilTheDisplayReachesTheFrameWithoutIt() {
         // b swims 1 unit a tick up to frame 19 (tick 38); frame 20 (tick 40) is the first without it.
         var renders = play("{ frames: 60, entities: (k) => { const out = [{ id: 'a', x: k, y: 0, z: 0, type: 'PREY' }]; "
                            + "if (k < 20) out.push({ id: 'b', x: 90, y: 2 * k, z: 0, type: 'PREY' }); return out; } }");
@@ -527,12 +531,74 @@ class PredatorPreyGridPageMotionTest {
                     drawnAfterItsFrameArrived++;
                 }
             } else {
-                assertEquals(1, r.prey().length, "gone at tick " + r.head());
+                // 400 ms of playback, at 25 ms a tick.
+                if (r.head() >= 56 + 1e-6) {
+                    assertEquals(1, r.prey().length, "gone at tick " + r.head());
+                }
                 assertEquals(r.head() / 2, r.prey()[0][X], 1e-3, "and the other is where it should be");
             }
         }
         assertTrue(drawnAfterItsFrameArrived >= 3, "it outlived the frame that dropped it by the delay: "
                                                    + drawnAfterItsFrameArrived);
+    }
+
+    /**
+     * The mirror of growing in: over 400 ms of the stream from the frame without it, and then no instance at all. At 33
+     * ms a frame, the fastest the demo sends, that is more frames than an entity's history outlasts an unreached one.
+     */
+    @Test
+    void anEntityThatIsGoneShrinksToNothingWhereItWasAndThenIsNotDrawn() {
+        for (int interval : new int[] { 50, 33 }) {
+            // Frame 100, tick 200, is the first without b, by when the frame interval has been measured. Two ticks a frame.
+            motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
+            var renders = play("{ frames: 150, arrival: (k) => 1000 + " + interval + " * k, "
+                               + "entities: (k) => { const out = [{ id: 'a', x: k, y: 0, z: 0, type: 'PREY' }]; "
+                               + "if (k < 100) out.push({ id: 'b', x: 90, y: 2 * k, z: 0, type: 'PREY' }); return out; } }");
+            double ticks = 400 / (interval / 2.0);
+            // At 33 ms a render falls unevenly between frames and the measured interval wanders a little.
+            double slack = interval == 50 ? 1e-4 : 0.01;
+            double last = 1;
+            int shrinking = 0;
+            boolean gone = false;
+            for (var r : renders) {
+                if (r.now() < 1500 || r.head() < 200) {
+                    continue;
+                }
+                var at = "at tick " + r.head() + ", " + interval + " ms a frame";
+                double part = (r.head() - 200) / ticks;
+                if (r.prey().length == 1) {
+                    assertTrue(part >= 1 - slack, "there until it has shrunk, not only " + at);
+                    gone = true;
+                    continue;
+                }
+                assertFalse(gone, "and does not come back, " + at);
+                var b = r.prey()[1];
+                double left = 1 - part;
+                assertEquals(left * left * (3 - 2 * left), b[SIZE], slack, at);
+                assertTrue(b[SIZE] <= last + 1e-9, "it only shrinks, " + at);
+                assertEquals(90, b[X], 1e-6, "where it was");
+                assertEquals(198, b[Y], 1e-3, "at its last place");
+                last = b[SIZE];
+                shrinking++;
+            }
+            assertTrue(gone, "it goes, " + interval + " ms a frame");
+            assertTrue(shrinking >= 20, "renders while it shrinks: " + shrinking);
+            assertTrue(last < 0.05, "to nothing: " + last);
+        }
+    }
+
+    /** The shrinking is part of the playback: while the display holds, for want of frames, so does it. */
+    @Test
+    void shrinkingHoldsWhileThePlaybackHolds() {
+        // Frames stop at 2150, four frames after the first without b: the playhead gets to the last of them and stays.
+        var renders = play("{ frames: 24, until: 3000, entities: (k) => { "
+                           + "const out = [{ id: 'a', x: k, y: 0, z: 0, type: 'PREY' }]; "
+                           + "if (k < 20) out.push({ id: 'b', x: 90, y: 0, z: 0, type: 'PREY' }); return out; } }");
+        var held = renders[renders.length - 1];
+        assertEquals(46, held.head(), 1e-6, "the newest frame's tick");
+        assertEquals(2, held.prey().length);
+        double left = 1 - 6 / 16.0;
+        assertEquals(left * left * (3 - 2 * left), held.prey()[1][SIZE], 1e-4, "6 of its 16 ticks through");
     }
 
     @Test

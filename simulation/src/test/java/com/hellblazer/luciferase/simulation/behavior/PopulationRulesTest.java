@@ -75,6 +75,17 @@ class PopulationRulesTest {
         return decide(behavior, sense("hunter", List.of(others), behavior.sensingRadius(), memory));
     }
 
+    /**
+     * The demo's rules as they were tuned over runs of 48,000 ticks and more (Luciferase-rfxk9). A run short enough for
+     * every build does not tell them from rules a little off them (a crowd limit of 50 for 45, a drain of 110 s for
+     * 150), so the values are pinned: change one only with a long run to go by
+     * ({@code PredatorPreyGridOracleLongTest}).
+     */
+    @Test
+    void theDemosRulesAreTheOnesTheLongRunsWereTunedWith() {
+        assertEquals(new Ecology(150.0f, 0.5f, 600_000, 1_500_000, 2_000_000, 1_700_000, 0, 4.0e-5f, 45), Ecology.DEFAULT);
+    }
+
     @Test
     void aMealFillsAHunterNoFurtherThanItsMost() {
         var rules = Ecology.DEFAULT;

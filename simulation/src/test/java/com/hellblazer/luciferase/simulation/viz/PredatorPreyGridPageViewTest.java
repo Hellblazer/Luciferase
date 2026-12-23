@@ -237,6 +237,22 @@ class PredatorPreyGridPageViewTest {
         assertEquals(2500, drawn.getMember("total").asInt());
         assertEquals(2510, drawn.getMember("drawn").asInt(), "the newest frame's and the ten on their way out");
         assertTrue(drawn.getMember("capacity").asInt() >= 2510, "the mesh grew for them");
+        // The stream goes on: the display gets to the frame, the ten shrink away, and their instances go with them.
+        int last = 2510, whileShrinking = 0;
+        for (int now = 1516, k = 11; now <= 2300; now += 16) {
+            if (now >= 1000 + 50 * k) {
+                run.invokeMember("frame", 11, 2510, 1000 + 50 * k, 2 * k);
+                k++;
+            }
+            int count = run.invokeMember("draw", now).getMember("drawn").asInt();
+            assertTrue(count == 2500 || count == 2510 && last == 2510, "at " + now + ": " + count + " after " + last);
+            if (count == 2510 && now > 1600) {
+                whileShrinking++;
+            }
+            last = count;
+        }
+        assertEquals(2500, last, "gone");
+        assertTrue(whileShrinking > 10, "drawn well after the display reached the frame: " + whileShrinking);
     }
 
     @Test

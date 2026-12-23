@@ -76,6 +76,20 @@ export function boxesById(entityBoxes) {
     return boxes;
 }
 
+// The rows that stand beside the prey and predator counts, in this order.
+const PREDATION_ROWS = ['Born', 'Caught', 'Starved'];
+
+/**
+ * Where the rows of statusRows() go: `beside` the prey and predator counts, what was born, caught and starved over the
+ * run; `below`, the rest in the order given. A status that does not carry the counters leaves `beside` empty.
+ */
+export function statusPanels(rows) {
+    return {
+        beside: PREDATION_ROWS.flatMap((label) => rows.filter((row) => row[0] === label)),
+        below: rows.filter((row) => !PREDATION_ROWS.includes(row[0]))
+    };
+}
+
 /**
  * The rows of the status panel, [label, text] pairs, from the JSON of /api/status: the sums over the leaves of the
  * ghosts held and sent, the leaves with an empty box, and the run's counters. A field the status lacks shows as a dash.
