@@ -1423,13 +1423,14 @@ at the target, and both nodes run the entity for a moment.
   forms a genesis by itself, and the fix belongs in Delos.
 - **Risk**: two limits of CHOAM beside D5's, reported by the Delos PR 117
   investigation of 2026-12-23 on Delos main `14642eae` and not reproduced here.
-  A joining node that is two or more checkpoints behind fails for good; with one
-  checkpoint it does too, until PR 117 is merged and released. And a node that
-  failed to join was seated on the next committee without a consensus key, after
-  which no block was accepted, so one such node can stop transfers for the whole
-  world until a restart. **Mitigation**: none here. Phase 1 shows whether 0.5.1
-  does the same (A4), and the repair belongs in Delos, where the owner's
-  decision is pending.
+  A member that accepts a new checkpoint deletes blocks that a joining node was
+  still told to fetch, and the joining node then fails for good. PR 117, neither
+  merged nor released, repairs this for one checkpoint of lag; at two or more it
+  stays. And a node that failed to join was seated on the next committee without
+  a consensus key, after which no block was accepted, so one such node can stop
+  transfers for the whole world until a restart. **Mitigation**: none here.
+  Phase 1 shows whether 0.5.1 does the same (A4), and the repair belongs in
+  Delos, where the owner's decision is pending.
 - **Risk**: phase 1 finds behaviour that this design cannot live with.
   **Mitigation**: phase 3 waits for E1 to E6 and A4, and nothing is removed
   before.
@@ -1921,11 +1922,11 @@ as described above, whatever E4 finds.
 - **E3. Four members falling to three or two.** Remove one member of a running
   cluster of four from the Fireflies view. Show the state of CHOAM on the other
   three, what happens to batches already submitted, and whether the same log
-  goes on when a fourth member joins again. Then stop two of four and start them
-  again with empty block stores, and separately split four into two and two and
-  heal the split. Show each time whether the same log goes on. The source
-  suggests a failed state (`Producer.java:382`,
-  `ReconfigurationCoordinator.java:205-213`).
+  goes on when a fourth member joins again. The source suggests a failed state
+  (`Producer.java:382`, `ReconfigurationCoordinator.java:205-213`). Then stop
+  two of four and start them again with empty block stores, and separately split
+  four into two and two and heal the split. Show each time whether the same log
+  goes on.
 - **E4. Repeats and losses.** Count the transactions applied more than once and
   those never applied, under load, across a view change and across a checkpoint.
   Show that a repeat stands at the same place in every node's log, how many
@@ -1946,12 +1947,13 @@ as described above, whatever E4 finds.
   from disk. Show that it has the same member digest, that the restorer is
   called and that the member then holds the same state as the others. So far no
   run has reached the restorer. Show also that the member has caught up when its
-  map holds its own first batch, by comparing its height with the heights that
-  the others report, since `active()` does not show it. Then repeat the rejoin
-  two checkpoints behind, and show whether the member joins and, if it does not,
-  whether the others still accept blocks after the next reconfiguration. Both
-  were reported to fail on Delos main (Delos PR 117 investigation, 2026-12-23),
-  with "Insufficient BFT validators: 3 remaining of 4"; not reproduced here.
+  state holds the first transaction that it submitted after the restart, by
+  comparing its height with the heights that the others report, since `active()`
+  does not show it. Then repeat the rejoin two checkpoints behind, and show
+  whether the member joins and, if it does not, whether the others still accept
+  blocks after the next reconfiguration. Both were reported to fail on Delos
+  main (Delos PR 117 investigation, 2026-12-23), with "Insufficient BFT
+  validators: 3 remaining of 4"; not reproduced here.
 
 ### Required follow-up edits by the owner
 
