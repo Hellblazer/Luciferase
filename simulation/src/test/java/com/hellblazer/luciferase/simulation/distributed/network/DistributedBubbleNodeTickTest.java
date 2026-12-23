@@ -49,6 +49,7 @@ class DistributedBubbleNodeTickTest {
     private EnhancedBubble bubble;
     private EntityMigrationStateMachine fsm;
     private OptimisticMigratorImpl migrator;
+    private EnhancedBubbleMigrationIntegration integration;
     private FakeNetworkChannel channel;
     private DistributedBubbleNode node;
 
@@ -62,8 +63,8 @@ class DistributedBubbleNodeTickTest {
         fsm = new EntityMigrationStateMachine(viewMonitor, EntityMigrationStateMachine.Configuration.defaultConfig(),
                                               clock);
         migrator = new OptimisticMigratorImpl();
-        var integration = new EnhancedBubbleMigrationIntegration(bubble, fsm, new MigrationOracleImpl(2, 2, 2),
-                                                                 migrator, viewMonitor, 3);
+        integration = new EnhancedBubbleMigrationIntegration(bubble, fsm, new MigrationOracleImpl(2, 2, 2),
+                                                             migrator, viewMonitor, 3);
         channel = new FakeNetworkChannel(nodeId);
         channel.setClock(clock);
         channel.initialize(nodeId, "localhost:1");
@@ -106,6 +107,34 @@ class DistributedBubbleNodeTickTest {
         node.processTick();
         assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId),
                      "A migration that stalled past its deadline must be rolled back by the tick");
+    }
+
+    @Test
+    @DisplayName("processTick times out a stalled inbound migration to GHOST, once")
+    void processTickTimesOutStalledInboundMigrationToGhost() {
+        var entityId = UUID.randomUUID();
+        fsm.initializeOwned(entityId);
+        assertTrue(fsm.transition(entityId, EntityMigrationState.MIGRATING_OUT).success);
+        assertTrue(fsm.transition(entityId, EntityMigrationState.DEPARTED).success);
+        assertTrue(fsm.transition(entityId, EntityMigrationState.GHOST).success);
+        assertTrue(fsm.transition(entityId, EntityMigrationState.MIGRATING_IN).success);
+        var timeoutMs = migrationTimeoutMs(entityId);
+
+        // The view needs 3 stable ticks to commit, so the deadline passes with the migration still inbound
+        clock.advance(timeoutMs - 1);
+        node.processTick();
+        assertEquals(EntityMigrationState.MIGRATING_IN, fsm.getState(entityId),
+                     "One millisecond inside the deadline the migration must stand");
+
+        clock.advance(1);
+        node.processTick();
+        assertEquals(EntityMigrationState.GHOST, fsm.getState(entityId),
+                     "A stalled inbound migration must be abandoned: the source still owns the entity");
+
+        node.processTick();
+        assertTrue(integration.getMetrics().contains("timeouts=1,"),
+                   "One stalled migration is one timeout, not one per tick: " + integration.getMetrics());
+        assertEquals(0, fsm.getTotalFailedTransitions(), "The timeout must ask only for a transition the FSM allows");
     }
 
     @Test

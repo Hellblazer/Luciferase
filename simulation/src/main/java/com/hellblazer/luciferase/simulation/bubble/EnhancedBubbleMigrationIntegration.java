@@ -323,7 +323,9 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
 
     /**
      * Process timed-out migrations (default 8 seconds).
-     * Called each tick to check for migrations stuck in MIGRATING_OUT/MIGRATING_IN states.
+     * Called each tick to check for migrations stuck in MIGRATING_OUT/MIGRATING_IN states. A stalled
+     * outbound migration returns to the source (ROLLBACK_OWNED); a stalled inbound one is abandoned
+     * (GHOST), since the source still owns the entity (Luciferase-8znoq.72).
      */
     private void processTimeouts() {
         try {
@@ -339,8 +341,12 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
                 if (entityId instanceof UUID uuid) {
                     optimisticMigrator.rollbackMigration(uuid, "timeout");
 
-                    // Drive the FSM rollback for THIS entity only.
-                    migrationFsm.transition(uuid, EntityMigrationState.ROLLBACK_OWNED);
+                    // Drive the FSM rollback for THIS entity only. The two directions end in different states;
+                    // the FSM rejects ROLLBACK_OWNED from MIGRATING_IN.
+                    var abandoned = migrationFsm.getState(uuid) == EntityMigrationState.MIGRATING_IN
+                                    ? EntityMigrationState.GHOST
+                                    : EntityMigrationState.ROLLBACK_OWNED;
+                    migrationFsm.transition(uuid, abandoned);
 
                     // Send rollback event
                     sendEntityRollbackEvent(uuid, "timeout");
