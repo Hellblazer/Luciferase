@@ -443,6 +443,21 @@ removed. `DynamicForestManager.removeTree` moves what a child holds; `Forest.rem
   it. It takes plain indexes and cannot see split trees.
 - Query load is recorded with `recordQuery`. `getMetrics()` returns per-tree `TreeLoadMetrics`.
 
+## Queries, moves and locks
+
+An entity goes from one tree to another in five places: a split or merge of an `AdaptiveForest`, a split, merge or tree
+removal by `DynamicForestManager`, a migration by `ForestEntityManager.updatePosition`, a migration by
+`ForestLoadBalancer.executeMigration` and a change of level in a `HierarchicalForest`. Each takes the entity out of one
+index and puts it in the other inside the forest's `MoveGate`, with its content, box, collision shape and dynamics, and
+every query of `Forest`, `ForestSpatialQueries` and `HierarchicalForest` waits out the move in progress. `routeQuery`
+returns trees, not entities, and takes no lock.
+
+A query takes the gate and then one index's read lock at a time. A move takes the gate and both indices' write locks,
+and gives all of them up and starts again when one is not free in time, so no cycle of waiting threads can pass through
+it. A traversal visitor runs under its index's read lock. It may query the forest. It may not change any tree of the
+forest (insert, remove, update, split, merge or migrate), and may not call a `ForestEntityManager`; a move out of or into
+the tree it is visiting is refused with an `IllegalStateException`, and the other changes would not return.
+
 ## Connectivity
 
 `TreeConnectivityManager` records how trees touch each other.

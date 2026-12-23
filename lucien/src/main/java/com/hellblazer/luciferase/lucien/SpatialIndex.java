@@ -582,6 +582,9 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     /**
      * Traverse the spatial tree using the visitor pattern. The visitor's {@code level} is the depth from the root:
      * each root node reports 0, whatever its key level. {@link TreeVisitor#getMaxDepth()} limits depth below the roots.
+     * <p>
+     * The visitor runs under the index's read lock, so it may not change the index. {@link MoveGate} says what it may do
+     * when the index is a tree of a forest.
      *
      * @param visitor  The visitor to apply to each node
      * @param strategy The traversal strategy to use
