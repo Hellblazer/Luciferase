@@ -119,7 +119,7 @@ class CommitteeVotingProtocolTest {
                 proposal.proposalId(), DigestAlgorithm.DEFAULT.digest("member-" + i), true, viewId));
         }
 
-        var result = assertTimeoutPreemptively(java.time.Duration.ofSeconds(90),
+        var result = assertTimeoutPreemptively(java.time.Duration.ofSeconds(60),
             () -> future.get(60, TimeUnit.SECONDS));
         assertTrue(result, "Committee-sized YES majority must reach quorum despite a 100-node cluster context");
     }

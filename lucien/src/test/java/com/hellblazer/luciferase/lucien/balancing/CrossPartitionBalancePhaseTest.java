@@ -46,9 +46,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * to GrpcBalanceExchangeTest.
  *
  * <p>The per-method {@code @Timeout} is a hang guard, not a speed bound (Luciferase-8znoq.56): 60 s. At 5 s it failed
- * on a CI runner that stalled the whole JVM for 5-6 s inside a method that only logs and returns. Three methods keep
- * 10 s: {@code testRoundTiming}, {@code testIdentifyRefinementNeeds_AsyncTimeout} (it waits out the production 5 s
- * request timeout) and {@code testIdentifyRefinementNeeds_IntegrationWithRealChecker}.
+ * on a CI runner that stalled the whole JVM for 5-6 s inside a method that only logs and returns. The same 60 s applies
+ * to {@code testIdentifyRefinementNeeds_AsyncTimeout}, which waits out the production 5 s request timeout.
  *
  * @author hal.hildebrand
  */

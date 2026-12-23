@@ -122,6 +122,21 @@ class BucketSchedulerEventDrivenTest {
     private final List<Throwable>                          uncaught     = new CopyOnWriteArrayList<>();
     private Thread.UncaughtExceptionHandler                handler;
 
+    /** The system clock, run ahead by {@code skew} nanoseconds. */
+    private static Clock aheadBy(AtomicLong skew) {
+        return new Clock() {
+            @Override
+            public long currentTimeMillis() {
+                return Clock.system().currentTimeMillis();
+            }
+
+            @Override
+            public long nanoTime() {
+                return Clock.system().nanoTime() + skew.get();
+            }
+        };
+    }
+
     @BeforeEach
     void setUp() {
         // Prime-Mover evaluates events on threads of its own: what escapes one reaches nobody but this handler
@@ -575,42 +590,90 @@ class BucketSchedulerEventDrivenTest {
     @Test
     void aRestartOwesNoPollsForTheTimeStoodStopped() {
         var skew = new AtomicLong();
-        scheduler.setWallNanosForTesting(() -> System.nanoTime() + skew.get());
+        scheduler = new BucketScheduler<>(rollback, barrier, this::createCheckpoint, processed::add, controller,
+                                          aheadBy(skew));
+        scheduler.setClock(clock);
         scheduler.start();
         awaitMorePolls();
         scheduler.stop();
         var before = controller.getCurrentTime();
+        var hour = TimeUnit.HOURS.toNanos(1);
 
-        skew.set(TimeUnit.HOURS.toNanos(1));
-        scheduler.stop(); // a second call leaves the note of when the run stopped alone
-        scheduler.setStopWaitForTesting(Duration.ofMillis(1)); // the next poll is an hour out: do not wait for it
-        scheduler.start();
+        skew.set(hour);
+        try {
+            scheduler.start();
 
-        assertThat(controller.getCurrentTime() - before).isGreaterThanOrEqualTo(TimeUnit.HOURS.toNanos(1));
+            await().atMost(HANG_GUARD).until(() -> controller.getCurrentTime() - before >= hour);
+        } finally {
+            skew.set(0);
+        }
     }
 
-    /** A controller that another scheduler is running on has not fallen behind, and a restart leaves its time alone. */
+    /**
+     * The same when two schedulers share the controller and both were stopped: the other's polls after this one's
+     * stop() do not make the restart think the controller has been kept up to date.
+     */
     @Test
-    void aRestartDoesNotMoveASharedControllersTime() {
+    void aRestartOnASharedControllerOwesNoPollsEither() {
         var skew = new AtomicLong();
-        scheduler.setWallNanosForTesting(() -> System.nanoTime() + skew.get());
+        scheduler = new BucketScheduler<>(rollback, barrier, this::createCheckpoint, processed::add, controller,
+                                          aheadBy(skew));
+        scheduler.setClock(clock);
         var other = newScheduler(processed::add);
-        other.setClock(new PolledClock()); // so that awaitMorePolls counts the polls of the restarted one only
+        var otherClock = new PolledClock(); // so that awaitMorePolls counts the polls of the first one only
+        other.setClock(otherClock);
         try {
             scheduler.start();
             other.start();
             awaitMorePolls();
             scheduler.stop();
-            var eventsAfterStop = controller.getTotalEvents();
-            await().atMost(HANG_GUARD).until(() -> controller.getTotalEvents() > eventsAfterStop + 5);
+            var seen = otherClock.reads.get();
+            await().atMost(HANG_GUARD).until(() -> otherClock.reads.get() >= seen + 5);
+            other.stop();
+            var before = controller.getCurrentTime();
+            var hour = TimeUnit.HOURS.toNanos(1);
 
-            skew.set(TimeUnit.HOURS.toNanos(1));
+            skew.set(hour);
             scheduler.start();
 
-            awaitMorePolls(); // posted on a controller moved on an hour, its first poll would be held back that long
+            await().atMost(HANG_GUARD).until(() -> controller.getCurrentTime() - before >= hour);
         } finally {
+            skew.set(0);
             other.shutdown();
         }
+    }
+
+    /** A controller that has run before is taken up where its time stands, not waited for from zero. */
+    @Test
+    void aControllerUsedBeforeDoesNotHoldBackTheFirstPoll() {
+        controller.setCurrentTime(TimeUnit.HOURS.toNanos(1));
+
+        scheduler.start();
+
+        awaitMorePolls();
+    }
+
+    /** A callback that stops, restarts and stops again is the poll in flight: no stop() of it waits for itself. */
+    @Test
+    void aPollMayStopAndRestartItsOwnScheduler() throws Exception {
+        var once = new AtomicBoolean(true);
+        var returned = new CountDownLatch(1);
+        scheduler = newScheduler(bucket -> {
+            if (once.compareAndSet(true, false)) {
+                scheduler.stop();
+                scheduler.start();
+                scheduler.stop();
+                returned.countDown();
+            }
+        });
+        scheduler.setStopWaitForTesting(Duration.ofMinutes(10));
+        bothReadyThrough(0L);
+
+        scheduler.start();
+
+        assertThat(returned.await(HANG_GUARD.toMillis(), TimeUnit.MILLISECONDS))
+            .as("a stop() within the poll waited for that poll").isTrue();
+        assertThat(uncaught).isEmpty();
     }
 
     /** shutdown() stops the controller, and one started again at once would lose the restarted run's first poll. */

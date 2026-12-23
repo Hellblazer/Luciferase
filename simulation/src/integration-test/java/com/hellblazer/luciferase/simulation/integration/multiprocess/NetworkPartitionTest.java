@@ -84,6 +84,8 @@ public class NetworkPartitionTest {
      * Phase 4: Verify recovery
      */
     @Test
+    // Above 60 s because the run is several child JVM starts and waits in turn, each with its own guard that says what it
+    // was waiting for; this only ends a run stuck outside them
     @Timeout(value = 180, unit = TimeUnit.SECONDS)
     void testPartitionAndRecovery() throws Exception {
         // Setup: Dynamic ports for gRPC servers
@@ -117,18 +119,8 @@ public class NetworkPartitionTest {
             .isTrue();
         System.out.println("✓ Entities spawned on both nodes");
 
-        // Both nodes report a count after spawning
-        assertThat(NodeLogs.pollForNewMarker(logFiles.get(0), "ENTITY_COUNT:", Duration.ofSeconds(60))).isTrue();
-        assertThat(NodeLogs.pollForNewMarker(logFiles.get(1), "ENTITY_COUNT:", Duration.ofSeconds(60))).isTrue();
-
-        // Verify initial state (both nodes running)
-        var initialNode1Count = parseEntityCount(0);
-        var initialNode2Count = parseEntityCount(1);
-        System.out.println("Initial state: Node1=" + initialNode1Count + ", Node2=" + initialNode2Count);
-        assertThat(initialNode1Count + initialNode2Count)
-            .as("Initial total should be around 20 entities")
-            .isGreaterThanOrEqualTo(18)  // Allow for migration
-            .isLessThanOrEqualTo(22);    // Allow for async race
+        var initialTotal = NodeLogs.matchedTotal(logFiles.get(0), 0, 0, logFiles.get(1), Duration.ofSeconds(60));
+        assertThat(initialTotal).as("every entity is on one of the two nodes").isEqualTo(20);
 
         // Phase 2: Simulate partition by killing Node 2
         System.out.println("\n=== Simulating Network Partition ===");
@@ -141,6 +133,8 @@ public class NetworkPartitionTest {
             node2Process.waitFor(2, TimeUnit.SECONDS);
         }
         System.out.println("✓ Node 2 killed");
+        var crashedLog = logFiles.get(1);
+        var lostWithNode2 = NodeLogs.held(crashedLog, 10);
 
         // Let Node 1 run alone during partition
         System.out.println("Waiting for Node 1 to report from the partition...");
@@ -158,6 +152,14 @@ public class NetworkPartitionTest {
         assertThat(duringPartitionCount)
             .as("Node 1 should maintain its entities during partition")
             .isGreaterThan(0);
+
+        var log0 = logFiles.get(0);
+        var sentBeforeRestart = NodeLogs.sent(log0);
+        var arrivedBeforeRestart = NodeLogs.arrived(log0);
+        assertThat(sentBeforeRestart).as("nothing in flight at the partition: what Node 1 sent, Node 2 took in")
+                                     .isEqualTo(NodeLogs.arrived(crashedLog));
+        assertThat(arrivedBeforeRestart).as("nothing in flight at the partition: what Node 2 sent, Node 1 took in")
+                                        .isEqualTo(NodeLogs.sent(crashedLog));
 
         // Phase 3: Heal partition by restarting Node 2
         System.out.println("\n=== Healing Partition ===");
@@ -180,10 +182,14 @@ public class NetworkPartitionTest {
             .as("Node 2 should be running after restart")
             .isTrue();
 
-        // Node 2's entities died with it and an entity sent to a dead peer is gone, so no total over both nodes holds.
-        // Each node's count matches its own record of what it sent and received.
+        // Nothing carries Node 2's entities across its death; an entity sent to it while it was dead is held by Node 1
+        // until the restarted node takes it, so the two nodes hold all the others
         NodeLogs.assertBooksBalance(logFiles.get(0), 10, Duration.ofSeconds(60));
         NodeLogs.assertBooksBalance(logFiles.get(1), 0, Duration.ofSeconds(60));
+        var total = NodeLogs.matchedTotal(log0, sentBeforeRestart, arrivedBeforeRestart, logFiles.get(1),
+                                          Duration.ofSeconds(60));
+        assertThat(total + lostWithNode2).as("every entity is on a node, but those Node 2 took down with it")
+                                         .isEqualTo(20L);
 
         System.out.println("✓ Network Partition and Recovery Test PASSED");
     }
@@ -231,11 +237,10 @@ public class NetworkPartitionTest {
         var finalCount = parseEntityCount(0);
         System.out.println("Final: Node1=" + finalCount + " entities");
 
-        // Node 1 should maintain its entities
+        // With no peer to take them, Node 1 holds every entity it has tried to send
         assertThat(finalCount)
-            .as("Node 1 should maintain its entities")
-            .isGreaterThanOrEqualTo(14)
-            .isLessThanOrEqualTo(16);
+            .as("Node 1 should keep its entities")
+            .isEqualTo(15);
 
         System.out.println("✓ Permanent Partition Test PASSED");
     }

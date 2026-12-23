@@ -84,7 +84,7 @@ class DistributedGhostManagerAsyncSyncTest {
         manager.addKnownProcess(3);
 
         try {
-            assertTimeoutPreemptively(java.time.Duration.ofSeconds(90),
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(60),
                                       manager::synchronizeWithAllProcesses,
                                       "parallel fan-out must complete promptly, not serialize");
             assertTrue(channel.allArrived, "all three flushes must run concurrently (arrival latch trips)");

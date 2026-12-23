@@ -121,7 +121,9 @@ public class NodeProcess {
                 shutdownLatch.countDown();
             }));
 
-            // Wait for shutdown; the cap only ends an orphaned node, and is longer than the launching test runs
+            // Wait for shutdown; the cap only ends an orphaned node, and is longer than the launching test runs.
+            // Reaching it is not a failure here, so the result is not read: the launching test judges the run from what
+            // this node printed, and ends the node itself
             System.out.println("[" + name + "] Running... (waiting for shutdown signal)");
             shutdownLatch.await(180, TimeUnit.SECONDS);
 

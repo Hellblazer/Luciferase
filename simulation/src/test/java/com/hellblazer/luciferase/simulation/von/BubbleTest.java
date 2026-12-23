@@ -404,7 +404,8 @@ class BubbleTest {
         // Then: Should receive response after retry
         assertThat(responseReceived.await(60, TimeUnit.SECONDS)).isTrue();
 
-        // Verify one retry, no sooner than the initial delay of 50ms
+        // Verify one retry, no sooner than the initial delay of 50ms. A lower bound only: a scheduled task is never run
+        // early by the clock the attempts are stamped with, and a slow host can only lengthen the gap
         assertThat(flaky.attemptGapsMs()).hasSize(1);
         assertThat(flaky.attemptGapsMs().get(0)).isGreaterThanOrEqualTo(50L);
 
@@ -455,7 +456,8 @@ class BubbleTest {
         // Verify no asymmetric relationship (bubble2 should not be in neighbor list)
         assertThat(bubble1.getNeighborState(id2)).isNull();
 
-        // Verify exponential backoff timing: each retry no sooner than its delay
+        // Verify exponential backoff timing: each retry no sooner than its delay. Lower bounds only, which a slow host
+        // cannot fail, so they stay in the default build
         var gaps = flaky.attemptGapsMs();
         assertThat(gaps).hasSize(4);
         assertThat(gaps.get(0)).isGreaterThanOrEqualTo(50L);

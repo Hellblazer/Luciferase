@@ -69,6 +69,7 @@ public class VolumeAnimator implements AutoCloseable {
     private static final float  WORLD_SCALE = 32200f; // Scale for normalizing world coords to [0,1]
 
     private volatile Clock   clock         = Clock.system();
+    private volatile boolean closed; // close() was called: the controller is not started again
     /** Thread that called start() and owns the Kairos ThreadLocal binding. */
     private volatile Thread  bindingThread = null;
 
@@ -113,7 +114,19 @@ public class VolumeAnimator implements AutoCloseable {
         return frame;
     }
 
+    /**
+     * Start the frame loop and the controller. Does nothing if it is running.
+     *
+     * @throws IllegalStateException after {@link #close()}: a Prime-Mover controller started again after a stop can lose
+     *                               events and run two at once
+     */
     public void start() {
+        if (closed) {
+            throw new IllegalStateException("VolumeAnimator has been closed");
+        }
+        if (frame.running) {
+            return;
+        }
         bindingThread = Thread.currentThread();
         frame.running = true;
         frame.track();
@@ -136,6 +149,7 @@ public class VolumeAnimator implements AutoCloseable {
     @Override
     @NonEvent
     public void close() {
+        closed = true;
         frame.stop();
         controller.stop();
         var bt = bindingThread;

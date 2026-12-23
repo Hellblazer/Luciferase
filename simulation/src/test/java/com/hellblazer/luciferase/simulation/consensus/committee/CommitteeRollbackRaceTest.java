@@ -198,7 +198,7 @@ class CommitteeRollbackRaceTest {
                 // The contract under test: the returned future MUST settle within the bound.
                 // It is allowed to complete exceptionally (rollback abort / stale-view reject)
                 // or normally, but it must NEVER be a non-completing zombie.
-                assertTimeoutPreemptively(Duration.ofSeconds(90), () -> {
+                assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
                     try {
                         future.get(60, TimeUnit.SECONDS);
                     } catch (java.util.concurrent.ExecutionException expected) {

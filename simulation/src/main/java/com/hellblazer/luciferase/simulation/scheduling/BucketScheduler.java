@@ -2,6 +2,7 @@ package com.hellblazer.luciferase.simulation.scheduling;
 
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.simulation.tick.ControllerTime;
 import com.hellblazer.luciferase.simulation.tick.EventChain;
 import com.hellblazer.primeMover.annotations.Entity;
 import com.hellblazer.primeMover.annotations.NonEvent;
@@ -14,8 +15,8 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongConsumer;
-import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 /**
@@ -108,9 +109,8 @@ public class BucketScheduler<ID extends EntityID, Content> {
     private boolean             shutDown;    // shutdown() was called: the controller is not started again
     private volatile EventChain chain;       // the polls of the last start()
     private volatile Duration   stopWait = Duration.ofSeconds(2);
-    private volatile LongSupplier wallNanos = () -> Clock.system().nanoTime(); // the time the controller runs on
-    private long stoppedAt;         // wall nanos of the last stop(), and the events the controller had evaluated then
-    private int  eventsWhenStopped = -1;
+    private final Clock         wallClock;   // the time the controller runs on; null on the legacy blocking scheduler
+    private final ReentrantLock  pollLock = new ReentrantLock(); // held over the work of every poll
 
     // Pluggable clock for deterministic testing - defaults to system time
     private volatile Clock clock = Clock.system();
@@ -130,6 +130,30 @@ public class BucketScheduler<ID extends EntityID, Content> {
         LongConsumer checkpointCallback,
         LongConsumer physicsCallback,
         com.hellblazer.primeMover.controllers.RealTimeController controller
+    ) {
+        this(rollback, barrier, checkpointCallback, physicsCallback, controller, Clock.system());
+    }
+
+    /**
+     * Create a bucket scheduler that paces its controller by a clock of the caller's.
+     *
+     * @param rollback            CausalRollback for checkpoint management
+     * @param barrier             BucketBarrier for neighbor synchronization
+     * @param checkpointCallback  Callback to create checkpoint (called with bucket number)
+     * @param physicsCallback     Callback to process physics (called with bucket number)
+     * @param controller          Prime-Mover RealTimeController for event scheduling
+     * @param wallClock           The time the controller's simulated time is held against. Prime-Mover reads
+     *                            {@code System.nanoTime()} itself to decide when an event falls due, so this clock's
+     *                            {@code nanoTime()} must advance with it; {@link Clock#system()} unless a test offsets
+     *                            it. {@link #setClock(Clock)} is a different clock, which times the barrier wait
+     */
+    public BucketScheduler(
+        CausalRollback<ID, Content> rollback,
+        BucketBarrier barrier,
+        LongConsumer checkpointCallback,
+        LongConsumer physicsCallback,
+        com.hellblazer.primeMover.controllers.RealTimeController controller,
+        Clock wallClock
     ) {
         if (rollback == null) {
             throw new IllegalArgumentException("Rollback cannot be null");
@@ -152,7 +176,9 @@ public class BucketScheduler<ID extends EntityID, Content> {
         this.checkpointCallback = checkpointCallback;
         this.physicsCallback = physicsCallback;
         this.controller = controller;
-        this.entity = new BucketSchedulerEntity(barrier, checkpointCallback, physicsCallback);
+        this.wallClock = Objects.requireNonNull(wallClock, "wallClock");
+        this.entity = new BucketSchedulerEntity(barrier, checkpointCallback, physicsCallback, controller,
+                                                new ControllerTime(wallClock), pollLock);
         Kairos.setController(controller);
 
         log.debug("Created BucketScheduler with event-driven advancement");
@@ -164,7 +190,9 @@ public class BucketScheduler<ID extends EntityID, Content> {
      * is already running.
      * <p>
      * A start after a {@link #stop()} takes up the bucket the scheduler was on. A wait for neighbors that the stop
-     * cut short begins again in full.
+     * cut short begins again in full. The controller's time is moved up over the time it stood still, never back, so the
+     * polls of that time are not run ({@link ControllerTime}); this holds also for a controller that two schedulers
+     * share.
      *
      * @throws IllegalStateException after {@link #shutdown()}, which stops the controller: one started again right
      * after a stop can lose the first event it takes ({@link EventChain})
@@ -176,14 +204,8 @@ public class BucketScheduler<ID extends EntityID, Content> {
         if (running) {
             return;
         }
-        // The controller has run on since stop(). If nothing but the last poll has used it, its simulated time stands
-        // where that left it: bring it up to now, or the polls of the time stood stopped would run one after another
-        if (eventsWhenStopped >= 0 && controller.getTotalEvents() <= eventsWhenStopped) {
-            controller.advance(wallNanos.getAsLong() - stoppedAt);
-        }
-        eventsWhenStopped = -1;
         running = true;
-        var run = new EventChain(controller::getTotalEvents);
+        var run = new EventChain(controller::getTotalEvents, wallClock);
         chain = run;
 
         // The event goes to the controller of the posting thread, which another scheduler may have replaced
@@ -197,38 +219,26 @@ public class BucketScheduler<ID extends EntityID, Content> {
 
         // Starts a controller that is not running, taking up its simulated time where it stands: the first event of a
         // run is posted at that time, so a start counting from zero would hold it back for as long as it had run
-        controller.start(wallNanos.getAsLong() - controller.getCurrentTime());
+        controller.start(wallClock.nanoTime() - controller.getCurrentTime());
         log.info("BucketScheduler started: event-driven advancement active");
     }
 
     /**
      * Stop the event-driven bucket advancement. A poll in flight completes, and this returns after it has, waiting up
-     * to two seconds. A poll that takes longer, or a call made from within a poll (the checkpoint or physics
-     * callback), is not waited for; it schedules nothing after itself. The controller runs on for the next
-     * {@link #start()}; {@link #shutdown()} stops it.
+     * to two seconds; an interrupt does not cut the wait short. A poll that takes longer, or a call made from within a
+     * poll (the checkpoint or physics callback), is not waited for; it schedules nothing after itself. The controller
+     * runs on for the next {@link #start()}; {@link #shutdown()} stops it.
      */
     public void stop() {
-        EventChain ending;
-        boolean stopping;
         synchronized (this) {
-            stopping = running;
             running = false;
-            ending = chain;
-            if (ending != null) {
-                ending.stop();
+            if (chain != null) {
+                chain.stop();
             }
         }
         // Waited for outside the monitor: the poll in flight may itself call into this object
-        if (ending != null) {
-            var ended = ending.awaitEnd(stopWait); // the poll in flight, or the next one, a millisecond off
-            synchronized (this) {
-                // Only the call that stops the run notes when: a later one finds the controller's time where it was
-                if (stopping) {
-                    stoppedAt = wallNanos.getAsLong();
-                    // a poll not waited out has yet to add its event to the count
-                    eventsWhenStopped = controller.getTotalEvents() + (ended ? 0 : 1);
-                }
-            }
+        if (wallClock != null) { // the legacy blocking scheduler has no polls
+            EventChain.awaitRelease(pollLock, stopWait, wallClock);
         }
         log.info("BucketScheduler stopped after bucket {}", getCurrentBucket());
     }
@@ -239,15 +249,10 @@ public class BucketScheduler<ID extends EntityID, Content> {
         stopWait = wait;
     }
 
-    /** Package-private seam: the wall time the controller's simulated time is held against. */
-    @NonEvent
-    void setWallNanosForTesting(LongSupplier nanos) {
-        wallNanos = nanos;
-    }
-
     /**
-     * Stop the scheduler and its controller, for good. The controller is stopped once no poll is queued on it or in flight; one
-     * that takes over two seconds, or a call made from within a poll, leaves it running with nothing to do.
+     * Stop the scheduler and its controller, for good: a scheduler sharing the controller loses it too. The controller
+     * is stopped once no poll is queued on it or in flight; a poll that takes over two seconds, or a call made from
+     * within a poll, leaves it running with nothing to do.
      */
     public void shutdown() {
         synchronized (this) {
@@ -311,6 +316,7 @@ public class BucketScheduler<ID extends EntityID, Content> {
         this.checkpointCallback = checkpointCallback;
         this.physicsCallback = physicsCallback;
         this.controller = null;
+        this.wallClock = null;
         this.entity = null;
         log.debug("Created BucketScheduler with legacy blocking advancement");
     }
@@ -448,6 +454,9 @@ public class BucketScheduler<ID extends EntityID, Content> {
         private long barrierStartTime = 0;
         private boolean waitingForBarrier = false;
         private EventChain polling;   // the chain the last poll belonged to
+        private final com.hellblazer.primeMover.controllers.RealTimeController controller;
+        private final ControllerTime controllerTime;
+        private final ReentrantLock  pollLock;
 
         /**
          * Create the entity with references to outer scheduler components.
@@ -455,15 +464,24 @@ public class BucketScheduler<ID extends EntityID, Content> {
          * @param barrier            BucketBarrier for neighbor queries
          * @param checkpointCallback Checkpoint creation callback
          * @param physicsCallback    Physics processing callback
+         * @param controller         the controller the polls run on
+         * @param controllerTime     keeps the controller's time up with the wall clock across stops
+         * @param pollLock           held over the work of every poll
          */
         public BucketSchedulerEntity(
             BucketBarrier barrier,
             LongConsumer checkpointCallback,
-            LongConsumer physicsCallback
+            LongConsumer physicsCallback,
+            com.hellblazer.primeMover.controllers.RealTimeController controller,
+            ControllerTime controllerTime,
+            ReentrantLock pollLock
         ) {
             this.barrier = barrier;
             this.checkpointCallback = checkpointCallback;
             this.physicsCallback = physicsCallback;
+            this.controller = controller;
+            this.controllerTime = controllerTime;
+            this.pollLock = pollLock;
         }
 
         @NonEvent
@@ -498,11 +516,18 @@ public class BucketScheduler<ID extends EntityID, Content> {
             if (!run.enter()) {
                 return;
             }
+            pollLock.lock();
             try {
+                if (run.isStopped()) { // stop() may have returned between enter() and the lock: no work after it
+                    run.end();
+                    return;
+                }
                 poll(run);
             } catch (RuntimeException | Error e) {
                 run.fail();
                 throw e;
+            } finally {
+                pollLock.unlock();
             }
         }
 
@@ -510,9 +535,12 @@ public class BucketScheduler<ID extends EntityID, Content> {
             // A wait for neighbors cut short by a stop begins again from the first poll of the new run
             if (run != polling) {
                 polling = run;
+                controllerTime.resume(controller);
                 if (waitingForBarrier) {
                     barrierStartTime = clock.currentTimeMillis();
                 }
+            } else {
+                controllerTime.observe(controller);
             }
 
             // State 0: Not waiting for barrier yet

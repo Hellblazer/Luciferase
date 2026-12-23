@@ -21,7 +21,6 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.MutationLocks;
 import com.hellblazer.primeMover.annotations.Entity;
-import com.hellblazer.primeMover.api.Kronos;
 import com.hellblazer.primeMover.controllers.RealTimeController;
 import com.hellblazer.primeMover.runtime.Kairos;
 import javax.vecmath.Point3d;
@@ -1142,7 +1141,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      *                           ↓ (on failure)
      *                         ABORT → ROLLBACK_COMPLETE
      * <p>
-     * Uses Kronos.sleep() for non-blocking retries and timeouts.
+     * The wait for the entity lock blocks the controller's event thread, as the phases do: it is bounded by
+     * {@link MigrationConfig#maxLockRetries()} times {@link MigrationConfig#lockRetryIntervalNs()}.
      * Completes the provided CompletableFuture when migration finishes (success or failure).
      *
      * @author hal.hildebrand
@@ -1176,7 +1176,6 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         // for the end-to-end totalLatency metric in commit(), both of which previously measured
         // only a single phase because they reused phaseStartTime.
         private       long                                txnStartTime;
-        private       int                                 lockRetries = 0;
         private       EntitySnapshot                      snapshot;
         private       IdempotencyToken                    token;
         private       UUID                                txnId;
@@ -1283,13 +1282,21 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         }
 
         /**
-         * ACQUIRING_LOCK state: Non-blocking lock acquisition with retries.
+         * ACQUIRING_LOCK state: wait for the entity's lock for as long as the configuration allows. The wait is a real
+         * one: a retry posted after {@code Kronos.sleep} from here ran at once, so there was no wait.
          */
         private void acquireLock() {
             if (gate.get() == GATE_ABANDONED) {
                 return;  // stop() or the orphan pass ended this request before it ran; its caller has been told
             }
-            if (migrationLock.tryLock()) {
+            boolean locked;
+            try {
+                locked = migrationLock.tryLock(lockWaitNs(), TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                locked = false;
+            }
+            if (locked) {
                 if (!gate.compareAndSet(GATE_WAITING, GATE_RUNNING)) {
                     migrationLock.unlock();
                     return;
@@ -1310,20 +1317,13 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 // Lock held by another migration. The lock is not ours: a throw here must only complete the future,
                 // which releases the request id (the controller drops an exception from an event)
                 try {
-                    lockRetries++;
-                    if (lockRetries > config.maxLockRetries()) {
-                        // Claim the gate, so that stop() or the orphan pass does not also end and count this request
-                        if (!gate.compareAndSet(GATE_WAITING, GATE_ABANDONED)) {
-                            return;
-                        }
-                        recordAlreadyMigrating.run();
-                        log.debug("Entity {} already being migrated, rejecting concurrent attempt", entityId);
-                        resultFuture.complete(MigrationResult.failure(entityId, "ALREADY_MIGRATING"));
-                    } else {
-                        // Retry after delay
-                        Kronos.sleep(config.lockRetryIntervalNs());
-                        this.acquireLock();
+                    // Claim the gate, so that stop() or the orphan pass does not also end and count this request
+                    if (!gate.compareAndSet(GATE_WAITING, GATE_ABANDONED)) {
+                        return;
                     }
+                    recordAlreadyMigrating.run();
+                    log.debug("Entity {} already being migrated, rejecting concurrent attempt", entityId);
+                    resultFuture.complete(MigrationResult.failure(entityId, "ALREADY_MIGRATING"));
                 } catch (RuntimeException e) {
                     log.error("Migration of entity {} failed while waiting for the entity lock: {}", entityId,
                               e.getMessage(), e);
@@ -1336,6 +1336,12 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                     throw e;
                 }
             }
+        }
+
+        private long lockWaitNs() {
+            var retries = config.maxLockRetries();
+            var interval = config.lockRetryIntervalNs();
+            return interval > Long.MAX_VALUE / retries ? Long.MAX_VALUE : interval * retries;
         }
 
         /** The first step under the lock: count the migration, store the idempotency key, run PREPARE. */

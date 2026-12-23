@@ -13,6 +13,8 @@ import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3f;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -57,7 +59,7 @@ class GrpcBubbleNetworkChannelReachabilityTest {
 
     @Test
     void crashedNodeBecomesUnreachableAfterRepeatedFailures() {
-        assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
+        assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
             var dead = UUID.randomUUID();
             // Register a dead peer: a port with no server. Deliveries terminally fail after retries.
             channel.registerNode(dead, "localhost:1");
@@ -81,6 +83,33 @@ class GrpcBubbleNetworkChannelReachabilityTest {
 
             assertTrue(channel.isNodeReachable(peer), "the node was just registered again");
         });
+    }
+
+    /** The connection to a node's old address is not kept once the node is registered at another. */
+    @Test
+    void aNodeRegisteredAtANewAddressIsReachedThere() throws Exception {
+        var peer = UUID.randomUUID();
+        var first = new GrpcBubbleNetworkChannel(true);
+        var second = new GrpcBubbleNetworkChannel(true);
+        try {
+            first.initialize(peer, "localhost:0");
+            second.initialize(peer, "localhost:0");
+            var atFirst = new AtomicInteger();
+            var atSecond = new AtomicInteger();
+            first.setEntityDepartureListener((source, event) -> atFirst.incrementAndGet());
+            second.setEntityDepartureListener((source, event) -> atSecond.incrementAndGet());
+            channel.registerNode(peer, first.getLocalAddress());
+            assertTrue(channel.sendEntityDepartureConfirmed(peer, departureTo(peer)).get(60, TimeUnit.SECONDS));
+
+            channel.registerNode(peer, second.getLocalAddress());
+            assertTrue(channel.sendEntityDepartureConfirmed(peer, departureTo(peer)).get(60, TimeUnit.SECONDS));
+
+            assertEquals(1, atFirst.get(), "arrivals at the old address");
+            assertEquals(1, atSecond.get(), "arrivals at the new address");
+        } finally {
+            first.close();
+            second.close();
+        }
     }
 
     private EntityDepartureEvent departureTo(UUID target) {

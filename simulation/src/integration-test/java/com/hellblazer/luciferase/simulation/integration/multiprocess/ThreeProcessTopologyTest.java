@@ -77,6 +77,8 @@ public class ThreeProcessTopologyTest {
     }
 
     @Test
+    // Above 60 s because the run is several child JVM starts and waits in turn, each with its own guard that says what it
+    // was waiting for; this only ends a run stuck outside them
     @Timeout(value = 90, unit = TimeUnit.SECONDS)
     void testThreeNodeClusterFormation() throws Exception {
         // Setup: Dynamic ports for gRPC servers
@@ -128,6 +130,8 @@ public class ThreeProcessTopologyTest {
     }
 
     @Test
+    // Above 60 s because the run is several child JVM starts and waits in turn, each with its own guard that says what it
+    // was waiting for; this only ends a run stuck outside them
     @Timeout(value = 120, unit = TimeUnit.SECONDS)
     void testNodeSplitAndMerge() throws Exception {
         // Setup: Dynamic ports for gRPC servers

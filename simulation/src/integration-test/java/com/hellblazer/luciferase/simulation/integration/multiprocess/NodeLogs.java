@@ -74,6 +74,67 @@ final class NodeLogs {
         return count(log, "ENTITY_MIGRATED:");
     }
 
+    static long arrived(Path log) throws IOException {
+        return count(log, "ENTITY_ARRIVED");
+    }
+
+    /**
+     * The two nodes' entity counts, read on a matched cut: the node in {@code first} has sent since the cut's start
+     * exactly what the node in {@code second} has taken in, and the reverse, and each has reported its count after the
+     * last of those lines. A count alone is up to a second old, so two counts read at any moment can hide a lost entity
+     * or show one twice.
+     *
+     * @param first          the node that was running before the second one started
+     * @param sentBefore     what the first node had sent when the second one started
+     * @param arrivedBefore  what the first node had taken in when the second one started
+     * @param second         the log of the second node, whose sends and arrivals are all counted
+     * @return the sum of the two counts
+     */
+    static int matchedTotal(Path first, long sentBefore, long arrivedBefore, Path second, Duration timeout)
+    throws Exception {
+        var deadline = System.nanoTime() + timeout.toNanos();
+        var seen = "";
+        while (System.nanoTime() < deadline) {
+            var one = Books.of(first);
+            var two = Books.of(second);
+            if (one.counted() && two.counted() && one.sent() - sentBefore == two.arrived()
+                && two.sent() == one.arrived() - arrivedBefore) {
+                System.out.println("Matched cut: " + one + " and " + two);
+                return one.count() + two.count();
+            }
+            seen = one + " and " + two;
+            Thread.sleep(50);
+        }
+        throw new AssertionError("The nodes' sends and arrivals never matched with a count after them: " + seen
+                                 + " (from " + sentBefore + " sent and " + arrivedBefore + " arrived)");
+    }
+
+    /** One reading of a log. {@code counted} is whether a count follows the last send or arrival. */
+    private record Books(long sent, long arrived, int count, boolean counted) {
+        static Books of(Path log) throws IOException {
+            var sent = 0L;
+            var arrived = 0L;
+            var count = -1;
+            var counted = false;
+            for (var line : Files.readAllLines(log)) {
+                if (line.contains("ENTITY_MIGRATED:")) {
+                    sent++;
+                    counted = false;
+                } else if (line.contains("ENTITY_ARRIVED")) {
+                    arrived++;
+                    counted = false;
+                } else if (line.contains("ENTITY_COUNT:")) {
+                    var value = line.split("ENTITY_COUNT:")[1].trim();
+                    if (!value.isEmpty()) { // a line still being written
+                        count = Integer.parseInt(value.split("\\s+")[0]);
+                        counted = true;
+                    }
+                }
+            }
+            return new Books(sent, arrived, count, counted);
+        }
+    }
+
     private static long count(Path log, String marker) throws IOException {
         try (var lines = Files.lines(log)) {
             return lines.filter(line -> line.contains(marker)).count();

@@ -184,7 +184,7 @@ class SocketTransportFirefliesAckTest {
      */
     @Test
     void testViewChangeDetection() {
-        assertTimeoutPreemptively(java.time.Duration.ofSeconds(90), () -> {
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(60), () -> {
             // Drive the mocked Delos view to change its id AFTER the send captures the
             // initial (Digest.NONE) view. sendToNeighborAsync() captures the view id at
             // send time; the next tick must observe a different id and fail the future.
@@ -265,7 +265,7 @@ class SocketTransportFirefliesAckTest {
 
         // Wrap the real 5s failsafe with a preemptive guard so a regression that removes
         // orTimeout would hang here and fail the test rather than the suite.
-        assertTimeoutPreemptively(java.time.Duration.ofSeconds(90), () -> {
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(60), () -> {
             var ackFuture = timeoutTransport.sendToNeighborAsync(transport2BubbleId, message);
             var ex = assertThrows(ExecutionException.class,
                                   () -> ackFuture.get(60, TimeUnit.SECONDS),

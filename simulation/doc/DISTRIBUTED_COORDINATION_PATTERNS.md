@@ -36,6 +36,8 @@ Guidelines drawn from these classes:
 - Mark getters `@NonEvent`.
 - Read time through an injected `Clock` (section 4).
 
+A polling or ticking chain of events is stopped through `tick/EventChain`, one per start. `stop()` raises the chain's flag and the owner waits for the event in flight on its own lock; the Prime-Mover controller is left running, because a controller stopped and started again can lose events or run two at once (`EventChain`'s javadoc). The controller is stopped once, at shutdown, after the chain's last event has been evaluated. `tick/ControllerTime` keeps a restarted chain's controller time from falling back. `BucketScheduler` and `SimulationBubble` use both.
+
 ---
 
 ## 2. Membership from Fireflies

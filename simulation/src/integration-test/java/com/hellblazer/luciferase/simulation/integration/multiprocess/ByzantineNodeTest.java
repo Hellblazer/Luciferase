@@ -84,6 +84,8 @@ public class ByzantineNodeTest {
      * without corruption or crash.
      */
     @Test
+    // Above 60 s because the run is several child JVM starts and waits in turn, each with its own guard that says what it
+    // was waiting for; this only ends a run stuck outside them
     @Timeout(value = 90, unit = TimeUnit.SECONDS)
     void testMessageFlooding() throws Exception {
         // Setup: Dynamic ports for gRPC servers
@@ -159,6 +161,8 @@ public class ByzantineNodeTest {
      * correct state throughout.
      */
     @Test
+    // Above 60 s because the run is several child JVM starts and waits in turn, each with its own guard that says what it
+    // was waiting for; this only ends a run stuck outside them
     @Timeout(value = 90, unit = TimeUnit.SECONDS)
     void testErrticNodeBehavior() throws Exception {
         // Setup: Dynamic ports for gRPC servers
@@ -221,7 +225,8 @@ public class ByzantineNodeTest {
             .as("Node 1 should remain stable through erratic peer behavior")
             .isTrue();
 
-        // Entities Node 1 sends to a dead peer are gone, so its count is checked against its own record
+        // Node 1 holds an entity until a peer says it took it, so a dead peer costs it none; how many it has handed over
+        // depends on when the peer was up, so its count is checked against its own record
         NodeLogs.assertBooksBalance(logFiles.get(0), 20, Duration.ofSeconds(60));
 
         System.out.println("✓ Erratic Node Behavior Test PASSED");

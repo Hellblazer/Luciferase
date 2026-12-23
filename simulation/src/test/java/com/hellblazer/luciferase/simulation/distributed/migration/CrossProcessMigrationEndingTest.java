@@ -42,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -575,6 +576,30 @@ class CrossProcessMigrationEndingTest {
         assertEquals(1, metrics.getAlreadyMigrating());
         assertEquals(0, metrics.getFailedMigrations());
         assertEquals(0, metrics.getOutcomeUnknownMigrations());
+    }
+
+    /**
+     * The lock wait is a wait. The retries it replaced were posted after {@code Kronos.sleep} from a private method,
+     * which ran them at once: a migration that met a held lock was refused without waiting at all.
+     */
+    @Test
+    void aMigrationWaitsForAHeldEntityLockAndGoesOnWhenItIsFreed() throws Exception {
+        migration.stop();
+        // a wait of 60 s: only a lock never freed, or a wait that is none, ends in a refusal
+        migration = new CrossProcessMigration(store, metrics, new MigrationConfig(100L, 300L, 1_000_000_000L, 60));
+        migration.setClock(clock);
+        var lockFor = CrossProcessMigration.class.getDeclaredMethod("getLockForEntity", String.class);
+        lockFor.setAccessible(true);
+        var lock = (ReentrantLock) lockFor.invoke(migration, ENTITY);
+        CompletableFuture<MigrationResult> result;
+        try (var hold = migration.tryHold(ENTITY)) {
+            assertNotNull(hold);
+            result = migration.migrate(ENTITY, a, b);
+            poll(() -> lock.hasQueuedThreads() || result.isDone());
+            assertFalse(result.isDone(), "the migration was refused while the lock was only just taken");
+        }
+
+        assertTrue(await(result).success());
     }
 
     // ---- the narrow windows ----

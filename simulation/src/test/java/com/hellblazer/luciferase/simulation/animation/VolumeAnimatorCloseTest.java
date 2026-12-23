@@ -4,6 +4,7 @@ import com.hellblazer.primeMover.runtime.Kairos;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -91,6 +92,45 @@ class VolumeAnimatorCloseTest {
             assertNotNull(Kairos.queryController(), "the animator binds its controller to this thread");
         }
         assertNull(Kairos.queryController(), "leaving the block closes the animator, which unbinds it");
+    }
+
+    /**
+     * close() is final: a start() after it, on a thread still bound to the controller (close() came from another one),
+     * would start the stopped controller again, and Prime-Mover can then lose events and run two at once.
+     */
+    @Test
+    void aClosedAnimatorDoesNotStartAgain() throws Exception {
+        var animator = new VolumeAnimator("va-restart-" + System.nanoTime());
+        animator.start();
+        animator.close();
+        Kairos.setController(VolumeAnimatorTestAccessor.getController(animator));
+        try {
+            assertThrows(IllegalStateException.class, animator::start);
+        } finally {
+            Kairos.setController(null);
+        }
+    }
+
+    /** A second start() of a running animator does not add a second chain of frames. */
+    @Test
+    void startingARunningAnimatorDoesNotDoubleItsFrameRate() throws Exception {
+        try (var animator = new VolumeAnimator("va-twice-" + System.nanoTime())) {
+            animator.start();
+            animator.start();
+            var controller = VolumeAnimatorTestAccessor.getController(animator);
+            var frame = animator.getFrame();
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (frame.getFrameCount() < 60) {
+                assertTrue(System.nanoTime() < deadline, "frames: " + frame.getFrameCount());
+                Thread.sleep(2);
+            }
+            var frames = frame.getFrameCount();
+            var simulatedMs = controller.getCurrentTime() / 1_000_000;
+
+            // One chain draws a frame per 10 ms of simulated time; two draw two. The margin covers the reads being apart
+            assertTrue(frames * 10 <= simulatedMs * 3 / 2,
+                       frames + " frames in " + simulatedMs + " ms of simulated time");
+        }
     }
 
     @Test

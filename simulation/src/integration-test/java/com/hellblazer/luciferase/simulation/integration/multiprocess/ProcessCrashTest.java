@@ -21,7 +21,6 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 
 /**
  * Multi-process integration test for crash detection and recovery.
@@ -90,10 +89,12 @@ public class ProcessCrashTest {
      * <p>Nothing carries Node 2's entities across a crash: the total over both nodes is short by exactly what Node 2
      * held when it died. Everything else is kept, including an entity Node 1 sends to the dead peer.
      *
-     * <p>Seeded velocities: each node first sends at about 2.6 s and next at about 17 s, so Node 2 is killed with
-     * nothing in flight.
+     * <p>Node 2's share is what its log says it held, which is exact only if nothing was on the way when it was
+     * killed; the test checks that.
      */
     @Test
+    // Above 60 s because the run is several child JVM starts and waits in turn, each with its own guard that says what it
+    // was waiting for; this only ends a run stuck outside them
     @Timeout(value = 180, unit = TimeUnit.SECONDS)
     void testCrashDuringOperation() throws Exception {
         // Setup: Dynamic ports for gRPC servers
@@ -137,6 +138,13 @@ public class ProcessCrashTest {
             .as("Node 1 should keep ticking after its peer crashed")
             .isTrue();
         assertThat(processes.get(0).isAlive()).as("Node 1 should continue running after peer crash").isTrue();
+        var log0 = logFiles.get(0);
+        var sentBeforeRestart = NodeLogs.sent(log0);
+        var arrivedBeforeRestart = NodeLogs.arrived(log0);
+        assertThat(sentBeforeRestart).as("nothing in flight at the crash: what Node 1 sent, Node 2 took in")
+                                     .isEqualTo(NodeLogs.arrived(crashedLog));
+        assertThat(arrivedBeforeRestart).as("nothing in flight at the crash: what Node 2 sent, Node 1 took in")
+                                        .isEqualTo(NodeLogs.sent(crashedLog));
 
         // Phase 4: Restart crashed node. Its log is new, so what follows is read from the restarted process
         System.out.println("\n=== Recovery ===");
@@ -152,28 +160,24 @@ public class ProcessCrashTest {
 
         NodeLogs.assertBooksBalance(logFiles.get(0), 10, HANG_GUARD);
         NodeLogs.assertBooksBalance(logFiles.get(1), 0, HANG_GUARD);
-        // The two nodes report at different moments, so an entity on its way can be in both or neither for a report
-        await().atMost(HANG_GUARD)
-               .untilAsserted(() -> assertThat(NodeLogs.lastEntityCount(logFiles.get(0))
-                                               + NodeLogs.lastEntityCount(logFiles.get(1)) + lostWithNode2)
-                   .as("every entity is on a node, but those Node 2 took down with it")
-                   .isEqualTo(20L));
+        var total = NodeLogs.matchedTotal(log0, sentBeforeRestart, arrivedBeforeRestart, logFiles.get(1), HANG_GUARD);
+        assertThat(total + lostWithNode2).as("every entity is on a node, but those Node 2 took down with it")
+                                         .isEqualTo(20L);
 
         // Phase 5: kill Node 2 again and let Node 1 send to the dead peer: it keeps what it could not hand over
         System.out.println("\n=== Sending to a dead peer ===");
         node2.destroyForcibly();
         assertThat(node2.waitFor(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("Node 2 should die").isTrue();
-        var log1 = logFiles.get(0);
-        assertThat(NodeLogs.pollForNewMarker(log1, "ENTITY_COUNT:", HANG_GUARD)).isTrue();
-        var heldBefore = NodeLogs.lastEntityCount(log1);
-        var sentBefore = NodeLogs.sent(log1);
+        assertThat(NodeLogs.pollForNewMarker(log0, "ENTITY_COUNT:", HANG_GUARD)).isTrue();
+        var heldBefore = NodeLogs.lastEntityCount(log0);
+        var sentBefore = NodeLogs.sent(log0);
 
-        assertThat(NodeLogs.pollForNewMarker(log1, "MIGRATION_FAILED:", HANG_GUARD))
+        assertThat(NodeLogs.pollForNewMarker(log0, "MIGRATION_FAILED:", HANG_GUARD))
             .as("Node 1 should try to send to the dead peer")
             .isTrue();
-        NodeLogs.assertBooksBalance(log1, 10, HANG_GUARD);
-        assertThat(NodeLogs.sent(log1)).as("nothing is handed to a dead peer").isEqualTo(sentBefore);
-        assertThat(NodeLogs.lastEntityCount(log1)).as("Node 1 keeps every entity").isEqualTo(heldBefore);
+        NodeLogs.assertBooksBalance(log0, 10, HANG_GUARD);
+        assertThat(NodeLogs.sent(log0)).as("nothing is handed to a dead peer").isEqualTo(sentBefore);
+        assertThat(NodeLogs.lastEntityCount(log0)).as("Node 1 keeps every entity").isEqualTo(heldBefore);
 
         System.out.println("✓ Process Crash Test PASSED");
     }
@@ -182,6 +186,8 @@ public class ProcessCrashTest {
      * Test rapid crash and recovery cycles.
      */
     @Test
+    // Above 60 s because the run is several child JVM starts and waits in turn, each with its own guard that says what it
+    // was waiting for; this only ends a run stuck outside them
     @Timeout(value = 180, unit = TimeUnit.SECONDS)
     void testRapidCrashRecovery() throws Exception {
         // Setup: Dynamic ports for gRPC servers

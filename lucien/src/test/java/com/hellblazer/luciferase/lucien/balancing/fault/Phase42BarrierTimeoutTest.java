@@ -18,48 +18,54 @@
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
 import com.hellblazer.luciferase.lucien.balancing.InMemoryPartitionRegistry;
+import com.hellblazer.luciferase.lucien.balancing.fault.test.MockFaultHandler;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.concurrent.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Phase 4.2 tests for direct barrier timeout handling (Issue #4).
+ * Phase 4.2 tests for direct barrier timeout handling (Issue #4): {@link FaultAwarePartitionRegistry#barrier()} over a
+ * registry that waits on a {@link CyclicBarrier} ({@link InMemoryPartitionRegistry}).
  *
  * Tests verify:
  * - Timeout detection via direct barrier.await(timeout, unit)
- * - No thread leaks on timeout
+ * - No thread left waiting on timeout
  * - Barrier remains usable after timeout
  */
 class Phase42BarrierTimeoutTest {
 
-    private InMemoryPartitionRegistry registry;
     private final int numPartitions = 3;
+
+    private InMemoryPartitionRegistry registry;
 
     @BeforeEach
     void setUp() {
         registry = new InMemoryPartitionRegistry(numPartitions);
     }
 
+    private FaultAwarePartitionRegistry faultAware(long timeoutMs) {
+        return new FaultAwarePartitionRegistry(registry, new MockFaultHandler(), timeoutMs);
+    }
+
     /**
      * Test 1: Barrier timeout detected.
      *
-     * Uses direct CyclicBarrier.await(timeout, unit) which throws
-     * TimeoutException natively - no CompletableFuture wrapper needed.
-     * The time it takes is {@link #timeoutOccursWithinTheExpectedWindow()}.
+     * One of three parties arrives, so barrier() throws. The time it takes is
+     * {@link #timeoutOccursWithinTheExpectedWindow()}.
      */
     @Test
-    void testTimeoutDetection() throws Exception {
-        // Only 1 partition reaches barrier (need 3 for success)
-        boolean completed = registry.barrier(100, TimeUnit.MILLISECONDS);
+    void testTimeoutDetection() {
+        var barrier = faultAware(100);
 
-        assertThat(completed)
+        assertThatThrownBy(barrier::barrier)
             .as("Barrier should timeout when not all partitions arrive")
-            .isFalse();
+            .isInstanceOf(TimeoutException.class);
     }
 
     /**
@@ -67,11 +73,12 @@ class Phase42BarrierTimeoutTest {
      */
     @Test
     @Tag("performance")
-    void timeoutOccursWithinTheExpectedWindow() throws Exception {
+    void timeoutOccursWithinTheExpectedWindow() {
         long timeoutMs = 100;
+        var barrier = faultAware(timeoutMs);
         long start = System.nanoTime();
 
-        assertThat(registry.barrier(timeoutMs, TimeUnit.MILLISECONDS)).isFalse();
+        assertThatThrownBy(barrier::barrier).isInstanceOf(TimeoutException.class);
 
         long elapsedMs = (System.nanoTime() - start) / 1_000_000;
         assertThat(elapsedMs)
@@ -87,10 +94,11 @@ class Phase42BarrierTimeoutTest {
      * does not have this problem.
      */
     @Test
-    void testNoThreadLeak() throws Exception {
-        boolean completed = registry.barrier(50, TimeUnit.MILLISECONDS);
+    void testNoThreadLeak() {
+        var barrier = faultAware(50);
 
-        assertThat(completed).isFalse();
+        assertThatThrownBy(barrier::barrier).isInstanceOf(TimeoutException.class);
+
         assertThat(registry.waiting())
             .as("No thread should be left waiting on the barrier after its timeout")
             .isZero();
@@ -101,10 +109,11 @@ class Phase42BarrierTimeoutTest {
      */
     @Test
     @Tag("performance")
-    void threadCountDoesNotGrowAcrossATimeout() throws Exception {
+    void threadCountDoesNotGrowAcrossATimeout() {
+        var barrier = faultAware(50);
         int initialThreadCount = Thread.activeCount();
 
-        assertThat(registry.barrier(50, TimeUnit.MILLISECONDS)).isFalse();
+        assertThatThrownBy(barrier::barrier).isInstanceOf(TimeoutException.class);
 
         assertThat(Thread.activeCount())
             .as("No threads should leak after barrier timeout")
@@ -114,51 +123,33 @@ class Phase42BarrierTimeoutTest {
     /**
      * Test 3: Barrier state consistent after timeout.
      *
-     * Verifies that after a timeout:
-     * - Barrier can be reset
-     * - Subsequent barrier operations work normally
-     * - No state corruption from previous timeout
+     * After a timeout the barrier is reset, and a round with all three parties then succeeds.
      */
     @Test
     void testStateConsistencyAfterTimeout() throws Exception {
-        // First call: timeout
-        boolean firstCall = registry.barrier(50, TimeUnit.MILLISECONDS);
-        assertThat(firstCall)
-            .as("First call should timeout")
-            .isFalse();
+        var expiring = faultAware(50);
+        assertThatThrownBy(expiring::barrier).as("First call should timeout").isInstanceOf(TimeoutException.class);
 
         // The timeout broke the barrier: reset it for the next round
         registry.resetBarrier();
 
-        // Second call: all partitions arrive this time
-        CountDownLatch latch = new CountDownLatch(numPartitions);
-        CountDownLatch allReady = new CountDownLatch(numPartitions);
-
-        for (int i = 0; i < numPartitions; i++) {
-            new Thread(() -> {
-                try {
-                    allReady.countDown();
-                    allReady.await(); // Wait for all threads ready
-
-                    boolean result = registry.barrier(60, TimeUnit.SECONDS);
-                    if (result) {
-                        latch.countDown();
-                    }
-                } catch (Exception e) {
-                    // Ignore
-                }
-            }).start();
+        // Second round: all partitions arrive this time
+        var barrier = faultAware(TimeUnit.SECONDS.toMillis(60));
+        var parties = Executors.newFixedThreadPool(numPartitions);
+        try {
+            var round = new ArrayList<Callable<Void>>();
+            for (int i = 0; i < numPartitions; i++) {
+                round.add(() -> {
+                    barrier.barrier();
+                    return null;
+                });
+            }
+            for (var party : parties.invokeAll(round, 60, TimeUnit.SECONDS)) {
+                party.get(); // throws what the party's barrier() threw
+            }
+        } finally {
+            parties.shutdownNow();
         }
-
-        // Wait for all threads to complete
-        boolean completed = latch.await(60, TimeUnit.SECONDS);
-
-        assertThat(completed)
-            .as("After timeout recovery, barrier should work normally")
-            .isTrue();
-
-        assertThat(latch.getCount())
-            .as("All partitions should complete barrier")
-            .isEqualTo(0);
+        assertThat(registry.getCurrentRound()).as("the round the three parties completed").isEqualTo(1);
     }
 }
