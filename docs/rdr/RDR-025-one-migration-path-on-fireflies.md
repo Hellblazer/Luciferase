@@ -290,15 +290,16 @@ copy of their store file, because `CHOAM.stop()` leaves the file open. Delos's
 documents say nodes rejoin by themselves (`docs/DISASTER_RECOVERY.md:392-440`).
 The owner, who wrote CHOAM, confirmed that this is a gap in it (D5). The log
 lives as long as enough members stay up, and the stored blocks do not bring it
-back.
+back. How many are enough was not measured: no run brought back two stopped
+members of four (E3).
 
 What was not established about CHOAM: what it does when the view of a running
-cluster falls to three members; what brings the latency down; how it behaves
-over a real network; whether checkpoints restore correctly here (no run reached
-the restore path); how it behaves in this repository with real Fireflies views.
-Phase 1 establishes the behaviour that the design depends on: six questions, E1
-to E6, and the assumption A4, all under "Established in phase 1". A real network
-comes with `Luciferase-ut59r`.
+cluster falls to three members, or when two of four stop and come back; what
+brings the latency down; how it behaves over a real network; whether checkpoints
+restore correctly here (no run reached the restore path); how it behaves in this
+repository with real Fireflies views. Phase 1 establishes the behaviour that the
+design depends on: six questions, E1 to E6, and the assumption A4, all under
+"Established in phase 1". A real network comes with `Luciferase-ut59r`.
 
 #### What Fireflies provides
 
@@ -928,11 +929,11 @@ does.
 | Target stops before the decision | The source moves the entities to itself through the log, if that batch comes first |
 | Target stops after the decision, or stops with entities it already owned | The map names a node that is not there. The snapshots are in every node's map. The entities are reported, and wait for the node or for an operator (D10) |
 | One member of four is silent | Decisions take about ten seconds until the membership changes (E2). Then three are left, and the path stops proposing (D9). What CHOAM does with batches already submitted is not known (E3); their entities stay frozen and are reported |
-| Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, except those already in an undecided batch or frozen for placement, which stay frozen. They are counted and reported |
+| Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, except those already in an undecided batch or frozen for placement, which stay frozen. They are counted and reported. Whether the same log goes on once the members are back or the split is healed is not known (E3) |
 | The smaller side of a split | The same, for as long as it is cut off |
 | A node cannot apply a batch: applying it fails, or its `format` is unknown to the node | The node logs the reason, stops running every entity and exits. Fireflies removes it from the view, it is reported absent, and an operator can reassign its entities (D10). If every node fails on the same batch, all of them exit and the world ends |
 | Two processes are started on one identity directory | They would be one member twice: each opening batch closes the other's run, and both would run the same entities. The process holds a lock on a lock file in the directory while it runs (`FileChannel.tryLock`), and a second one on it does not start. A copy of the directory on another machine is not caught. Its sign is a node whose run is closed again and again, which is reported |
-| The log is lost while some nodes still run, because too few members stayed up | Transfers end for this cluster. Each node goes on running what its last map gives it. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A restarted node never forms a genesis by itself |
+| The log is lost while some nodes still run, because too few members stayed up; how many are too few is not known (E3) | Transfers end for this cluster. Each node goes on running what its last map gives it. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A restarted node never forms a genesis by itself |
 
 #### Restart
 
@@ -1113,8 +1114,9 @@ members, which host no bubbles, on any of the machines. That is a choice at
 deployment. A padding member says that it is one in its batch 0, and the seed
 places no bubble on a padding member that the deployment's list marks. Its
 failure mode: with two of four members on one machine, losing that machine
-leaves two, and transfers stop until members are back. The entities on the other
-machines keep running.
+leaves two, and no batch is decided while two are stopped. Whether transfers go
+on when they are back is for phase 1 to establish (E3). The entities on the
+other machines keep running.
 
 #### Where transfers meet RDR-024
 
@@ -1394,8 +1396,9 @@ at the target, and both nodes run the entity for a moment.
   one that changed nodes before and leaves the world.
 - The region of a node that left stands empty until the node is back or an
   operator acts.
-- Transfers need four members, and stop when a quorum is gone. Everything else
-  in the simulation goes on.
+- Transfers need four members, and stop when a quorum is gone; whether they go
+  on when it is back is not known (E3). Everything else in the simulation goes
+  on.
 - Placement is fixed when the world starts. A member that joins later hosts no
   bubble, unless an operator reassigns those of a lost node to it, until the RDR
   on bubble placement.
@@ -1444,7 +1447,8 @@ at the target, and both nodes run the entity for a moment.
 - **Silent if done wrong**: a timer that gives a frozen entity back; an
   executor that reads the current view; a node that acts before its first batch
   is applied. The tests target all three.
-- **Recovery**: restart the node with an empty block store.
+- **Recovery**: restart the node with an empty block store. Whether that is
+  enough after two of four have stopped is E3.
 
 ## Implementation Plan
 
@@ -1809,10 +1813,11 @@ the choices under "Choices for the owner at acceptance". "Established in phase
 1" lists what has to be found out and reported to him.
 
 - **D5. The log's durability.** "it's a real gap in CHOAM, accept the limit for
-  now". The log lasts as long as enough members stay up. That a node cannot
-  restart from its stored blocks, and that a cluster that stopped completely
-  does not resume its log, are defects of CHOAM 0.5.1. They are to be fixed in
-  Delos and not worked around here.
+  now". The log lasts as long as enough members stay up; how many are enough is
+  for phase 1 to establish (E3). That a node cannot restart from its stored
+  blocks, and that a cluster that stopped completely does not resume its log,
+  are defects of CHOAM 0.5.1. They are to be fixed in Delos and not worked
+  around here.
 - **D6. What "no entity lost" means.** "no entity lost by a transfer, durable
   storage is its own RDR". D3 is read that way. What a crash loses is stated
   under "Restart". Durable storage of entities is future work in a separate RDR.
@@ -1896,11 +1901,14 @@ as described above, whatever E4 finds.
   the ten seconds, by varying Ethereal's unit timeout (5 seconds by default). So
   far: 8.5 to 12.5 seconds at the median, and no progress in the one run with a
   timeout of 1 second.
-- **E3. Four members falling to three.** Remove one member of a running cluster
-  of four from the Fireflies view. Show the state of CHOAM on the other three,
-  what happens to batches already submitted, and whether the same log goes on
-  when a fourth member joins again. The source suggests a failed state
-  (`Producer.java:382`, `ReconfigurationCoordinator.java:205-213`).
+- **E3. Four members falling to three or two.** Remove one member of a running
+  cluster of four from the Fireflies view. Show the state of CHOAM on the other
+  three, what happens to batches already submitted, and whether the same log
+  goes on when a fourth member joins again. Then stop two of four and start them
+  again with empty block stores, and separately split four into two and two and
+  heal the split. Show each time whether the same log goes on. The source
+  suggests a failed state (`Producer.java:382`,
+  `ReconfigurationCoordinator.java:205-213`).
 - **E4. Repeats and losses.** Count the transactions applied more than once and
   those never applied, under load, across a view change and across a checkpoint.
   Show that a repeat stands at the same place in every node's log, how many
@@ -1990,7 +1998,8 @@ The owner has not ruled on these. Accepting the RDR accepts them.
 13. If the log is lost while some nodes still run, transfers end until every
     node restarts as a new world (D5).
 14. A reassignment is refused when the lost node is in the current Fireflies
-    view, unless the request carries an explicit override, and when the receiving node is not in it (D10).
+    view, unless the request carries an explicit override, and when the
+    receiving node is not in it (D10).
 15. A node that cannot apply a batch stops running every entity and exits, and a
     change of `format` needs a full stop and a new world.
 
