@@ -165,6 +165,7 @@ the behaviour as built in P3. Since PR #448 a clean stop no longer always emptie
   start replays nothing" and "a pristine WAL" hold only for a stop with no open departure.
 - If a failed commit record is still in the log and cannot be cut out, `closeClean()` logs an ERROR, writes no
   checkpoint and does no compaction, and closes as `close()` does.
+- A log with a corrupt line is not truncated at a clean stop; it is left as it is for recovery to refuse.
 - A stop whose checkpoint or compaction fails still closes the manager, and then throws.
 - A rolled-back migration now writes `MIGRATION_ABORT`, which closes its departures as a commit does.
 
