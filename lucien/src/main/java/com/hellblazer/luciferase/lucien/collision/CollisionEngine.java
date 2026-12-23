@@ -259,8 +259,13 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
             var nodeList = nodesInRegion.collect(Collectors.toList());
             var groups = new ArrayList<Collection<ID>>(nodeList.size() + 1);
             nodeList.forEach(entry -> groups.add(entry.getValue().getEntityIds()));
-            // Entities a direct write moved are not in the nodes around their positions: one more group of candidates
-            groups.add(core.entityManager().entitiesAwayFromNodes());
+            // Entities a direct write moved are not in the nodes around their positions: one more group of candidates,
+            // of those in the region, so that the pairs among the rest are never enumerated
+            groups.add(core.entityManager()
+                           .entitiesAwayFromNodes()
+                           .stream()
+                           .filter(id -> isEntityInRegion(id, region))
+                           .toList());
 
             // Check entities within and between nodes
             for (int i = 0; i < groups.size(); i++) {
@@ -576,16 +581,24 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
 
     /**
      * The nodes around a point entity's position do not say where it is when a direct write has moved it. Pair each
-     * such entity with every other.
+     * such entity with every other. This is the last phase, so it reads {@code checkedPairs} and does not add to it:
+     * a moved entity that has been paired with every other is skipped as the other of a later one.
      */
     private void findMovedPointCollisions(List<CollisionPair<ID, Content>> collisions,
                                           Set<UnorderedPair<ID>> checkedPairs) {
-        for (var moved : core.entityManager().entitiesAwayFromNodes()) {
+        var away = core.entityManager().entitiesAwayFromNodes();
+        if (away.isEmpty()) {
+            return;
+        }
+        var all = core.entityManager().getAllEntityIds();
+        var done = new HashSet<ID>();
+        for (var moved : away) {
             if (core.entityManager().getEntityBounds(moved) != null) {
                 continue; // an entity with bounds collides by its bounds, which a position write does not move
             }
-            for (var other : core.entityManager().getAllEntityIds()) {
-                if (checkedPairs.add(new UnorderedPair<>(moved, other))) {
+            done.add(moved);
+            for (var other : all) {
+                if (!done.contains(other) && !checkedPairs.contains(new UnorderedPair<>(moved, other))) {
                     checkAndAddCollision(moved, other, collisions);
                 }
             }

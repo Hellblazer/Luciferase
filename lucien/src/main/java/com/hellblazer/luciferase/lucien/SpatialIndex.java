@@ -44,6 +44,10 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
 
     /**
      * Get all nodes completely contained within a bounding volume
+     * <p>
+     * The coordinate domain starts at 0 on each axis. For a volume that begins below it, {@code Tetree} throws
+     * {@code IllegalArgumentException}; the other indices answer for the part inside the domain. The same holds for
+     * {@link #bounding} and {@link #entitiesInRegion}.
      *
      * @param volume the bounding volume
      * @return stream of nodes contained within the volume

@@ -15,8 +15,11 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -78,7 +81,9 @@ class BatchIdTest {
     @EnumSource(Kind.class)
     void aGroupedBatch(Kind kind) {
         var index = kind.create();
-        index.configureBulkOperations(BulkOperationConfig.highPerformance().withBatchSize(5));
+        // one level for the whole batch: the entities fall into many groups, stored in another order than given
+        index.configureBulkOperations(
+        BulkOperationConfig.highPerformance().withBatchSize(5).withDynamicLevelSelection(false));
         var positions = positions(60);
 
         check(index, positions, index.insertBatch(positions, contents(60), (byte) 12));
@@ -117,6 +122,81 @@ class BatchIdTest {
         var result = index.insertBatchParallel(positions, contents(200), (byte) 12);
 
         check(index, positions, result.getInsertedIds());
+    }
+
+    /** A region that fails leaves its inputs' places empty: the other ids do not move up into them. */
+    @Test
+    void aParallelRegionThatThrowsKeepsThePlacesOfItsInputs() throws InterruptedException {
+        var calls = new AtomicInteger();
+        var index = parallel(() -> {
+            var call = calls.incrementAndGet();
+            if (call == 100) {
+                throw new IllegalStateException("forced");
+            }
+            return new Id(call);
+        }, 5000);
+        var positions = positions(200);
+
+        var result = index.insertBatchParallel(positions, contents(200), (byte) 12);
+
+        var ids = result.getInsertedIds();
+        assertEquals(200, ids.size(), "one place per input");
+        var inserted = ids.stream().filter(Objects::nonNull).count();
+        assertTrue(inserted > 0 && inserted < 200, "one region of several failed: " + inserted);
+        assertEquals(inserted, index.entityCount());
+        assertEquals((int) inserted, result.getStatistics().get("successfulInsertions").intValue());
+        assertTrue(result.hasErrors());
+        for (int i = 0; i < 200; i++) {
+            if (ids.get(i) != null) {
+                assertEquals(positions.get(i), index.getEntityPosition(ids.get(i)), "position of id " + i);
+                assertEquals("content " + i, index.getEntity(ids.get(i)), "content of id " + i);
+            }
+        }
+    }
+
+    @Test
+    void aParallelRegionThatTimesOutIsReported() throws InterruptedException {
+        var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var index = parallel(() -> {
+            try {
+                release.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new Id(calls.incrementAndGet());
+        }, 100);
+        try {
+            var result = index.insertBatchParallel(positions(200), contents(200), (byte) 12);
+
+            assertEquals(Collections.nCopies(200, null), result.getInsertedIds());
+            assertTrue(result.hasErrors());
+            assertTrue(result.getErrors().getFirst().getMessage().contains("did not finish"),
+                       result.getErrors().getFirst().getMessage());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void aSingleThreadedParallelInsertThatFailsKeepsItsPlaces() throws InterruptedException {
+        var index = parallel(() -> {
+            throw new IllegalStateException("forced");
+        }, 5000);
+
+        var result = index.insertBatchParallel(positions(10), contents(10), (byte) 12);
+
+        assertEquals(Collections.nCopies(10, null), result.getInsertedIds());
+        assertTrue(result.hasErrors());
+    }
+
+    private static Octree<Id, String> parallel(EntityIDGenerator<Id> generator, long lockTimeoutMs) {
+        var index = new Octree<Id, String>(generator);
+        index.configureParallelOperations(new ParallelBulkOperations.ParallelConfig().withThreadCount(4)
+                                                                                     .withTaskThreshold(8)
+                                                                                     .withBatchSize(10)
+                                                                                     .withLockTimeout(lockTimeoutMs));
+        return index;
     }
 
     @Test

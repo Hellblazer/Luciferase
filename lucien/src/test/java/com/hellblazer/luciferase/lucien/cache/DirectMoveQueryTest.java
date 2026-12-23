@@ -12,7 +12,11 @@ import com.hellblazer.luciferase.lucien.SpatialIndex.RayIntersection;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
 import com.hellblazer.luciferase.lucien.cache.KnnCacheCorrectnessTest.Id;
 import com.hellblazer.luciferase.lucien.cache.KnnCacheCorrectnessTest.Kind;
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
+import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -80,13 +84,26 @@ class DirectMoveQueryTest {
                 positions.put(id, p);
             }
             var movedFrom = new LinkedHashMap<Id, Point3f>();
-            for (int i = 0; i < 30; i++) {
+            for (int i = 0; i < 45; i++) {
                 var id = new Id(random.nextInt(120));
+                var operation = random.nextInt(3);
+                if (operation == 2) {
+                    rewriteInPlace(index, id, positions);
+                    continue;
+                }
                 var p = random(random);
                 movedFrom.putIfAbsent(id, positions.get(id));
-                index.getEntityManager().updateEntityPosition(id, p);
+                if (operation == 0) {
+                    index.getEntityManager().updateEntityPosition(id, p);
+                } else {
+                    index.getEntityManager().createOrUpdateEntity(id, "rewritten", p, null);
+                }
                 positions.put(id, p);
             }
+            // a rewrite where the entity is must leave a moved one as findable as it was
+            new ArrayList<>(movedFrom.keySet()).stream()
+                                               .filter(id -> random.nextBoolean())
+                                               .forEach(id -> rewriteInPlace(index, id, positions));
             check(kind, index, positions, movedFrom, random, "seed " + seed + " after direct moves");
 
             // the index goes on working: it files some moved entities again, and takes new ones into the old nodes
@@ -104,6 +121,10 @@ class DirectMoveQueryTest {
             }
             check(kind, index, positions, movedFrom, random, "seed " + seed + " after index moves and inserts");
         }
+    }
+
+    private static void rewriteInPlace(AbstractSpatialIndex<?, Id, String> index, Id id, Map<Id, Point3f> positions) {
+        index.getEntityManager().createOrUpdateEntity(id, "rewritten", positions.get(id), null);
     }
 
     private void check(Kind kind, AbstractSpatialIndex<?, Id, String> index, Map<Id, Point3f> positions,
@@ -252,6 +273,21 @@ class DirectMoveQueryTest {
         assertEquals(Set.of(), pairs(index.findCollisions(left)), "of the one left behind");
     }
 
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aPairOfMovedEntitiesIsReportedOnce(Kind kind) {
+        var index = kind.create();
+        var meet = new Point3f(5000, 5000, 5000);
+        for (int i = 1; i <= 3; i++) {
+            index.insert(new Id(i), new Point3f(100_000 * i, 1000, 1000), (byte) 12, "e");
+        }
+        for (int i = 1; i <= 3; i++) {
+            index.getEntityManager().updateEntityPosition(new Id(i), meet);
+        }
+
+        assertEquals(3, index.findAllCollisions().size(), "one for each pair of the three");
+    }
+
     private static Set<Set<Id>> pairs(List<CollisionPair<Id, String>> collisions) {
         return collisions.stream().map(c -> Set.of(c.entityId1(), c.entityId2())).collect(Collectors.toSet());
     }
@@ -268,6 +304,77 @@ class DirectMoveQueryTest {
 
         assertEquals(List.of(new Id(1)), index.kNearestNeighbors(second, 1, 5));
         assertEquals(List.of(new Id(1)), index.entitiesInRegion(new Spatial.Cube(899_000, 899_000, 899_000, 2000)));
+
+        index.getEntityManager().createOrUpdateEntity(new Id(1), "new content", second, null);
+
+        assertEquals(List.of(new Id(1)), index.kNearestNeighbors(second, 1, 5), "after the rewrite in place");
+    }
+
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aRewriteInPlaceLeavesAMovedEntityFindable(Kind kind) {
+        var index = kind.create();
+        var there = new Point3f(900_000, 900_000, 900_000);
+        index.insert(new Id(1), new Point3f(1000, 1000, 1000), (byte) 12, "e");
+        index.getEntityManager().updateEntityPosition(new Id(1), there);
+
+        index.getEntityManager().createOrUpdateEntity(new Id(1), "new content", there, null);
+
+        assertEquals(List.of(new Id(1)), index.kNearestNeighbors(there, 1, 5));
+        assertEquals(Set.of(new Id(1)), index.getEntityManager().entitiesAwayFromNodes());
+    }
+
+    /** A spanning entity is stored by its bounds; one positioned outside them is away from its cells from the start. */
+    @ParameterizedTest
+    @EnumSource(value = Kind.class, names = { "OCTREE", "TETREE", "SFC_ARRAY" })
+    void aRewriteInPlaceLeavesASpanningEntityFindable(Kind kind) {
+        var index = kind.create(EntitySpanningPolicy.withSpanning());
+        var bounds = new EntityBounds(new Point3f(1000, 1000, 1000), new Point3f(1100, 1100, 1100));
+        var position = new Point3f(9000, 9000, 9000);
+        index.insert(new Id(1), position, (byte) 15, "outside its bounds", bounds);
+        assertEquals(List.of(new Id(1)), index.kNearestNeighbors(position, 1, 10));
+
+        index.getEntityManager().createOrUpdateEntity(new Id(1), "new content", position, null);
+
+        assertEquals(List.of(new Id(1)), index.kNearestNeighbors(position, 1, 10), "after the rewrite in place");
+    }
+
+    /** A plane query must report a moved entity once, though it is still in a node on the plane. */
+    @ParameterizedTest
+    @EnumSource(value = Kind.class, names = { "OCTREE", "TETREE", "SFC_ARRAY", "PYRAMID" })
+    void aPlaneQueryReportsAMovedEntityOnce(Kind kind) {
+        var index = kind.create();
+        index.insert(new Id(1), new Point3f(1000, 1000, 300_000), (byte) 12, "moved within the plane");
+        index.getEntityManager().updateEntityPosition(new Id(1), new Point3f(1001, 1001, 300_000));
+
+        var hits = index.planeIntersectWithinDistance(Plane3D.parallelToXY(300_000), 0.5f);
+
+        assertEquals(List.of(new Id(1)), hits.stream().map(PlaneIntersection::entityId).toList());
+    }
+
+    /** The tet-shaped region query of the Tetree takes its candidates from nodes, and the moved entities besides. */
+    @Test
+    void aTetShapedRegionQueryFindsAMovedCollision() {
+        var index = (Tetree<Id, String>) (AbstractSpatialIndex<?, Id, String>) Kind.TETREE.create();
+        var region = new Tet(0, 0, 0, (byte) 3, (byte) 0);
+        var here = centroid(region);
+        index.insert(new Id(1), new Point3f(1_500_000, 1_500_000, 1_500_000), (byte) 12, "arriving");
+        index.insert(new Id(2), here, (byte) 12, "resident");
+
+        index.getEntityManager().updateEntityPosition(new Id(1), here);
+
+        assertEquals(Set.of(Set.of(new Id(1), new Id(2))), pairs(index.findCollisionsInRegion(region)));
+    }
+
+    private static Point3f centroid(Tet tet) {
+        var vertices = tet.coordinates();
+        var sum = new Point3f();
+        for (var vertex : vertices) {
+            sum.x += vertex.x / 4f;
+            sum.y += vertex.y / 4f;
+            sum.z += vertex.z / 4f;
+        }
+        return sum;
     }
 
     @Test

@@ -938,8 +938,13 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
             var groups = new ArrayList<Collection<ID>>();
             boundingFiltered(queryBound).forEach(node -> groups.add(node.entityIds()));
-            // Entities a direct write moved are not in the nodes around their positions: one more group of candidates
-            groups.add(core.entityManager().entitiesAwayFromNodes());
+            // Entities a direct write moved are not in the nodes around their positions: one more group of candidates,
+            // of those in the region, so that the pairs among the rest are never enumerated
+            groups.add(core.entityManager()
+                           .entitiesAwayFromNodes()
+                           .stream()
+                           .filter(id -> isEntityInAabt(id, queryBound))
+                           .toList());
 
             for (int i = 0; i < groups.size(); i++) {
                 var nodeEntities = new ArrayList<>(groups.get(i));

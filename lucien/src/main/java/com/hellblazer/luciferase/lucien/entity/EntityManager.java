@@ -121,19 +121,31 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * Clear all entities
      */
     public void clear() {
-        entities.clear();
+        synchronized (awayFromNodes) {
+            entities.clear();
+            awayFromNodes.clear();
+        }
         entityDynamics.clear();
-        awayFromNodes.clear();
         changed(null);
     }
 
     /**
      * Record that the cells holding the entity may not contain its position, so queries that go by cells test it
-     * directly. The record lasts until the index files the entity again or moves it, or it is removed.
+     * directly. The record lasts until the index files the entity again or moves it, or it is removed. An id no entity
+     * has is not recorded.
      */
     public void markAwayFromNodes(ID entityId) {
-        awayFromNodes.add(entityId);
+        recordAway(entityId);
         changed(entityId);
+    }
+
+    /** Adds the record under the lock a removal takes, so a write that races one leaves no id without an entity. */
+    private void recordAway(ID entityId) {
+        synchronized (awayFromNodes) {
+            if (entities.containsKey(entityId)) {
+                awayFromNodes.add(entityId);
+            }
+        }
     }
 
     /** The entities recorded by {@link #markAwayFromNodes}; a live, unmodifiable view. */
@@ -198,8 +210,10 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
                                                      EntityBounds bounds) {
         var held = entities.get(entityId);
         var moved = held != null && !held.getLocations().isEmpty() && !held.getPosition().equals(position);
+        // This write files the entity nowhere, so one that was away from its nodes still is
+        var wasAway = awayFromNodes.contains(entityId);
         var entity = fileEntity(entityId, content, position, bounds);
-        if (moved) {
+        if (wasAway || moved) {
             markAwayFromNodes(entityId);
         }
         return entity;
@@ -216,7 +230,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         }
         var entity = entities.get(entityId);
         boolean isNew = (entity == null);
-        
+        // Before the position is written: a direct write that comes between then records the entity again
+        awayFromNodes.remove(entityId);
+
         if (isNew) {
             entity = bounds != null ? new Entity<>(content, position, bounds) : new Entity<>(content, position);
             entities.put(entityId, entity);
@@ -227,7 +243,6 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
                 entity.setBounds(bounds);
             }
         }
-        awayFromNodes.remove(entityId);
         changed(entityId);
 
         // Update dynamics if they exist (for existing entities) and auto-dynamics is enabled.
@@ -274,7 +289,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      *
      * @throws IllegalStateException as {@link #generateEntityId}
      */
-    public List<ID> generateEntityIds(int count) {
+    List<ID> generateEntityIds(int count) {
         var ids = new LinkedHashSet<ID>();
         while (ids.size() < count) {
             ids.add(freeId(ids));
@@ -406,8 +421,11 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             listener.accept(entityId);
         }
         entityDynamics.remove(entityId);
-        var removed = entities.remove(entityId);
-        awayFromNodes.remove(entityId);
+        Entity<Key, Content> removed;
+        synchronized (awayFromNodes) {
+            removed = entities.remove(entityId);
+            awayFromNodes.remove(entityId);
+        }
         changed(entityId);
         return removed;
     }
@@ -484,11 +502,14 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         if (entity == null) {
             throw new IllegalArgumentException("Entity not found: " + entityId);
         }
+        // An index move drops the record before it writes, so that a direct write coming between records it again. A
+        // direct write records after it writes.
+        if (!away) {
+            awayFromNodes.remove(entityId);
+        }
         entity.setPosition(newPosition);
         if (away) {
-            awayFromNodes.add(entityId);
-        } else {
-            awayFromNodes.remove(entityId);
+            recordAway(entityId);
         }
         changed(entityId);
 

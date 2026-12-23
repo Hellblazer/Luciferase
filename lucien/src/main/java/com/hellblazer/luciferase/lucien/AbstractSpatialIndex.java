@@ -973,7 +973,10 @@ implements SpatialIndex<Key, ID, Content>,
         return entityLifecycle.insertBatch(positions, contents, level);
     }
 
-    /** Parallel bulk insert. RDR-008 P6: delegates to {@code EntityLifecycleManager}. */
+    /**
+     * Parallel bulk insert. RDR-008 P6: delegates to {@code EntityLifecycleManager}. The result's ids are in the order
+     * of the input, with {@code null} for an input that was not inserted.
+     */
     public ParallelBulkOperations.ParallelOperationResult<ID> insertBatchParallel(List<Point3f> positions,
                                                                                   List<Content> contents, byte level)
     throws InterruptedException {
@@ -2691,9 +2694,16 @@ implements SpatialIndex<Key, ID, Content>,
      * that read positions give answers for the new one, testing each such entity on its own: k-NN, the entity range
      * queries, ray, frustum, plane and collision queries. The queries that answer from node membership still see the
      * old place: {@code lookup}, the node queries ({@code bounding}, {@code boundedBy}), neighbor searches, visitors and
-     * the Prism region and layer searches. So each direct move adds to what those position queries examine, until the
-     * index moves or re-inserts the entity ({@code updateEntity}), which files it again: move through the index. Writes
-     * to an {@code Entity} object are not seen at all, and a direct {@code removeEntity} leaves the id in its nodes.
+     * the Prism region and layer searches.
+     * <p>
+     * An entity so moved stays marked until the index files it again ({@code updateEntity} or an insert under its id)
+     * or it is removed; writing it where it was does not unmark it. Every marked id is paid for on each query: k-NN
+     * measures its distance (once per computed answer), the range, ray, frustum and plane queries each test it,
+     * {@code findCollisions} of one entity checks it against it (and against every entity if the one asked for is a
+     * marked point), {@code findCollisionsInRegion} tests whether it is in the region and pairs those that are, and
+     * {@code findAllCollisions} checks each marked point against every entity, so its cost is the marked points times
+     * the entities. Move through the index. Writes to an {@code Entity} object are not seen at all, and a direct
+     * {@code removeEntity} leaves the id in its nodes.
      */
     public EntityManager<Key, ID, Content> getEntityManager() {
         return entityManager;

@@ -8,9 +8,12 @@ import com.hellblazer.luciferase.lucien.cache.KnnCacheCorrectnessTest.Id;
 import com.hellblazer.luciferase.lucien.cache.KnnCacheCorrectnessTest.IdGenerator;
 import com.hellblazer.luciferase.lucien.cache.KnnCacheCorrectnessTest.Kind;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
+import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -18,10 +21,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.vecmath.Point3f;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -81,11 +86,66 @@ class DomainCornerTest {
 
     /** A query region may begin below the domain as well: its corner has no code until it is brought back. */
     @ParameterizedTest
-    @EnumSource(value = Kind.class, names = { "OCTREE", "SFC_ARRAY" })
+    @EnumSource(value = Kind.class, names = { "OCTREE", "SFC_ARRAY", "PYRAMID" })
     void nodesOfARegionReachingBelowTheDomain(Kind kind) {
         var index = withCornerEntity(kind);
+        var region = new Spatial.Cube(-10, -10, -10, 2000);
 
-        assertTrue(index.bounding(new Spatial.Cube(-10, -10, -10, 2000)).findAny().isPresent());
+        assertTrue(index.bounding(region).findAny().isPresent());
+        assertEquals(List.of(new Id(2)), index.entitiesInRegion(region));
+    }
+
+    /** The Tetree does not take such a region. */
+    @Test
+    void theTetreeRejectsARegionReachingBelowTheDomain() {
+        var index = withCornerEntity(Kind.TETREE);
+        var region = new Spatial.Cube(-10, -10, -10, 2000);
+
+        assertThrows(IllegalArgumentException.class, () -> index.entitiesInRegion(region));
+        assertThrows(IllegalArgumentException.class, () -> index.bounding(region));
+        assertThrows(IllegalArgumentException.class, () -> index.boundedBy(region));
+    }
+
+    /**
+     * The Octree's own search for the nodes in a box works in cell codes, which below the finest level are not the
+     * codes the stored keys carry. No query of the index calls it at present.
+     */
+    @Test
+    void theOctreeNodeSearchFindsCellsBelowTheFinestLevel() {
+        class Probe extends Octree<Id, String> {
+            Probe() {
+                super(new IdGenerator(), 10, (byte) 12);
+            }
+
+            Set<MortonKey> nodesIn(VolumeBounds bounds) {
+                return findNodesIntersectingBounds(bounds);
+            }
+        }
+        var index = new Probe();
+        index.insert(new Id(1), new Point3f(100_000, 100_000, 100_000), (byte) 12, "one");
+        index.insert(new Id(2), new Point3f(900_000, 900_000, 900_000), (byte) 12, "far off");
+
+        var nodes = index.nodesIn(new VolumeBounds(99_000, 99_000, 99_000, 101_000, 101_000, 101_000));
+
+        assertEquals(1, nodes.size(), "the node of the entity in the box");
+    }
+
+    /** A region past the domain on one axis is covered by the cells the level has, and no others. */
+    @ParameterizedTest
+    @ValueSource(ints = { 0, 1, 2 })
+    void cellsOfARegionPastTheDomainStayWithinTheLevel(int axis) {
+        var index = new Octree<Id, String>(new IdGenerator());
+        var level = (byte) 5;
+        var max = new float[] { 100, 100, 100 };
+        max[axis] = 3_000_000;
+
+        var intervals = index.cellsQ(new VolumeBounds(0, 0, 0, max[0], max[1], max[2]), level);
+
+        var cells = intervals.stream()
+                             .mapToLong(i -> i.end().getMortonCode() - i.start().getMortonCode() + 1)
+                             .sum();
+        assertEquals(1 << level, cells, "a row of cells along the axis");
+        assertTrue(intervals.stream().allMatch(i -> i.end().getMortonCode() < 1L << (3 * level)), "cells of the level");
     }
 
     @ParameterizedTest

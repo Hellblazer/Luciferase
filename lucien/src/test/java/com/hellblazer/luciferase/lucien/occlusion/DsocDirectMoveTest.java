@@ -10,6 +10,7 @@ import java.lang.reflect.Field;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -48,6 +49,24 @@ class DsocDirectMoveTest {
 
         var visible = DsocOcclusionCorrectnessTest.ids(scene.index.frustumCullVisible(scene.frustum, eye));
         assertTrue(visible.contains(id), kind + ": moved into view and dropped");
+    }
+
+    /** A direct write overtakes a move DSOC deferred before it, even one that writes the position the entity had. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("kinds")
+    void aDeferredMoveThatALaterWriteOvertookIsDropped(DsocOcclusionScene.Kind kind) throws Exception {
+        var setup = new DsocDeferredMoveTest.Setup(kind, true);
+        setup.hideWithTbv();
+        var stored = setup.defer(setup.hiddenSpot2);
+        var entities = setup.index.getEntityManager();
+
+        entities.updateEntityPosition(setup.e, setup.at(setup.farSpot));
+        entities.updateEntityPosition(setup.e, stored);
+        setup.controller.applyAllDeferred();
+
+        assertEquals(stored, setup.index.getEntityPosition(setup.e), "the older move was applied over the write");
+        assertTrue(entities.entitiesAwayFromNodes().contains(setup.e));
+        assertEquals(0, setup.controller.deferredMoveCount());
     }
 
     private static boolean activated(Object controller) throws Exception {
