@@ -26,9 +26,17 @@ scripts/check-ci-coverage.sh --write-ci-gates
 
 It keeps the decision of each entry, drops entries whose tests no longer skip, and lists the entries that still need a decision. Add the decision (`"proposed: <why>"`) by hand and commit the file. Only the owner's agreement changes `proposed:` to `accepted:`.
 
+## GPU tests
+
+A GPU test skips on a GitHub-hosted runner and runs in one of these places (Luciferase-8znoq.71):
+
+- `.github/workflows/weekly-gpu.yml`, Saturdays 14:00 UTC and on manual dispatch, on hellmini (Apple GPU, OpenCL). The job sets `CI=false`, `RUN_GPU_TESTS=true` and `GPU_VENDOR=Apple`, which opens the gates without changing a test. The classes it runs and how many tests of each must execute are in `.github/gpu-test-floors.json`; `scripts/gpu_test_floors.py` fails the job on a failing test or a class below its floor. A new OpenCL test class is added to that file by hand; nothing detects a missing one.
+- `maven.yml` (`test-other-modules`) and the `mesa-software-test` job of `gpu-shader-validation.yml`, under Mesa software OpenGL: the OpenGL compute tests, which need GL 4.3 (macOS stops at 4.1).
+- Nowhere: the tests that need an NVIDIA, AMD or Intel GPU, and the `@Disabled` GPU tests. qwent has a GPU but no runner label in this repository.
+
 ## Policy
 
-A test may be skipped in CI with `@DisabledIfEnvironmentVariable` when it needs something the runner cannot supply (a GPU, which a GitHub-hosted runner lacks: such a test is to run on a self-hosted GPU runner on a schedule, and its entry stays a proposal, owner decision of 2026-12-22; a display, child JVMs the weekly run covers, or child-JVM start-up and scheduling on a shared runner: the five multiprocess classes in `simulation/src/integration-test`, described at the end of this document) or when its failure comes from inherent non-determinism that is not a timing bound, such as random failure injection or packet loss. The `disabledReason` says which. Seed the generator first: a seeded `Random` or `FakeNetworkChannel.setSeed` makes the failure sequence reproducible and the test runs everywhere.
+A test may be skipped in CI with `@DisabledIfEnvironmentVariable` when it needs something the runner cannot supply (a GPU, which a GitHub-hosted runner lacks: such a test runs on a self-hosted GPU runner on a schedule, see GPU tests below, and its entry stays a proposal, owner decision of 2026-12-22; a display, child JVMs the weekly run covers, or child-JVM start-up and scheduling on a shared runner: the five multiprocess classes in `simulation/src/integration-test`, described at the end of this document) or when its failure comes from inherent non-determinism that is not a timing bound, such as random failure injection or packet loss. The `disabledReason` says which. Seed the generator first: a seeded `Random` or `FakeNetworkChannel.setSeed` makes the failure sequence reproducible and the test runs everywhere.
 
 An assertion on wall-clock time, throughput or a heap or other host-dependent resource figure, including a heap or GC figure, carries `@Tag("performance")`, which the default build and CI exclude and `-Pperformance` runs (Luciferase-8znoq.56, owner decision of 2026-12-17). It needs no CI skip. A test that also checks correctness is split in two: the correctness half stays in the default run and in CI, the timing half is tagged. A `@Timeout` that only guards against a hang is not a performance assertion; give it 60 s.
 

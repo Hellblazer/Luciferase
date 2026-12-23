@@ -118,14 +118,14 @@ public class EnhancedOpenCLKernel implements AutoCloseable {
      * <p><b>Common Build Options:</b>
      * <ul>
      *   <li><b>-D SYMBOL=value</b>: Define preprocessor symbol</li>
-     *   <li><b>-O2</b>: Optimization level 2</li>
+     *   <li><b>-cl-opt-disable</b>: Turn optimization off (it is on by default; there is no {@code -O2})</li>
      *   <li><b>-cl-fast-relaxed-math</b>: Enable fast math optimizations</li>
      *   <li><b>-cl-mad-enable</b>: Enable multiply-add optimizations</li>
      * </ul>
      *
      * <p><b>Example:</b>
      * <pre>{@code
-     * String buildOptions = "-D MAX_TRAVERSAL_DEPTH=16 -D WORKGROUP_SIZE=64 -O2";
+     * String buildOptions = "-D MAX_TRAVERSAL_DEPTH=16 -D WORKGROUP_SIZE=64 -cl-mad-enable";
      * kernel.compile(kernelSource, "rayTrace", buildOptions);
      * }</pre>
      *

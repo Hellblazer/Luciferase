@@ -128,6 +128,8 @@ GPU tests are gated by environment variables read in the test sources:
 
 Do not run GPU tests in the sandbox. They need the sandbox disabled and real hardware.
 
+In CI the OpenCL tests run weekly on hellmini's Apple GPU (`.github/workflows/weekly-gpu.yml`; the classes and their executed-test floors are in `.github/gpu-test-floors.json`), and the OpenGL compute tests run under Mesa on GitHub runners.
+
 The `gpu-macos` profile in `render/pom.xml` adds `-XstartOnFirstThread` on macOS for GLFW.
 
 Test classes that name guardrail and validation work:

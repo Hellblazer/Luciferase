@@ -219,15 +219,15 @@ class DynamicKernelSelectionTest {
     void testReuploadThenDisposeDoesNotDoubleFree() {
         renderer.initialize();
         renderer.uploadData(testDAG);
-        // node + dummy-childPointers buffers tracked.
-        assertEquals(2, renderer.trackedRawHandleCountForTest(),
-                     "upload tracks the node + dummy-childPointers buffers");
+        // node, child-pointer and page-base buffers tracked.
+        assertEquals(3, renderer.trackedRawHandleCountForTest(),
+                     "upload tracks the node, child-pointer and page-base buffers");
 
         assertDoesNotThrow(() -> renderer.uploadData(testDAG), "re-upload must release+untrack the old buffers");
-        // Structural invariant: re-upload must untrack the OLD pair (count stays 2, not 4) — otherwise the
+        // Structural invariant: re-upload must untrack the OLD three (count stays 3, not 6) — otherwise the
         // stale freed handles remain tracked for dispose() to double-free.
-        assertEquals(2, renderer.trackedRawHandleCountForTest(),
-                     "re-upload must untrack old buffers (count stays 2, not 4) — else dispose double-frees");
+        assertEquals(3, renderer.trackedRawHandleCountForTest(),
+                     "re-upload must untrack old buffers (count stays 3, not 6) — else dispose double-frees");
 
         assertDoesNotThrow(() -> renderer.dispose(),
                           "dispose after re-upload must not double-free tracked buffers");

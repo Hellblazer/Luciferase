@@ -1,0 +1,122 @@
+name: Weekly GPU Tests (hellmini)
+
+# Weekly run of the OpenCL tests that no GitHub runner can execute (Luciferase-8znoq.71; owner,
+# 2026-12-22: the GPU gates are not accepted as skips, the self-hosted GPU hosts run them). They
+# skip themselves in maven.yml because RUN_GPU_TESTS is unset there, CI is true and the runners
+# have no OpenCL device. Here the job runs on the self-hosted pool runner (labels: lab-mac-m,
+# host hellmini, Apple GPU) with those gates opened by the job's environment alone:
+#   RUN_GPU_TESTS=true   the @EnabledIfEnvironmentVariable gates and GPUTestExtension
+#   GPU_VENDOR=Apple     the Apple-only methods; NVIDIA, AMD and Intel methods stay skipped
+#   CI=false             @DisabledIfEnvironmentVariable(CI=true) and GPUTestExtension read CI,
+#                        which the root pom passes to the test JVM
+# No test was changed to open a gate, so every gate stays closed on hosted runners.
+#
+# The classes it runs, and how many tests of each must execute, are .github/gpu-test-floors.json.
+# scripts/gpu_test_floors.py fails the run on any failing test and on any class that executed
+# fewer tests than its floor: a host that lost its OpenCL device skips tests and surefire still
+# says BUILD SUCCESS. The runner's jobs run as a service user with no window session, so a red
+# first run with everything skipped means that user cannot see the GPU.
+#
+# Not run here: the OpenGL compute tests (macOS stops at OpenGL 4.1; they need 4.3 and run under
+# Mesa in gpu-shader-validation.yml and maven.yml), and the NVIDIA, AMD and Intel tests (no such
+# runner). qwent has a GPU but no runner label in this repository.
+#
+# SECURITY: the runner is self-hosted and the repository is public. This workflow must never
+# be triggered by pull_request, pull_request_target or push: a pull request could run its own
+# code on the pool. Only the schedule and a manual dispatch (which needs write access) start
+# it, and the job runs only in Hellblazer/Luciferase, never in a fork. GitHub runs a schedule
+# only from the default branch, so the first scheduled run is after the merge to main.
+#
+# Cost: one run a week, concurrency of one, on the pool, which is outside GitHub's runner
+# minutes. The same commands took a few minutes on hellmini with a warm Maven repository; the job
+# allows 45 for a first build with an empty one and a busy host.
+
+on:
+  schedule:
+    - cron: '0 14 * * 6'   # Saturdays 14:00 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: weekly-gpu
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  gpu:
+    if: github.repository == 'Hellblazer/Luciferase'
+    runs-on: lab-mac-m
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CI: 'false'
+      RUN_GPU_TESTS: 'true'
+      GPU_VENDOR: 'Apple'
+
+    steps:
+      # Self-hosted: the workspace outlives the job. clean removes anything a previous run
+      # left (untracked files, target/ directories), so no old report can satisfy a floor.
+      - uses: actions/checkout@v5
+        with:
+          clean: true
+
+      - name: Remove leftovers of earlier runs
+        run: rm -rf gpu-tests.log m2-repo
+
+      # Who the job runs as and in which launchd session, to read a red run by.
+      - name: Record the host
+        run: |
+          {
+            echo "### Host"
+            echo '```'
+            echo "host: $(hostname)"
+            echo "commit: $GITHUB_SHA"
+            echo "user: $(id -un)"
+            echo "launchd session: $(launchctl managername)"
+            sw_vers
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # A private repository directory inside the workspace, as in weekly-performance.yml.
+      - name: Build
+        run: ./mvnw -batch-mode -s .github/settings.xml -Dmaven.repo.local="$PWD/m2-repo" install -DskipTests -pl render,portal -am --file pom.xml
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # -Dtest names the classes of the floor file; it also lifts the default exclusion of the
+      # performance tag and of the *Benchmark classes, which two of them need.
+      # render's gpu-macos surefire profile (-XstartOnFirstThread) activates by itself on macOS.
+      # -Dmaven.test.failure.ignore=true so both modules report; the check step below decides.
+      - name: Run the GPU tests
+        run: |
+          classes="$(python3 -I scripts/gpu_test_floors.py list)"
+          ./mvnw -batch-mode -s .github/settings.xml -Dmaven.repo.local="$PWD/m2-repo" test -pl render,portal --file pom.xml \
+            -Dtest="$classes" -Dsurefire.failIfNoSpecifiedTests=false \
+            -Dsurefire.rerunFailingTestsCount=0 -Dmaven.test.failure.ignore=true > gpu-tests.log 2>&1 \
+            || { tail -n 80 gpu-tests.log; exit 1; }
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Require every counted test to have executed and passed
+        if: ${{ !cancelled() }}
+        run: python3 -I scripts/gpu_test_floors.py check
+
+      - name: Upload the reports and the log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: gpu-tests-${{ github.run_id }}
+          path: |
+            render/target/surefire-reports/TEST-*.xml
+            portal/target/surefire-reports/TEST-*.xml
+            gpu-tests.log
+          retention-days: 30
+          if-no-files-found: warn
