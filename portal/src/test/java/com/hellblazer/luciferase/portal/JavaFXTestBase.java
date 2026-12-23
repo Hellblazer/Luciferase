@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Tag;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Base class for JavaFX UI tests providing proper JavaFX toolkit initialization and teardown.
@@ -51,6 +52,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public abstract class JavaFXTestBase {
 
     private static final AtomicBoolean initialized = new AtomicBoolean(false);
+
+    /** Guards against a hung FX thread; not a performance bound. */
+    private static final long HANG_GUARD_SECONDS = 60;
 
     /**
      * Initialize the JavaFX toolkit before any tests run, exactly once per JVM (surefire fork).
@@ -109,8 +113,8 @@ public abstract class JavaFXTestBase {
             latch.countDown();
         }
         try {
-            if (!latch.await(5, TimeUnit.SECONDS)) {
-                System.err.println("JavaFX initialization timeout - tests may fail or be skipped");
+            if (!latch.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("The JavaFX toolkit did not start");
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -118,7 +122,8 @@ public abstract class JavaFXTestBase {
     }
 
     /**
-     * Run code on the JavaFX Application Thread and wait for completion.
+     * Run code on the JavaFX Application Thread and wait for completion. Whatever the code throws there,
+     * a failed assertion included, is thrown here.
      * 
      * @param runnable Code to execute on the FX thread
      * @throws Exception if execution fails or times out
@@ -128,24 +133,27 @@ public abstract class JavaFXTestBase {
             runnable.run();
         } else {
             var latch = new CountDownLatch(1);
-            var exception = new Exception[1];
-            
+            var thrown = new AtomicReference<Throwable>();
+
             Platform.runLater(() -> {
                 try {
                     runnable.run();
-                } catch (Exception e) {
-                    exception[0] = e;
+                } catch (Throwable t) {
+                    thrown.set(t);
                 } finally {
                     latch.countDown();
                 }
             });
 
-            if (!latch.await(5, TimeUnit.SECONDS)) {
+            if (!latch.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS)) {
                 throw new RuntimeException("FX thread execution timeout");
             }
 
-            if (exception[0] != null) {
-                throw exception[0];
+            if (thrown.get() instanceof Error error) {
+                throw error;
+            }
+            if (thrown.get() instanceof Exception exception) {
+                throw exception;
             }
         }
     }
