@@ -242,14 +242,17 @@ class PredatorPreyGridExchangeMeasurementTest {
             }
         }
         boolean noOverrides = properties.isEmpty();
+        var defaults = PredatorPreyGridSimulation.Config.defaults();
+        int demoEntities = defaults.groupCount() * defaults.preyPerGroup() + defaults.scatteredPrey() + defaults.predators();
+        // As many hunters in the whole as the demo has, at any size.
         int predators = properties.containsKey("ppgrid.predators") ? Integer.parseInt(properties.get("ppgrid.predators"))
-                                                                   : Math.round(entities / 28f);
+                                                                   : Math.round(entities * (float) defaults.predators()
+                                                                                / demoEntities);
         properties.putIfAbsent("ppgrid.predators", Integer.toString(predators));
         properties.putIfAbsent("ppgrid.prey", Integer.toString(entities - predators));
         int ticks = Integer.getInteger("ppgrid.ticks", TICKS);
         var config = PredatorPreyGridDemo.configFrom(properties);
-        var defaults = PredatorPreyGridSimulation.Config.defaults();
-        if (noOverrides && entities == defaults.groupCount() * defaults.preyPerGroup() + defaults.scatteredPrey() + defaults.predators()) {
+        if (noOverrides && entities == demoEntities) {
             // A run at the demo's own size, with nothing overridden, is the demo's configuration and no other.
             assertEquals(defaults, config, "the measured configuration drifted from Config.defaults()");
         }

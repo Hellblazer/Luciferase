@@ -49,6 +49,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *       it has recovered.</li>
  *   <li><b>Walls</b> turn it away before it reaches them, and it slows to a speed it can turn at.</li>
  * </ul>
+ * A prey with room about it may have a young one ({@link Intent.Birth}, by {@link Ecology}): the chance falls with the
+ * number of prey near it. A prey whose perception has no memory records no such intent.
+ * <p>
  * The burst is the only thing a prey remembers ({@link BehaviourMemory}): its ticks left, the recovery after it, and,
  * for a second-hand one, the speed it is making for. A prey whose perception has no memory starts none, since nothing
  * would end it.
@@ -136,6 +139,9 @@ public class PreyBehavior implements EntityBehavior {
     /** The slowest a prey swims, as a fraction of its cruising speed. */
     private static final float MIN_SPEED_FRACTION = 0.4f;
 
+    /** Sets the draw for a birth apart from a prey's other draws. */
+    private static final long BIRTH_SALT = 0x6A09E667F3BCC909L;
+
     /** Seconds over which a prey's idle meander changes. */
     private static final float DRIFT_PERIOD_SECONDS = 2.0f;
 
@@ -184,6 +190,7 @@ public class PreyBehavior implements EntityBehavior {
     private final float leanRadius;
     private final WorldBounds worldBounds;
     private final Random random;
+    private final Ecology ecology;
 
     // Double-buffered velocity cache for alignment. Both maps live behind a single volatile
     // reference so the tick-boundary swap is one atomic write — no aliasing window where
@@ -203,7 +210,7 @@ public class PreyBehavior implements EntityBehavior {
     @Deprecated(since = "0.0.5")
     public PreyBehavior() {
         this(DEFAULT_AOI_RADIUS, DEFAULT_MAX_SPEED, DEFAULT_PANIC_SPEED, DEFAULT_MAX_FORCE,
-             1.5f, 1.0f, 1.0f, 3.0f, WorldBounds.DEFAULT, new Random(), DEFAULT_CHARGE_FRACTION);
+             1.5f, 1.0f, 1.0f, 3.0f, WorldBounds.DEFAULT, new Random(), DEFAULT_CHARGE_FRACTION, Ecology.DEFAULT);
     }
 
     /**
@@ -224,12 +231,21 @@ public class PreyBehavior implements EntityBehavior {
                         float separationWeight, float alignmentWeight, float cohesionWeight,
                         float fleeWeight, WorldBounds worldBounds, Random random) {
         this(aoiRadius, maxSpeed, panicSpeed, maxForce, separationWeight, alignmentWeight, cohesionWeight, fleeWeight,
-             worldBounds, random, CHARGE_FRACTION);
+             worldBounds, random, CHARGE_FRACTION, Ecology.DEFAULT);
+    }
+
+    /** As above, breeding by {@code ecology}'s rules. */
+    public PreyBehavior(float aoiRadius, float maxSpeed, float panicSpeed, float maxForce,
+                        float separationWeight, float alignmentWeight, float cohesionWeight,
+                        float fleeWeight, WorldBounds worldBounds, Random random, Ecology ecology) {
+        this(aoiRadius, maxSpeed, panicSpeed, maxForce, separationWeight, alignmentWeight, cohesionWeight, fleeWeight,
+             worldBounds, random, CHARGE_FRACTION, ecology);
     }
 
     private PreyBehavior(float aoiRadius, float maxSpeed, float panicSpeed, float maxForce,
                          float separationWeight, float alignmentWeight, float cohesionWeight,
-                         float fleeWeight, WorldBounds worldBounds, Random random, float chargeFraction) {
+                         float fleeWeight, WorldBounds worldBounds, Random random, float chargeFraction,
+                         Ecology ecology) {
         if (aoiRadius <= 0) throw new IllegalArgumentException("AOI radius must be positive");
         if (maxSpeed <= 0) throw new IllegalArgumentException("Max speed must be positive");
         if (panicSpeed < maxSpeed) throw new IllegalArgumentException("Panic speed must be >= max speed");
@@ -257,6 +273,7 @@ public class PreyBehavior implements EntityBehavior {
         this.leanRadius = Math.min(LEAN_RADIUS, predatorDetectionRadius);
         this.worldBounds = worldBounds;
         this.random = random;
+        this.ecology = java.util.Objects.requireNonNull(ecology, "ecology");
     }
 
     /**
@@ -307,6 +324,8 @@ public class PreyBehavior implements EntityBehavior {
         var nearest = new EnhancedBubble.EntityRecord[DemoScale.NEIGHBOURS];
         var nearestSq = new float[DemoScale.NEIGHBOURS];
         int count = 0;
+        // The other prey near it, however many: what its chance of a young one falls with.
+        int crowd = 0;
 
         float fleeX = 0, fleeY = 0, fleeZ = 0, threat = 0;
         float predatorSq = Float.MAX_VALUE;
@@ -322,8 +341,11 @@ public class PreyBehavior implements EntityBehavior {
             float dz = position.z - at.z;
             float distSq = dx * dx + dy * dy + dz * dz;
             if (content == EntityType.PREY) {
-                if (distSq >= attractionSq || other.id().equals(entityId)
-                    || (count == nearest.length && distSq >= nearestSq[count - 1])) {
+                if (distSq >= attractionSq || other.id().equals(entityId)) {
+                    continue;
+                }
+                crowd++;
+                if (count == nearest.length && distSq >= nearestSq[count - 1]) {
                     continue;
                 }
                 // Kept nearest first; at an equal distance the lower id, which came first, stays ahead.
@@ -535,6 +557,11 @@ public class PreyBehavior implements EntityBehavior {
             }
         }
         perception.remember(BehaviourMemory.of(null, secondHand, burst, recovery));
+        if (perception.hasMemory() && crowd < ecology.preyBirthCrowd()
+            && perception.chance(BIRTH_SALT)
+               < ecology.preyBirthChance() * (1.0f - (float) crowd / ecology.preyBirthCrowd())) {
+            perception.intend(new Intent.Birth());
+        }
 
         Steering.avoidWalls(want, position, velocity, worldBounds, WALL_MARGIN);
         // At a burst it turns too wide to meet a wall, so facing one it goes no faster than it can still turn in the

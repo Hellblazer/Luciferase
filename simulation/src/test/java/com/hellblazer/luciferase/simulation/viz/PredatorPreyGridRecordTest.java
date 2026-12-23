@@ -149,7 +149,8 @@ class PredatorPreyGridRecordTest {
                     assertEquals(refusal.before.type(), now.type());
                     assertEquals(refusal.before.sensingRadius(), now.sensingRadius());
                 }
-                assertEquals(entities, sim.probe().bubbleSideTotal(), "nothing is lost, tick " + sim.currentTick());
+                assertEquals(entities + sim.births() - sim.catches() - sim.starved(), sim.probe().bubbleSideTotal(),
+                             "nothing is lost, tick " + sim.currentTick());
             }
 
             assertTrue(accountant.totalRefusals > 0, "the run must include refused moves, or the test shows nothing");

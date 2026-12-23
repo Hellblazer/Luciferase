@@ -7,6 +7,10 @@
  * interpolates between two received positions; it never extrapolates. The playhead holds at the newest frame when frames
  * stop, and jumps only after a gap too long to play through.
  * <p>
+ * <b>Coming and going.</b> An entity appears when the playhead reaches the first frame that holds it, where it was then,
+ * and one that a frame no longer holds is drawn until the playhead reaches that frame: a prey is there until the hunter
+ * drawn beside it has reached it. After a restart of the timeline, what the new frame does not hold goes at once.
+ * <p>
  * <b>Clock.</b> The playhead follows a recovered clock, not the arrivals: each frame is due one frame interval after the
  * last, and an arrival only nudges that due time a little. The interval is the slope of arrival against tick over about
  * the last second, so frames that are batched, queued behind a busy page or jittered leave both almost unmoved. A stream
@@ -86,8 +90,9 @@ const OFF_FRAMES = 4;
 // A frame that arrives sooner than this after the last one, and sooner than 0.6 of the running interval, had queued up
 // behind a busy page: its gap says nothing about the stream. The demo does not send frames closer than 33 ms apart.
 const QUEUED_MS = 25;
-// Once the interval is known (three gaps), a gap of this many intervals is a pause, if it is also over maxIntervalMs;
-// so a slow stream, whose ordinary gap is seconds long, is not read as one pause after another.
+// A gap of this many intervals is a pause, if it is also over maxIntervalMs; so a slow stream, whose ordinary gap is
+// seconds long, is not read as one pause after another. Until the interval is known (three measurements) the last gap
+// stands for it, and the first gap after a start is never a pause.
 const PAUSE_FRAMES = 4;
 // The most a heading or a roll turns in a second of wall time, radians (0.15 in a 60th of a second), at playback speeds
 // up to TURN_SPEED. The rates in SPECIES are per simulation second, so a fast playback would otherwise snap a body
@@ -104,7 +109,9 @@ const YAW = 8;                           // smoothed yaw rate, positive turning 
 const PHASE = 9, BURST = 10, AMPLITUDE = 11, BEND = 12;
 const AGE = 13;                          // ms the entity has been shown
 const PX = 14, PY = 15, PZ = 16;         // position at the playhead
-const STATE_SIZE = 17;
+// ms of playback since the display reached the frame without the entity, over which it shrinks away; -1 until then
+const SHRINKING = 17;
+const STATE_SIZE = 18;
 
 // Offsets into the scratch array. The draw loop's helpers hand numbers to each other through it: a JavaScript engine
 // may put every fraction passed to or returned from a function it has not inlined on the heap.
@@ -134,7 +141,7 @@ function hash(id) {
  *   delayIntervals   how many frame intervals behind the newest frame the display runs (2)
  *   secondsPerTick   simulation seconds in one tick of the frame's tick number (0.05)
  *   minSpeed         slower than this, in units per second, an entity keeps its heading (1.5)
- *   scaleInMs        how long a new entity takes to grow to full size (400)
+ *   scaleInMs        how long a new entity takes to grow to full size, and one that has gone to shrink to nothing (400)
  *   species          per type, how it swims and turns ({@link SPECIES}; DEFAULT for a type it does not name)
  *   typeOf           entity -> the name of the group it is drawn in (its `type`, or 'DEFAULT')
  */
@@ -152,7 +159,8 @@ export function createEntityMotion(options = {}) {
     const typeOf = options.typeOf ?? ((entity) => entity.type || 'DEFAULT');
 
     const tracks = new Map();       // id -> track
-    let groups = new Map();         // type -> tracks in frame order
+    let groups = new Map();         // type -> tracks in the newest frame, in its order
+    let leaving = new Map();        // type -> tracks the newest frame has not, still to be drawn
     let skipped = 0;
 
     // The frames: their place on the timeline (ticks, or frame counts when a frame has no tick), newest at `seq`.
@@ -184,6 +192,7 @@ export function createEntityMotion(options = {}) {
     let simDt = 0;                  // simulation seconds the last advance moved
     let wallDt = 0;                 // wall ms the last advance covered
     let turnLimit = 0;              // the most a body turns in the last advance, whatever the simulation covered
+    let playedMs = 0;               // how much of the timeline the last advance played, as ms of the stream
 
     // The pair of frames the playhead is between, and the pairs either side of it that give the velocity.
     let atLo = 0, atHi = 0, atA = 0;
@@ -302,8 +311,8 @@ export function createEntityMotion(options = {}) {
     /**
      * Takes a frame's entities ({id, x, y, z, type}) that arrived at `now` (ms), with the frame's tick number if it has
      * one and whatever else of the frame is to be drawn on the same clock ({@link attached}). A new entity starts at its
-     * position; one not in the frame is forgotten. An entry without an id or with a coordinate that is not a finite
-     * number is left out and counted by skipped().
+     * position; one not in the frame goes on being drawn until the playhead gets to the frame, and there shrinks away.
+     * An entry without an id or with a coordinate that is not a finite number is left out and counted by skipped().
      */
     function frame(entities, now, tick, attachment = null) {
         const hasTick = isNumber(tick);
@@ -311,7 +320,9 @@ export function createEntityMotion(options = {}) {
         const time = hasTick ? tick : (newest === null ? 0 : newest + 1);
         const gap = arrivedAt === null ? 0 : now - arrivedAt;
         const interval = msPerUnit * unitsPerFrame;
-        const paused = measured >= 3 && gap > Math.max(maxIntervalMs, PAUSE_FRAMES * interval);
+        // A pause taken for an ordinary gap before the interval is known would set it hundreds of times too long.
+        const paused = (measured >= 3 || gaps > 0)
+            && gap > Math.max(maxIntervalMs, PAUSE_FRAMES * (measured >= 3 ? interval : lastGap));
         const restart = arrivedAt === null || newest === null || hasTick !== ticked || paused || time < newest;
         // The same tick again (a server sends its current frame to a client that connects) replaces the newest frame.
         const repeat = !restart && time === newest;
@@ -342,7 +353,8 @@ export function createEntityMotion(options = {}) {
                 continue;
             }
             let track = tracks.get(entity.id);
-            if (track === undefined) {
+            if (track === undefined || track.gone >= 0) {
+                // New, or back after it had gone: it starts here, and is not on its way from anywhere.
                 track = createTrack(String(entity.id));
                 tracks.set(entity.id, track);
             } else if (track.serial === serial) {
@@ -351,22 +363,43 @@ export function createEntityMotion(options = {}) {
                 continue;
             }
             track.serial = serial;
+            track.seen = seq;
             track.history[3 * slot] = entity.x;
             track.history[3 * slot + 1] = entity.y;
             track.history[3 * slot + 2] = entity.z;
             const type = typeOf(entity);
-            let group = groups.get(type);
-            if (group === undefined) {
-                group = [];
-                groups.set(type, group);
-            }
-            group.push(track);
+            track.type = type;
+            add(groups, type, track);
         }
+        leaving = new Map();
         for (const [id, track] of tracks) {
-            if (track.serial !== serial) {
+            if (track.serial === serial) {
+                continue;
+            }
+            if (track.gone < 0) {
+                track.gone = seq;
+                track.goneTime = time;
+            }
+            const shrunk = track.state[SHRINKING];
+            // Nothing to wait for before the first render or after a restart, or for one that no earlier frame held, or
+            // that has shrunk to nothing. One the display has not reached is dropped once the history it would be drawn
+            // from has been written over, and one that was shrinking when the renders stopped some time after that.
+            if (restart || advancedAt === null || track.born >= track.gone || shrunk >= scaleInMs
+                || seq - track.gone >= (shrunk < 0 ? HISTORY - 3 : 2 * HISTORY)) {
                 tracks.delete(id);
+            } else {
+                add(leaving, track.type, track);
             }
         }
+    }
+
+    function add(map, type, track) {
+        let group = map.get(type);
+        if (group === undefined) {
+            group = [];
+            map.set(type, group);
+        }
+        group.push(track);
     }
 
     function createTrack(id) {
@@ -377,7 +410,11 @@ export function createEntityMotion(options = {}) {
         state[FZ] = Math.cos(TWO_PI * random);
         state[UY] = 1;
         state[PHASE] = TWO_PI * random;
-        return { state, history: new Float64Array(3 * HISTORY), born: seq, serial: 0, step: 0 };
+        state[SHRINKING] = -1;
+        // born, seen, gone: the first and last frames that held it, and the first that did not (-1 while it is in the
+        // newest), with goneTime that frame's place on the timeline.
+        return { state, history: new Float64Array(3 * HISTORY), born: seq, seen: seq, gone: -1, goneTime: 0, type: '',
+                 serial: 0, step: 0 };
     }
 
     // The newest frame at or before `time`, as frame indices lo, hi and the fraction between them.
@@ -428,6 +465,7 @@ export function createEntityMotion(options = {}) {
             }
         }
         simDt = moved * (ticked ? secondsPerTick : msPerUnit / 1000);
+        playedMs = moved * msPerUnit;
         // Simulation seconds per wall second, as the stream has it: 1 without ticks, where the two are the same.
         const speed = ticked ? secondsPerTick * 1000 / msPerUnit : 1;
         turnLimit = maxTurnRate * Math.sqrt(Math.max(1, speed / TURN_SPEED)) * wallDt / 1000;
@@ -451,10 +489,10 @@ export function createEntityMotion(options = {}) {
     const work = new Float64Array(SCRATCH_SIZE);
 
     // A track's position between two frames, into the scratch array at `into`. A frame from before the track reads as
-    // its first.
+    // its first, and one from after it as its last.
     function read(track, lo, hi, a, into) {
-        const from = 3 * (Math.max(lo, track.born) % HISTORY);
-        const to = 3 * (Math.max(hi, track.born) % HISTORY);
+        const from = 3 * (Math.max(Math.min(lo, track.seen), track.born) % HISTORY);
+        const to = 3 * (Math.max(Math.min(hi, track.seen), track.born) % HISTORY);
         const history = track.history;
         work[into] = history[from] + (history[to] - history[from]) * a;
         work[into + 1] = history[from + 1] + (history[to + 1] - history[from + 1]) * a;
@@ -567,7 +605,8 @@ export function createEntityMotion(options = {}) {
         s[PZ] = work[POSITION + 2];
 
         const from = Math.max(backTime, first);
-        const seconds = (aheadTime - from) * (ticked ? secondsPerTick : msPerUnit / 1000);
+        const ahead = track.gone < 0 ? aheadTime : Math.min(aheadTime, times[track.seen % HISTORY]);
+        const seconds = (ahead - from) * (ticked ? secondsPerTick : msPerUnit / 1000);
         let vx = 0, vy = 0, vz = 0;
         if (seconds > 1e-9) {
             read(track, backLo, backHi, backA, BACK);
@@ -607,28 +646,43 @@ export function createEntityMotion(options = {}) {
     }
 
     /**
-     * Writes the entities of `type` as they are at `now`, in the order of the newest frame: for each, a column-major 4x4
+     * Writes the entities of `type` as they are at `now`, in the order of the newest frame and then those that have left
+     * it and have not yet shrunk away: for each, a column-major 4x4
      * matrix into `matrices` (16 numbers: the body's +Z along its heading, +Y up, scaled by `scale`) and its body motion
      * into `swim` (3 numbers: tail-beat phase in radians, amplitude and bend as fractions of body length). An entity
      * that is not visible yet has scale 0. At most `max` are written. Returns how many.
      */
     function write(type, now, matrices, swim, scale, max = Infinity) {
         advance(now);
-        const group = groups.get(type);
-        if (group === undefined) {
-            return 0;
-        }
+        const group = groups.get(type), gone = leaving.get(type);
+        const present = group?.length ?? 0, all = present + (gone?.length ?? 0);
         const kind = species[type] ?? species.DEFAULT;
-        const n = Math.min(group.length, max);
         const bodyLength = kind.length * scale;
-        for (let i = 0; i < n; i++) {
-            const track = group[i];
-            if (track.step !== step) {
-                update(track, kind, bodyLength);
-            }
+        let n = 0;
+        for (let k = 0; k < all && n < max; k++) {
+            const track = k < present ? group[k] : gone[k - present];
             const s = track.state;
+            // The playhead has reached the frame that does not hold it: it stays as it last was and shrinks away.
+            const reached = k >= present && playhead !== null && playhead >= track.goneTime - 1e-9;
+            if (track.step !== step) {
+                if (!reached) {
+                    update(track, kind, bodyLength);
+                } else if (s[SHRINKING] < 0) {
+                    update(track, kind, bodyLength);        // once more, to bring it to its last place
+                    s[SHRINKING] = Math.max(0, playhead - track.goneTime) * msPerUnit;
+                } else {
+                    track.step = step;
+                    s[SHRINKING] += playedMs;
+                }
+            }
+            if (s[SHRINKING] >= scaleInMs) {
+                continue;
+            }
+            const i = n++;
+            // Growing in and shrinking away follow the same curve.
             const grown = Math.min(1, s[AGE] / scaleInMs);
-            const size = scale * grown * grown * (3 - 2 * grown);
+            const left = 1 - Math.max(0, s[SHRINKING]) / scaleInMs;
+            const size = scale * grown * grown * (3 - 2 * grown) * left * left * (3 - 2 * left);
             const m = 16 * i;
             // Columns: right-handed side (up x heading), up, heading, position.
             matrices[m] = (s[UY] * s[FZ] - s[UZ] * s[FY]) * size;
@@ -659,6 +713,8 @@ export function createEntityMotion(options = {}) {
         write,
         /** Entities of `type` in the newest frame. */
         count: (type) => groups.get(type)?.length ?? 0,
+        /** The most write() can draw of `type`: those in the newest frame and those still on their way out. */
+        drawable: (type) => (groups.get(type)?.length ?? 0) + (leaving.get(type)?.length ?? 0),
         /**
          * What is to be drawn beside the entities as of the last write(): {from, to, a}, the attachments of the two
          * frames around that instant and the fraction of the way between them; null before anything is drawn. The same

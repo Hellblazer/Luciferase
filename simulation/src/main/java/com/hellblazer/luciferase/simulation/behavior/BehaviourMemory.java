@@ -22,11 +22,35 @@ package com.hellblazer.luciferase.simulation.behavior;
  *                 start of its own or none
  * @param effort   a hunter's ticks of chasing not yet rested off; a prey's ticks of startle burst left
  * @param recovery ticks before a hunter may hunt again, or a prey may burst again
+ * @param chase    a hunter's ticks on the chase it is in, which leaving one prey for another does not start again;
+ *                 0 once it decides on no prey. One whose prey another hunter takes has a chase and no target until it
+ *                 next decides
+ * @param energy   what a hunter has left to live on, in millionths of a full hunter ({@link Ecology#FULL_ENERGY}); at 0
+ *                 it starves. {@link #UNSET_ENERGY} for a prey, and for a hunter that has not been given any yet (an entry
+ *                 logged before there was energy, or a new record), which reads as a starting hunter's
  */
-public record BehaviourMemory(String target, int held, int effort, int recovery) {
+public record BehaviourMemory(String target, int held, int effort, int recovery, int chase, int energy) {
+
+    /** The energy of an entity that has none counted: not the same as 0, which is a hunter that has starved. */
+    public static final int UNSET_ENERGY = -1;
 
     /** Nothing remembered: what a new entity has. */
     public static final BehaviourMemory NONE = new BehaviourMemory(null, 0, 0, 0);
+
+    /** A memory of no chase in progress and no energy counted. */
+    public BehaviourMemory(String target, int held, int effort, int recovery) {
+        this(target, held, effort, recovery, 0, UNSET_ENERGY);
+    }
+
+    /** This memory with {@code energy}. */
+    public BehaviourMemory withEnergy(int energy) {
+        return of(target, held, effort, recovery, chase, energy);
+    }
+
+    /** This memory with no target, the chase it is in still running: what a hunter keeps whose prey is gone. */
+    public BehaviourMemory withoutTarget() {
+        return of(null, 0, effort, recovery, chase, energy);
+    }
 
     /** The ticks of {@code deltaTime} seconds that make up {@code seconds}: at least one. */
     public static int ticks(float seconds, float deltaTime) {
@@ -35,9 +59,14 @@ public record BehaviourMemory(String target, int held, int effort, int recovery)
 
     /** {@link #NONE} when every value is its default, so an idle entity holds the shared instance. */
     static BehaviourMemory of(String target, int held, int effort, int recovery) {
-        if (target == null && held == 0 && effort == 0 && recovery == 0) {
+        return of(target, held, effort, recovery, 0, UNSET_ENERGY);
+    }
+
+    /** As {@link #of(String, int, int, int)}, for a chase {@code chase} ticks old and {@code energy} left. */
+    static BehaviourMemory of(String target, int held, int effort, int recovery, int chase, int energy) {
+        if (target == null && held == 0 && effort == 0 && recovery == 0 && chase == 0 && energy == UNSET_ENERGY) {
             return NONE;
         }
-        return new BehaviourMemory(target, held, effort, recovery);
+        return new BehaviourMemory(target, held, effort, recovery, chase, energy);
     }
 }

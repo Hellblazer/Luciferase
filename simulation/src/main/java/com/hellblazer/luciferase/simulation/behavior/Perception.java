@@ -37,7 +37,8 @@ import java.util.Random;
  *       order the bubbles are visited in;</li>
  *   <li><b>carries the entity's {@link BehaviourMemory}</b>: what the entity remembered when the tick began
  *       ({@link #memory()}), and what it leaves for the next ({@link #remember}). Only the entity's own is
- *       here; a neighbour's is never read.</li>
+ *       here; a neighbour's is never read;</li>
+ *   <li><b>takes the entity's {@link Intent}</b>, what it would have the world do ({@link #intend}).</li>
  * </ul>
  * <p>
  * <b>A declared radius of zero</b> is the default and means the behaviour senses its own bubble only, as every
@@ -108,6 +109,7 @@ public final class Perception {
     private boolean remembers;
     private BehaviourMemory memory = BehaviourMemory.NONE;
     private BehaviourMemory remembered = BehaviourMemory.NONE;
+    private Intent intent;
 
     private Perception(Source source, String entityId, Point3f position, float sensingRadius, long tick,
                        long streamSeed, Random legacyStream, boolean seeded, boolean recordVelocities) {
@@ -236,6 +238,25 @@ public final class Perception {
     /** What the behaviour left for the next tick. */
     public BehaviourMemory remembered() {
         return remembered;
+    }
+
+    /** Records what the entity would have the world do on this tick. The caller of the behaviour decides what comes of it. */
+    public void intend(Intent next) {
+        intent = next;
+    }
+
+    /** What the behaviour would have the world do, or {@code null}. */
+    public Intent intent() {
+        return intent;
+    }
+
+    /**
+     * A number in {@code [0, 1)} for this entity on this tick and for the use {@code salt} names: a function of the run
+     * seed, the id, the tick and the salt only. It is apart from {@link #random()}, so drawing it changes no other draw.
+     * A perception with no run seed has no such number and answers 1, which is under no chance.
+     */
+    public double chance(long salt) {
+        return seeded ? (streamSeed(runSeed ^ salt, entityId, tick) >>> 11) * 0x1p-53 : 1.0;
     }
 
     /**

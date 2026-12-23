@@ -87,13 +87,13 @@ function upload(attribute, length) {
  * Draws one species as it is at `now`. `species` is {type, mesh, swim, capacity, geometries: {high, low}, low, total}:
  * `mesh` an instanced mesh with room for `capacity` entities and `swim` its per-instance (phase, amplitude, bend)
  * attribute. The mesh is grown first, through `grow(species, capacity)` (which replaces `mesh` and `swim` and sets
- * `capacity`), when the frame has more entities of the type than it holds. `view.pixels` is a body's length on screen.
- * Nothing is sent to the GPU for a species with no entities. Returns how many were drawn; `species.total` is how many
- * there are.
+ * `capacity`), when there is more of the type to draw than it holds: what the newest frame has, and what has left it and
+ * is still drawn. `view.pixels` is a body's length on screen. Nothing is sent to the GPU for a species with no entities.
+ * Returns how many were drawn; `species.total` is how many the newest frame has.
  */
 export function drawSpecies(species, motion, now, scale, grow, view, hardMax = HARD_MAX_PER_TYPE) {
     species.total = motion.count(species.type);
-    const capacity = instanceCapacity(species.capacity, species.total, hardMax);
+    const capacity = instanceCapacity(species.capacity, motion.drawable(species.type), hardMax);
     if (capacity > species.capacity) {
         grow(species, capacity);
     }

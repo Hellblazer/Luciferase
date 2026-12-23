@@ -61,7 +61,7 @@ class LocalBubbleReferenceMigrationTest {
 
     private final EnhancedBubble.EntityRecord original = new EnhancedBubble.EntityRecord(
     ENTITY, new Point3f(1.5f, 2.5f, 3.5f), "payload", 42L, new Vector3f(0.5f, -1f, 2f), EntityType.PREDATOR, 7.5f,
-    new BehaviourMemory("prey-9", 12, 34, 5));
+    new BehaviourMemory("prey-9", 12, 34, 5, 61, 1_234_567));
 
     @BeforeEach
     void setUp() {
@@ -105,6 +105,13 @@ class LocalBubbleReferenceMigrationTest {
         assertFalse(without.contains("mem"), "an entry for an entity that remembers nothing is as it was: " + without);
         assertEquals(BehaviourMemory.NONE,
                      mapper.readValue(without, TransactionState.SerializedSnapshot.class).toEntitySnapshot().memory());
+
+        // An entry logged before there was energy: none counted, which is not the same as none left.
+        var older = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(written);
+        assertNotNull(older.remove("memEnergy"), "the entry had it: " + written);
+        var was = mapper.treeToValue(older, TransactionState.SerializedSnapshot.class).toEntitySnapshot().memory();
+        assertEquals(BehaviourMemory.UNSET_ENERGY, was.energy());
+        assertEquals(original.memory().withEnergy(BehaviourMemory.UNSET_ENERGY), was, "and the rest as it was");
     }
 
     private static EnhancedBubble.EntityRecord record(Bubble bubble, String id) {

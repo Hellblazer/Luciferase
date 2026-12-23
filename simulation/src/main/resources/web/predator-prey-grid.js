@@ -8,7 +8,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { boxesById, createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';
+import { boxesById, createEntityBoxes, createStatusPoller, statusPanels } from './predator-prey-grid-boxes.js';
 import { createEntityMotion } from './predator-prey-grid-motion.js';
 import { BODIES, createBody, createSwimPatch } from './predator-prey-grid-bodies.js';
 import { BODY_SIZE, RESET_VIEW, clampBodySize, drawSpecies, outlinesDue, projectedPixels, readBodySize,
@@ -1044,26 +1044,32 @@ const STATUS_POLL_MS = 1000;
 // longer than the poll interval: a slow answer is still taken, a missing one is given up on.
 const STATUS_FETCH_TIMEOUT_MS = 5000;
 
+// Replaces what a container of the panel holds with one row for each [label, text].
+function showRows(container, rows) {
+    container.innerHTML = '';
+    rows.forEach(([label, text]) => {
+        const row = document.createElement('div');
+        row.className = 'stat-row';
+        const name = document.createElement('span');
+        name.className = 'stat-label';
+        name.textContent = label;
+        const value = document.createElement('span');
+        value.className = 'stat-value';
+        value.textContent = text;
+        row.appendChild(name);
+        row.appendChild(value);
+        container.appendChild(row);
+    });
+}
+
 const statusPoller = createStatusPoller({
     // fetch is called as a call: handed over by value it loses its window and throws "Illegal invocation".
     fetchFn: (url, options) => fetch(url, options),
     url: `${window.location.protocol}//${window.location.host}/api/status`,
     render: (rows) => {
-        const container = document.getElementById('status-rows');
-        container.innerHTML = '';
-        rows.forEach(([label, text]) => {
-            const row = document.createElement('div');
-            row.className = 'stat-row';
-            const name = document.createElement('span');
-            name.className = 'stat-label';
-            name.textContent = label;
-            const value = document.createElement('span');
-            value.className = 'stat-value';
-            value.textContent = text;
-            row.appendChild(name);
-            row.appendChild(value);
-            container.appendChild(row);
-        });
+        const { beside, below } = statusPanels(rows);
+        showRows(document.getElementById('predation-rows'), beside);
+        showRows(document.getElementById('status-rows'), below);
     },
     warn: (error) => console.warn('Status poll failed (logged once until it recovers):', error),
     createAbortController: () => new AbortController(),

@@ -56,7 +56,7 @@ class PredatorPreyGridTickPhasesTest {
     }
 
     @Test
-    void aTickRunsSnapshotAdvertiseSendSenseApplyTopologyInThatOrderEveryTick() {
+    void aTickRunsItsPhasesInTheirOrderEveryTick() {
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
             var events = new ArrayList<String>();
             sim.setPhaseListener(new PhaseListener() {
@@ -78,8 +78,8 @@ class PredatorPreyGridTickPhasesTest {
                 oneTick.add("start " + phase);
                 oneTick.add("end " + phase);
             }
-            assertEquals(List.of(Phase.SNAPSHOT, Phase.ADVERTISE, Phase.SEND, Phase.SENSE, Phase.APPLY, Phase.TOPOLOGY),
-                         List.of(Phase.values()));
+            assertEquals(List.of(Phase.SNAPSHOT, Phase.ADVERTISE, Phase.SEND, Phase.SENSE, Phase.RESOLVE, Phase.REMOVE,
+                                 Phase.APPLY, Phase.BIRTH, Phase.TOPOLOGY), List.of(Phase.values()));
             var expected = new ArrayList<String>();
             for (int t = 0; t < 3; t++) {
                 expected.addAll(oneTick);
@@ -89,9 +89,10 @@ class PredatorPreyGridTickPhasesTest {
     }
 
     @Test
-    void nothingIsWrittenBeforeApplyAndApplyWritesEveryTick() {
+    void nothingIsWrittenBeforeRemoveAndApplyWritesEveryTick() {
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
             var atSnapshot = new ArrayList<Map<String, String>>();
+            var atRemoveStart = new ArrayList<Map<String, String>>();
             var atApplyStart = new ArrayList<Map<String, String>>();
             var atApplyEnd = new ArrayList<Map<String, String>>();
             sim.setPhaseListener(new PhaseListener() {
@@ -106,6 +107,9 @@ class PredatorPreyGridTickPhasesTest {
 
                 @Override
                 public void started(Phase phase) {
+                    if (phase == Phase.REMOVE) {
+                        atRemoveStart.add(state(sim));
+                    }
                     if (phase == Phase.APPLY) {
                         atApplyStart.add(state(sim));
                     }
@@ -118,9 +122,9 @@ class PredatorPreyGridTickPhasesTest {
             assertEquals(30, atSnapshot.size());
             assertEquals(beforeFirstTick, atSnapshot.get(0), "the snapshot is of the state the tick began with");
             for (int t = 0; t < 30; t++) {
-                assertEquals(atSnapshot.get(t), atApplyStart.get(t), "tick " + (t + 1) + ": sense wrote something");
+                assertEquals(atSnapshot.get(t), atRemoveStart.get(t), "tick " + (t + 1) + ": sense or resolve wrote something");
                 assertNotEquals(atSnapshot.get(t), atApplyEnd.get(t), "tick " + (t + 1) + ": apply wrote nothing");
-                assertEquals(atSnapshot.get(t).keySet(), atApplyEnd.get(t).keySet(), "tick " + (t + 1) + ": entities conserved");
+                assertEquals(atApplyStart.get(t).keySet(), atApplyEnd.get(t).keySet(), "tick " + (t + 1) + ": apply conserves");
             }
         }
     }

@@ -51,6 +51,7 @@ class PredatorPreyGridPageViewTest {
             let total = 0, asked = null;
             const motion = {
                 count: () => total,
+                drawable: () => total,
                 write: (type, now, matrices, swim, scale, max) => { asked = max; return Math.min(total, max); }
             };
             return {
@@ -184,6 +185,83 @@ class PredatorPreyGridPageViewTest {
         assertEquals(2, some.getMember("uploads").asInt());
         assertEquals("high", some.getMember("geometry").asString());
         assertEquals("low", run.execute(40, 3).getMember("geometry").asString());
+    }
+
+    /*
+     * The page's own motion module, a species mesh of the page's starting room, and frames of prey with ids first..last.
+     * draw(now) is one render; it returns how many were drawn and the mesh's room.
+     */
+    private static final String BOUNDARY = """
+        (view, motion) => {
+            const attribute = (length) => ({ array: new Float32Array(length), clearUpdateRanges() {},
+                                             addUpdateRange() {}, set needsUpdate(v) {} });
+            const build = (species, capacity) => {
+                species.mesh = { count: 0, instanceMatrix: attribute(16 * capacity), geometry: null };
+                species.swim = attribute(3 * capacity);
+                species.capacity = capacity;
+            };
+            const species = { type: 'PREY', capacity: 0, low: false, total: 0, geometries: {} };
+            build(species, 2500);
+            return {
+                frame(first, last, now, tick) {
+                    const entities = [];
+                    for (let i = first; i <= last; i++) {
+                        entities.push({ id: 'p' + i, x: i % 100, y: i % 7, z: 0, type: 'PREY' });
+                    }
+                    motion.frame(entities, now, tick);
+                },
+                draw(now) {
+                    const drawn = view.drawSpecies(species, motion, now, 1, build, { pixels: 100 });
+                    return { drawn, capacity: species.capacity, total: species.total };
+                }
+            };
+        }
+        """;
+
+    private Value boundary() {
+        var motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
+        return page.eval(BOUNDARY).execute(view, motion);
+    }
+
+    /** A frame as full as the mesh, in which ten have gone and ten are new: the ten gone are still to be drawn. */
+    @Test
+    void thoseStillOnTheirWayOutAreDrawnWhenTheNewestFrameFillsTheMesh() {
+        var run = boundary();
+        for (int k = 0; k < 10; k++) {
+            run.invokeMember("frame", 1, 2500, 1000 + 50 * k, 2 * k);
+            run.invokeMember("draw", 1000 + 50 * k);
+        }
+        assertEquals(2500, run.invokeMember("draw", 1452).getMember("capacity").asInt(), "they fit so far");
+        run.invokeMember("frame", 11, 2510, 1500, 20);
+        var drawn = run.invokeMember("draw", 1501);
+        assertEquals(2500, drawn.getMember("total").asInt());
+        assertEquals(2510, drawn.getMember("drawn").asInt(), "the newest frame's and the ten on their way out");
+        assertTrue(drawn.getMember("capacity").asInt() >= 2510, "the mesh grew for them");
+        // The stream goes on: the display gets to the frame, the ten shrink away, and their instances go with them.
+        int last = 2510, whileShrinking = 0;
+        for (int now = 1516, k = 11; now <= 2300; now += 16) {
+            if (now >= 1000 + 50 * k) {
+                run.invokeMember("frame", 11, 2510, 1000 + 50 * k, 2 * k);
+                k++;
+            }
+            int count = run.invokeMember("draw", now).getMember("drawn").asInt();
+            assertTrue(count == 2500 || count == 2510 && last == 2510, "at " + now + ": " + count + " after " + last);
+            if (count == 2510 && now > 1600) {
+                whileShrinking++;
+            }
+            last = count;
+        }
+        assertEquals(2500, last, "gone");
+        assertTrue(whileShrinking > 10, "drawn well after the display reached the frame: " + whileShrinking);
+    }
+
+    @Test
+    void theMeshGrowsPastItsStartingRoom() {
+        var run = boundary();
+        run.invokeMember("frame", 1, 2600, 1000, 0);
+        var drawn = run.invokeMember("draw", 1001);
+        assertEquals(2600, drawn.getMember("drawn").asInt(), "all of them");
+        assertEquals(5000, drawn.getMember("capacity").asInt());
     }
 
     @Test

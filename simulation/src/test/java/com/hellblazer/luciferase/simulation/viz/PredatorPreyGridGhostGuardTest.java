@@ -76,7 +76,7 @@ class PredatorPreyGridGhostGuardTest {
             });
             sim.tick();
 
-            assertEquals(6, phases.size(), "every phase ran and kept the invariant");
+            assertEquals(Phase.values().length, phases.size(), "every phase ran and kept the invariant");
             assertFalse(a.ghostStore().holds(twice), "A owns the id and holds no ghost of it");
             assertFalse(b.ghostStore().holds(twice), "nor does B");
             assertTrue(a.ghostStore().holds(inB), "the ordinary ghosts still arrive");

@@ -346,9 +346,16 @@ class PredatorPreyGridStatusTest {
             assertTrue(legend.find(), "a .legend rule");
             assertTrue(legend.group().contains("max-width: 260px;"), "TEXT CHECK of the CSS, not a rendering: " + legend.group());
 
+            int counts = html.indexOf("id=\"stat-predators\""), rows = html.indexOf("id=\"predation-rows\"");
+            assertTrue(counts > 0 && rows > counts && rows < html.indexOf("id=\"stat-shortfall\""),
+                       "TEXT CHECK: born, caught and starved come right after the two counts");
+
             var page = get(server.port(), "/predator-prey-grid.js").body();
             var wiring = new String[] {
-                "import { boxesById, createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';",
+                "import { boxesById, createEntityBoxes, createStatusPoller, statusPanels } from './predator-prey-grid-boxes.js';",
+                "const { beside, below } = statusPanels(rows);",
+                "showRows(document.getElementById('predation-rows'), beside);",
+                "showRows(document.getElementById('status-rows'), below);",
                 "import { createEntityMotion } from './predator-prey-grid-motion.js';",
                 "entityMotion.frame(entities, performance.now(), tick, { boxes: boxesById(leafBoxes), bubbles: newestBubbles });",
                 "newestBubbles = data.bubbles;",

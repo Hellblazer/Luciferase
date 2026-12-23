@@ -24,8 +24,16 @@ import java.util.Random;
  * A hunter is faster in a straight line than its prey and turns far worse ({@link #TURN_RATE}). Distances are measured
  * in prey body lengths ({@link DemoScale}).
  * <ul>
+ *   <li><b>Energy</b> is state, and its amounts are the run's {@link Ecology}. A hunter uses it up as time passes,
+ *       more slowly in torpor, which is while it senses no prey, and gets a meal's worth back for each prey it takes. A
+ *       satiated one does not hunt. One with none left starves (the run removes it).</li>
+ *   <li><b>Breeding</b>: a hunter fed well enough, that senses few enough other hunters and does not strike, records an
+ *       {@link Intent.Birth}; the young one takes half its energy.</li>
+ *   <li><b>Striking</b>, a hunter close enough to its prey records a {@link Intent.Strike}. It takes the prey unless a
+ *       hunter with a lower id struck it on the same tick.</li>
  *   <li><b>Hunger</b> is state. A hunter that strikes is sated for {@link #SATED_SECONDS} seconds and cruises; a hungry one
- *       hunts. A hunter that chases for {@link #GIVE_UP_SECONDS} seconds without a strike gives up, and one whose target
+ *       hunts. A hunter that chases for {@link #GIVE_UP_SECONDS} seconds without a strike gives up, however often it has
+ *       changed quarry in that time, and one whose target
  *       slips away gives up too; either draws breath for {@link #BREATHER_SECONDS} seconds. Each hunter's appetite, from its id,
  *       makes these from half to one and a half times as long, so they do not all chase at once
  *       ({@link #appetite(String)}).</li>
@@ -44,8 +52,8 @@ import java.util.Random;
  * A hunter whose perception has no memory goes for the nearest prey within the chase range each tick: it has nothing
  * to hold a target, hunger or stamina in.
  * <p>
- * It remembers ({@link BehaviourMemory}) its target, how long it has held it, the stamina it has spent (in thirds of
- * a tick), and the ticks before it is hungry or rested again.
+ * It remembers ({@link BehaviourMemory}) its target, how long it has held it, how long the chase has run, the stamina
+ * it has spent (in thirds of a tick), the ticks before it is hungry or rested again, and its energy.
  *
  * @author hal.hildebrand
  */
@@ -77,7 +85,7 @@ public class PackHuntingBehavior implements EntityBehavior {
     /** Seconds a hunter stays with one prey before it can leave it for one another hunter is running down. */
     public static final float SWITCH_SECONDS = 3.0f;
 
-    /** Seconds of chasing one prey after which a hunter gives it up. */
+    /** Seconds of one chase, whatever prey it has been after, at which a hunter gives it up. */
     public static final float GIVE_UP_SECONDS = 10.0f;
 
     /** Seconds a hunter that gave up draws breath. */
@@ -190,6 +198,7 @@ public class PackHuntingBehavior implements EntityBehavior {
     private final float separationRadius;
     private final WorldBounds worldBounds;
     private final Random random;
+    private final Ecology ecology;
 
     /**
      * Create pack hunting behavior with default parameters.
@@ -221,6 +230,12 @@ public class PackHuntingBehavior implements EntityBehavior {
      */
     public PackHuntingBehavior(float aoiRadius, float maxSpeed, float pursuitSpeed,
                                float maxForce, WorldBounds worldBounds, Random random) {
+        this(aoiRadius, maxSpeed, pursuitSpeed, maxForce, worldBounds, random, Ecology.DEFAULT);
+    }
+
+    /** As above, living and breeding by {@code ecology}'s rules. */
+    public PackHuntingBehavior(float aoiRadius, float maxSpeed, float pursuitSpeed,
+                               float maxForce, WorldBounds worldBounds, Random random, Ecology ecology) {
         if (aoiRadius <= 0) throw new IllegalArgumentException("AOI radius must be positive");
         if (maxSpeed <= 0) throw new IllegalArgumentException("Max speed must be positive");
         if (pursuitSpeed < maxSpeed) throw new IllegalArgumentException("Pursuit speed must be >= max speed");
@@ -239,6 +254,7 @@ public class PackHuntingBehavior implements EntityBehavior {
         this.separationRadius = Math.min(SEPARATION_DISTANCE, SEPARATION_FRACTION * aoiRadius);
         this.worldBounds = worldBounds;
         this.random = random;
+        this.ecology = java.util.Objects.requireNonNull(ecology, "ecology");
     }
 
     /**
@@ -259,6 +275,13 @@ public class PackHuntingBehavior implements EntityBehavior {
         return next;
     }
 
+    /** The energy a hunter starts with: from half a full hunter's to all of it, set by its id. */
+    public static int initialEnergy(String entityId) {
+        // A second number from the id, apart from the one that sets the appetite.
+        return Ecology.FULL_ENERGY / 2
+               + Math.round(Perception.temperament(entityId + "#energy") * (Ecology.FULL_ENERGY / 2));
+    }
+
     @Override
     public Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
         var entityId = perception.entityId();
@@ -275,6 +298,7 @@ public class PackHuntingBehavior implements EntityBehavior {
         float chasingSq = CHASING_SPEED_FACTOR * maxSpeed * CHASING_SPEED_FACTOR * maxSpeed;
         var prey = new ArrayList<EnhancedBubble.EntityRecord>(neighbors.size());
         var chasers = new ArrayList<EnhancedBubble.EntityRecord>(4);
+        int others = 0;
         float nearestSq = Float.MAX_VALUE;
         EnhancedBubble.EntityRecord nearest = null;
         EnhancedBubble.EntityRecord held = null;
@@ -299,6 +323,7 @@ public class PackHuntingBehavior implements EntityBehavior {
                     held = other;
                 }
             } else if (content == EntityType.PREDATOR && !other.id().equals(entityId)) {
+                others++;
                 float dx = position.x - at.x, dy = position.y - at.y, dz = position.z - at.z;
                 float distSq = dx * dx + dy * dy + dz * dz;
                 if (distSq > 0 && distSq < separationRadius * separationRadius) {
@@ -341,6 +366,17 @@ public class PackHuntingBehavior implements EntityBehavior {
         int spent = memory.effort();
         int recovery = memory.recovery();
         int heldTicks = memory.held();
+        int chaseTicks = memory.chase();
+        int energy = memory.energy();
+        if (perception.hasMemory()) {
+            if (energy == BehaviourMemory.UNSET_ENERGY) {
+                energy = initialEnergy(entityId);
+            }
+            // With no prey in sight it lies low and uses less.
+            int used = ecology.drain(deltaTime);
+            energy = Math.max(0, energy - (prey.isEmpty() ? Math.round(used * ecology.torporDrain()) : used));
+        }
+        EnhancedBubble.EntityRecord struck = null;
         EnhancedBubble.EntityRecord target = null;
         if (!perception.hasMemory()) {
             if (nearestSq < chaseRange * chaseRange) {
@@ -348,9 +384,12 @@ public class PackHuntingBehavior implements EntityBehavior {
             }
         } else if (recovery > 0) {
             recovery--;
+        } else if (energy >= ecology.satiatedEnergy()) {
+            // Fed: it leaves the prey be until it has used some of that up.
         } else if (held != null && position.distanceSquared(held.position()) < strikeDistance * strikeDistance) {
             recovery = BehaviourMemory.ticks(SATED_SECONDS * appetite(entityId), deltaTime);
-        } else if (held != null && heldTicks >= BehaviourMemory.ticks(GIVE_UP_SECONDS, deltaTime)) {
+            struck = held;
+        } else if (held != null && chaseTicks >= BehaviourMemory.ticks(GIVE_UP_SECONDS, deltaTime)) {
             recovery = BehaviourMemory.ticks(BREATHER_SECONDS * appetite(entityId), deltaTime);
         } else if (memory.target() != null
                    && (held == null || heldTicks >= BehaviourMemory.ticks(COMMIT_SECONDS, deltaTime)
@@ -377,11 +416,24 @@ public class PackHuntingBehavior implements EntityBehavior {
                             && spent + 3 <= 3 * BehaviourMemory.ticks(STAMINA_SECONDS, deltaTime);
         if (target != null) {
             heldTicks = target.id().equals(memory.target()) ? heldTicks + 1 : 1;
+            chaseTicks++;
         } else {
             heldTicks = 0;
+            chaseTicks = 0;
         }
         spent = sprinting ? spent + 3 : Math.max(0, spent - 1);
-        perception.remember(BehaviourMemory.of(target == null ? null : target.id(), heldTicks, spent, recovery));
+        perception.remember(BehaviourMemory.of(target == null ? null : target.id(), heldTicks, spent, recovery,
+                                               chaseTicks, energy));
+        if (struck != null) {
+            perception.intend(new Intent.Strike(struck.id(),
+                                                BehaviourMemory.of(struck.id(), memory.held() + 1, spent, 0,
+                                                                   memory.chase() + 1, energy)));
+        } else if (perception.hasMemory() && energy >= ecology.birthEnergy() && others <= ecology.birthCompany()) {
+            perception.intend(new Intent.Birth());
+        }
+        // Not hunting, whether it is drawing breath, digesting or full. On the tick it strikes it still swims as a hunter:
+        // whether it has the prey is settled after every hunter has decided.
+        boolean sated = (recovery > 0 && struck == null) || energy >= ecology.satiatedEnergy();
 
         Vector3f want;
         float wantSpeed;
@@ -396,12 +448,12 @@ public class PackHuntingBehavior implements EntityBehavior {
             want.x += headingX;
             want.y += headingY;
             want.z += headingZ;
-            if (recovery == 0) {
+            if (!sated) {
                 add(want, towardPreyX, towardPreyY, towardPreyZ, PREY_PULL);
                 add(want, chaseX, chaseY, chaseZ, CHASER_PULL);
             }
             add(want, packX, packY, packZ, PACK_PULL);
-            wantSpeed = recovery > 0 ? maxSpeed * REST_SPEED_FRACTION : maxSpeed;
+            wantSpeed = sated ? maxSpeed * REST_SPEED_FRACTION : maxSpeed;
         }
         want.x += sepX;
         want.y += sepY;

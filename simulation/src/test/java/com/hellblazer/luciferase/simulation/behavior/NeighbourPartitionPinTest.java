@@ -20,6 +20,7 @@ import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
@@ -42,6 +43,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * </ul>
  * The order the pack behaviour meets prey in is not pinned and cannot be: it takes one of them, with ties broken on
  * the id.
+ * <p>
+ * The holding digest takes what is remembered field by field: target, held, effort, recovery and the chase clock. It was
+ * taken again when the chase clock joined them; over the four fields before that, the digest did not change.
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class NeighbourPartitionPinTest {
@@ -52,7 +56,9 @@ class NeighbourPartitionPinTest {
     private static final long PREY_DIGEST = 5282474869270949273L;
     private static final long PACK_DIGEST = -317329784272103933L;
     private static final long CROWDED_PACK_DIGEST = -4630450932327004160L;
-    private static final long HOLDING_DIGEST = 2556327990174644924L;
+    // Changed when a hunter came to swim as a hunter on the tick it strikes (it was steered as a sated one): whether it
+    // has the prey is settled after it has decided.
+    private static final long HOLDING_DIGEST = 8877421696056501772L;
 
     /** One entity and its neighbourhood: the entity is in it, as it is in a snapshot query. */
     private record Case(List<EntityRecord> records, Point3f at, Vector3f velocity) {}
@@ -112,15 +118,20 @@ class NeighbourPartitionPinTest {
             var c = neighbourhood(rng, i, EntityType.PREDATOR, 90f);
             var targets = c.records().stream().filter(r -> r.content() == EntityType.PREY).map(EntityRecord::id)
                            .sorted().toList();
-            var memory = targets.isEmpty() ? BehaviourMemory.NONE
-                                           : new BehaviourMemory(targets.get(held.nextInt(targets.size())),
-                                                                 1 + held.nextInt(220), held.nextInt(130), 0);
+            var memory = BehaviourMemory.NONE;
+            if (!targets.isEmpty()) {
+                var target = targets.get(held.nextInt(targets.size()));
+                // It has had that one for the whole of its chase.
+                int ticks = 1 + held.nextInt(220);
+                memory = new BehaviourMemory(target, ticks, held.nextInt(130), 0, ticks, 0);
+            }
             Perception.Source source = throughSnapshot ? BubbleSnapshot.of(c.records(), 45f)
                                                        : (centre, radius) -> new ArrayList<>(c.records());
             var perception = Perception.of(source, "self", c.at(), 45f, i, 7L, memory);
             digest = add(digest, behavior.computeVelocity(perception, new Vector3f(c.velocity()), 0.05f));
             var after = perception.remembered();
-            digest = (digest ^ after.hashCode()) * 0x100000001B3L;
+            digest = (digest ^ Objects.hash(after.target(), after.held(), after.effort(), after.recovery(), after.chase()))
+                     * 0x100000001B3L;
         }
         return digest;
     }

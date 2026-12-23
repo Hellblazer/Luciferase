@@ -15,6 +15,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -36,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class PredatorPreyGridWebTest {
 
     private static final Pattern ENTITY = Pattern.compile("\\{\"id\":\"([0-9a-f-]+)\",\"x\"");
+    private static final Pattern TICK = Pattern.compile("^\\{\"tick\":(\\d+),");
 
     /** Collects whole text messages (a message can arrive in several fragments). */
     private static final class Collector implements WebSocket.Listener {
@@ -82,8 +84,11 @@ class PredatorPreyGridWebTest {
                 // Tick until a collapse has happened after at least three splits. A frame is sent when it is
                 // published, so frames go out while the topology changes and the wait below
                 // ticks on until there are enough of them.
+                // What the run holds after each tick: hunters take prey, so it falls.
+                var held = new HashMap<Long, Integer>();
                 for (int i = 0; i < 400 && (sim.splitsSucceeded() < 3 || sim.collapsesSucceeded() < 1); i++) {
                     sim.tick();
+                    held.put(sim.currentTick(), sim.preyCount() + sim.hunterCount());
                 }
                 assertTrue(sim.splitsSucceeded() >= 3 && sim.collapsesSucceeded() >= 1,
                            "the run must cover 3 splits and a collapse");
@@ -99,6 +104,7 @@ class PredatorPreyGridWebTest {
                     }
                     if (entityClient.messages.size() <= 10) {
                         sim.tick(); // each tick publishes one frame, sent when published
+                        held.put(sim.currentTick(), sim.preyCount() + sim.hunterCount());
                     }
                     Thread.sleep(20);
                 }
@@ -129,8 +135,10 @@ class PredatorPreyGridWebTest {
                         n++;
                         ids.add(matcher.group(1));
                     }
-                    assertEquals(entities, n, "an entity frame lost or repeated entities");
-                    assertEquals(entities, ids.size(), "an entity frame repeated an id");
+                    var tick = TICK.matcher(message);
+                    int expected = tick.find() ? held.getOrDefault(Long.parseLong(tick.group(1)), entities) : entities;
+                    assertEquals(expected, n, "an entity frame lost or repeated entities");
+                    assertEquals(expected, ids.size(), "an entity frame repeated an id");
                 }
             } finally {
                 entitySocket.abort();
