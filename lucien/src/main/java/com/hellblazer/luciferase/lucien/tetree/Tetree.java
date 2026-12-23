@@ -721,25 +721,15 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         // Phase 2: Sort by ExtendedTetreeKey for better cache locality
         entries.sort(Comparator.comparing(e -> e.key));
 
-        // Phase 3: Sequential insertion (required due to shared state)
-        boolean wasBulkLoading = bulkLoadingMode;
-        bulkLoadingMode = true;
+        // Phase 3: Sequential insertion (required due to shared state), all or nothing
+        return insertAllOrNothing(entries.stream().map(e -> e.data));
+    }
 
-        List<ID> insertedIds = new ArrayList<>(entries.size());
-
-        try {
-            lock.writeLock().lock();
-
-            for (TetEntry<ID, Content> entry : entries) {
-                insert(entry.data.id(), entry.data.position(), entry.data.level(), entry.data.content());
-                insertedIds.add(entry.data.id());
-            }
-        } finally {
-            lock.writeLock().unlock();
-            bulkLoadingMode = wasBulkLoading;
-        }
-
-        return insertedIds;
+    /** The all-or-nothing insert of the bulk loaders, which carry no bounds. */
+    private List<ID> insertAllOrNothing(Stream<EntityData<ID, Content>> entities) {
+        return insertAllOrNothing(entities.map(
+        d -> new com.hellblazer.luciferase.lucien.entity.EntityData<>(d.id(), d.position(), d.level(), d.content()))
+                                          .toList());
     }
 
     /**
@@ -782,27 +772,8 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         // Phase 2: Sort by ExtendedTetreeKey for better cache locality (using natural ordering)
         entries.sort(Comparator.comparing(e -> e.key));
 
-        // Phase 3: Enable bulk loading mode
-        boolean wasBulkLoading = bulkLoadingMode;
-        bulkLoadingMode = true;
-
-        List<ID> insertedIds = new ArrayList<>(entries.size());
-
-        try {
-            lock.writeLock().lock();
-
-            // Phase 4: Insert using pre-computed keys
-            for (TetEntry<ID, Content> entry : entries) {
-                // Use the standard insert method to ensure proper entity content handling
-                insert(entry.data.id(), entry.data.position(), entry.data.level(), entry.data.content());
-                insertedIds.add(entry.data.id());
-            }
-        } finally {
-            lock.writeLock().unlock();
-            bulkLoadingMode = wasBulkLoading;
-        }
-
-        return insertedIds;
+        // Phase 3: Insert in key order, all or nothing
+        return insertAllOrNothing(entries.stream().map(e -> e.data));
     }
 
     /**
@@ -820,27 +791,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
         // Group entities by spatial proximity
         Map<SpatialBucket, List<EntityData<ID, Content>>> buckets = groupBySpatialProximity(entities);
-        List<ID> insertedIds = new ArrayList<>(entities.size());
-
-        // Process each bucket - entities in same bucket likely share parent chains
-        for (var bucket : buckets.entrySet()) {
-            if (bucket.getValue().isEmpty()) {
-                continue;
-            }
-
-            // Warm up caches with first entity in bucket
-            var first = bucket.getValue().get(0);
-            Tet tet = locate(first.position(), first.level());
-            tet.tmIndex(); // Populate caches
-
-            // Process rest of bucket - cache hits likely
-            for (var entity : bucket.getValue()) {
-                var entityIds = insertBatchWithPrecomputation(List.of(entity));
-                insertedIds.addAll(entityIds);
-            }
-        }
-
-        return insertedIds;
+        // The entities of a bucket likely share parent chains, so they are inserted together
+        var ordered = new ArrayList<EntityData<ID, Content>>(entities.size());
+        buckets.values().forEach(ordered::addAll);
+        return insertAllOrNothing(ordered.stream());
     }
 
     /**

@@ -100,6 +100,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      * @param k the number of neighbors to find
      * @param maxDistance maximum distance to search (use Float.MAX_VALUE for unlimited)
      * @return list of K nearest entity IDs sorted by distance
+     * @throws RuntimeException if a tree's query fails: it is thrown as the tree threw it, with no partial answer
      */
     public List<ID> findKNearestNeighbors(Point3f queryPoint, int k, float maxDistance) {
         if (k <= 0) {
@@ -126,6 +127,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      * @param center the center point
      * @param radius the search radius
      * @return list of entities within the radius
+     * @throws RuntimeException if a tree's query fails: it is thrown as the tree threw it, with no partial answer
      */
     public List<ID> findEntitiesWithinDistance(Point3f center, float radius) {
         // The trees with a position the query may reach, by the extent of what has been written to each index
@@ -152,6 +154,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      *
      * @param ray the ray to test
      * @return list of ray intersections sorted by distance along the ray
+     * @throws RuntimeException if a tree's query fails: it is thrown as the tree threw it, with no partial answer
      */
     public List<SpatialIndex.RayIntersection<ID, Content>> rayIntersectAll(Ray3D ray) {
         var trees = forest.getAllTrees();
@@ -172,6 +175,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      *
      * @param ray the ray to test
      * @return the first intersection, or empty if no intersection
+     * @throws RuntimeException if a tree's query fails: it is thrown as the tree threw it, with no partial answer
      */
     public Optional<SpatialIndex.RayIntersection<ID, Content>> rayIntersectFirst(Ray3D ray) {
         var trees = forest.getAllTrees();
@@ -202,6 +206,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      *
      * @param frustum the view frustum
      * @return list of entity IDs that are potentially visible
+     * @throws RuntimeException if a tree's query fails: it is thrown as the tree threw it, with no partial answer
      */
     public List<ID> frustumCullVisible(Frustum3D frustum) {
         var trees = forest.getAllTrees();
@@ -223,6 +228,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      * @param frustum the view frustum
      * @param cameraPosition the camera position for distance sorting
      * @return list of visible entities sorted by distance
+     * @throws RuntimeException if a tree's query fails: it is thrown as the tree threw it, with no partial answer
      */
     public List<ID> frustumCullVisibleSorted(Frustum3D frustum, Point3f cameraPosition) {
         var trees = forest.getAllTrees();
@@ -277,11 +283,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
             }
         }
         
-        // Sort by distance and extract IDs
-        return visibleWithDistance.stream()
-            .sorted(Comparator.comparingDouble(EntityDistance<ID>::distance))
-            .map(EntityDistance<ID>::entityId)
-            .collect(Collectors.toList());
+        return nearestFirst(visibleWithDistance, Integer.MAX_VALUE);
     }
     
     /**
@@ -289,6 +291,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      *
      * @param region the spatial region
      * @return list of entities in the region
+     * @throws RuntimeException if a tree's query fails: it is thrown as the tree threw it, with no partial answer
      */
     public List<ID> findEntitiesInRegion(Spatial region) {
         return forest.findEntitiesInRegion(region);
@@ -314,7 +317,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     // Private helper methods
     
     private List<ID> findKNearestNeighborsSequential(Point3f queryPoint, int k, float maxDistance) {
-        var candidates = new PriorityQueue<EntityDistance<ID>>(maxHeapComparator());
+        var candidates = new ArrayList<EntityDistance<ID>>();
         
         for (var tree : forest.getAllTrees()) {
             var spatialIndex = tree.getSpatialIndex();
@@ -325,23 +328,23 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
                 if (position != null) {
                     var distance = queryPoint.distance(position);
                     if (distance <= maxDistance) {
-                        candidates.offer(new EntityDistance<>(entityId, distance));
-                        
-                        // Keep only k best candidates
-                        if (candidates.size() > k) {
-                            candidates.poll();
-                        }
+                        candidates.add(new EntityDistance<>(entityId, distance));
                     }
                 }
             }
         }
         
-        // Convert to sorted list
-        var result = new ArrayList<>(candidates);
-        result.sort(Comparator.comparingDouble(EntityDistance<ID>::distance));
-        return result.stream()
-            .map(EntityDistance<ID>::entityId)
-            .collect(Collectors.toList());
+        return nearestFirst(candidates, k);
+    }
+    
+    /** The ids of {@code candidates}, nearest first, each once ({@link Forest}: an id names one entity). */
+    private static <ID> List<ID> nearestFirst(List<EntityDistance<ID>> candidates, int limit) {
+        return candidates.stream()
+                         .sorted(Comparator.comparingDouble(EntityDistance<ID>::distance))
+                         .map(EntityDistance<ID>::entityId)
+                         .distinct()
+                         .limit(limit)
+                         .collect(Collectors.toList());
     }
     
     private List<ID> findKNearestNeighborsParallel(Point3f queryPoint, int k, float maxDistance) {
@@ -372,24 +375,13 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         }
         
         // Collect all candidates
-        var allCandidates = new PriorityQueue<EntityDistance<ID>>(maxHeapComparator());
+        var allCandidates = new ArrayList<EntityDistance<ID>>();
         
         for (var future : futures) {
-            var treeCandidates = joined(future);
-            for (var candidate : treeCandidates) {
-                allCandidates.offer(candidate);
-                if (allCandidates.size() > k) {
-                    allCandidates.poll();
-                }
-            }
+            allCandidates.addAll(joined(future));
         }
         
-        // Convert to sorted list
-        var result = new ArrayList<>(allCandidates);
-        result.sort(Comparator.comparingDouble(EntityDistance<ID>::distance));
-        return result.stream()
-            .map(EntityDistance<ID>::entityId)
-            .collect(Collectors.toList());
+        return nearestFirst(allCandidates, k);
     }
     
     private List<ID> findEntitiesWithinDistanceSequential(Point3f center, float radius, 
@@ -452,8 +444,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
             intersections.addAll(treeIntersections);
         }
         
-        Collections.sort(intersections);
-        return intersections;
+        return firstHits(intersections);
     }
     
     private List<SpatialIndex.RayIntersection<ID, Content>> rayIntersectAllParallel(
@@ -473,8 +464,16 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
             allIntersections.addAll(joined(future));
         }
         
-        Collections.sort(allIntersections);
-        return allIntersections;
+        return firstHits(allIntersections);
+    }
+
+    /** The intersections nearest first, the nearest one of each entity ({@link Forest}: an id names one entity). */
+    private List<SpatialIndex.RayIntersection<ID, Content>> firstHits(
+            List<SpatialIndex.RayIntersection<ID, Content>> intersections) {
+        Collections.sort(intersections);
+        var seen = new HashSet<ID>();
+        intersections.removeIf(hit -> !seen.add(hit.entityId()));
+        return intersections;
     }
     
     private List<ID> frustumCullVisibleSequential(Frustum3D frustum, List<TreeNode<Key, ID, Content>> trees) {
@@ -527,10 +526,6 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      * Helper class for entity distance tracking.
      */
     private record EntityDistance<ID>(ID entityId, double distance) {
-    }
-    
-    private static <ID> Comparator<EntityDistance<ID>> maxHeapComparator() {
-        return (a, b) -> Double.compare(b.distance, a.distance);
     }
     
     /**

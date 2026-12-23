@@ -37,9 +37,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
  */
 public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<ID> {
 
-    protected final int      maxEntitiesBeforeSplit;
-    protected final List<ID> entityIds;
-    protected       byte     childrenMask = 0;
+    protected final int                      maxEntitiesBeforeSplit;
+    protected final CopyOnWriteArrayList<ID> entityIds;
+    protected       byte                     childrenMask = 0;
 
     // A split the index declined because every entity mapped to one child (see recordDeclinedSplit). Read and written
     // only under the index's write lock, like the rest of the node's structure.
@@ -82,6 +82,9 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
      * Add an entity the way {@link #addEntity} does, but keep the record of a declined split. Only the insert at this
      * node's own position uses it: that caller compares the new entity's child cell with the record afterwards
      * ({@link #shouldRetrySplit}), so the record stays valid.
+     * <p>
+     * A node lists an entity once however often it is added: an insert under an id the node has, and a split retried
+     * after a failure, add it again.
      *
      * @return whether the node is now over its split threshold
      */
@@ -89,19 +92,8 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
         if (entityId == null) {
             throw new IllegalArgumentException("Entity ID cannot be null");
         }
-        entityIds.add(entityId);
+        entityIds.addIfAbsent(entityId);
         return shouldSplit();
-    }
-
-    /**
-     * Drop every listing of an entity but the first. An insert under an id the index holds may list it again, and
-     * {@link #removeEntity} takes out one listing.
-     */
-    public void listOnce(ID entityId) {
-        for (var last = entityIds.lastIndexOf(entityId); last > entityIds.indexOf(entityId);
-             last = entityIds.lastIndexOf(entityId)) {
-            entityIds.remove(last);
-        }
     }
 
     /**

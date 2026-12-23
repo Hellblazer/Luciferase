@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The five spatial indexes, for tests of what all of them do, with what those tests check of one.
@@ -85,16 +86,17 @@ enum IndexKind {
     }
 
     /**
-     * Every entity of the index is in the nodes it records as its locations, at least one, and no node holds any other.
-     * The nodes are read as sets, so a node that lists an entity twice passes here: {@link #assertRemovable} finds it.
+     * Every entity of the index is in the nodes it records as its locations, at least one, each node lists it once, and
+     * no node holds any other. The nodes' own lists are read: {@code nodes()} gives sets, which hide a second listing.
      */
     static <Key extends com.hellblazer.luciferase.lucien.SpatialKey<Key>> void assertFiled(
     AbstractSpatialIndex<Key, LongEntityID, String> index) {
         var manager = index.getEntityManager();
         Map<LongEntityID, Set<Key>> held = new HashMap<>();
-        index.nodes().forEach(node -> node.entityIds()
-                                          .forEach(id -> held.computeIfAbsent(id, k -> new HashSet<>())
-                                                             .add(node.sfcIndex())));
+        index.getSpatialIndex()
+             .forEach((key, node) -> node.getEntityIds()
+                                         .forEach(id -> assertTrue(held.computeIfAbsent(id, k -> new HashSet<>())
+                                                                       .add(key), id + " listed twice in " + key)));
         assertEquals(new HashSet<>(manager.getAllEntityIds()), held.keySet(), "the entities the nodes hold");
         held.forEach((id, keys) -> assertEquals(manager.getEntityLocations(id), keys, "the nodes of " + id));
     }
@@ -102,7 +104,7 @@ enum IndexKind {
     /** Removing every entity leaves no node holding any: no node listed one of them more than once, or unrecorded. */
     static void assertRemovable(AbstractSpatialIndex<?, LongEntityID, String> index) {
         List.copyOf(index.getEntityManager().getAllEntityIds()).forEach(index::removeEntity);
-        assertEquals(0, index.nodes().mapToInt(node -> node.entityIds().size()).sum(),
+        assertEquals(0, index.getSpatialIndex().values().stream().mapToInt(node -> node.getEntityIds().size()).sum(),
                      "no node holds a removed entity");
     }
 }

@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.entity;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import com.hellblazer.luciferase.lucien.BulkOperationConfig;
 import com.hellblazer.luciferase.lucien.BulkOperationProcessor;
 import com.hellblazer.luciferase.lucien.DeferredSubdivisionManager;
@@ -110,13 +111,11 @@ public interface EntityLifecycleHost<Key extends SpatialKey<Key>, ID extends Ent
     void triggerGhostUpdateAfterBulkInsert();
 
     /**
-     * Asked, under the write lock, once a batch is stored: false when the caller of a parallel insert has given up the
-     * region the batch is, which then takes it out again. After true the region is waited for.
+     * The flag of the parallel insert's region that the batch now beginning on this thread is, or null; asked under the
+     * write lock, and given once. Whoever sets it first decides: the batch, once it is stored and its ghosts updated,
+     * keeps itself; the caller of the parallel insert gives it up, and the batch then takes itself out.
      */
-    boolean keepBatch();
-
-    /** A batch that was to be kept is being taken out after all, so the region may be given up while it is. */
-    void dropBatch();
+    AtomicBoolean takeRegion();
 
     /** Run the auto-balancing check after a structural mutation; no-op when auto-balance is disabled. */
     void checkAutoBalance();

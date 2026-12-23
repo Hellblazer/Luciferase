@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape;
 
 import javax.vecmath.Point3f;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLongFieldUpdater;
@@ -202,15 +203,23 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
      * them, as for {@link EntityManager#updateEntityPosition}, and tells its change listeners.
      */
     public void setPosition(Point3f newPosition) {
+        Objects.requireNonNull(newPosition, "newPosition cannot be null");
         PositionOwner told = null;
         synchronized (this) {
-            if (owner != null) {
+            var holder = owner;
+            if (holder != null) {
                 var direct = !managed;
-                owner.writing(newPosition, direct && !newPosition.equals(position));
-                told = direct ? owner : null;
+                holder.writing(position, newPosition, direct && !newPosition.equals(position));
+                told = direct ? holder : null;
             }
-            this.position = new Point3f(newPosition);
-            POSITION_VERSION.incrementAndGet(this);
+            try {
+                this.position = new Point3f(newPosition);
+                POSITION_VERSION.incrementAndGet(this);
+            } finally {
+                if (holder != null) {
+                    holder.wrote();
+                }
+            }
         }
         if (told != null) {
             told.written(); // outside the monitor: a listener may take an index's lock
@@ -229,14 +238,24 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
 
     /** Name the manager that holds this entity, before the entity is published by it. */
     synchronized void heldBy(PositionOwner holder) {
-        holder.writing(position, false);
-        this.owner = holder;
+        holder.writing(null, position, false);
+        try {
+            this.owner = holder;
+        } finally {
+            holder.wrote();
+        }
     }
 
     /** What the holder of an entity is told of the writes of its position. */
     interface PositionOwner {
-        /** Before {@code position} is written; {@code unfiled} says the entity's nodes are not moved with it. */
-        void writing(Point3f position, boolean unfiled);
+        /**
+         * Before {@code to} is written over {@code from}, null for a new entity; {@code unfiled} says the entity's nodes
+         * are not moved with it. {@link #wrote} follows the write.
+         */
+        void writing(Point3f from, Point3f to, boolean unfiled);
+
+        /** After the write that {@link #writing} announced, still under the entity's monitor. */
+        void wrote();
 
         /** After a write that did not come from the owner. */
         void written();

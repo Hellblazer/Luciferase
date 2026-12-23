@@ -557,7 +557,7 @@ implements SpatialIndex<Key, ID, Content>,
 
             // Process all deferred subdivisions using the manager
             if (bulkConfig.isDeferSubdivision()) {
-                var result = subdivisionManager.processAll(
+                var result = entityManager.holdingListenerFailures(() -> subdivisionManager.processAll(
                 new DeferredSubdivisionManager.SubdivisionProcessor<Key, ID, SpatialNodeImpl<ID>>() {
                     @Override
                     public Result subdivideNode(Key nodeIndex, SpatialNodeImpl<ID> node, byte level) {
@@ -572,7 +572,7 @@ implements SpatialIndex<Key, ID, Content>,
                         }
                         return new Result(false, 0, 0);
                     }
-                });
+                }));
 
                 // Log deferred subdivision results
                 if (result.nodesProcessed > 0) {
@@ -969,9 +969,9 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * Bulk insert with full {@link EntityData} records, under the ids they carry. RDR-008 P6: delegates to
-     * {@code EntityLifecycleManager}. It does not roll back: on a throw the entries before the failing one stay stored,
-     * and the failing one may be partly stored. Inserting the same list again completes it, since a node lists an id
-     * once however often it is inserted.
+     * {@code EntityLifecycleManager}. It does not roll back the list: on a throw the entries before the failing one stay
+     * stored, and the failing one is not stored, or keeps what it was before the call. Inserting the same list again
+     * completes it.
      */
     public void insertAll(List<EntityData<ID, Content>> entities) {
         entityLifecycle.insertAll(entities);
@@ -1326,7 +1326,7 @@ implements SpatialIndex<Key, ID, Content>,
         // NoOpTreeBalancer (Luciferase-7sv7), which returns a benign no-op result here.
         lock.writeLock().lock();
         try {
-            return treeBalancer.rebalanceTree();
+            return entityManager.holdingListenerFailures(treeBalancer::rebalanceTree);
         } finally {
             lock.writeLock().unlock();
         }
@@ -1665,10 +1665,18 @@ implements SpatialIndex<Key, ID, Content>,
             lastBalancingTime.compareAndSet(currentTime, prev);
             return;
         }
-        treeBalancer.rebalanceTree();
+        entityManager.holdingListenerFailures(treeBalancer::rebalanceTree);
     }
 
     // ===== Frustum Culling Implementation =====
+
+    /**
+     * Insert every entity under the id it gives, or none, for a subclass's bulk loaders: see
+     * {@link com.hellblazer.luciferase.lucien.entity.EntityLifecycleManager#insertAllOrNothing}.
+     */
+    protected List<ID> insertAllOrNothing(List<EntityData<ID, Content>> entities) {
+        return entityLifecycle.insertAllOrNothing(entities);
+    }
 
     /**
      * Clean up empty nodes from the spatial index
@@ -2000,17 +2008,10 @@ implements SpatialIndex<Key, ID, Content>,
         }
 
         @Override
-        public boolean keepBatch() {
-            var settled = regionSettled;
-            return settled == null || settled.compareAndSet(false, true);
-        }
-
-        @Override
-        public void dropBatch() {
-            var settled = regionSettled;
-            if (settled != null) {
-                settled.set(false);
-            }
+        public AtomicBoolean takeRegion() {
+            var region = regionSettled;
+            regionSettled = null;
+            return region;
         }
 
         @Override
@@ -2592,7 +2593,7 @@ implements SpatialIndex<Key, ID, Content>,
             // since splitting wouldn't redistribute). Otherwise such a cell can never satisfy 2:1 against a finer
             // neighbour and the balance loop spins to maxRounds. Force geometric here; the auto-balance/insert
             // paths still call the unforced 3-arg hook.
-            handleNodeSubdivision(key, level, node, true);
+            entityManager.holdingListenerFailures(() -> handleNodeSubdivision(key, level, node, true));
             var created = spatialIndex.size() - before;
             log.debug("subdivide: refined node at key {} (level {}); {} child node(s) created", key, level, created);
             return created > 0;

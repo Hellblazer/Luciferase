@@ -49,6 +49,11 @@ import java.util.stream.Stream;
  *   <li>Load balancing across trees based on entity distribution</li>
  * </ul>
  *
+ * <p>Entity IDs: an ID names one entity across a forest. The forests of this package give their trees one ID
+ * generator, and {@code ForestEntityManager} refuses an ID the forest holds; a caller that builds the trees itself does
+ * the same. A query answers with IDs, each once: an entity that two trees hold, as one may while it is moved between
+ * them, is one entity, and two entities under one ID cannot be told apart in an answer.
+ *
  * <p>Thread Safety: This class is thread-safe for concurrent access. Trees can be added,
  * removed, and queried concurrently. The CopyOnWriteArrayList ensures thread-safe iteration
  * over trees during queries.
@@ -311,11 +316,10 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
             }
             var spatialIndex = tree.getSpatialIndex();
             Consumer<ID> test = id -> {
-                if (!seen.add(id)) {
-                    return;
-                }
                 var position = spatialIndex.getEntityPosition(id);
-                if (position != null && regionContainsPoint(region, position)) {
+                // Seen once it is in the answer: a tree that holds the id outside the region does not hide it from one
+                // that holds it inside
+                if (position != null && regionContainsPoint(region, position) && seen.add(id)) {
                     results.add(id);
                 }
             };
@@ -395,8 +399,9 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         // Sort globally and return top K
         return candidates.stream()
             .sorted(Comparator.comparingDouble(EntityDistance::distance))
-            .limit(k)
             .map(EntityDistance::entityId)
+            .distinct()
+            .limit(k)
             .collect(Collectors.toList());
     }
     

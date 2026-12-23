@@ -147,14 +147,14 @@ implements AutoCloseable {
      * for, and the thread's interrupt status is left set. The method declares {@link InterruptedException} but does
      * not throw it: the result says what was stored.
      *
-     * <p>For a batch split into regions, change listeners run on the pool's threads. A listener that takes a monitor,
-     * or an exclusive {@code java.util.concurrent} lock, that the calling thread holds cannot go on while the call
-     * waits for it. The call finds this within the lock timeout, gives up that region and the ones not begun, and
+     * <p>For a batch split into regions, change listeners and the ghost update run on the pool's threads. One that takes
+     * a monitor, or an exclusive {@code java.util.concurrent} lock, that the calling thread holds cannot go on while the
+     * call waits for it. The call finds this within the lock timeout, gives up that region and the ones not begun, and
      * reports their inputs as failed with an error saying why; regions already stored stay. The stuck region takes out
      * what it stored once the caller releases the lock, before it releases the index's lock, so until then the caller
      * must not read or write the index. Not found, and still a hang: a lock with no single owner (a read lock, a
      * semaphore, a latch), anything involving a virtual thread, which the JVM's thread management does not report, and
-     * a listener that waits for the caller by other means.
+     * a listener or ghost update that waits for the caller by other means.
      */
     public ParallelOperationResult<ID> insertBatchParallel(List<Point3f> positions, List<Content> contents, byte level)
     throws InterruptedException {
@@ -183,8 +183,9 @@ implements AutoCloseable {
                 statistics.put("threadsUsed", 1);
                 statistics.put("successfulInsertions", ids.size());
                 statistics.put("errors", 0);
-            } catch (Exception e) {
-                errors.add(e);
+            } catch (Throwable e) {
+                // An Error too, as a split batch's regions record it
+                errors.add(e instanceof Exception exception ? exception : new RuntimeException("The batch failed", e));
                 allInsertedIds.addAll(Collections.nCopies(positions.size(), null));
                 IntStream.range(0, positions.size()).forEach(failedInputs::add);
             }
@@ -246,12 +247,15 @@ implements AutoCloseable {
             spatialIndex.lock.writeLock().lock();
             try {
                 for (ID id : entityIds) {
+                    var held = spatialIndex.containsEntity(id);
                     try {
-                        if (spatialIndex.removeEntity(id)) {
-                            removed++;
-                        }
+                        spatialIndex.removeEntity(id);
                     } catch (Exception e) {
                         // skip individual failures, preserving the prior best-effort contract
+                    }
+                    // A listener may throw with the entity already removed
+                    if (held && !spatialIndex.containsEntity(id)) {
+                        removed++;
                     }
                 }
             } finally {
@@ -445,8 +449,8 @@ implements AutoCloseable {
                     + config.getLockTimeoutMs() + " ms (it was given up and stores nothing)";
                     case InterruptedException i -> "was given up when the caller was interrupted (it stores nothing)";
                     case HeldLockException h -> "was given up: a region was waiting for a lock that the calling thread "
-                    + "holds, which a change listener takes (it stores nothing; release that lock before reading or "
-                    + "writing the index)";
+                    + "holds, which a change listener or ghost update takes (it stores nothing; release that lock "
+                    + "before reading or writing the index)";
                     default -> "failed (it stores nothing)";
                 };
                 log.error(message, e);

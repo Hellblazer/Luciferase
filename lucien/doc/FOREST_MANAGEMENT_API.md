@@ -37,6 +37,23 @@ Stream<TreeNode<MortonKey, LongEntityID, String>> hits = forest.routeQuery(query
 
 Entities are not inserted into a `Forest` directly. Use a `ForestEntityManager`.
 
+An entity ID names one entity across the whole forest. The trees a `HierarchicalForest` or `AdaptiveForest` creates
+share one generator, and `ForestEntityManager` refuses an ID it holds. Trees given their own generators can hand out the
+same ID; queries then answer with that ID once, for the nearest of its entities where the answer is ordered, and the
+caller cannot tell the two apart.
+
+### Pruning
+
+Region, within-distance and k-nearest-neighbour queries skip a tree the query cannot reach. A tree is judged by the box
+of the positions written to its index (`EntityManager.positionExtent`), not by its `globalBounds` or by the cells of its
+nodes, so an entity written outside the tree's bounds, or moved without being re-filed, is still found. The box grows as
+positions are written. After the removal or move of an entity on one of its faces it is worked out again from the
+entities, once it has been read or written as many times as there are entities; `clear` empties it. So an entity that
+goes far and comes back widens what its tree is asked about only until then. A tree whose manager stores entities in a
+caller's map is always asked.
+
+A query that fails in one tree fails: it throws what the tree threw and returns no partial answer.
+
 ## Entity management
 
 ```java

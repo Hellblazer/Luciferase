@@ -50,6 +50,11 @@ Constructors: `EntityManager(EntityIDGenerator<ID>)` and `EntityManager(EntityID
 - Predicates: `hasBounds()`, `hasCollisionShape()`, `hasLocations()`.
 - Mutators: `setPosition`, `setBounds`, `setCollisionShape`, `setDynamics`, `addLocation`, `removeLocation`, `clearLocations`.
 
+`setPosition` writes the entity record and no more. For an entity an `EntityManager` holds, the manager records it as
+away from its nodes (`entitiesAwayFromNodes`) and tells its change listeners. The cell queries `lookup`, `enclosing`
+and `bounding` read the nodes, so they see it where it was until the index moves it (`updateEntity` on the index, or an
+insert under its id). An entity that a caller put into its own storage map is neither recorded nor told of.
+
 ## EntityBounds
 
 `EntityBounds` is an axis-aligned box, in absolute coordinates.
@@ -116,12 +121,14 @@ Forest<MortonKey, LongEntityID, GameObject> forest = new Forest<>();
 ForestEntityManager<MortonKey, LongEntityID, GameObject> forestEntities =
     new ForestEntityManager<>(forest, new SequentialLongIDGenerator());
 forestEntities.setAssignmentStrategy(strategy);   // a TreeAssignmentStrategy
-List<LongEntityID> ids = forestEntities.insertBatch(positions, contents, (byte) 10);
+String treeId = forestEntities.insert(entityId, content, position, bounds);   // bounds may be null
+forestEntities.updatePosition(entityId, newPosition);
+forestEntities.remove(entityId);
 ```
 
 Constructors: `ForestEntityManager(Forest, EntityIDGenerator)` and `ForestEntityManager(Forest, EntityIDGenerator,
-TreeAssignmentStrategy)`. Its batch methods are `insertBatch`, `insertBatchParallel` and `insertBatchWithSpanning`. The
-`TreeAssignmentStrategy` interface (in `forest`) chooses the tree for an entity on insert and for a migration.
+TreeAssignmentStrategy)`. It has no batch methods. The `TreeAssignmentStrategy` interface (in `forest`) chooses the
+tree for an entity on insert and for a migration.
 
 ## Batch loading
 
