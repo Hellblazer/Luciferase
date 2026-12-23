@@ -360,8 +360,6 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
         return Constants.lengthAtLevel(level);
     }
 
-    /** Defensive cap on the spanning cube-grid enumeration to avoid pathological memory blow-up. */
-    private static final int MAX_SPANNING_CELLS = 1_000_000;
 
     /**
      * Distribute a bounded entity across the pyramid-SFC elements its bounds overlap (RDR-010, beads
@@ -380,11 +378,12 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
      * <em>under</em>-cover; the over-coverage is filtered by the exact post-check in range/kNN. Insert and
      * query are consistent (both cube-conservative for pyramid leaves) — no false negatives.
      *
-     * <p><b>Fallbacks (never leaves the entity in zero nodes).</b> {@code null} bounds, {@code level == 0},
-     * inverted/empty clamped ranges (bounds outside the domain), an up-front cube-grid count exceeding
-     * {@link #MAX_SPANNING_CELLS}, a post-descent element count exceeding the same cap, and an empty leaf set
-     * (bounds entirely in the uncovered third — no root pyramid owns them) all fall back to single-node
-     * insertion at the entity position. Spanning does not trigger subdivision.
+     * <p><b>Spanning limit.</b> An entity spans at most {@link EntitySpanningPolicy#getMaxSpanNodes()} elements: a box
+     * that reaches more at the level is filed at a coarser level, down to the single cell of level 0.
+     *
+     * <p><b>Fallbacks (never leaves the entity in zero nodes).</b> {@code null} bounds, {@code level == 0} and an empty
+     * leaf set (bounds outside the domain, or entirely in the uncovered third — no root pyramid owns them) fall back to
+     * single-node insertion at the entity position. Spanning does not trigger subdivision.
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
@@ -394,73 +393,42 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
             super.insertWithSpanning(entityId, bounds, level);
             return;
         }
-        int cellSize = Constants.lengthAtLevel(level);
-        int max = Constants.MAX_COORD;
-        // Clamp the bounds to the domain and snap to the cube grid at this level.
-        int minX = Math.max(0, (int) Math.floor(bounds.getMinX() / cellSize) * cellSize);
-        int minY = Math.max(0, (int) Math.floor(bounds.getMinY() / cellSize) * cellSize);
-        int minZ = Math.max(0, (int) Math.floor(bounds.getMinZ() / cellSize) * cellSize);
-        int maxX = Math.min(max, (int) Math.floor(bounds.getMaxX() / cellSize) * cellSize);
-        int maxY = Math.min(max, (int) Math.floor(bounds.getMaxY() / cellSize) * cellSize);
-        int maxZ = Math.min(max, (int) Math.floor(bounds.getMaxZ() / cellSize) * cellSize);
-
-        // Inverted/empty range after clamping ⇒ the bounds lie entirely outside the domain in some axis.
-        // Fall back to single-node insertion so the entity is still registered (a negative cell count
-        // would otherwise slip past the cap guard and leave the entity in zero spatial nodes — invisible).
-        if (maxX < minX || maxY < minY || maxZ < minZ) {
-            super.insertWithSpanning(entityId, bounds, level);
-            return;
-        }
-
-        long cellsX = (long) (maxX - minX) / cellSize + 1;
-        long cellsY = (long) (maxY - minY) / cellSize + 1;
-        long cellsZ = (long) (maxZ - minZ) / cellSize + 1;
-        if (cellsX * cellsY * cellsZ > MAX_SPANNING_CELLS) {
-            log.warn("Spanning grid {}x{}x{} exceeds cap {} at level {} — falling back to single-node insert",
-                     cellsX, cellsY, cellsZ, MAX_SPANNING_CELLS, level);
-            super.insertWithSpanning(entityId, bounds, level);
-            return;
-        }
-
         // Element-level coverage (Luciferase-401t): descend the pyramid SFC from both roots, pruning any
         // subtree whose surrounding cube does not intersect the bounds, and collect EVERY leaf (tet child, or
-        // pyramid at `level`) whose cube intersects — not just the one element containing each cube's centre.
+        // pyramid at the level) whose cube intersects — not just the one element containing each cube's centre.
         // The per-element test is cube-conservative (sound for spanning: it may over-cover, never under-cover;
-        // over-coverage is filtered by the exact post-check in range/kNN). Entities in the uncovered third of
-        // the cube (no root pyramid owns them — see PyramidDomainCoverageTest) collect no leaf and fall back to
-        // single-node insertion below, preserving the established conservative contract.
-        var keys = new HashSet<PyramidKey>();
-        int[] coordBits = new int[level + 1];
-        int[] typeBits = new int[level + 1];
+        // over-coverage is filtered by the exact post-check in range/kNN). A box that would span more elements than
+        // the spanning policy allows is filed at a coarser level.
+        var most = spanningPolicy.getMaxSpanNodes();
         var roots = new Pyramid[] { new Pyramid(0, 0, 0, (byte) 0, Pyramid.TYPE_6),
                                     new Pyramid(0, 0, 0, (byte) 0, Pyramid.TYPE_7) };
-        for (var root : roots) {
-            collectSpanningLeaves(root, coordBits, typeBits, 0, level, bounds, keys);
-        }
-        if (meetsOctantWithoutPyramid(bounds, roots)) {
-            keys.add(UNOWNED_CELL); // where calculateSpatialIndex files a position neither root has a cell for
-        }
-
-        if (keys.size() > MAX_SPANNING_CELLS) {
-            // The descent can yield more leaves than cube cells (multiple elements per cube), so re-check the
-            // actual element count against the cap (the up-front cube-grid estimate is only a lower bound).
-            log.warn("Spanning produced {} elements exceeding cap {} at level {} — falling back to single-node "
-                     + "insert", keys.size(), MAX_SPANNING_CELLS, level);
-            super.insertWithSpanning(entityId, bounds, level);
+        for (var cellLevel = spanningLevel(bounds, level, 1); cellLevel > 0; cellLevel--) {
+            var keys = new HashSet<PyramidKey>();
+            int[] coordBits = new int[cellLevel + 1];
+            int[] typeBits = new int[cellLevel + 1];
+            for (var root : roots) {
+                collectSpanningLeaves(root, coordBits, typeBits, 0, cellLevel, bounds, most, keys);
+            }
+            if (meetsOctantWithoutPyramid(bounds, roots)) {
+                keys.add(UNOWNED_CELL); // where calculateSpatialIndex files a position neither root has a cell for
+            }
+            if (keys.size() > most) {
+                continue; // several elements to a cube: a coarser level
+            }
+            if (keys.isEmpty()) {
+                // Bounds outside the domain, or in the uncovered third (no pyramid owner): at the position
+                super.insertWithSpanning(entityId, bounds, level);
+                return;
+            }
+            for (var key : keys) {
+                var node = spatialIndex.computeIfAbsent(key, k -> createNode());
+                node.addEntity(entityId);
+                entityManager.addEntityLocation(entityId, key);
+            }
             return;
         }
-
-        if (keys.isEmpty()) {
-            // Bounds lie in the uncovered third (no pyramid owner) — register conservatively at the position.
-            super.insertWithSpanning(entityId, bounds, level);
-            return;
-        }
-
-        for (var key : keys) {
-            var node = spatialIndex.computeIfAbsent(key, k -> createNode());
-            node.addEntity(entityId);
-            entityManager.addEntityLocation(entityId, key);
-        }
+        // Level 0: the whole domain is one cell
+        super.insertWithSpanning(entityId, bounds, (byte) 0);
     }
 
     /**
@@ -470,8 +438,8 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
      * disjoint child cube contains no intersecting leaf, so pruning never drops a true overlap.
      */
     private void collectSpanningLeaves(Pyramid parent, int[] coordBits, int[] typeBits, int parentLevel,
-                                       byte targetLevel, EntityBounds bounds, Set<PyramidKey> out) {
-        if (out.size() > MAX_SPANNING_CELLS) {
+                                       byte targetLevel, EntityBounds bounds, int most, Set<PyramidKey> out) {
+        if (out.size() > most) {
             return; // cap exceeded — stop descending; the caller detects the overflow and falls back
         }
         // A position that reaches this pyramid by cube and lies in no pyramid child's cube is filed here, above the
@@ -492,7 +460,8 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
                 // Tet children are leaves of the pyramid SFC; pyramids terminate at targetLevel.
                 out.add(PyramidKey.fromLevels((byte) childLevel, coordBits, typeBits));
             } else {
-                collectSpanningLeaves((Pyramid) child, coordBits, typeBits, childLevel, targetLevel, bounds, out);
+                collectSpanningLeaves((Pyramid) child, coordBits, typeBits, childLevel, targetLevel, bounds, most,
+                                      out);
             }
         }
     }

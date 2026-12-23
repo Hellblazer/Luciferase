@@ -478,8 +478,13 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
             var bounds = entityManager.getEntityBounds(entityId);
             if (bounds != null && (entityManager.getEntitySpanCount(entityId) > 1 || entityPos == null
             || !parentMorton.equals(calculateMortonCode(entityPos, parentLevel)))) {
-                // filed here for its box, not its position: it goes to every child the box meets
-                for (var child : childrenMeeting(parentMorton, bounds)) {
+                // filed here for its box, not its position: it goes to every child the box meets, unless that takes it
+                // over the spanning limit, when it stays in this node
+                var meeting = childrenMeeting(parentMorton, bounds);
+                if (entityManager.getEntitySpanCount(entityId) - 1 + meeting.size() > spanningPolicy.getMaxSpanNodes()) {
+                    continue;
+                }
+                for (var child : meeting) {
                     childEntityMap.computeIfAbsent(child, k -> new ArrayList<>()).add(entityId);
                 }
             } else if (entityPos != null) {
@@ -487,6 +492,10 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
                 var childMorton = calculateMortonCode(entityPos, childLevel);
                 childEntityMap.computeIfAbsent(childMorton, k -> new ArrayList<>()).add(entityId);
             }
+        }
+
+        if (childEntityMap.isEmpty()) {
+            return; // every entity stays: boxes that would span too many cells below
         }
 
         // Check if subdivision would actually distribute entities. The load-balancing path declines a split that
@@ -547,30 +556,17 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
-        // Find all nodes that the entity's bounds intersect
-        var intersectingNodes = findIntersectingNodes(bounds, level);
+        // Find all nodes that the entity's bounds intersect, at a coarser level if the box would span too many
+        var intersectingNodes = findIntersectingNodes(bounds, spanningLevel(bounds, level, 1));
         if (intersectingNodes.isEmpty()) {
             super.insertWithSpanning(entityId, bounds, level); // wholly outside: filed at its position
             return;
         }
 
-        for (var mortonCode : intersectingNodes) {
-            fileSpanning(entityId, bounds, mortonCode);
+        for (var key : belowSplits(intersectingNodes, parent -> childrenMeeting(parent, bounds))) {
+            spatialIndex.computeIfAbsent(key, k -> nodePool.acquire()).addEntity(entityId);
+            entityManager.addEntityLocation(entityId, key);
         }
-    }
-
-    /**
-     * File a spanning entity in the cell, or, when the cell is split, in the cells below it that its box meets: a split
-     * node's part of space is asked of its children. We don't split for spanning entities, to avoid cascading splits.
-     */
-    private void fileSpanning(ID entityId, EntityBounds bounds, MortonKey key) {
-        var node = spatialIndex.computeIfAbsent(key, k -> nodePool.acquire());
-        if (node.hasChildren()) {
-            childrenMeeting(key, bounds).forEach(child -> fileSpanning(entityId, bounds, child));
-            return;
-        }
-        node.addEntity(entityId);
-        entityManager.addEntityLocation(entityId, key);
     }
 
     /** The children of the cell that the box meets. */

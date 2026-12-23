@@ -239,25 +239,59 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
         core.lock().readLock().lock();
         try {
-            var spatialIndex = callback.calculateSpatialIndex(position, level);
-            var node = core.spatialIndex().get(spatialIndex);
-
-            if (node == null) {
-                return Collections.emptyList();
+            var found = lookupCell(position, level);
+            if (host.spanningPolicy().isSpanningEnabled() && core.entityManager().mayHaveBoundedEntities()) {
+                addBoxesHolding(position, found);
             }
-
-            // If the node has been subdivided, look in child nodes
-            if (callback.hasChildren(spatialIndex) || node.isEmpty()) {
-                var childLevel = (byte) (level + 1);
-                if (childLevel <= host.maxDepth()) {
-                    return lookup(position, childLevel);
-                }
-            }
-
-            return new ArrayList<>(node.getEntityIds());
+            return found;
         } finally {
             core.lock().readLock().unlock();
         }
+    }
+
+    /** The entities of the node at the position and level, or of the first one below it that is not split or empty. */
+    private List<ID> lookupCell(Point3f position, byte level) {
+        var spatialIndex = callback.calculateSpatialIndex(position, level);
+        var node = core.spatialIndex().get(spatialIndex);
+
+        if (node == null) {
+            return new ArrayList<>();
+        }
+
+        // If the node has been subdivided, look in child nodes
+        if (callback.hasChildren(spatialIndex) || node.isEmpty()) {
+            var childLevel = (byte) (level + 1);
+            if (childLevel <= host.maxDepth()) {
+                return lookupCell(position, childLevel);
+            }
+        }
+
+        return new ArrayList<>(node.getEntityIds());
+    }
+
+    /**
+     * Add the bounded entities that are filed in a cell at the position, at any level, and whose box holds it. A box
+     * that would span too many cells is filed in coarser ones than were asked for, and may stay in a node that splits.
+     */
+    private void addBoxesHolding(Point3f position, List<ID> found) {
+        var seen = new HashSet<>(found);
+        for (int level = 0; level <= host.maxDepth(); level++) {
+            var node = core.spatialIndex().get(callback.calculateSpatialIndex(position, (byte) level));
+            if (node == null) {
+                continue;
+            }
+            for (ID entityId : node.getEntityIds()) {
+                var bounds = core.entityManager().getEntityBounds(entityId);
+                if (bounds != null && holds(bounds, position) && seen.add(entityId)) {
+                    found.add(entityId);
+                }
+            }
+        }
+    }
+
+    private static boolean holds(EntityBounds box, Point3f point) {
+        return point.x >= box.getMinX() && point.x <= box.getMaxX() && point.y >= box.getMinY()
+        && point.y <= box.getMaxY() && point.z >= box.getMinZ() && point.z <= box.getMaxZ();
     }
 
     // ===== Insertion =====

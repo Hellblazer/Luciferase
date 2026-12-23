@@ -196,6 +196,89 @@ class BoundedEntitySpanningTest {
     }
 
     /**
+     * A box far larger than the cells of its level is filed in no more cells than the spanning policy lets one entity
+     * span, in coarser ones, and every query still finds it, also after the cells it is filed in have split.
+     */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aHugeBoxAtAFineLevelSpansABoundedNumberOfCellsAndIsFoundByEveryQuery(Index kind) {
+        var index = kind.create(2);
+        var most = com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy.withSpanning().getMaxSpanNodes();
+        // cells 64 wide in the cube indices, 32 in the prism index: the box holds more than 100,000 of them
+        var fine = (byte) (kind == Index.PRISM ? 11 : 15);
+        var bounds = new EntityBounds(new Point3f(1000, 1000, 1000), new Point3f(30_000, 3000, 1500));
+        var far = new Point3f(29_500, 2000, 1200);
+        var box = new LongEntityID(1000);
+        index.insert(box, new Point3f(1500, 1500, 1200), fine, "box", bounds);
+        var span = index.getEntitySpanCount(box);
+        assertTrue(span > 1 && span <= most, "cells the box is filed in: " + span);
+        assertEveryQueryFinds(index, box, far, fine, "as inserted");
+
+        // boxes and points enough to split the cells the box is filed in, where the index splits
+        var boxes = new ArrayList<LongEntityID>();
+        for (int i = 0; i < 4; i++) {
+            var more = new LongEntityID(2000 + i);
+            index.insert(more, new Point3f(1500, 1500, 1200), fine, "more", bounds);
+            boxes.add(more);
+        }
+        for (int i = 0; i < 12; i++) {
+            index.insert(new LongEntityID(i), new Point3f(29_450 + i * 9, 1990 + i * 2, 1190 + i), fine, "p");
+        }
+        boxes.add(box);
+        for (var id : boxes) {
+            var after = index.getEntitySpanCount(id);
+            assertTrue(after >= 1 && after <= most, "cells " + id + " is filed in after splits: " + after);
+            assertTrue(index.lookup(far, fine).contains(id), "lookup of " + id + " after splits");
+        }
+        assertEveryQueryFinds(index, box, far, fine, "after splits");
+    }
+
+    private static void assertEveryQueryFinds(AbstractSpatialIndex<?, LongEntityID, String> index, LongEntityID box,
+                                              Point3f far, byte level, String when) {
+        var missing = new ArrayList<String>();
+        var region = new Spatial.Cube(far.x - 100, far.y - 100, far.z - 100, 200);
+        if (!index.lookup(far, level).contains(box)) {
+            missing.add("lookup");
+        }
+        if (!index.lookup(far, (byte) 21).contains(box)) {
+            missing.add("lookup at the finest level");
+        }
+        if (!index.entitiesInRegion(region).contains(box)) {
+            missing.add("region");
+        }
+        if (index.bounding(region).noneMatch(node -> node.entityIds().contains(box))) {
+            missing.add("bounding");
+        }
+        var ray = new Ray3D(new Point3f(far.x, 60_000, far.z), new Vector3f(0, -1, 0));
+        if (index.rayIntersectAll(ray).stream().noneMatch(hit -> hit.entityId().equals(box))) {
+            missing.add("ray");
+        }
+        if (index.planeIntersectAll(Plane3D.parallelToYZ(far.x))
+                 .stream()
+                 .noneMatch(hit -> hit.entityId().equals(box))) {
+            missing.add("plane");
+        }
+        var probe = new LongEntityID(5000);
+        index.insert(probe, far, level, "probe");
+        if (index.findCollisions(probe).stream().noneMatch(pair -> pair.involves(box))) {
+            missing.add("collision");
+        }
+        index.removeEntity(probe);
+        // the cube 200 wide around the far point: a frustum's inside is the negative side of each plane
+        var frustum = new Frustum3D(new Plane3D(0, 0, -1, far.z - 100), new Plane3D(0, 0, 1, -(far.z + 100)),
+                                    new Plane3D(-1, 0, 0, far.x - 100), new Plane3D(1, 0, 0, -(far.x + 100)),
+                                    new Plane3D(0, 1, 0, -(far.y + 100)), new Plane3D(0, -1, 0, far.y - 100));
+        assertTrue(frustum.containsPoint(far), "the frustum holds the far point");
+        if (index.frustumCullVisible(frustum, far).stream().noneMatch(hit -> hit.entityId().equals(box))) {
+            missing.add("frustum");
+        }
+        if (!index.kNearestNeighbors(new Point3f(1500, 1500, 1200), 30, Float.MAX_VALUE).contains(box)) {
+            missing.add("neighbours");
+        }
+        assertEquals(List.of(), missing, "queries that miss the huge box " + when);
+    }
+
+    /**
      * The prisms that list a box are the ones it reaches: every prism it shares a volume with, and none it does not
      * touch. The oracle separates each prism from the box along the box's axes and the triangle's edge normals.
      */

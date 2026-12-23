@@ -508,7 +508,8 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
 
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
-        var intersectingNodes = findIntersectingNodesForEntity(bounds, level);
+        // at a coarser level if the box would span too many cells
+        var intersectingNodes = findIntersectingNodesForEntity(bounds, spanningLevel(bounds, level, 1));
         if (intersectingNodes.isEmpty()) {
             super.insertWithSpanning(entityId, bounds, level); // wholly outside: filed at its position
             return;

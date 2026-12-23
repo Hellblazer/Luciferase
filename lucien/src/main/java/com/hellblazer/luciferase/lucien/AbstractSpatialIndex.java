@@ -2588,6 +2588,61 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
+     * The level at which to file a box in the cube cells it reaches: the level asked for, or the finest coarser one at
+     * which those cells, at {@code perCube} index cells to a cube, number no more than the spanning policy lets one
+     * entity span ({@link EntitySpanningPolicy#getMaxSpanNodes()}). Only the part of the box inside the coordinates the
+     * index covers counts.
+     */
+    protected byte spanningLevel(EntityBounds bounds, byte level, int perCube) {
+        var most = spanningPolicy.getMaxSpanNodes();
+        while (level > 0) {
+            var size = Constants.lengthAtLevel(level);
+            var count = (double) perCube * cubesAlong(bounds.getMinX(), bounds.getMaxX(), size)
+            * cubesAlong(bounds.getMinY(), bounds.getMaxY(), size) * cubesAlong(bounds.getMinZ(), bounds.getMaxZ(), size);
+            if (count <= most) {
+                break;
+            }
+            level--;
+        }
+        return level;
+    }
+
+    private static int cubesAlong(float min, float max, int size) {
+        var first = Math.max(0, (int) Math.floor(min / size));
+        var last = Math.min(Constants.MAX_COORD / size, (int) Math.floor(max / size));
+        return Math.max(0, last - first + 1);
+    }
+
+    /**
+     * The cells to file a spanning box in: the cells given, with each split one replaced by the cells below it that the
+     * box meets, since a split node's part of space is asked of its children. A split cell whose children would take the
+     * entity over the spanning policy's limit holds it itself. Nothing is split for a spanning entity.
+     */
+    protected Set<Key> belowSplits(Set<Key> cells, java.util.function.Function<Key, List<Key>> childrenMeeting) {
+        var most = spanningPolicy.getMaxSpanNodes();
+        var filed = new java.util.LinkedHashSet<>(cells);
+        var toSee = new java.util.ArrayDeque<>(cells);
+        while (!toSee.isEmpty()) {
+            var key = toSee.poll();
+            var node = spatialIndex.get(key);
+            if (node == null || !node.hasChildren()) {
+                continue;
+            }
+            var below = childrenMeeting.apply(key);
+            if (below.isEmpty() || filed.size() - 1 + below.size() > most) {
+                continue;
+            }
+            filed.remove(key);
+            for (var child : below) {
+                if (filed.add(child)) {
+                    toSee.add(child);
+                }
+            }
+        }
+        return filed;
+    }
+
+    /**
      * Check if a node's bounds are contained within a volume
      */
     protected abstract boolean isNodeContainedInVolume(Key nodeIndex, Spatial volume);

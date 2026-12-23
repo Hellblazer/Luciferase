@@ -156,9 +156,11 @@ Frustum queries are `frustumCullVisible(Frustum3D, Point3f)`, `frustumCullInside
 [Ray intersection](#ray-intersection).
 
 An entity with bounds is filed in every prism its box reaches (spanning is on). One entity spans at most the policy's
-`getMaxSpanNodes()` prisms, 1000 by default: a box reaching more is filed in the prisms of a coarser level, so a
-`lookup` at the finer level does not list it there, while `bounding` and the region, ray, plane and collision queries
-still find it.
+`getMaxSpanNodes()` prisms, 1000 by default: a box reaching more is filed in the prisms of a coarser level. The same
+limit holds on the other indices when spanning is on. `lookup` at a point inside the box reports it at any level.
+
+`enclosing(Spatial)` returns the smallest occupied prism that holds the whole of the volume's bounding box, or `null`. A
+box across the diagonal of the world cube is in neither root prism, so none holds it.
 
 ## Prism-specific queries
 

@@ -1696,16 +1696,23 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             var bounds = entityManager.getEntityBounds(entityId);
             if (bounds != null && (entityManager.getEntitySpanCount(entityId) > 1 || entityPos == null
             || !parentTetIndex.equals(calculateSpatialIndex(entityPos, parentLevel)))) {
-                // filed here for its box, not its position: it goes to every child the box meets
-                for (int i = 0; i < children.length; i++) {
-                    if (tetrahedronIntersectsBounds(children[i], bounds)) {
-                        childEntityMap.computeIfAbsent(childIndices[i], k -> new ArrayList<>()).add(entityId);
-                    }
+                // filed here for its box, not its position: it goes to every child the box meets, unless that takes it
+                // over the spanning limit, when it stays in this node
+                var meeting = childrenMeeting(parentTetIndex, bounds);
+                if (entityManager.getEntitySpanCount(entityId) - 1 + meeting.size() > spanningPolicy.getMaxSpanNodes()) {
+                    continue;
+                }
+                for (var child : meeting) {
+                    childEntityMap.computeIfAbsent(child, k -> new ArrayList<>()).add(entityId);
                 }
             } else if (entityPos != null) {
                 childEntityMap.computeIfAbsent(childContaining(children, childIndices, entityPos, childLevel),
                                                k -> new ArrayList<>()).add(entityId);
             }
+        }
+
+        if (childEntityMap.isEmpty()) {
+            return; // every entity stays: boxes that would span too many cells below
         }
 
         // Load-balancing declines a split that wouldn't redistribute; the 2:1-balance geometric path proceeds so
@@ -1823,32 +1830,37 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
-        // Find all tetrahedra at the given level that intersect with the bounds
-        Set<TetreeKey<? extends TetreeKey<?>>> intersectingTets = findIntersectingTetrahedra(bounds, level);
+        // Find all tetrahedra that intersect with the bounds, at a coarser level if the box would span too many
+        var cellLevel = spanningLevel(bounds, level, TetreeConnectivity.TET_TYPES);
+        Set<TetreeKey<? extends TetreeKey<?>>> intersectingTets = new HashSet<>();
+        if (cellLevel > 0) {
+            intersectingTets = findIntersectingTetrahedra(bounds, cellLevel);
+        } else if (nodeIntersectsBox(TetreeKey.getRoot(), bounds.getMinX(), bounds.getMinY(), bounds.getMinZ(),
+                                     bounds.getMaxX(), bounds.getMaxY(), bounds.getMaxZ())) {
+            intersectingTets.add(TetreeKey.getRoot()); // the level 0 node is the whole root cube
+        }
 
         if (intersectingTets.isEmpty()) {
             super.insertWithSpanning(entityId, bounds, level); // wholly outside: filed at its position
             return;
         }
 
-        for (TetreeKey<? extends TetreeKey<?>> tetIndex : intersectingTets) {
-            fileSpanning(entityId, bounds, tetIndex);
+        for (var tetIndex : belowSplits(intersectingTets, parent -> childrenMeeting(parent, bounds))) {
+            spatialIndex.computeIfAbsent(tetIndex, k -> createNode()).addEntity(entityId);
+            entityManager.addEntityLocation(entityId, tetIndex);
         }
     }
 
-    /**
-     * File a spanning entity in the cell, or, when the cell is split, in the cells below it that its box meets: a split
-     * node's part of space is asked of its children. We don't split for spanning entities, to avoid cascading splits.
-     */
-    private void fileSpanning(ID entityId, EntityBounds bounds, TetreeKey<? extends TetreeKey<?>> tetIndex) {
-        SpatialNodeImpl<ID> node = spatialIndex.computeIfAbsent(tetIndex, k -> createNode());
-        if (node.hasChildren()) {
-            childCells(Tet.tetrahedron(tetIndex)).stream().filter(child -> tetrahedronIntersectsBounds(child, bounds))
-                                                          .forEach(child -> fileSpanning(entityId, bounds, child.tmIndex()));
-            return;
+    /** The cells below the node that the box meets. */
+    private List<TetreeKey<? extends TetreeKey<?>>> childrenMeeting(TetreeKey<? extends TetreeKey<?>> parent,
+                                                                    EntityBounds bounds) {
+        var meeting = new ArrayList<TetreeKey<? extends TetreeKey<?>>>();
+        for (var child : childCells(Tet.tetrahedron(parent))) {
+            if (tetrahedronIntersectsBounds(child, bounds)) {
+                meeting.add(child.tmIndex());
+            }
         }
-        node.addEntity(entityId);
-        entityManager.addEntityLocation(entityId, tetIndex);
+        return meeting;
     }
     
     /**
