@@ -376,24 +376,26 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 }
 
                 // Enable bulk loading mode if configured
-                var wasInBulkMode = host.bulkLoadingMode();
-                if (host.bulkConfig().isDeferSubdivision() && !host.bulkLoadingMode()) {
+                var enabledHere = host.bulkConfig().isDeferSubdivision() && !host.bulkLoadingMode();
+                if (enabledHere) {
                     host.enableBulkLoading();
                 }
 
-                // Preprocess entities with spatial optimization
-                var mortonEntities = preprocessBatchEntities(positions, contents, effectiveLevel);
+                try {
+                    // Preprocess entities with spatial optimization
+                    var mortonEntities = preprocessBatchEntities(positions, contents, effectiveLevel);
 
-                // Insert entities using appropriate strategy
-                if (positions.size() > host.bulkConfig().getBatchSize()) {
-                    insertGroupedEntities(mortonEntities, effectiveLevel, insertedIds);
-                } else {
-                    insertDirectEntities(mortonEntities, level, insertedIds);
-                }
-
-                // Restore bulk mode state
-                if (!wasInBulkMode && host.bulkConfig().isDeferSubdivision()) {
-                    host.finalizeBulkLoading();
+                    // Insert entities using appropriate strategy
+                    if (positions.size() > host.bulkConfig().getBatchSize()) {
+                        insertGroupedEntities(mortonEntities, effectiveLevel, insertedIds);
+                    } else {
+                        insertDirectEntities(mortonEntities, level, insertedIds);
+                    }
+                } finally {
+                    // Restore bulk mode state, also when the batch fails
+                    if (enabledHere) {
+                        host.finalizeBulkLoading();
+                    }
                 }
 
             } finally {
@@ -440,42 +442,44 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         core.lock().writeLock().lock();
         try {
             // Enable bulk loading mode if configured
-            var wasInBulkMode = host.bulkLoadingMode();
-            if (host.bulkConfig().isDeferSubdivision() && !host.bulkLoadingMode()) {
+            var enabledHere = host.bulkConfig().isDeferSubdivision() && !host.bulkLoadingMode();
+            if (enabledHere) {
                 host.enableBulkLoading();
             }
 
-            // Process each entity with bounds
-            for (int i = 0; i < bounds.size(); i++) {
-                var entityBounds = bounds.get(i);
-                var content = contents.get(i);
+            try {
+                // Process each entity with bounds
+                for (int i = 0; i < bounds.size(); i++) {
+                    var entityBounds = bounds.get(i);
+                    var content = contents.get(i);
 
-                // Calculate center position
-                var center = new Point3f((entityBounds.getMinX() + entityBounds.getMaxX()) / 2,
-                                         (entityBounds.getMinY() + entityBounds.getMaxY()) / 2,
-                                         (entityBounds.getMinZ() + entityBounds.getMaxZ()) / 2);
+                    // Calculate center position
+                    var center = new Point3f((entityBounds.getMinX() + entityBounds.getMaxX()) / 2,
+                                             (entityBounds.getMinY() + entityBounds.getMaxY()) / 2,
+                                             (entityBounds.getMinZ() + entityBounds.getMaxZ()) / 2);
 
-                // Generate ID and store entity
-                var entityId = core.entityManager().generateEntityId();
-                insertedIds.add(entityId);
-                core.entityManager().fileEntity(entityId, content, center, entityBounds);
+                    // Generate ID and store entity
+                    var entityId = core.entityManager().generateEntityId();
+                    insertedIds.add(entityId);
+                    core.entityManager().fileEntity(entityId, content, center, entityBounds);
 
-                // Handle spanning if configured
-                var entitySize = Math.max(entityBounds.getMaxX() - entityBounds.getMinX(),
-                                          Math.max(entityBounds.getMaxY() - entityBounds.getMinY(),
-                                                   entityBounds.getMaxZ() - entityBounds.getMinZ()));
-                var nodeSize = callback.getCellSizeAtLevel(level);
-                if (host.spanningPolicy().shouldSpan(entitySize, nodeSize)) {
-                    callback.insertWithSpanning(entityId, entityBounds, level);
-                    recordIfAwayFromNodes(entityId, center);
-                } else {
-                    insertAtPosition(entityId, center, level);
+                    // Handle spanning if configured
+                    var entitySize = Math.max(entityBounds.getMaxX() - entityBounds.getMinX(),
+                                              Math.max(entityBounds.getMaxY() - entityBounds.getMinY(),
+                                                       entityBounds.getMaxZ() - entityBounds.getMinZ()));
+                    var nodeSize = callback.getCellSizeAtLevel(level);
+                    if (host.spanningPolicy().shouldSpan(entitySize, nodeSize)) {
+                        callback.insertWithSpanning(entityId, entityBounds, level);
+                        recordIfAwayFromNodes(entityId, center);
+                    } else {
+                        insertAtPosition(entityId, center, level);
+                    }
                 }
-            }
-
-            // Restore bulk mode state
-            if (!wasInBulkMode && host.bulkConfig().isDeferSubdivision()) {
-                host.finalizeBulkLoading();
+            } finally {
+                // Restore bulk mode state, also when the batch fails
+                if (enabledHere) {
+                    host.finalizeBulkLoading();
+                }
             }
 
         } finally {

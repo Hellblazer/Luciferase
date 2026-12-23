@@ -190,9 +190,10 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     }
 
     /**
-     * Update the entity's position
+     * Update the entity's position. Synchronized on this entity, which {@code DsocController} holds while it applies a
+     * deferred move: a write made during the apply waits for it and so is not overwritten by the older move.
      */
-    public void setPosition(Point3f newPosition) {
+    public synchronized void setPosition(Point3f newPosition) {
         this.position = new Point3f(newPosition);
         POSITION_VERSION.incrementAndGet(this);
     }

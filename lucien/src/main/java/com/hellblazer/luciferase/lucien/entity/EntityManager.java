@@ -198,7 +198,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     }
 
     /**
-     * Create or update an entity
+     * Create or update an entity. This writes the manager only: an entity an index holds is not moved between its
+     * nodes, so one whose position changes is recorded as away from them, from before the new position is written. The
+     * record of an entity that is away already is kept.
      *
      * @param entityId the entity ID
      * @param content  the content to store
@@ -209,11 +211,20 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     public Entity<Key, Content> createOrUpdateEntity(ID entityId, Content content, Point3f position,
                                                      EntityBounds bounds) {
         var held = entities.get(entityId);
+        var version = held != null ? held.positionVersion() : 0;
         var moved = held != null && !held.getLocations().isEmpty() && !held.getPosition().equals(position);
         // This write files the entity nowhere, so one that was away from its nodes still is
         var wasAway = awayFromNodes.contains(entityId);
-        var entity = fileEntity(entityId, content, position, bounds);
-        if (wasAway || moved) {
+        // Recorded before the position is written, so that no query finds the entity in neither place. The write below
+        // counts the change.
+        if (moved) {
+            recordAway(entityId);
+        }
+        var entity = writeEntity(entityId, content, position, bounds, false);
+        // A position written by another thread since it was read above (an index move, the apply of a deferred one)
+        // may have left the nodes somewhere else than this write has put the entity
+        var overtaken = held != null && entity == held && held.positionVersion() != version + 1;
+        if (wasAway || moved || overtaken) {
             markAwayFromNodes(entityId);
         }
         return entity;
@@ -221,6 +232,15 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
 
     /** {@link #createOrUpdateEntity} for the index, which files the entity in the nodes of the position it gives. */
     Entity<Key, Content> fileEntity(ID entityId, Content content, Point3f position, EntityBounds bounds) {
+        return writeEntity(entityId, content, position, bounds, true);
+    }
+
+    /**
+     * The write of {@link #createOrUpdateEntity} and {@link #fileEntity}; {@code filed} says that the caller files the
+     * entity in the nodes of {@code position}, which alone ends the record that it is away from them.
+     */
+    private Entity<Key, Content> writeEntity(ID entityId, Content content, Point3f position, EntityBounds bounds,
+                                             boolean filed) {
         if (bounds != null) {
             anyBounds = true;
         }
@@ -231,7 +251,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         boolean isNew = (entity == null);
         // Before the position is written: a direct write that comes between then records the entity again
-        awayFromNodes.remove(entityId);
+        if (filed) {
+            awayFromNodes.remove(entityId);
+        }
 
         if (isNew) {
             entity = bounds != null ? new Entity<>(content, position, bounds) : new Entity<>(content, position);

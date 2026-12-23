@@ -549,7 +549,7 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
     protected boolean isNodeContainedInVolume(MortonKey mortonIndex, Spatial volume) {
         var nodeBounds = getNodeBounds(mortonIndex);
         if (nodeBounds instanceof Spatial.Cube cube) {
-            return isCubeContainedInVolume(cube, volume);
+            return isCubeContainedIn(cube, volume);
         }
         return false;
     }
@@ -629,35 +629,6 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         };
     }
 
-    boolean isCubeContainedInVolume(Spatial.Cube cube, Spatial volume) {
-        return switch (volume) {
-            case Spatial.Cube other ->
-            cube.originX() >= other.originX() && cube.originY() >= other.originY() && cube.originZ() >= other.originZ()
-            && cube.originX() + cube.extent() <= other.originX() + other.extent()
-            && cube.originY() + cube.extent() <= other.originY() + other.extent()
-            && cube.originZ() + cube.extent() <= other.originZ() + other.extent();
-
-            case Spatial.Sphere sphere -> {
-                // Check all 8 corners of the cube
-                for (var i = 0; i < OCTREE_CHILDREN; i++) {
-                    var x = cube.originX() + ((i & 1) != 0 ? cube.extent() : 0);
-                    var y = cube.originY() + ((i & 2) != 0 ? cube.extent() : 0);
-                    var z = cube.originZ() + ((i & 4) != 0 ? cube.extent() : 0);
-
-                    var dx = x - sphere.centerX();
-                    var dy = y - sphere.centerY();
-                    var dz = z - sphere.centerZ();
-
-                    if ((dx * dx + dy * dy + dz * dz) > (sphere.radius() * sphere.radius())) {
-                        yield false;
-                    }
-                }
-                yield true;
-            }
-
-            default -> false; // Conservative: exclude for other volume types
-        };
-    }
 
     /**
      * Helper method to add intersecting child nodes to the traversal queue

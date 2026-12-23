@@ -19,8 +19,8 @@ All methods are declared on `AbstractSpatialIndex` in `lucien/src/main/java/com/
 | `insertBatchWithSpanning(List<EntityBounds> bounds, List<Content> contents, byte level)` | `List<ID>` | Entities may span several nodes |
 | `insertBatchParallel(List<Point3f> positions, List<Content> contents, byte level)` | `ParallelBulkOperations.ParallelOperationResult<ID>` | Declares `throws InterruptedException` |
 
-`ParallelOperationResult` has `getInsertedIds()`, `getErrors()`, `hasErrors()`, `getStatistics()`, `getTimings()`,
-`getTotalTime()` and `getThroughput()`.
+`ParallelOperationResult` has `getInsertedIds()`, `getFailedInputs()`, `getErrors()`, `hasErrors()`,
+`getStatistics()`, `getTimings()`, `getTotalTime()` and `getThroughput()`.
 
 ```java
 List<Point3f> positions = new ArrayList<>();
@@ -41,6 +41,11 @@ if (result.hasErrors()) {
     log.warn("{} errors during parallel insert", result.getErrors().size());
 }
 ```
+
+`getFailedInputs()` lists the positions in the input of the entities whose insertion failed, whether or not the index
+tracks ids. The lock timeout (`ParallelConfig.withLockTimeout`) bounds the wait for a region to begin storing. A region
+that does not begin in time is given up and stores nothing, so its inputs can be inserted again. A region that has begun
+is waited for however long it takes. A region that threw may have stored some of its entities first.
 
 ## Configuration
 

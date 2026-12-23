@@ -41,6 +41,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Tuple3f;
 import javax.vecmath.Vector3f;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
@@ -2117,6 +2118,66 @@ implements SpatialIndex<Key, ID, Content>,
      */
     protected TreeBalancer<Key, ID> createTreeBalancer() {
         return new DefaultTreeBalancer();
+    }
+
+    /**
+     * Whether every point of {@code cube} is in {@code volume}: the containment test of the indices whose cells are
+     * cubes. Each kind of volume is convex, so a cube is in one when its eight corners are.
+     */
+    protected static boolean isCubeContainedIn(Spatial.Cube cube, Spatial volume) {
+        for (var i = 0; i < 8; i++) {
+            var x = cube.originX() + ((i & 1) != 0 ? cube.extent() : 0);
+            var y = cube.originY() + ((i & 2) != 0 ? cube.extent() : 0);
+            var z = cube.originZ() + ((i & 4) != 0 ? cube.extent() : 0);
+            var inside = switch (volume) {
+                case Spatial.Cube other -> x >= other.originX() && y >= other.originY() && z >= other.originZ()
+                                           && x <= other.originX() + other.extent()
+                                           && y <= other.originY() + other.extent()
+                                           && z <= other.originZ() + other.extent();
+                case Spatial.Sphere sphere -> {
+                    var dx = x - sphere.centerX();
+                    var dy = y - sphere.centerY();
+                    var dz = z - sphere.centerZ();
+                    yield dx * dx + dy * dy + dz * dz <= sphere.radius() * sphere.radius();
+                }
+                // the "extent" components of an aabb are its far corner
+                case Spatial.aabb box -> x >= box.originX() && y >= box.originY() && z >= box.originZ()
+                                         && x <= box.extentX() && y <= box.extentY() && z <= box.extentZ();
+                // and those of a parallelepiped are its edge lengths, as VolumeBounds reads them
+                case Spatial.Parallelepiped box -> x >= box.originX() && y >= box.originY() && z >= box.originZ()
+                                                   && x <= box.originX() + box.extentX()
+                                                   && y <= box.originY() + box.extentY()
+                                                   && z <= box.originZ() + box.extentZ();
+                case Spatial.aabt bounds -> bounds.contains(x, y, z);
+                case Spatial.Tetrahedron tet -> isInTetrahedron(tet, x, y, z);
+                default -> false; // a volume of an unknown kind contains nothing
+            };
+            if (!inside) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether the point is on the inner side of each face of the tetrahedron, or on it. */
+    private static boolean isInTetrahedron(Spatial.Tetrahedron tet, float x, float y, float z) {
+        var point = new Point3f(x, y, z);
+        var whole = signedVolume(tet.a(), tet.b(), tet.c(), tet.d());
+        if (whole == 0) {
+            return false; // flat: it contains no cube
+        }
+        return whole * signedVolume(point, tet.b(), tet.c(), tet.d()) >= 0
+        && whole * signedVolume(tet.a(), point, tet.c(), tet.d()) >= 0
+        && whole * signedVolume(tet.a(), tet.b(), point, tet.d()) >= 0
+        && whole * signedVolume(tet.a(), tet.b(), tet.c(), point) >= 0;
+    }
+
+    /** Six times the volume of the tetrahedron, negative when its vertices turn the other way. */
+    private static double signedVolume(Tuple3f a, Tuple3f b, Tuple3f c, Tuple3f d) {
+        double abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+        double acx = c.x - a.x, acy = c.y - a.y, acz = c.z - a.z;
+        double adx = d.x - a.x, ady = d.y - a.y, adz = d.z - a.z;
+        return abx * (acy * adz - acz * ady) - aby * (acx * adz - acz * adx) + abz * (acx * ady - acy * adx);
     }
 
     /**

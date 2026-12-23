@@ -499,21 +499,36 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     private void applyLocked(java.util.Collection<ID> ids) {
         var applier = moveApplier;
         for (var id : ids) {
-            var move = pendingFor(id);
-            if (move == null) {
+            var entity = core.entityManager().getEntity(id);
+            if (entity == null) {
+                pendingFor(id); // drops the move of a removed entity
                 endedDeferrals.remove(id);
                 continue;
             }
-            applyingMove.set(Boolean.TRUE);
-            try {
-                applier.apply(id, move.position(), move.level());
-            } catch (RuntimeException e) {
-                log.warn("Could not apply the deferred move of {}: {}", id, e.toString());
-            } finally {
-                applyingMove.set(Boolean.FALSE);
-                deferredMoves.remove(id, move); // markVisibleOnUpdate removed it on success; drop it on failure too
-                endedDeferrals.remove(id);
+            // A direct write holds no index lock, but it writes the position synchronized on the entity: holding that
+            // from the check to the end of the apply makes a newer write come after the move, not under it
+            synchronized (entity) {
+                applyOne(applier, id);
             }
+        }
+    }
+
+    /** Applies the pending move of one entity, if it is still the entity's: the caller holds the entity's monitor. */
+    private void applyOne(MoveApplier<ID> applier, ID id) {
+        var move = pendingFor(id);
+        if (move == null) {
+            endedDeferrals.remove(id);
+            return;
+        }
+        applyingMove.set(Boolean.TRUE);
+        try {
+            applier.apply(id, move.position(), move.level());
+        } catch (RuntimeException e) {
+            log.warn("Could not apply the deferred move of {}: {}", id, e.toString());
+        } finally {
+            applyingMove.set(Boolean.FALSE);
+            deferredMoves.remove(id, move); // markVisibleOnUpdate removed it on success; drop it on failure too
+            endedDeferrals.remove(id);
         }
     }
 
