@@ -259,20 +259,60 @@ class AdaptiveForestSubdivisionTest {
         assertEquals(List.of(6), sizes);
     }
 
+    /**
+     * A child's density region is its own box. Entities at one point stop splitting when the box that holds them is
+     * too small, and a binary split of a child cuts the child, not the region a tree has before it has a box.
+     */
+    @Test
+    void aChildTreeSplitsByItsOwnBox() {
+        var forest = forest(config(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT, 5).minTreeVolume(4096));
+        var root = tree(forest, cube(0, 64));
+        for (int i = 0; i < 40; i++) {
+            var id = root.getSpatialIndex().insert(new Point3f(1, 1, 1), (byte) 10, "e");
+            forest.trackEntityInsertion(root.getTreeId(), id, new Point3f(1, 1, 1));
+        }
+        for (int pass = 0; pass < 6; pass++) {
+            forest.checkAndAdapt();
+        }
+        assertEquals(9, forest.getTreeCount(), "a child of side 32 is too small to split");
+
+        var binary = forest(config(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.BINARY_X, 5));
+        var box = cube(4096, 1024);
+        var split = tree(binary, box);
+        var entities = fill(binary, split, box, 100, new Random(17));
+
+        binary.checkAndAdapt();
+        binary.checkAndAdapt();
+
+        for (var childId : split.getChildTreeIds()) {
+            var child = binary.getTree(childId);
+            assertTrue(child.isSubdivided(), "a child with half of 100 entities splits");
+            assertEquals(0, child.getSpatialIndex().entityCount(), "and hands every one of them on");
+        }
+        assertEquals(List.of(), notFindable(binary, entities));
+    }
+
     private AdaptiveForest<MortonKey, LongEntityID, String> forest(int maxEntitiesPerTree) {
         return forest(maxEntitiesPerTree, AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL);
     }
 
     private AdaptiveForest<MortonKey, LongEntityID, String> forest(
     int maxEntitiesPerTree, AdaptiveForest.AdaptationConfig.SubdivisionStrategy strategy) {
-        var config = AdaptiveForest.AdaptationConfig.builder()
-                                                    .subdivisionStrategy(strategy)
-                                                    .maxEntitiesPerTree(maxEntitiesPerTree)
-                                                    .minTreeVolume(1.0f)
-                                                    .enableAutoSubdivision(false)
-                                                    .enableAutoMerging(false)
-                                                    .build();
-        var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig(), config,
+        return forest(config(strategy, maxEntitiesPerTree));
+    }
+
+    private static AdaptiveForest.AdaptationConfig.Builder config(
+    AdaptiveForest.AdaptationConfig.SubdivisionStrategy strategy, int maxEntitiesPerTree) {
+        return AdaptiveForest.AdaptationConfig.builder()
+                                              .subdivisionStrategy(strategy)
+                                              .maxEntitiesPerTree(maxEntitiesPerTree)
+                                              .minTreeVolume(1.0f)
+                                              .enableAutoSubdivision(false)
+                                              .enableAutoMerging(false);
+    }
+
+    private AdaptiveForest<MortonKey, LongEntityID, String> forest(AdaptiveForest.AdaptationConfig.Builder config) {
+        var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig(), config.build(),
                                                                          new SequentialLongIDGenerator(),
                                                                          "subdivision-" + forests.size());
         forests.add(forest);

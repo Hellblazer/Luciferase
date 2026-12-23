@@ -381,6 +381,14 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         return treeId;
     }
 
+    /**
+     * Cover a tree's own box with its density region. A tree made by a split or a merge is added before it has a box, so
+     * the region it was given then is not its own. Call this before the tree takes entities.
+     */
+    private void setDensityRegion(String treeId, EntityBounds bounds) {
+        densityRegions.put(treeId, new DensityRegion<>(treeId, bounds, clock()));
+    }
+
     @Override
     public boolean removeTree(String treeId) {
         var removed = removeTreeInternal(treeId);
@@ -1022,6 +1030,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
 
         // Set TreeBounds (polymorphic, type-safe)
         childTree.setTreeBounds(bounds);
+        setDensityRegion(childId, aabb);
 
         // Set hierarchy level
         childTree.setHierarchyLevel(parentTree.getHierarchyLevel() + 1);
@@ -1316,6 +1325,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
 
         var cubicBounds = new CubicBounds(bounds);
         childTree.setTreeBounds(cubicBounds);
+        setDensityRegion(childId, bounds);
 
         // Set hierarchy level
         childTree.setHierarchyLevel(parentTree.getHierarchyLevel() + 1);
@@ -1481,6 +1491,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         var mergedId = addTreeInternal(mergedIndex, mergedMetadata);
         var mergedTree = getTree(mergedId);
         mergedTree.expandGlobalBounds(mergedBounds);
+        setDensityRegion(mergedId, mergedBounds);
         
         // Transfer entities from both trees
         transferEntities(tree1, mergedTree);
