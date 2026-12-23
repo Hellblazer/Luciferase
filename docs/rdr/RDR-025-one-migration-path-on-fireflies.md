@@ -839,7 +839,8 @@ begins:
    and four members. Births and removals happen in this step too; the behaviours
    ask for them (`Perception.intend`, `behavior/Perception.java:244`). A removal
    of an entity that is in the map freezes it and enters the batch, and step 5
-   deletes it. Only an entity that never moved is deleted at once.
+   deletes it when the removal has been applied. Only an entity that never moved
+   is deleted at once.
 4. The node submits the batch, if it filled one.
 5. The effects of the blocks decided since the last tick are carried out on the
    entity stores, and the bubbles that a seed or a reassignment gives to the
