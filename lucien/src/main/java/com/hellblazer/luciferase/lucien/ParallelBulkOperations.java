@@ -156,6 +156,7 @@ implements AutoCloseable {
                 statistics.put("errors", 0);
             } catch (Exception e) {
                 errors.add(e);
+                allInsertedIds.addAll(Collections.nCopies(positions.size(), null));
             }
             timings.put("total", clock.currentTimeMillis() - startTime);
             return new ParallelOperationResult<>(allInsertedIds, timings, statistics, errors);
@@ -182,11 +183,14 @@ implements AutoCloseable {
             statistics.put("totalEntities", positions.size());
             statistics.put("partitionCount", partitionedEntities.size());
             statistics.put("threadsUsed", config.getThreadCount());
-            statistics.put("successfulInsertions", allInsertedIds.size());
+            statistics.put("successfulInsertions", countIds(allInsertedIds));
             statistics.put("errors", errors.size());
 
         } catch (Exception e) {
             errors.add(e);
+            if (allInsertedIds.isEmpty()) {
+                allInsertedIds.addAll(Collections.nCopies(positions.size(), null));
+            }
         }
 
         timings.put("total", clock.currentTimeMillis() - startTime);
@@ -327,7 +331,8 @@ implements AutoCloseable {
                 List<BulkOperationProcessor.SfcEntity<Key, Content>> partition = entities.subList(startIdx, endIdx);
                 if (!partition.isEmpty()) {
                     // Use the first entity's Morton code as partition key
-                    partitions.put(partition.get(0).sfcIndex, partition);
+                    // Two ranges can start in the same cell: they share a partition, not replace one another
+                    partitions.computeIfAbsent(partition.get(0).sfcIndex, _ -> new ArrayList<>()).addAll(partition);
                 }
             }
         }
@@ -364,21 +369,40 @@ implements AutoCloseable {
 
         ExecutorService executor = getExecutor();
 
-        var futures = partitionedEntities.entrySet().parallelStream().map(entry -> {
+        var regions = List.copyOf(partitionedEntities.entrySet());
+        var futures = regions.parallelStream().map(entry -> {
             var regionId = entry.getKey();
             List<BulkOperationProcessor.SfcEntity<Key, Content>> entities = entry.getValue();
 
             return executor.submit(() -> insertRegionEntities(regionId, entities, level));
         }).collect(Collectors.toList());
 
-        // Collect results
-        for (Future<List<ID>> future : futures) {
+        // Collect results, each id at the place its entity had in the input; a failed region leaves its places null
+        var byInput = new ArrayList<ID>(Collections.<ID>nCopies(
+        regions.stream().mapToInt(entry -> entry.getValue().size()).sum(), null));
+        var failed = false;
+        for (int region = 0; region < futures.size(); region++) {
             try {
-                List<ID> regionIds = future.get(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
-                allInsertedIds.addAll(regionIds);
+                List<ID> regionIds = futures.get(region).get(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
+                var entities = regions.get(region).getValue();
+                for (int i = 0; i < regionIds.size(); i++) {
+                    byInput.set(entities.get(i).originalIndex, regionIds.get(i));
+                }
             } catch (ExecutionException | TimeoutException e) {
-                errors.add(new RuntimeException("Region insertion failed", e));
+                failed = true;
+                var entities = regions.get(region).getValue();
+                var message = "Region " + regions.get(region).getKey() + " of " + entities.size() + " inputs, from input "
+                + entities.getFirst().originalIndex + ", " + (e instanceof TimeoutException
+                                                              ? "did not finish in " + config.getLockTimeoutMs()
+                                                              + " ms (it is not stopped and may still store them)"
+                                                              : "failed");
+                log.error(message, e);
+                errors.add(new RuntimeException(message, e));
             }
+        }
+        // With ids not tracked (the stack builder's trackInsertedIds off) there are none to place
+        if (failed || byInput.stream().anyMatch(Objects::nonNull)) {
+            allInsertedIds.addAll(byInput);
         }
     }
 
@@ -397,24 +421,17 @@ implements AutoCloseable {
         }
 
         // Use coarse-grained locking for the entire batch operation
-        // This is much more efficient than fine-grained per-entity locking
-        try {
-            // Use the spatial index's batch insertion method
-            // This allows the index to optimize the insertion process
-            List<ID> insertedIds = spatialIndex.insertBatch(positions, contents, level);
+        // This is much more efficient than fine-grained per-entity locking. A failure goes to the caller, which records
+        // it against the region's inputs.
+        List<ID> insertedIds = spatialIndex.insertBatch(positions, contents, level);
 
-            // Track the spatial region for statistics
-            SpatialRegion region = spatialRegions.computeIfAbsent(regionId, SpatialRegion::new);
-            for (BulkOperationProcessor.SfcEntity<Key, Content> entity : entities) {
-                region.nodeIndices.add(entity.sfcIndex);
-            }
-
-            return insertedIds;
-        } catch (Exception e) {
-            // Log error and return empty list
-            log.error("Failed to insert batch in region {}: {}", regionId, e.getMessage(), e);
-            return new ArrayList<>();
+        // Track the spatial region for statistics
+        SpatialRegion region = spatialRegions.computeIfAbsent(regionId, SpatialRegion::new);
+        for (BulkOperationProcessor.SfcEntity<Key, Content> entity : entities) {
+            region.nodeIndices.add(entity.sfcIndex);
         }
+
+        return insertedIds;
     }
 
     /**
@@ -495,6 +512,12 @@ implements AutoCloseable {
         }
     }
 
+    private static int countIds(List<?> ids) {
+        synchronized (ids) {
+            return (int) ids.stream().filter(Objects::nonNull).count();
+        }
+    }
+
     /**
      * Result of parallel bulk operation
      */
@@ -516,6 +539,11 @@ implements AutoCloseable {
             return errors;
         }
 
+        /**
+         * The ids of an insert, in the order of its input: the i-th belongs to the i-th position. A {@code null} is an
+         * input whose insertion failed ({@link #getErrors()} says why). Empty when the index does not track ids and
+         * nothing failed.
+         */
         public List<ID> getInsertedIds() {
             return insertedIds;
         }
@@ -526,7 +554,7 @@ implements AutoCloseable {
 
         public double getThroughput() {
             long totalTime = getTotalTime();
-            return totalTime > 0 ? (insertedIds.size() * 1000.0) / totalTime : 0.0;
+            return totalTime > 0 ? (countIds(insertedIds) * 1000.0) / totalTime : 0.0;
         }
 
         public Map<String, Long> getTimings() {

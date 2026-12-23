@@ -102,6 +102,22 @@ public class EntityCache<ID extends EntityID> {
     }
     
     /**
+     * {@link #put} data just read from the owner of it, unless the owner has changed since. A write can land between
+     * the read and the put, and its eviction with it: without the second look the old data would stay cached. An index
+     * write cannot, holding the index write lock; a write through {@code getEntityManager()} takes no lock.
+     *
+     * @param version    the owner's count of changes, which counts a change before it evicts for it
+     * @param readAtThat the count read before the data was
+     */
+    public void putUnlessChanged(ID entityId, Point3f position, EntityBounds bounds,
+                                 java.util.function.LongSupplier version, long readAtThat) {
+        put(entityId, position, bounds);
+        if (version.getAsLong() != readAtThat) {
+            cache.remove(entityId);
+        }
+    }
+
+    /**
      * Remove entity from cache
      */
     public void remove(ID entityId) {

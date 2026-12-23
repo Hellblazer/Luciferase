@@ -6,26 +6,25 @@ package com.hellblazer.luciferase.lucien.cache;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 
+import javax.vecmath.Point3f;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 
 /**
  * Thread-safe LRU cache for k-nearest neighbor search results.
  * 
  * Implements the caching strategy from "Space-Filling Trees for Motion Planning":
- * - Cache k-NN results using composite query key (position + k + maxDistance)
- * - Version tracking for invalidation
- * - LRU eviction for memory management
- * - Performance targets, not measured results: 20-30× speedup for cache hits
- *   (0.05-0.1ms vs 0.3-0.5ms). {@code KNNCacheBenchmarkTest} states them but
- *   asserts only looser upper bounds (hit under 0.2ms, miss under 2ms), and it
- *   is skipped when {@code CI=true}.
- * 
- * Target hit rate: 50-70% for typical motion planning scenarios (also a
- * target, not a measurement)
+ * - Cache k-NN results using composite query key (query point + k + maxDistance)
+ * - Version tracking for invalidation; storing under a new version drops the entries of the old one
+ * - LRU eviction for memory management: at most {@code maxEntries} results holding at most {@value #MAX_IDS_HELD}
+ *   entity ids between them; a result of more than {@value #MAX_IDS_PER_RESULT} ids is not kept
+ *
+ * A hit needs the same query to be repeated with no write in between.
  *
  * @author hal.hildebrand
  * @param <Key> Spatial key type (MortonKey or TetreeKey)
@@ -48,6 +47,10 @@ public class KNNCache<Key extends SpatialKey<Key>, ID extends EntityID> {
     }
 
     private static final int DEFAULT_MAX_ENTRIES = 10000;
+    /** The most ids one cached result holds: copying a larger one costs more memory than the search it saves. */
+    private static final int MAX_IDS_PER_RESULT  = 1_000;
+    /** The most ids all cached results hold between them. */
+    private static final int MAX_IDS_HELD        = 100_000;
     private static final float LOAD_FACTOR = 0.75f;
 
     // Cache is a LinkedHashMap with access-order semantics — get() mutates
@@ -65,6 +68,11 @@ public class KNNCache<Key extends SpatialKey<Key>, ID extends EntityID> {
     private final Map<KNNQueryKey<Key>, CachedResult<ID>> cache;
     private final ReentrantLock lock = new ReentrantLock();
     private final int maxEntries;
+    // The version of the entries held, and how many ids they hold; guarded by lock
+    private long      storedVersion;
+    private int       idsHeld;
+    // Gives the cell of a key that was made without one
+    private final Function<Point3f, Key> cellOf;
 
     // Statistics — incremented under the cache lock. Counters are read under
     // the cache lock via getStats() for a consistent (hits, misses, invalidations, size)
@@ -87,19 +95,24 @@ public class KNNCache<Key extends SpatialKey<Key>, ID extends EntityID> {
      * @param maxEntries Maximum number of cached entries (LRU eviction when exceeded)
      */
     public KNNCache(int maxEntries) {
+        this(maxEntries, null);
+    }
+
+    /**
+     * Create a k-NN cache of the default capacity whose keys may be made without a cell.
+     *
+     * @param cellOf the cell of a query point, for {@link #invalidatePosition}
+     */
+    public KNNCache(Function<Point3f, Key> cellOf) {
+        this(DEFAULT_MAX_ENTRIES, Objects.requireNonNull(cellOf, "cellOf cannot be null"));
+    }
+
+    private KNNCache(int maxEntries, Function<Point3f, Key> cellOf) {
         this.maxEntries = maxEntries;
-        // LinkedHashMap with access-order for LRU eviction. No synchronizedMap
-        // wrapper — all access is serialized by the outer ReentrantLock.
-        this.cache = new LinkedHashMap<>(
-            (int) (maxEntries / LOAD_FACTOR) + 1,
-            LOAD_FACTOR,
-            true // access-order for LRU
-        ) {
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<KNNQueryKey<Key>, CachedResult<ID>> eldest) {
-                return size() > KNNCache.this.maxEntries;
-            }
-        };
+        this.cellOf = cellOf;
+        // LinkedHashMap with access-order for LRU eviction, growing as it fills: clearing it costs its size. No
+        // synchronizedMap wrapper — all access is serialized by the outer ReentrantLock.
+        this.cache = new LinkedHashMap<>(16, LOAD_FACTOR, true);
     }
 
     /**
@@ -146,14 +159,51 @@ public class KNNCache<Key extends SpatialKey<Key>, ID extends EntityID> {
                 entityIds.size() + " vs " + distances.size()
             );
         }
+        store(queryKey, entityIds, distances, version);
+    }
 
+    /** Cache a result without its distances: {@link CachedResult#distances()} is empty. */
+    public void put(KNNQueryKey<Key> queryKey, List<ID> entityIds, long version) {
+        store(queryKey, entityIds, List.of(), version);
+    }
+
+    private void store(KNNQueryKey<Key> queryKey, List<ID> entityIds, List<Float> distances, long version) {
         lock.lock();
         try {
-            var result = new CachedResult<>(entityIds, distances, version);
-            cache.put(queryKey, result);
+            if (version != storedVersion) {
+                // Entries of another version can never be returned for this one
+                invalidations.addAndGet(cache.size());
+                clearEntries();
+                storedVersion = version;
+            }
+            if (entityIds.size() > MAX_IDS_PER_RESULT) {
+                forget(queryKey);
+                return;
+            }
+            var previous = cache.put(queryKey, new CachedResult<>(entityIds, distances, version));
+            idsHeld += entityIds.size() - (previous == null ? 0 : previous.entityIds().size());
+            var eldest = cache.values().iterator();
+            while (cache.size() > maxEntries || idsHeld > MAX_IDS_HELD) {
+                idsHeld -= eldest.next().entityIds().size();
+                eldest.remove();
+            }
         } finally {
             lock.unlock();
         }
+    }
+
+    private boolean forget(KNNQueryKey<Key> queryKey) {
+        var removed = cache.remove(queryKey);
+        if (removed == null) {
+            return false;
+        }
+        idsHeld -= removed.entityIds().size();
+        return true;
+    }
+
+    private void clearEntries() {
+        cache.clear();
+        idsHeld = 0;
     }
 
     /**
@@ -164,7 +214,7 @@ public class KNNCache<Key extends SpatialKey<Key>, ID extends EntityID> {
     public void invalidate(KNNQueryKey<Key> queryKey) {
         lock.lock();
         try {
-            if (cache.remove(queryKey) != null) {
+            if (forget(queryKey)) {
                 invalidations.incrementAndGet();
             }
         } finally {
@@ -174,7 +224,8 @@ public class KNNCache<Key extends SpatialKey<Key>, ID extends EntityID> {
 
     /**
      * Invalidate all cache entries for a specific spatial position
-     * (all queries at that position, regardless of k or maxDistance)
+     * (all queries at that position, regardless of k or maxDistance).
+     * The index does not call it, a write empties the whole cache there; it is for callers with a cache of their own.
      *
      * @param spatialKey Spatial key to invalidate
      */
@@ -182,15 +233,24 @@ public class KNNCache<Key extends SpatialKey<Key>, ID extends EntityID> {
         lock.lock();
         try {
             var keysToRemove = cache.keySet().stream()
-                .filter(qk -> qk.spatialKey().equals(spatialKey))
+                .filter(qk -> spatialKey.equals(cellOf(qk)))
                 .toList();
             for (var key : keysToRemove) {
-                cache.remove(key);
+                forget(key);
                 invalidations.incrementAndGet();
             }
         } finally {
             lock.unlock();
         }
+    }
+
+    private Key cellOf(KNNQueryKey<Key> queryKey) {
+        if (queryKey.spatialKey() != null || cellOf == null) {
+            return queryKey.spatialKey();
+        }
+        return cellOf.apply(new Point3f(Float.intBitsToFloat(queryKey.xBits()),
+                                        Float.intBitsToFloat(queryKey.yBits()),
+                                        Float.intBitsToFloat(queryKey.zBits())));
     }
 
     /**
@@ -200,7 +260,7 @@ public class KNNCache<Key extends SpatialKey<Key>, ID extends EntityID> {
         lock.lock();
         try {
             int count = cache.size();
-            cache.clear();
+            clearEntries();
             invalidations.addAndGet(count);
         } finally {
             lock.unlock();

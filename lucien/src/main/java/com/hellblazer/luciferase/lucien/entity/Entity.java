@@ -22,6 +22,7 @@ import com.hellblazer.luciferase.lucien.collision.CollisionShape;
 import javax.vecmath.Point3f;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLongFieldUpdater;
 
 /**
  * Entity container that holds all entity-related data. Consolidates content, locations, position, and bounds into a
@@ -31,6 +32,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * @author hal.hildebrand
  */
 public class Entity<Key extends SpatialKey<Key>, Content> {
+    @SuppressWarnings("rawtypes")
+    private static final AtomicLongFieldUpdater<Entity> POSITION_VERSION =
+    AtomicLongFieldUpdater.newUpdater(Entity.class, "positionVersion");
+
     private final    Content        content;
     private final    Set<Key>       locations;
     // EntityManager.entities is a ConcurrentHashMap, so two threads can reach
@@ -43,6 +48,7 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     // getter without paying for a full Lock. (locations was the harder case
     // and is covered by ConcurrentHashMap.newKeySet above.)
     private volatile Point3f        position;
+    private volatile long           positionVersion;
     private volatile EntityBounds   bounds;
     private volatile CollisionShape collisionShape;
     private volatile EntityDynamics dynamics; // Optional dynamics tracking
@@ -188,6 +194,15 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
      */
     public void setPosition(Point3f newPosition) {
         this.position = new Point3f(newPosition);
+        POSITION_VERSION.incrementAndGet(this);
+    }
+
+    /**
+     * How many times the position has been written: a move planned from an earlier read of the position is overtaken
+     * when this has changed, whether or not the position has.
+     */
+    public long positionVersion() {
+        return positionVersion;
     }
 
     /**

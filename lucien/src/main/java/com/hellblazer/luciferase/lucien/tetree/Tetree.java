@@ -274,13 +274,12 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
             EntityBounds entityBounds = core.entityManager().getEntityBounds(entityId);
             float searchRadius = 0.1f; // Standard collision threshold for point entities
+            var checkedEntities = new HashSet<ID>();
+            checkedEntities.add(entityId);
 
             if (entityBounds != null) {
                 // For bounded entities, use the bounds for collision detection
                 var nodesToCheck = findNodesIntersectingBounds(entityBounds);
-                var checkedEntities = new HashSet<ID>();
-                checkedEntities.add(entityId);
-
                 for (var nodeIndex : nodesToCheck) {
                     SpatialNodeImpl<ID> node = core.spatialIndex().get(nodeIndex);
                     if (node == null || node.isEmpty()) {
@@ -302,9 +301,6 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
                                                              entityPos.y + searchRadius, entityPos.z + searchRadius);
 
                 // Find all nodes within the search bounds
-                var checkedEntities = new HashSet<ID>();
-                checkedEntities.add(entityId);
-
                 spatialRangeQuery(searchBounds, true).forEach(entry -> {
                     TetreeKey<? extends TetreeKey<?>> nodeIndex = entry.getKey();
                     SpatialNodeImpl<ID> node = entry.getValue();
@@ -320,6 +316,17 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
                         collision.ifPresent(collisions::add);
                     }
                 });
+            }
+
+            // Entities a direct write moved are not in the nodes around their positions, and if this entity is one, its
+            // nodes do not say where to look
+            var moved = core.entityManager().entitiesAwayFromNodes();
+            var others = entityBounds == null && moved.contains(entityId) ? core.entityManager().getAllEntityIds()
+                                                                          : moved;
+            for (ID otherId : others) {
+                if (checkedEntities.add(otherId)) {
+                    checkCollision(entityId, otherId).ifPresent(collisions::add);
+                }
             }
 
             Collections.sort(collisions);
@@ -660,8 +667,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     }
 
     /**
-     * Optimized bulk insertion that pre-computes spatial regions for better cache utilization. This override implements
-     * Phase 2 of the performance improvement plan.
+     * Bulk insertion with lazy evaluation switched on for the batch when {@code autoLazyForBulk} is set. The cost is that
+     * of the entities: the region around them is not precomputed, which for sparse points at a fine level is billions
+     * of cells.
      *
      * @param positions the positions to insert
      * @param contents  the content for each position
@@ -681,39 +689,7 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
                 return Collections.emptyList();
             }
 
-            // Calculate bounding box of all positions
-            var minX = Float.MAX_VALUE;
-            var minY = Float.MAX_VALUE;
-            var minZ = Float.MAX_VALUE;
-            var maxX = Float.NEGATIVE_INFINITY;
-            var maxY = Float.NEGATIVE_INFINITY;
-            var maxZ = Float.NEGATIVE_INFINITY;
-
-            for (var pos : positions) {
-                minX = Math.min(minX, pos.x);
-                minY = Math.min(minY, pos.y);
-                minZ = Math.min(minZ, pos.z);
-                maxX = Math.max(maxX, pos.x);
-                maxY = Math.max(maxY, pos.y);
-                maxZ = Math.max(maxZ, pos.z);
-            }
-
-            // PERFORMANCE: Pre-cache the region
-            var bounds = new VolumeBounds(minX, minY, minZ, maxX, maxY, maxZ);
-            var regionCache = new TetreeRegionCache();
-
-            // Pre-compute only for the target level to avoid excessive memory usage
-            regionCache.precomputeRegion(bounds, level);
-
-            // Pre-computation complete - cache is now warmed
-
-            // Now perform normal bulk insertion with pre-warmed cache
-            var result = super.insertBatch(positions, contents, level);
-
-            // Clear region cache to free memory
-            regionCache.clear();
-
-            return result;
+            return super.insertBatch(positions, contents, level);
         } finally {
             // Restore lazy evaluation setting
             if (autoLazyForBulk && wasLazy != useLazyEvaluation) {
@@ -960,10 +936,18 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             var collisions = new ArrayList<SpatialIndex.CollisionPair<ID, Content>>();
             var checkedPairs = new HashSet<UnorderedPair<ID>>();
 
-            var nodeList = boundingFiltered(queryBound).toList();
+            var groups = new ArrayList<Collection<ID>>();
+            boundingFiltered(queryBound).forEach(node -> groups.add(node.entityIds()));
+            // Entities a direct write moved are not in the nodes around their positions: one more group of candidates,
+            // of those in the region, so that the pairs among the rest are never enumerated
+            groups.add(core.entityManager()
+                           .entitiesAwayFromNodes()
+                           .stream()
+                           .filter(id -> isEntityInAabt(id, queryBound))
+                           .toList());
 
-            for (int i = 0; i < nodeList.size(); i++) {
-                var nodeEntities = new ArrayList<>(nodeList.get(i).entityIds());
+            for (int i = 0; i < groups.size(); i++) {
+                var nodeEntities = new ArrayList<>(groups.get(i));
 
                 // Within-node pairs
                 for (int j = 0; j < nodeEntities.size(); j++) {
@@ -980,12 +964,12 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
                 }
 
                 // Cross-node pairs
-                for (int j = i + 1; j < nodeList.size(); j++) {
+                for (int j = i + 1; j < groups.size(); j++) {
                     for (ID id1 : nodeEntities) {
                         if (!isEntityInAabt(id1, queryBound)) {
                             continue;
                         }
-                        for (ID id2 : nodeList.get(j).entityIds()) {
+                        for (ID id2 : groups.get(j)) {
                             if (!isEntityInAabt(id2, queryBound)) {
                                 continue;
                             }
