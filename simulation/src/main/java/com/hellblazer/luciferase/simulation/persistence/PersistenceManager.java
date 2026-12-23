@@ -25,14 +25,17 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 /**
  * PersistenceManager - Checkpoint and recovery orchestration (Phase 7G Day 2)
@@ -265,13 +268,7 @@ public class PersistenceManager implements AutoCloseable {
      */
     public void logMigrationCommit(UUID entityId) throws IOException {
         Objects.requireNonNull(entityId, "entityId must not be null");
-
-        var event = createEvent("MIGRATION_COMMIT");
-        event.put("entityId", entityId.toString());
-
-        writeAheadLog.appendDurably(event);
-
-        log.debug("Logged MIGRATION_COMMIT: entity={} (fsynced)", entityId);
+        logMigrationCommit(List.of(entityId));
     }
 
     /**
@@ -295,6 +292,14 @@ public class PersistenceManager implements AutoCloseable {
      */
     public boolean holdsFailedRecord() {
         return writeAheadLog.holdsFailedRecord();
+    }
+
+    /**
+     * @return the entities whose commit is in doubt: the log may say they moved, or a marker left by an earlier run says
+     * the commit in it failed. They are not to be migrated by this process
+     */
+    public Set<UUID> inDoubtEntities() {
+        return writeAheadLog.inDoubtEntities().stream().map(UUID::fromString).collect(Collectors.toSet());
     }
 
     /**
@@ -509,6 +514,13 @@ public class PersistenceManager implements AutoCloseable {
         if (closed.get()) {
             return;
         }
+        if (!writeAheadLog.cutBackFailedRecord()) {
+            // Nothing further is written: the marker speaks for the record, and only while the log ends with it.
+            log.error("Node {} is stopping with a failed record in its log; not compacting. In doubt: {}", nodeId,
+                      inDoubtEntities());
+            close();
+            return;
+        }
         checkpoint();
         writeAheadLog.truncateKeepingOpenDepartures();
         close();
@@ -541,7 +553,9 @@ public class PersistenceManager implements AutoCloseable {
         }
 
         // Final flush and close WAL
-        writeAheadLog.flush();
+        if (writeAheadLog.cutBackFailedRecord()) {
+            writeAheadLog.flush();
+        }
         writeAheadLog.close();
 
         log.info("PersistenceManager closed for node {}", nodeId);

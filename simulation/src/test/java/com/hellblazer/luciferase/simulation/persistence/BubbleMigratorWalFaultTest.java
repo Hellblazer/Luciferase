@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.persistence;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationStateMachine;
@@ -24,9 +25,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import javax.vecmath.Point3f;
 import java.io.DataOutput;
-import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.io.UncheckedIOException;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -36,6 +38,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -48,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -147,6 +151,13 @@ class BubbleMigratorWalFaultTest {
         private int directoryForces;
         private int failDirectoryForceAt;
         private int failingTruncates;
+        private int failingPublishes;
+        private int failingDeletes;
+        private boolean failMarker;
+        /** From this force on, forcing a segment fails; everything else works. */
+        private int segmentForcesFailFrom = Integer.MAX_VALUE;
+        /** A force that fails may have put the bytes on the disk all the same. */
+        private boolean failedForceStillReaches;
 
         /** What is in the directory when the disk is put under the log is on the disk. */
         private Disk(Path walDir) throws IOException {
@@ -155,7 +166,7 @@ class BubbleMigratorWalFaultTest {
             if (Files.isDirectory(walDir)) {
                 forcedNames = segments();
                 for (var name : forcedNames.keySet()) {
-                    force(walDir.resolve(name));
+                    keep(walDir.resolve(name));
                 }
             }
         }
@@ -168,14 +179,15 @@ class BubbleMigratorWalFaultTest {
             return key;
         }
 
-        private void force(Path file) throws IOException {
+        private void keep(Path file) throws IOException {
             forcedData.put(identity(file), Files.readAllBytes(file));
         }
 
         private Map<String, Object> segments() throws IOException {
             var names = new HashMap<String, Object>();
             try (var files = Files.list(walDir)) {
-                for (var file : files.filter(f -> f.toString().endsWith(".log")).toList()) {
+                for (var file : files.filter(f -> f.toString().endsWith(".log") || f.toString().endsWith(".indoubt"))
+                                     .toList()) {
                     names.put(file.getFileName().toString(), identity(file));
                 }
             }
@@ -223,17 +235,42 @@ class BubbleMigratorWalFaultTest {
         }
 
         @Override
-        public void sync(Path path, FileDescriptor fd) throws IOException {
+        public void sync(Path path) throws IOException {
             syncs++;
+            if (syncs >= segmentForcesFailFrom && path.toString().endsWith(".log")) {
+                if (failedForceStillReaches && syncs == segmentForcesFailFrom) {
+                    keep(path);
+                }
+                throw new IOException("injected: segment force " + syncs + " failed");
+            }
             if (fault == Fault.SYNC_FAILS && syncs == faultAt) {
+                if (failedForceStillReaches) {
+                    keep(path);
+                }
                 throw new IOException("injected: force " + syncs + " failed");
             }
             dead |= fault == Fault.DISK_DIES_AT_FORCE && syncs == faultAt;
             if (gone()) {
                 throw new IOException("injected: disk is gone at force " + syncs);
             }
-            fd.sync();
-            force(path);
+            WriteAheadLog.Io.super.sync(path);
+            keep(path);
+        }
+
+        @Override
+        public void writeMarker(Path marker, byte[] content) throws IOException {
+            if (failMarker) {
+                throw new IOException("injected: the marker cannot be written");
+            }
+            WriteAheadLog.Io.super.writeMarker(marker, content);
+        }
+
+        @Override
+        public void publish(Path from, Path to) throws IOException {
+            if (failingPublishes-- > 0) {
+                throw new IOException("injected: cannot rename onto " + to.getFileName());
+            }
+            WriteAheadLog.Io.super.publish(from, to);
         }
 
         private boolean gone() {
@@ -250,6 +287,9 @@ class BubbleMigratorWalFaultTest {
 
         @Override
         public void delete(Path file) throws IOException {
+            if (failingDeletes-- > 0) {
+                throw new IOException("injected: cannot delete " + file.getFileName());
+            }
             if (deleteStates != null) {
                 crashDir = deleteStates.get();
                 beforeDeletes.add(crashDir);
@@ -370,7 +410,9 @@ class BubbleMigratorWalFaultTest {
         var ids = new ArrayList<String>();
         var sink = new MigrationRecoveryStateSink(fsm);
         try (var pm = new PersistenceManager(nodeId, copy, sink)) {
-            for (var event : pm.recover().events()) {
+            var recovered = pm.recover();
+            ids.addAll(recovered.inDoubt());
+            for (var event : recovered.events()) {
                 if (event.get("entityId") instanceof String id) {
                     ids.add(id);
                 }
@@ -624,7 +666,7 @@ class BubbleMigratorWalFaultTest {
 
         assertFalse(result.success());
         assertFalse(result.message().startsWith("IN DOUBT"), result.message());
-        assertFalse(node.migrator.isInDoubt(source.id()), "nothing says these entities moved");
+        assertFalse(node.migrator.isInDoubt(source), "nothing says these entities moved");
         assertEquals(all(ids, EntityMigrationState.MIGRATING_OUT), replay(node.dir));
         assertTrue(node.migrate(source, bubble()).success(), "so the bubble can be moved");
     }
@@ -642,7 +684,7 @@ class BubbleMigratorWalFaultTest {
 
         assertFalse(result.success());
         assertTrue(result.message().startsWith("IN DOUBT"), result.message());
-        assertTrue(node.migrator.isInDoubt(source.id()));
+        assertTrue(node.migrator.isInDoubt(source));
         assertInSourceOnly(ids, source, target);
         // The doubt: the record is in the file, and a commit record is terminal.
         assertEquals(all(ids, EntityMigrationState.DEPARTED), replay(node.dir));
@@ -677,8 +719,619 @@ class BubbleMigratorWalFaultTest {
             var at = "abort fails: " + abortFails;
             assertFalse(result.success(), at);
             assertInSourceOnly(ids, source, target);
-            assertFalse(node.migrator.isInDoubt(source.id()), at + ": no commit record stands");
+            assertFalse(node.migrator.isInDoubt(source), at + ": no commit record stands");
             assertEquals(abortFails ? all(ids, EntityMigrationState.MIGRATING_OUT) : Map.of(), replay(node.dir), at);
+        }
+    }
+
+    // ---------------------------------------------------------------- a commit record that cannot be cut back out
+
+    /** The commit's force fails and nothing can be cut: the source keeps its entities and the log holds the commit. */
+    private Stuck stuckCommit(boolean markerCanBeWritten) throws Exception {
+        var node = new Node(directory());
+        node.disk.fault = Fault.SYNC_FAILS;
+        node.disk.faultAt = 2;                      // the commit: departures are forced first
+        node.disk.failingTruncates = Integer.MAX_VALUE;
+        node.disk.failMarker = !markerCanBeWritten;
+        node.disk.failedForceStillReaches = true;
+        var ids = entityIds();
+        var source = sourceBubble(ids);
+        var target = bubble();
+
+        var result = node.migrate(source, target);
+
+        assertTrue(result.message().startsWith("IN DOUBT"), result.message());
+        assertInSourceOnly(ids, source, target);
+        assertTrue(node.migrator.isInDoubt(source));
+        return new Stuck(node, ids, source);
+    }
+
+    private record Stuck(Node node, List<String> ids, Bubble source) {
+    }
+
+    private Path marker(Path dir) {
+        return dir.resolve("node-" + nodeId + ".indoubt");
+    }
+
+    private Set<String> doubtRecoveredFrom(Path dir) throws IOException {
+        try (var pm = new PersistenceManager(nodeId, copyOf(dir))) {
+            return pm.recover().inDoubt();
+        }
+    }
+
+    private Map<String, byte[]> segmentBytes(Path dir) throws IOException {
+        var bytes = new HashMap<String, byte[]>();
+        try (var files = Files.list(dir)) {
+            for (var file : files.filter(f -> f.toString().endsWith(".log")).toList()) {
+                bytes.put(file.getFileName().toString(), Files.readAllBytes(file));
+            }
+        }
+        return bytes;
+    }
+
+    @Test
+    void aRestartAfterACommitThatCouldNotBeCutOutReadsSourceAndInDoubt() throws Exception {
+        var stuck = stuckCommit(true);
+        var node = stuck.node();
+        var ids = stuck.ids();
+        var logged = segmentBytes(node.dir);
+
+        node.pm.closeClean();                       // the disk still cannot cut
+
+        assertEquals(logged.keySet(), segmentBytes(node.dir).keySet(), "nothing more is written to the log");
+        logged.forEach((name, bytes) -> {
+            try {
+                assertArrayEquals(bytes, Files.readAllBytes(node.dir.resolve(name)), name);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+        assertTrue(Files.exists(marker(node.dir)));
+        try (var pm = new PersistenceManager(nodeId, copyOf(node.dir))) {
+            assertTrue(pm.recover().events().stream().noneMatch(e -> "MIGRATION_COMMIT".equals(e.get("type"))),
+                       "the commit that failed is not reported as replayed");
+        }
+        assertEquals(all(ids, EntityMigrationState.MIGRATING_OUT), replay(node.dir), "at the source, not departed");
+        assertEquals(Set.copyOf(ids), doubtRecoveredFrom(node.dir));
+
+        var restarted = new Node(node.dir);
+        assertEquals(Set.copyOf(uuids(ids)), restarted.pm.inDoubtEntities());
+        var again = sourceBubble(ids);
+        var written = restarted.disk.writes;
+        var refused = restarted.migrate(again, bubble());
+        assertFalse(refused.success());
+        assertTrue(refused.message().startsWith("IN DOUBT"), refused.message());
+        assertEquals(written, restarted.disk.writes, "nothing is logged for a refused bubble");
+
+        // Another bubble's migration writes to the log: the record is cut first, and the marker goes.
+        assertTrue(restarted.migrate(sourceBubble(entityIds()), bubble()).success());
+        assertFalse(Files.exists(marker(node.dir)));
+        assertFalse(restarted.migrate(again, bubble()).success(), "this process still refuses it");
+        assertEquals(all(ids, EntityMigrationState.MIGRATING_OUT), only(replay(node.dir), ids));
+        assertEquals(Set.of(), doubtRecoveredFrom(node.dir), "and the next one does not: the log says open");
+    }
+
+    @Test
+    void aDiskThatRecoversBeforeTheStopCutsTheCommitOutAndRemovesTheMarker() throws Exception {
+        var stuck = stuckCommit(true);
+        var node = stuck.node();
+        node.disk.failingTruncates = 0;
+
+        node.pm.closeClean();
+
+        assertFalse(Files.exists(marker(node.dir)));
+        assertEquals(all(stuck.ids(), EntityMigrationState.MIGRATING_OUT), replay(node.dir));
+        assertEquals(Set.of(), doubtRecoveredFrom(node.dir));
+    }
+
+    @Test
+    void aDiskThatCannotTakeTheMarkerEitherLeavesTheEntitiesReadingAsDeparted() throws Exception {
+        var stuck = stuckCommit(false);
+        var node = stuck.node();
+
+        node.pm.closeClean();
+
+        // The documented limit: nothing on the disk says the commit failed.
+        assertFalse(Files.exists(marker(node.dir)));
+        assertEquals(all(stuck.ids(), EntityMigrationState.DEPARTED), replay(node.dir));
+    }
+
+    @Test
+    void aCutThatCannotBeForcedIsNotACut() throws Exception {
+        var node = new Node(directory());
+        node.disk.segmentForcesFailFrom = 2;        // the commit's force, and every one after it; truncation works
+        node.disk.failedForceStillReaches = true;
+        var ids = entityIds();
+        var source = sourceBubble(ids);
+
+        var result = node.migrate(source, bubble());
+
+        assertTrue(result.message().startsWith("IN DOUBT"), result.message());
+        var lost = node.disk.powerLost(directory());        // the disk still has the commit record
+        assertEquals(all(ids, EntityMigrationState.MIGRATING_OUT), replay(lost));
+        assertEquals(Set.copyOf(ids), doubtRecoveredFrom(lost));
+    }
+
+    @Test
+    void aMarkerThatCouldNotBeWrittenAtFirstIsWrittenAtTheStop() throws Exception {
+        var stuck = stuckCommit(false);
+        var node = stuck.node();
+        node.disk.failMarker = false;
+
+        node.pm.closeClean();
+
+        assertEquals(all(stuck.ids(), EntityMigrationState.MIGRATING_OUT), replay(node.dir));
+        assertEquals(Set.copyOf(stuck.ids()), doubtRecoveredFrom(node.dir));
+    }
+
+    @Test
+    void theMarkerSurvivesPowerLoss() throws Exception {
+        var stuck = stuckCommit(true);
+        var lost = stuck.node().disk.powerLost(directory());
+
+        assertEquals(all(stuck.ids(), EntityMigrationState.MIGRATING_OUT), replay(lost));
+        assertEquals(Set.copyOf(stuck.ids()), doubtRecoveredFrom(lost));
+    }
+
+    @Test
+    void theCutIsOnTheDiskBeforeTheMarkerGoes() throws Exception {
+        var stuck = stuckCommit(true);
+        var node = stuck.node();
+        node.disk.failingTruncates = 0;
+        node.disk.powerLossStates = this::directory;
+
+        node.pm.force();
+
+        assertEquals(1, node.disk.powerLostAtDeletes.size(), "the marker is what is deleted");
+        assertEquals(all(stuck.ids(), EntityMigrationState.MIGRATING_OUT),
+                     replay(node.disk.powerLostAtDeletes.get(0)));
+    }
+
+    private interface Touch {
+        void accept(Node node) throws IOException;
+    }
+
+    @Test
+    void everyWayOfTouchingTheLogCutsAFailedCommitFirst() throws Exception {
+        var ways = new LinkedHashMap<String, Touch>();
+        ways.put("flush", node -> node.pm.force());
+        ways.put("rotate", node -> node.pm.writeAheadLog().rotate());
+        ways.put("compact", node -> node.pm.compact());
+        ways.put("close", node -> node.pm.close());
+        ways.put("clean stop", node -> node.pm.closeClean());
+        for (var way : ways.entrySet()) {
+            var stuck = stuckCommit(true);
+            var node = stuck.node();
+            node.disk.failingTruncates = 0;
+
+            way.getValue().accept(node);
+
+            assertFalse(Files.exists(marker(node.dir)), way.getKey());
+            assertEquals(all(stuck.ids(), EntityMigrationState.MIGRATING_OUT), replay(node.dir), way.getKey());
+        }
+    }
+
+    @Test
+    void closingTheLogItselfCutsAFailedCommitFirst() throws Exception {
+        var dir = directory();
+        Files.createDirectories(dir);
+        var disk = new Disk(dir);
+        var wal = new WriteAheadLog(nodeId, dir, Long.MAX_VALUE, disk);
+        disk.fault = Fault.SYNC_FAILS;
+        disk.faultAt = 1;
+        disk.failingTruncates = 1;
+        assertThrows(IOException.class, () -> wal.appendDurably(record("MIGRATION_COMMIT", entityIds().get(0))));
+        assertTrue(Files.exists(marker(dir)));
+
+        wal.close();
+
+        assertFalse(Files.exists(marker(dir)));
+        assertEquals(Map.of(), replay(dir));
+    }
+
+    @Test
+    void aMarkerThatDoesNotPointAtTheEndOfTheLogCutsNothing() throws Exception {
+        var dir = directory();
+        var ids = entityIds();
+        try (var pm = new PersistenceManager(nodeId, dir)) {
+            pm.logEntityDeparture(UUID.fromString(ids.get(0)), nextUuid(), nextUuid());
+            pm.logEntityDeparture(UUID.fromString(ids.get(1)), nextUuid(), nextUuid());
+        }
+        Files.writeString(marker(dir), "{\"version\":1,\"segment\":\"node-" + nodeId + ".log\",\"offset\":0,"
+                                       + "\"entityIds\":[\"" + ids.get(0) + "\"]}");
+        var before = segmentBytes(dir).get("node-" + nodeId + ".log").length;
+
+        try (var pm = new PersistenceManager(nodeId, dir)) {
+            pm.force();
+            assertEquals(Set.of(UUID.fromString(ids.get(0))), pm.inDoubtEntities());
+        }
+
+        assertEquals(before, segmentBytes(dir).get("node-" + nodeId + ".log").length);
+        assertTrue(Files.exists(marker(dir)));
+    }
+
+    @Test
+    void anUnreadableMarkerStopsTheLogBeingOpened() throws Exception {
+        var dir = directory();
+        new PersistenceManager(nodeId, dir).close();
+        Files.writeString(marker(dir), "{\"version\":1}");
+
+        assertThrows(IOException.class, () -> new PersistenceManager(nodeId, dir));
+    }
+
+    @Test
+    void anOpenDepartureDoesNotStopTheBubbleBeingMigratedAgain() throws Exception {
+        var node = new Node(directory());
+        var ids = entityIds();
+        for (var id : ids) {
+            node.pm.logEntityDeparture(UUID.fromString(id), nextUuid(), nextUuid());
+        }
+        node.pm.closeClean();                       // a move nobody finished is still open
+        assertEquals(all(ids, EntityMigrationState.MIGRATING_OUT), replay(node.dir));
+
+        var restarted = new Node(node.dir);
+        restarted.pm.recover();
+        var source = sourceBubble(ids);
+
+        assertFalse(restarted.migrator.isInDoubt(source));
+        assertTrue(restarted.migrate(source, bubble()).success());
+        assertEquals(all(ids, EntityMigrationState.DEPARTED), replay(node.dir), "which closes the earlier departure");
+    }
+
+    // ---------------------------------------------------------------- one bubble, two migrations
+
+    @Test
+    void twoMigrationsOfOneBubbleDoNotBothSucceed() throws Exception {
+        for (var cooldown : List.of(Duration.ZERO, Duration.ofSeconds(60))) {
+            var migrator = new BubbleMigrator(new SpatialTumbler((byte) 5, 16.0), Duration.ofSeconds(30), cooldown, 4);
+            closeables.add(migrator::shutdown);
+            var passedTheCooldownCheck = new CountDownLatch(1);
+            var theFirstHasFinished = new CountDownLatch(1);
+            var late = new Thread[1];
+            migrator.setClock(new Clock() {
+                @Override
+                public long currentTimeMillis() {
+                    return 1_000L;
+                }
+
+                @Override
+                public long nanoTime() {
+                    // Read between the cooldown check and the reservation of the slot.
+                    if (Thread.currentThread() == late[0]) {
+                        passedTheCooldownCheck.countDown();
+                        try {
+                            assertTrue(theFirstHasFinished.await(30, TimeUnit.SECONDS));
+                        } catch (InterruptedException e) {
+                            throw new AssertionError(e);
+                        }
+                    }
+                    return 1_000_000L;
+                }
+            });
+            var ids = entityIds();
+            var source = sourceBubble(ids);
+            var target = bubble();
+            migrator.setBubbleTransferFactory((server, bubble) -> target);
+            var second = new CompletableFuture<BubbleMigrator.MigrationResult>();
+            late[0] = new Thread(() -> second.complete(
+                migrator.migrate(source, nextUuid(), nextUuid()).join()));
+            late[0].start();
+            assertTrue(passedTheCooldownCheck.await(30, TimeUnit.SECONDS));
+
+            var first = migrator.migrate(source, nextUuid(), nextUuid()).get(30, TimeUnit.SECONDS);
+            theFirstHasFinished.countDown();
+            var result = second.get(30, TimeUnit.SECONDS);
+
+            assertTrue(first.success(), first.message());
+            assertFalse(result.success(), "the bubble has moved: " + result.message());
+            assertTrue(result.message().startsWith(cooldown.isZero() ? "Bubble is closed" : "In cooldown"),
+                       result.message());
+            assertInTargetOnly(ids, target);
+        }
+    }
+
+    // ---------------------------------------------------------------- forces
+
+    /** Notes each file that is forced through a {@link FileChannel}, the only way the log makes anything durable. */
+    private static final class Forces implements WriteAheadLog.Io {
+        private final List<String> forced = new ArrayList<>();
+        private int interruptAt;
+
+        @Override
+        public void force(Path file, FileChannel channel) throws IOException {
+            forced.add(file.getFileName().toString());
+            if (forced.size() == interruptAt) {
+                Thread.currentThread().interrupt();
+            }
+            WriteAheadLog.Io.super.force(file, channel);
+        }
+
+        private List<String> since(int mark) {
+            return List.copyOf(forced.subList(mark, forced.size()));
+        }
+    }
+
+    @Test
+    void everyDurableRecordIsForcedThroughAFileChannel() throws Exception {
+        var dir = directory();
+        var ids = uuids(entityIds());
+        var base = "node-" + nodeId + ".log";
+        var temp = "node-" + nodeId + ".compact.tmp";
+        var forces = new Forces();
+        try (var pm = new PersistenceManager(nodeId, dir)) {
+            var wal = pm.writeAheadLog();
+            wal.setIo(forces);
+            pm.logEntityDeparture(ids.get(0), nextUuid(), nextUuid());
+            assertEquals(List.of(), forces.since(0), "a departure is forced with the others, not by itself");
+            pm.force();
+            assertEquals(List.of(base), forces.since(0), "departures");
+            var mark = forces.forced.size();
+            pm.logMigrationCommit(List.of(ids.get(0)));
+            assertEquals(List.of(base), forces.since(mark), "commit");
+            mark = forces.forced.size();
+            pm.logMigrationAbort(List.of(ids.get(1)));
+            assertEquals(List.of(base), forces.since(mark), "abort");
+
+            mark = forces.forced.size();
+            wal.rotate();
+            assertEquals(List.of(base, dir.getFileName().toString()), forces.since(mark), "rotation");
+            pm.logEntityDeparture(ids.get(2), nextUuid(), nextUuid());
+            pm.logViewSynchronyAck(ids.get(3), nextUuid(), true);
+            mark = forces.forced.size();
+            pm.compact();
+            assertTrue(forces.since(mark).contains(temp), "compacted segment: " + forces.since(mark));
+            mark = forces.forced.size();
+            pm.closeClean();
+            assertTrue(forces.since(mark).contains(temp), "clean stop: " + forces.since(mark));
+        }
+
+        var torn = new Forces();
+        var segment = lastSegment(dir);
+        Files.writeString(segment, "{\"half", StandardOpenOption.APPEND);
+        new WriteAheadLog(nodeId, dir, Long.MAX_VALUE, torn).close();
+        assertTrue(torn.forced.contains(segment.getFileName().toString()), "torn tail repair: " + torn.forced);
+    }
+
+    private Path lastSegment(Path dir) throws IOException {
+        try (var files = Files.list(dir)) {
+            return files.filter(f -> f.toString().endsWith(".log")).sorted().reduce((a, b) -> b).orElseThrow();
+        }
+    }
+
+    @Test
+    void anInterruptedThreadForcesAndCanStillWrite() throws Exception {
+        var dir = directory();
+        var ids = entityIds();
+        var forces = new Forces();
+        try (var wal = new WriteAheadLog(nodeId, dir, Long.MAX_VALUE, forces)) {
+            Thread.currentThread().interrupt();
+            try {
+                var mark = forces.forced.size();
+                wal.appendDurably(record("MIGRATION_COMMIT", ids.get(0)));
+                wal.rotate();
+                wal.appendDurably(record("MIGRATION_COMMIT", ids.get(1)));
+                assertEquals(4, forces.forced.size() - mark, forces.since(mark).toString());
+                assertTrue(Thread.currentThread().isInterrupted(), "the thread is still interrupted");
+            } finally {
+                Thread.interrupted();
+            }
+
+            // An interrupt that lands in the force itself: done again, and kept.
+            var mark = forces.forced.size();
+            forces.interruptAt = mark + 1;
+            try {
+                wal.appendDurably(record("MIGRATION_COMMIT", ids.get(2)));
+                assertEquals(2, forces.forced.size() - mark, forces.since(mark).toString());
+                assertTrue(Thread.currentThread().isInterrupted());
+            } finally {
+                Thread.interrupted();
+            }
+            wal.appendDurably(record("MIGRATION_COMMIT", ids.get(3)));
+        }
+        assertEquals(all(ids, EntityMigrationState.DEPARTED), replay(dir));
+    }
+
+    @Test
+    void aMigrationAndARollbackEachForceTwice() throws Exception {
+        for (var succeeds : List.of(true, false)) {
+            var node = new Node(directory());
+            var directoryForces = node.disk.directoryForces;
+
+            var result = node.migrate(sourceBubble(entityIds()), succeeds ? bubble() : unacknowledgedTarget());
+
+            assertEquals(succeeds, result.success(), result.message());
+            assertEquals(2, node.disk.syncs, "departures, then the commit or the abort");
+            assertEquals(directoryForces, node.disk.directoryForces);
+        }
+    }
+
+    // ---------------------------------------------------------------- opening, failing, measuring
+
+    @Test
+    void openingForcesTheDirectoryBeforeAnythingIsAppendedDurably() throws Exception {
+        var dir = directory();
+        var ids = entityIds();
+        Files.createDirectories(dir);
+        var disk = new Disk(dir);
+        disk.failDirectoryForceAt = 1;               // the first segment's entry never reaches the disk
+        assertThrows(IOException.class, () -> new WriteAheadLog(nodeId, dir, Long.MAX_VALUE, disk));
+
+        try (var wal = new WriteAheadLog(nodeId, dir, Long.MAX_VALUE, disk)) {
+            wal.appendDurably(record("MIGRATION_COMMIT", ids.get(0)));
+            assertEquals(all(ids.subList(0, 1), EntityMigrationState.DEPARTED), replay(disk.powerLost(directory())));
+        }
+    }
+
+    @Test
+    void openingForcesTheDirectoryBeforeItDeletesReplacedSegments() throws Exception {
+        var node = new Node(directory());
+        var moved = entityIds();
+        var open = entityIds();
+        departedThenCommittedInALaterSegment(node, moved, open);
+        node.disk.failDirectoryForceAt = node.disk.directoryForces + 2;
+        assertThrows(IOException.class, node.pm::compact);
+        node.pm.close();
+        var mark = node.disk.directoryEvents.size();
+
+        new WriteAheadLog(nodeId, node.dir, Long.MAX_VALUE, node.disk).close();
+
+        var events = node.disk.directoryEvents.subList(mark, node.disk.directoryEvents.size());
+        assertEquals("force", events.get(0), events.toString());
+        assertTrue(events.stream().anyMatch(e -> e.startsWith("delete ")), events.toString());
+    }
+
+    @Test
+    void aCleanStopWhoseRenameFailsLeavesTheLogWritable() throws Exception {
+        var node = new Node(directory());
+        var moved = entityIds();
+        var open = entityIds();
+        departedThenCommittedInALaterSegment(node, moved, open);
+        node.disk.failingPublishes = 1;
+
+        assertThrows(IOException.class, node.pm::closeClean);
+        var later = UUID.fromString(entityIds().get(0));
+        node.pm.logEntityDeparture(later, nextUuid(), nextUuid());
+        node.pm.close();
+
+        var replayed = replay(node.dir);
+        assertEquals(all(open, EntityMigrationState.MIGRATING_OUT), only(replayed, open));
+        assertEquals(EntityMigrationState.MIGRATING_OUT, replayed.get(later.toString()));
+    }
+
+    @Test
+    void aTruncationWhoseDeleteFailsLeavesTheLogWritable() throws Exception {
+        var node = new Node(directory());
+        var ids = entityIds();
+        var wal = node.pm.writeAheadLog();
+        wal.append(record("MIGRATION_COMMIT", ids.get(0)));
+        node.disk.failingDeletes = 1;
+
+        assertThrows(IOException.class, wal::truncate);
+        wal.appendDurably(record("MIGRATION_COMMIT", ids.get(1)));
+        node.pm.close();
+
+        assertEquals(all(ids.subList(0, 2), EntityMigrationState.DEPARTED), replay(node.dir));
+    }
+
+    @Test
+    void theRetainedSizeIsKeptWithoutOpeningFiles() throws Exception {
+        var dir = directory();
+        var ids = entityIds();
+        try (var wal = new WriteAheadLog(nodeId, dir, Long.MAX_VALUE)) {
+            wal.append(record("ENTITY_DEPARTURE", ids.get(0)));
+            assertEquals(onDisk(dir), wal.retainedLogBytes(), "after an append");
+            wal.rotate();
+            wal.appendDurably(record("ENTITY_DEPARTURE", ids.get(1)));
+            wal.appendDurably(record("MIGRATION_COMMIT", ids.get(1)));
+            assertEquals(onDisk(dir), wal.retainedLogBytes(), "after a rotation");
+            wal.compactCompletedMigrations();
+            assertEquals(onDisk(dir), wal.retainedLogBytes(), "after a compaction");
+            wal.truncateKeepingOpenDepartures();
+            assertEquals(onDisk(dir), wal.retainedLogBytes(), "after a clean stop's rewrite");
+            wal.rotate();
+        }
+        try (var wal = new WriteAheadLog(nodeId, dir, Long.MAX_VALUE)) {
+            var size = wal.retainedLogBytes();
+            assertEquals(onDisk(dir), size, "after reopening");
+            // A sealed segment changed behind the log's back: the figure does not come from reading it.
+            Path sealed;
+            try (var files = Files.list(dir)) {       // the one with records: the segment being written is empty
+                sealed = files.filter(f -> f.toString().endsWith(".log") && f.toFile().length() > 0).findFirst()
+                              .orElseThrow();
+            }
+            Files.writeString(sealed, "x", StandardOpenOption.APPEND);
+            assertEquals(size, wal.retainedLogBytes());
+            wal.truncate();
+            assertEquals(0, wal.retainedLogBytes());
+        }
+    }
+
+    private long onDisk(Path dir) throws IOException {
+        try (var files = Files.list(dir)) {
+            long total = 0;
+            for (var file : files.filter(f -> f.toString().endsWith(".log")).toList()) {
+                total += Files.size(file);
+            }
+            return total;
+        }
+    }
+
+    // ---------------------------------------------------------------- history, validation, the old form
+
+    @Test
+    void aHistoryReplaysTheSameBeforeAndAfterCompactionAndACleanStop() throws Exception {
+        for (var ending : List.of("commit", "abort", "open")) {
+            var dir = directory();
+            var ids = entityIds();
+            var one = UUID.fromString(ids.get(0));
+            var two = UUID.fromString(ids.get(1));
+            try (var pm = new PersistenceManager(nodeId, dir)) {
+                pm.logEntityDeparture(one, nextUuid(), nextUuid());
+                pm.logEntityDeparture(two, nextUuid(), nextUuid());
+                pm.logMigrationCommit(List.of(one, two));
+                pm.writeAheadLog().rotate();
+                pm.logEntityDeparture(one, nextUuid(), nextUuid());
+                if (ending.equals("commit")) {
+                    pm.logMigrationCommit(List.of(one));
+                } else if (ending.equals("abort")) {
+                    pm.logMigrationAbort(List.of(one));
+                }
+                pm.force();
+                var before = replay(dir);
+                assertEquals(EntityMigrationState.DEPARTED, before.get(ids.get(1)), ending);
+                pm.compact();
+                assertSameOwners(before, replay(dir), ids, ending + ", compacted");
+                pm.closeClean();
+                assertSameOwners(before, replay(dir), ids, ending + ", clean stop");
+            }
+        }
+    }
+
+    /** Compaction drops closed moves, so departed and unknown are one answer; open must stay open. */
+    private static void assertSameOwners(Map<String, EntityMigrationState> before,
+                                         Map<String, EntityMigrationState> after, List<String> ids, String at) {
+        for (var id : ids) {
+            var open = before.get(id) == EntityMigrationState.MIGRATING_OUT;
+            assertEquals(open, after.get(id) == EntityMigrationState.MIGRATING_OUT, at + ": " + id);
+            assertTrue(open || after.get(id) == null || after.get(id) == EntityMigrationState.DEPARTED, at);
+        }
+    }
+
+    @Test
+    void validatingAFullReplayAgainstTheCheckpointFailsAfterACleanStopThatKeptOpenDepartures() throws Exception {
+        var dir = directory();
+        try (var pm = new PersistenceManager(nodeId, dir)) {
+            pm.logEntityDeparture(UUID.fromString(entityIds().get(0)), nextUuid(), nextUuid());
+            pm.closeClean();
+        }
+        var recovery = new EventRecovery(dir);
+        var recovered = recovery.recover(nodeId);      // itself checks against a zero checkpoint, and passes
+
+        assertFalse(recovery.validateRecoveryIntegrity(recovered), "it validates a tail after the checkpoint");
+        assertTrue(recovery.validateRecoveryIntegrity(
+            new RecoveredState(CheckpointMetadata.now(0, clock), recovered.events(), 1, 0)));
+    }
+
+    @Test
+    void aSingleEntityCommitIsWrittenAsAListAndTheOldFormIsStillRead() throws Exception {
+        var written = directory();
+        var id = UUID.fromString(entityIds().get(0));
+        try (var pm = new PersistenceManager(nodeId, written)) {
+            pm.logMigrationCommit(id);
+        }
+        var line = Files.readString(written.resolve("node-" + nodeId + ".log"));
+        assertTrue(line.contains("\"entityIds\"") && !line.contains("\"entityId\""), line);
+
+        var old = directory();
+        Files.createDirectories(old);
+        var earlier = "{\"version\":1,\"type\":\"%s\",\"timestamp\":\"2026-01-10T05:47:00Z\",\"sequence\":%d,"
+                      + "\"entityId\":\"" + id + "\"%s}\n";
+        Files.writeString(old.resolve("node-" + nodeId + ".log"),
+                          earlier.formatted("ENTITY_DEPARTURE", 1, ",\"state\":\"MIGRATING_OUT\"")
+                          + earlier.formatted("MIGRATION_COMMIT", 2, ""));
+        assertEquals(Map.of(id.toString(), EntityMigrationState.DEPARTED), replay(old));
+        try (var pm = new PersistenceManager(nodeId, old)) {
+            assertEquals(2, pm.compact().prunedEvents());
         }
     }
 

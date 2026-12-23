@@ -98,6 +98,13 @@ public class MigrationRecoveryStateSink implements RecoveryStateSink {
         fsm.recoverEntityState(entityId, EntityMigrationState.DEPARTED);
     }
 
+    /** {@inheritDoc} <p>Forces the entity to {@link EntityMigrationState#MIGRATING_OUT}: it has not departed. */
+    @Override
+    public void onMigrationInDoubt(String entityId) {
+        log.debug("Recovery: {} is in doubt", entityId);
+        fsm.recoverEntityState(entityId, EntityMigrationState.MIGRATING_OUT);
+    }
+
     /** {@inheritDoc} <p>Removes the entity's state: it is on this node and in no migration. */
     @Override
     public void onMigrationAbort(String entityId) {

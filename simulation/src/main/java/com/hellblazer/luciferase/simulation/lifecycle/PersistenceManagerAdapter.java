@@ -31,6 +31,10 @@ import java.util.Objects;
  * {@link PersistenceManager#startSchedulers()} — the batch-flush scheduler is no longer started in the
  * {@link PersistenceManager} constructor, so it cannot run before recovery completes. (RDR-019 removed
  * the periodic checkpoint scheduler entirely — gate O1.)
+ * <p>
+ * The state {@code recover()} returns is dropped here: a restarted node does nothing with an open departure, and a
+ * bubble that holds one may be migrated again (see {@code BubbleMigrator.isInDoubt} for why that is safe). Entities an
+ * in-doubt marker names are different: the persistence manager keeps them, and the migrator refuses their bubble.
  *
  * @author hal.hildebrand
  */

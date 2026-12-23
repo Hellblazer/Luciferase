@@ -24,6 +24,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.*;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -47,8 +48,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * Every record has version (1) and type; every one but SEGMENTS_REPLACED also has timestamp and sequence.
  * <ul>
  * <li>ENTITY_DEPARTURE: entityId, sourceBubble, targetBubble, state.</li>
- * <li>MIGRATION_COMMIT: entityIds, one record for a whole migration ({@code BubbleMigrator}), or entityId
- *     ({@link PersistenceManager#logMigrationCommit(UUID)}). Terminal: its entities have departed.</li>
+ * <li>MIGRATION_COMMIT: entityIds, one record for a whole migration. Terminal: its entities have departed. Earlier
+ *     code wrote one record per entity, with entityId; that form is still read.</li>
  * <li>MIGRATION_ABORT: entityIds. The departures before it are not moves.</li>
  * <li>VIEW_SYNC_ACK: entityId, sourceBubble, success. DEFERRED_UPDATE: entityId, position, velocity.</li>
  * <li>ELECTION_START: candidateId, term. VOTE_CAST: voterId, candidateId, term, vote. LEADER_ELECTED: leaderId, term.
@@ -57,25 +58,29 @@ import java.util.concurrent.atomic.AtomicLong;
  *     open departures: no segment before it counts any longer.</li>
  * </ul>
  * <p>
- * Reading a log that earlier code wrote (up to commit 14acc1b8, which had no MIGRATION_ABORT, no entityIds and no
- * SEGMENTS_REPLACED): departures and single-entity commits read as they did. A compaction of that code cut short between
- * its rename and its deletes has no marker to go by: both copies are read, and recovery can refuse the log for a
- * non-monotonic sequence, as that code does.
+ * Beside the segments, node-{id}.indoubt exists while a MIGRATION_COMMIT that failed could not be cut back out:
+ * {"version":1,"segment":"node-{id}.log","offset":512,"entityIds":[...]}. Recovery does not take that record as done: it
+ * reports the entities at the source and in doubt. The next write, flush, rotation, compaction or close cuts the record
+ * off at the offset and then removes the file. If the disk will not take this file either, a restart reads those
+ * entities as departed: that is the limit of what this log records.
  * <p>
- * That earlier code reading a log this code wrote:
- * <ul>
- * <li>ignores MIGRATION_ABORT, so a rolled-back move reads as open;</li>
- * <li>skips a MIGRATION_COMMIT that has entityIds, so those moves read as open;</li>
- * <li>never compacts such a move's records away;</li>
- * <li>ignores SEGMENTS_REPLACED, so it reads a log caught between a rename and the deletes whole, and can refuse it;</li>
- * <li>deletes the whole log at a clean stop, open departures included.</li>
- * </ul>
+ * Reading a log that earlier code wrote (up to commit 14acc1b8, which had no MIGRATION_ABORT, no entityIds, no
+ * SEGMENTS_REPLACED and no in-doubt file): departures and single-entity commits read as they did. A compaction of that
+ * code cut short between its rename and its deletes has no marker to go by: both copies are read, and recovery can
+ * refuse the log for a non-monotonic sequence, as that code does.
+ * <p>
+ * That earlier code reading a log this code wrote reports committed and rolled-back entities as MIGRATING_OUT: it skips
+ * a MIGRATION_COMMIT that has entityIds, ignores MIGRATION_ABORT, never compacts such a move's records away, and deletes
+ * the whole log at a clean stop, open departures included. It does not read the in-doubt file. A reader without the
+ * SEGMENTS_REPLACED check reads a log caught between a rename and the deletes whole, and can refuse it.
  * Do not downgrade a node whose log still holds records. The version stays 1: that code checks only that the field is
  * there, never its value, so a new number would not make it refuse the log.
  *
  * DURABILITY:
  * - Every record is written through to the file as it is appended; a record whose write or force fails is cut back out
- *   of the file, unless the cut-back also fails
+ *   of the file, unless the cut-back also fails (then see the in-doubt file below)
+ * - Every force is a FileChannel force, on a channel opened for it: it reaches the device, and an interrupt neither
+ *   stops it nor closes the segment
  * - Critical events (migration commit and abort) fsync immediately; the migrator forces its departures
  * - Non-critical events batch fsync every 100ms
  * - Log rotation at 10MB file size; a segment is forced before it is left
@@ -109,6 +114,13 @@ public class WriteAheadLog implements AutoCloseable {
     private int rotationCount;
     // Where a failed record still starts when it could not be cut back out; -1 when the tail is whole.
     private long uncut = -1;
+    // When that record is a MIGRATION_COMMIT, its entities; else null. The log may say they moved.
+    private List<String> heldCommit;
+    private boolean markerWritten;
+    // The entities an in-doubt marker named when this log was opened: in doubt for as long as this process runs.
+    private Set<String> doubtAtOpen = Set.of();
+    // Bytes in the sealed segments, so that the size is known without opening a file.
+    private final AtomicLong sealedBytes = new AtomicLong();
     private volatile Io io;
 
     private static final boolean WINDOWS = System.getProperty("os.name", "").startsWith("Windows");
@@ -119,9 +131,21 @@ public class WriteAheadLog implements AutoCloseable {
             out.write(line);
         }
 
-        /** Force {@code file}, open as {@code fd}. */
-        default void sync(Path file, FileDescriptor fd) throws IOException {
-            fd.sync();
+        /**
+         * Force {@code file} to the device, through a channel of its own: the log's segments are written through a
+         * {@link RandomAccessFile}, and an interrupt closes only the channel opened here. When the interrupt lands in
+         * the force it is done again, and the thread keeps its interrupt status.
+         */
+        default void sync(Path file) throws IOException {
+            onOwnChannel(file, StandardOpenOption.WRITE, channel -> force(file, channel));
+        }
+
+        /**
+         * The one call that makes anything durable. {@link FileChannel#force} empties the drive's cache too on macOS
+         * ({@code F_FULLFSYNC}); {@code FileDescriptor.sync()} does not.
+         */
+        default void force(Path file, FileChannel channel) throws IOException {
+            channel.force(true);
         }
 
         default void truncate(RandomAccessFile file, long length) throws IOException {
@@ -137,8 +161,50 @@ public class WriteAheadLog implements AutoCloseable {
             if (WINDOWS) {
                 return;
             }
-            try (var channel = FileChannel.open(directory, StandardOpenOption.READ)) {
-                channel.force(true);
+            onOwnChannel(directory, StandardOpenOption.READ, channel -> force(directory, channel));
+        }
+
+        /** Rename {@code from} over {@code to}. */
+        default void publish(Path from, Path to) throws IOException {
+            try {
+                Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(from, to, StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+
+        default long size(Path file) throws IOException {
+            return Files.size(file);
+        }
+
+        /** Put the in-doubt marker on the disk: whole and forced, with its directory entry. */
+        default void writeMarker(Path marker, byte[] content) throws IOException {
+            var temp = marker.resolveSibling(marker.getFileName() + ".tmp");
+            Files.write(temp, content);
+            sync(temp);
+            publish(temp, marker);
+            syncDirectory(marker.getParent());
+        }
+    }
+
+    private interface OnChannel {
+        void force(FileChannel channel) throws IOException;
+    }
+
+    private static void onOwnChannel(Path path, StandardOpenOption mode, OnChannel action) throws IOException {
+        var interrupted = Thread.interrupted();
+        try {
+            while (true) {
+                try (var channel = FileChannel.open(path, mode)) {
+                    action.force(channel);
+                    return;
+                } catch (ClosedByInterruptException e) {
+                    interrupted |= Thread.interrupted();
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
         }
     }
@@ -190,6 +256,7 @@ public class WriteAheadLog implements AutoCloseable {
 
         // Initialize log file
         initializeLogFile();
+        measureSealed();
 
         log.debug("WriteAheadLog initialized for node {} at {}", nodeId, logDirectory);
     }
@@ -252,6 +319,7 @@ public class WriteAheadLog implements AutoCloseable {
         } catch (IOException e) {
             // Half a line would be glued to the next record, and a record the caller was told had failed would be
             // replayed as done.
+            var commit = "MIGRATION_COMMIT".equals(event.get("type")) ? entityIds(event) : null;
             try {
                 if (segment.length() > before) {
                     io.truncate(segment, before);
@@ -259,14 +327,19 @@ public class WriteAheadLog implements AutoCloseable {
                         try {
                             sync();          // the cut, too, should be on the disk
                         } catch (IOException force) {
+                            if (commit != null) {
+                                throw force; // for a commit, a cut that may not be on the disk has not happened
+                            }
                             e.addSuppressed(force);
                         }
                     }
                 }
-            } catch (IOException truncation) {
+            } catch (IOException cut) {
                 uncut = before;
-                e.addSuppressed(truncation);
-                log.error("A failed record could not be cut back out of {}", currentLogFile, truncation);
+                heldCommit = commit;
+                e.addSuppressed(cut);
+                log.error("A failed record could not be cut back out of {}", currentLogFile, cut);
+                leaveMarker();
             }
             throw e;
         }
@@ -284,10 +357,90 @@ public class WriteAheadLog implements AutoCloseable {
 
     /**
      * @return whether a record that failed is still in the file because it could not be cut back out. The next append,
-     * rotation or truncation tries again.
+     * flush, rotation, compaction, truncation or close tries again.
      */
     synchronized boolean holdsFailedRecord() {
         return uncut >= 0;
+    }
+
+    /**
+     * Try again to cut a failed record out of the log.
+     *
+     * @return true if none is left in it
+     */
+    synchronized boolean cutBackFailedRecord() {
+        try {
+            cutBack();
+            return true;
+        } catch (IOException e) {
+            log.error("A failed record is still in {}{}", currentLogFile,
+                      heldCommit == null ? "" : ": the commit of " + heldCommit + " is IN DOUBT", e);
+            return false;
+        }
+    }
+
+    /**
+     * @return the entities whose commit is in doubt: those of a failed commit record that is still in the log, and those
+     * an in-doubt marker named when the log was opened
+     */
+    synchronized Set<String> inDoubtEntities() {
+        var doubt = new HashSet<>(doubtAtOpen);
+        if (heldCommit != null) {
+            doubt.addAll(heldCommit);
+        }
+        return doubt;
+    }
+
+    /** Say beside the log, in a file recovery reads without it, that a commit record in it did not happen. */
+    private void leaveMarker() {
+        if (heldCommit == null || markerWritten) {
+            return;
+        }
+        var marker = Map.of("version", 1, "segment", currentLogFile.getFileName().toString(), "offset", uncut,
+                            "entityIds", heldCommit);
+        var file = WalLogReader.inDoubtFile(logDirectory, nodeId);
+        try {
+            io.writeMarker(file, MAPPER.writeValueAsBytes(marker));
+            markerWritten = true;
+            log.error("IN DOUBT: a failed MIGRATION_COMMIT is still in {}; {} names its entities: {}",
+                      currentLogFile, file, heldCommit);
+        } catch (IOException e) {
+            log.error("IN DOUBT: a failed MIGRATION_COMMIT is still in {} and {} could not be written either: a "
+                      + "restart will read these entities as departed: {}", currentLogFile, file, heldCommit, e);
+        }
+    }
+
+    /** Take up the marker a process left behind: its entities are in doubt, and its cut-back is still to be done. */
+    private void readMarker() throws IOException {
+        var marker = WalLogReader.readInDoubt(logDirectory, nodeId);
+        if (marker == null) {
+            return;
+        }
+        doubtAtOpen = Set.copyOf(marker.entityIds());
+        var offset = Math.min(marker.offset(), segment.length());
+        if (marker.segment().equals(currentLogFile.getFileName().toString()) && atMostOneRecordFrom(offset)) {
+            uncut = offset;
+            heldCommit = marker.entityIds();
+            markerWritten = true;
+            log.error("IN DOUBT: the commit of these entities failed and may still be in {}: {}", currentLogFile,
+                      heldCommit);
+        } else {
+            log.error("IN DOUBT: {} names {} at {}:{}, which is not where the log ends; nothing is cut, and the marker "
+                      + "stays until someone looks", WalLogReader.inDoubtFile(logDirectory, nodeId),
+                      marker.entityIds(), marker.segment(), marker.offset());
+        }
+    }
+
+    private boolean atMostOneRecordFrom(long offset) throws IOException {
+        var tail = new byte[Math.toIntExact(segment.length() - offset)];
+        segment.seek(offset);
+        segment.readFully(tail);
+        for (int i = 0; i < tail.length - 1; i++) {
+            if (tail[i] == '\n') {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -297,12 +450,13 @@ public class WriteAheadLog implements AutoCloseable {
      */
     public synchronized void flush() throws IOException {
         checkNotClosed();
+        cutBack();          // a force would put a failed record on the disk
         sync();
     }
 
     private void sync() throws IOException {
         var startTime = clock.nanoTime();
-        io.sync(currentLogFile, segment.getFD());
+        io.sync(currentLogFile);
         var elapsed = clock.nanoTime() - startTime;
         log.trace("fsync completed in {}ns", elapsed);
     }
@@ -324,21 +478,27 @@ public class WriteAheadLog implements AutoCloseable {
     }
 
     /**
-     * Total bytes across all retained log segments for this node (sealed + active). Used by the
-     * size-based compaction trigger (RDR-019 Phase 2). Returns 0 if the directory cannot be listed.
+     * Total bytes across all retained log segments for this node (sealed + active). Used by the size-based compaction
+     * trigger (RDR-019 Phase 2), ten times a second, so it is kept up to date as the log changes and opens no file.
      *
-     * @return summed size in bytes of all {@code node-<id>*.log} segments
+     * @return summed size in bytes of the node's live segments
      */
     public long retainedLogBytes() {
+        return sealedBytes.get() + currentSize.get();
+    }
+
+    /** Count the sealed segments afresh, after something other than an append or a rotation changed them. */
+    private void measureSealed() {
         try {
             long total = 0;
             for (var seg : findLogFiles()) {
-                total += Files.size(seg);
+                if (!seg.equals(currentLogFile)) {
+                    total += io.size(seg);
+                }
             }
-            return total;
+            sealedBytes.set(total);
         } catch (IOException e) {
-            log.warn("Failed to measure retained log bytes for node {}", nodeId, e);
-            return 0;
+            log.warn("Failed to measure the sealed log segments for node {}", nodeId, e);
         }
     }
 
@@ -388,7 +548,7 @@ public class WriteAheadLog implements AutoCloseable {
         segment = opened;
         rotationCount++;
         currentLogFile = next;
-        currentSize.set(0);
+        sealedBytes.addAndGet(currentSize.getAndSet(0));
         left.close();
 
         log.debug("Log rotated to {}", currentLogFile);
@@ -448,6 +608,9 @@ public class WriteAheadLog implements AutoCloseable {
      */
     @Override
     public synchronized void close() throws IOException {
+        if (!isClosed.get()) {
+            cutBackFailedRecord();    // what cannot be cut out is left as it is, with its marker
+        }
         if (isClosed.compareAndSet(false, true)) {
             if (segment != null) {
                 segment.close();
@@ -470,14 +633,14 @@ public class WriteAheadLog implements AutoCloseable {
             io.syncDirectory(logDirectory);
             currentSize.set(0);
         } else {
-            // Segments replaced by a compaction that died before deleting them. Its rename is forced first: a delete
-            // that reached the disk ahead of it would lose them both.
+            // Segments replaced by a compaction that died before deleting them. Its rename is forced first, below: a
+            // delete that reached the disk ahead of it would lose them both.
             var replaced = allSegments();
             replaced.removeAll(logFiles);
-            if (!replaced.isEmpty()) {
-                io.syncDirectory(logDirectory);
-                delete(replaced);
-            }
+            // Forced whatever was replaced: a process may have died between creating or renaming a segment and forcing
+            // the directory, and what is appended to it would then not survive a power loss.
+            io.syncDirectory(logDirectory);
+            delete(replaced);
 
             // Use most recent log file
             currentLogFile = logFiles.get(logFiles.size() - 1);
@@ -488,6 +651,7 @@ public class WriteAheadLog implements AutoCloseable {
             // Set rotation count from file name (robust against UUID hyphens)
             rotationCount = rotationSuffix(currentLogFile);
         }
+        readMarker();
 
         // Restore sequence counter from existing log content so sequence numbers remain
         // globally monotonic across process restarts (otherwise they restart at 1,2,3...
@@ -522,7 +686,7 @@ public class WriteAheadLog implements AutoCloseable {
             log.warn("Cutting a torn last record off {} ({} bytes)", currentLogFile, bytes.length - start);
             segment.setLength(start);
         }
-        io.sync(currentLogFile, segment.getFD());
+        io.sync(currentLogFile);
     }
 
     /**
@@ -591,15 +755,16 @@ public class WriteAheadLog implements AutoCloseable {
         cutBack();
 
         segment.close();
-
-        // Every one, oldest first and each delete forced: what a crash leaves is the newest of them.
-        delete(allSegments());
-
-        rotationCount = 0;
-        currentLogFile = logDirectory.resolve("node-" + nodeId + ".log");
-        segment = new RandomAccessFile(currentLogFile.toFile(), "rw");
+        try {
+            // Every one, oldest first and each delete forced: what a crash leaves is the newest of them.
+            delete(allSegments());
+            rotationCount = 0;
+            currentLogFile = logDirectory.resolve("node-" + nodeId + ".log");
+        } finally {
+            reopen();         // also when a delete failed: the log is still to be written
+        }
         io.syncDirectory(logDirectory);
-        currentSize.set(0);
+        sealedBytes.set(0);
 
         log.info("WriteAheadLog truncated for node {} (clean-shutdown compaction)", nodeId);
     }
@@ -641,15 +806,23 @@ public class WriteAheadLog implements AutoCloseable {
             for (var event : open) {
                 out.write((MAPPER.writeValueAsString(event) + System.lineSeparator()).getBytes(StandardCharsets.UTF_8));
             }
-            io.sync(tempFile, out.getFD());
         }
+        io.sync(tempFile);
         segment.close();
-        publish(tempFile, currentLogFile);
-        segment = new RandomAccessFile(currentLogFile.toFile(), "rw");
-        currentSize.set(segment.length());
+        try {
+            io.publish(tempFile, currentLogFile);
+            sealedBytes.set(0);      // the renamed file replaces every segment before it
+        } finally {
+            reopen();
+        }
         replaceWith(currentLogFile, logFiles);
 
         log.warn("WriteAheadLog truncated for node {}, keeping {} open departure(s)", nodeId, open.size());
+    }
+
+    private void reopen() throws IOException {
+        segment = new RandomAccessFile(currentLogFile.toFile(), "rw");
+        currentSize.set(segment.length());
     }
 
     private byte[] replacementLine() throws IOException {
@@ -670,14 +843,6 @@ public class WriteAheadLog implements AutoCloseable {
         for (var file : segments) {
             io.delete(file);
             io.syncDirectory(logDirectory);
-        }
-    }
-
-    private static void publish(Path tempFile, Path target) throws IOException {
-        try {
-            Files.move(tempFile, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
-            Files.move(tempFile, target, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -830,12 +995,12 @@ public class WriteAheadLog implements AutoCloseable {
                 counts[1]++;
             });
             out.flush();
-            io.sync(tempFile, fos.getFD());
         } catch (CompactionAbortException e) {
             log.warn("Compaction aborted (pass 2) for node {}: {} — leaving log intact", nodeId, e.getMessage());
             Files.deleteIfExists(tempFile);
             return new CompactionStats(sealed.size(), 0, 0, 0, true);
         }
+        io.sync(tempFile);
         long pruned = counts[0];
         long retained = counts[1];
         long watermark = counts[2];
@@ -843,8 +1008,12 @@ public class WriteAheadLog implements AutoCloseable {
         // Atomic publish: rename the temp file over the newest sealed segment. Its first line replaces the ones before
         // it, so the rename is the whole change: recovery reads the old log before it and the compacted one after it.
         var target = sealed.getLast();
-        publish(tempFile, target);
-        replaceWith(target, sealed);
+        io.publish(tempFile, target);
+        try {
+            replaceWith(target, sealed);
+        } finally {
+            measureSealed();
+        }
 
         writeCompactionWatermark(watermark);
         log.info("WriteAheadLog compacted for node {}: {} sealed segment(s), {} pruned, {} retained, watermark={}",
@@ -918,15 +1087,29 @@ public class WriteAheadLog implements AutoCloseable {
     }
 
     /**
-     * Remove a failed record that could not be cut back out when it failed. Done before anything is appended or the
-     * segment is left: the record would otherwise be glued to half a line, sit in the middle of the log, or be followed
-     * by records that assume it failed.
+     * Remove a failed record that could not be cut back out when it failed. Done before anything is appended, forced or
+     * rewritten, and before the segment is left or closed: the record would otherwise be glued to half a line, sit in the
+     * middle of the log, or be followed by records that assume it failed. A commit's cut is forced before its in-doubt
+     * marker goes, so while the marker is there nothing has been appended after the record it speaks of.
      */
     private void cutBack() throws IOException {
-        if (uncut >= 0) {
-            io.truncate(segment, uncut);
-            uncut = -1;
+        if (uncut < 0) {
+            return;
         }
+        try {
+            io.truncate(segment, uncut);
+            if (heldCommit != null) {
+                sync();
+                io.delete(WalLogReader.inDoubtFile(logDirectory, nodeId));
+                io.syncDirectory(logDirectory);
+            }
+        } catch (IOException e) {
+            leaveMarker();
+            throw e;
+        }
+        uncut = -1;
+        heldCommit = null;
+        markerWritten = false;
     }
 
     /** Every segment on the disk, in rotation order, replaced ones included. */

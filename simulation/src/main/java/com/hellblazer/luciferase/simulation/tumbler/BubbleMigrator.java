@@ -197,12 +197,28 @@ public class BubbleMigrator {
     }
 
     /**
-     * @return whether a commit of this bubble failed and its record could neither be cut back out of the WAL nor
-     * followed by an abort. Its entities are still the source's in this process, but a restart may read them as moved,
-     * and {@link #migrate} refuses the bubble.
+     * @return whether {@link #migrate} refuses this bubble as in doubt: a commit of it failed and its record could neither
+     * be cut back out of the WAL nor followed by an abort, or it holds an entity that the persistence manager reports in
+     * doubt, which after a restart is what the in-doubt marker names. Its entities are the source's, not departed.
+     * <p>
+     * Open departures that are not in doubt do not stop a bubble from being migrated again. An open departure is a move
+     * with no commit on record, and the commit is forced before the source closes, so the source never closed. Nothing
+     * acts on an open departure: {@code PersistenceManagerAdapter} drops the recovered state, and a
+     * {@code MigrationRecoveryStateSink}, where one is installed, marks a state machine that this class does not read.
+     * The next migration's commit or abort closes the earlier departure too.
      */
-    public boolean isInDoubt(UUID bubbleId) {
-        return inDoubt.containsKey(bubbleId);
+    public boolean isInDoubt(Bubble bubble) {
+        return inDoubt.containsKey(bubble.id()) || holdsInDoubtEntity(bubble);
+    }
+
+    private boolean holdsInDoubtEntity(Bubble bubble) {
+        var wal = persistenceManager;
+        if (wal == null) {
+            return false;
+        }
+        var doubted = wal.inDoubtEntities();
+        return !doubted.isEmpty() && bubble.getAllEntityRecords().stream()
+                                           .anyMatch(e -> doubted.stream().anyMatch(id -> id.toString().equals(e.id())));
     }
 
     /**
@@ -247,15 +263,9 @@ public class BubbleMigrator {
         var bubbleId = bubble.id();
 
         // Check cooldown (read-only, safe before reservation)
-        var lastMigration = migrationCooldowns.get(bubbleId);
-        if (lastMigration != null) {
-            var elapsed = clock.currentTimeMillis() - lastMigration;
-            if (elapsed < cooldownPeriod.toMillis()) {
-                return CompletableFuture.completedFuture(
-                    new MigrationResult(bubbleId, targetServerId, false,
-                                        "In cooldown (" + (cooldownPeriod.toMillis() - elapsed) + "ms remaining)", 0)
-                );
-            }
+        var cooling = cooldownRefusal(bubbleId);
+        if (cooling != null) {
+            return CompletableFuture.completedFuture(new MigrationResult(bubbleId, targetServerId, false, cooling, 0));
         }
 
         // Luciferase-0frcy.38: atomically reserve the in-flight slot. The previous code did a
@@ -272,13 +282,12 @@ public class BubbleMigrator {
             );
         }
 
-        // Looked up after reserving: a worker that leaves a bubble in doubt records it before it frees the slot.
-        var doubted = inDoubt.get(bubbleId);
-        if (doubted != null) {
+        // Checked again now that the slot is held: another migration of this bubble may have run, from start to finish,
+        // since the check above. A worker records all of this before it frees the slot.
+        var refusal = refusal(bubble);
+        if (refusal != null) {
             inFlightMigrations.remove(bubbleId, state);
-            return CompletableFuture.completedFuture(new MigrationResult(
-                bubbleId, targetServerId, false,
-                "IN DOUBT: an earlier rollback of " + doubted.size() + " entities could not be written to the log", 0));
+            return CompletableFuture.completedFuture(new MigrationResult(bubbleId, targetServerId, false, refusal, 0));
         }
 
         // Check concurrent migration limit AFTER reserving, then back out if we exceeded it. Our
@@ -332,6 +341,28 @@ public class BubbleMigrator {
             }
         });
         return result;
+    }
+
+    private String cooldownRefusal(UUID bubbleId) {
+        var lastMigration = migrationCooldowns.get(bubbleId);
+        if (lastMigration == null) {
+            return null;
+        }
+        var remaining = cooldownPeriod.toMillis() - (clock.currentTimeMillis() - lastMigration);
+        return remaining > 0 ? "In cooldown (" + remaining + "ms remaining)" : null;
+    }
+
+    /** Why a bubble whose slot is held may not be migrated, or null. */
+    private String refusal(Bubble bubble) {
+        var cooling = cooldownRefusal(bubble.id());
+        if (cooling != null) {
+            return cooling;
+        }
+        if (bubble.isClosed()) {
+            return "Bubble is closed";
+        }
+        return isInDoubt(bubble) ? "IN DOUBT: an earlier commit of its entities failed and may still be in the log"
+                                 : null;
     }
 
     /** Where a bounded wait for a migration ended, see {@link #awaitOutcome}. */
