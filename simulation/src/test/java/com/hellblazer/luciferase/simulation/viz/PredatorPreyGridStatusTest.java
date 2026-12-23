@@ -332,11 +332,29 @@ class PredatorPreyGridStatusTest {
             assertTrue(label.contains("Show boxes"), label);
 
             var script = get(server.port(), "/predator-prey-grid.js").body();
-            assertTrue(script.contains("showToggle: document.getElementById('toggle-boxes'),"), "the entity boxes and outlines");
-            assertTrue(script.contains("document.getElementById('toggle-boxes').click();"), "and the X key");
+            assertTrue(label.contains("the world's cube"), label);
+            assertTrue(script.contains("showToggle: document.getElementById('toggle-boxes'),"), "and hands it on");
             var controls = get(server.port(), "/predator-prey-grid-controls.js");
             assertEquals(200, controls.statusCode());
             assertFalse(Pattern.compile("(?m)^\\s*import\\b").matcher(controls.body()).find(), "it imports nothing");
+        } finally {
+            server.stop();
+        }
+    }
+
+    /** The keys are named on the page, in the button's tooltip and in the console's help. */
+    @Test
+    void theServedPageNamesItsKeys() throws Exception {
+        var server = new MultiBubbleVisualizationServer(0);
+        server.start();
+        try {
+            var html = get(server.port(), "/predator-prey-grid.html").body();
+            int panel = html.indexOf("id=\"controls-panel\""), help = html.indexOf("Keys: X boxes, B bubble outlines, S bubble spheres");
+            assertTrue(panel > 0 && help > html.indexOf("id=\"btn-stop-record-window\"", panel), "a line under the controls");
+            assertTrue(html.contains("<button id=\"btn-toggle-bubbles\" title=\"Bubble outlines. Key: B\">"));
+            var script = get(server.port(), "/predator-prey-grid.js").body();
+            assertTrue(script.contains("'X\\' toggles the boxes, \\'B\\' the bubble outlines, \\'S\\' the bubble spheres"),
+                       "the console's help line");
         } finally {
             server.stop();
         }
@@ -362,7 +380,8 @@ class PredatorPreyGridStatusTest {
      * <li>the body size read from the address through {@code URLSearchParams}, which throws on no address, and the scale
      *     each frame taken from the size control;
      * <li>the switches of {@code predator-prey-grid-controls.js}: applied to every outline, sphere, label and grid made,
-     *     and flipped by their buttons and keys; Reset Camera; and the recording panel told of each start, failure and stop;
+     *     and flipped by their buttons; the keys; Reset Camera; the controls that rest with the boxes off; and each recorder
+     *     started and stopped. Where one collaborator is passed to more than one call, the pattern is held to its call;
      * <li>no {@code alert(} call, and an element in the HTML for every id the script asks for;
      * </ul>
      * and, in the HTML, the legend's CSS {@code max-width: 260px}. A mistake in the page script that these patterns do not
@@ -393,7 +412,8 @@ class PredatorPreyGridStatusTest {
                 "newestBubbles = data.bubbles;",
                 "const bubbles = outlinesDue(carried, newestBubbles, silent);",
                 "showBubbles(bubbles);",
-                "import { createLayerSwitch, createRecordingPanel, keyCommand, resetView } from './predator-prey-grid-controls.js';",
+                "import { createCapture, createKeyHandler, createLayerSwitch, createRecordingPanel, disableWithoutBoxes, resetView }",
+                "from './predator-prey-grid-controls.js';",
                 "resetView(camera, controls, RESET_VIEW, worldSize);",
                 "boundarySwitch.apply(boundary);",
                 "sphereSwitch.apply(sphere);",
@@ -401,13 +421,8 @@ class PredatorPreyGridStatusTest {
                 "gridSwitch.apply(gridHelper);",
                 "gridSwitch.apply(worldLine);",
                 "gridSwitch.flip();",
-                "const command = keyCommand(event);",
                 "const scale = entityScale * bodySizeControl.size();",
                 "recording.starting('window');",
-                "recording.started('canvas');",
-                "recording.started('window');",
-                "recording.failed('canvas');",
-                "recording.failed('window');",
                 "updateEntities(data.entities, data.tick, data.entityBoxes);",
                 "drawSpecies(species, entityMotion, now, scale, buildMesh, view);",
                 "entityBoxes.draw(carried.from?.boxes ?? null, carried.to?.boxes ?? null, carried.a);",
@@ -439,12 +454,27 @@ class PredatorPreyGridStatusTest {
                        "TEXT CHECK: hiding an outline removes it from the scene and disposes its material");
             assertTrue(Pattern.compile("(?s)entityWs\\.onclose = \\(\\) => \\{[^}]*entityMotion\\.dropAttached\\(\\);[^}]*entityBoxes\\.clear\\(\\);").matcher(page).find(),
                        "TEXT CHECK: the entity socket's close forgets the queued boxes and clears the drawn ones");
-            for (var click : new String[] { "btn-reset-camera'\\)[^}]*resetCamera\\(\\);",
-                                            "btn-toggle-bubbles'\\)[^}]*boundarySwitch\\.flip\\(\\);",
-                                            "btn-toggle-grid'\\)[^}]*gridSwitch\\.flip\\(\\);",
-                                            "btn-stop-record'\\)[\\s\\S]{0,400}?recording\\.stopped\\('canvas'\\);",
-                                            "btn-stop-record-window'\\)[\\s\\S]{0,400}?recording\\.stopped\\('window'\\);" }) {
-                assertTrue(Pattern.compile("getElementById\\('" + click).matcher(page).find(), "TEXT CHECK: " + click);
+            // Each held to its own call: [^}]* and [^;]* stop it from being satisfied by the next one.
+            var showBoxes = "showToggle: document\\.getElementById\\('toggle-boxes'\\),";
+            for (var call : new String[] {
+                "const boundarySwitch = createLayerSwitch\\(\\{[^}]*" + showBoxes + "[^}]*objects: \\(\\) => bubbleBoundaries",
+                "const gridSwitch = createLayerSwitch\\(\\{[^}]*" + showBoxes + "[^}]*isBox: \\(object\\) => object === worldLine,",
+                "createEntityBoxes\\(\\{[^}]*" + showBoxes,
+                "createKeyHandler\\(\\{\\s*spheres: sphereSwitch,\\s*boundaries: boundarySwitch,\\s*" + showBoxes,
+                "disableWithoutBoxes\\(document\\.getElementById\\('toggle-boxes'\\),\\s*\\[document\\.getElementById\\('toggle-reach'\\), "
+                + "document\\.getElementById\\('btn-toggle-bubbles'\\)\\]\\);",
+                "const canvasCapture = createCapture\\(\\{\\s*panel: recording,\\s*name: 'canvas',",
+                "const windowCapture = createCapture\\(\\{\\s*panel: recording,\\s*name: 'window',",
+                "getElementById\\('btn-reset-camera'\\)[^}]*resetCamera\\(\\);",
+                "getElementById\\('btn-toggle-bubbles'\\)\\.addEventListener[^}]*boundarySwitch\\.flip\\(\\);",
+                "getElementById\\('btn-toggle-grid'\\)[^}]*gridSwitch\\.flip\\(\\);",
+                "getElementById\\('btn-record'\\)[^;]*?canvasCapture\\.start\\(renderer\\.domElement\\.captureStream\\(60\\)\\);"
+                + "[^}]*\\} catch \\(err\\) \\{[^}]*recording\\.failed\\('canvas'\\);",
+                "windowCapture\\.start\\(displayStream\\);[^}]*'ended', \\(\\) => windowCapture\\.stop\\(\\)\\);"
+                + "[^}]*\\} catch \\(err\\) \\{[^}]*recording\\.failed\\('window'\\);",
+                "getElementById\\('btn-stop-record'\\)[^}]*canvasCapture\\.stop\\(\\);",
+                "getElementById\\('btn-stop-record-window'\\)[^}]*windowCapture\\.stop\\(\\);" }) {
+                assertTrue(Pattern.compile(call).matcher(page).find(), "TEXT CHECK: " + call);
             }
             assertFalse(page.contains("entityBoxes.update("), "TEXT CHECK: no frame's boxes are drawn on arrival");
             var bubbleHandler = Pattern.compile("(?s)bubbleWs\\.onmessage = \\(event\\) => \\{.*?\n    \\};").matcher(page);

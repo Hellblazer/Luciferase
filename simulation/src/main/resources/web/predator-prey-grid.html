@@ -134,6 +134,20 @@
             transform: translateY(0);
         }
 
+        /* A control with nothing to change while the boxes are off. */
+        button:disabled,
+        #reach-toggle-label:has(input:disabled) {
+            opacity: 0.45;
+            cursor: default;
+            transform: none;
+        }
+
+        #key-help {
+            margin-top: 8px;
+            font-size: 12px;
+            color: #a0a0a0;
+        }
+
         #notice {
             position: fixed;
             top: 20px;
@@ -493,9 +507,9 @@
     <div id="controls-panel">
         <h3>Controls</h3>
         <button id="btn-reset-camera">Reset Camera</button>
-        <button id="btn-toggle-bubbles">Toggle Bubbles</button>
+        <button id="btn-toggle-bubbles" title="Bubble outlines. Key: B">Toggle Bubbles</button>
         <button id="btn-toggle-grid">Toggle Grid</button>
-        <label id="box-toggle-label" title="The entity boxes, their reach and the leaf outlines. Key: X">
+        <label id="box-toggle-label" title="The entity boxes, their reach, the leaf outlines and the world's cube. Key: X">
             <input type="checkbox" id="toggle-boxes" autocomplete="off" checked> Show boxes
         </label>
         <label id="reach-toggle-label" title="Reach is each box grown by R, the largest sensing radius of its entities. It covers more than the ghost set.">
@@ -508,6 +522,7 @@
         <button id="btn-stop-record">⏹ Stop</button>
         <button id="btn-record-window">🎬 Record Window</button>
         <button id="btn-stop-record-window">⏹ Stop</button>
+        <div id="key-help">Keys: X boxes, B bubble outlines, S bubble spheres</div>
     </div>
 
     <div id="notice" role="status" hidden></div>

@@ -147,6 +147,134 @@ class PredatorPreyGridPageControlsTest {
     }
 
     @Test
+    void theWorldsCubeNeedsTheGridSwitchAndShowBoxesAndTheFloorGridOnlyTheSwitch() {
+        assertEquals("11 | 10 | false 00 | 00 | true 10 | 11 | false 00 | 00 | true 10", run("(c) => {" + SCENE + """
+            const layer = c.createLayerSwitch({ showToggle: checkbox, isBox: (o) => o === list[1], objects: () => list });
+            const build = () => { list = make(2); list.forEach(layer.apply); return seen(); };   // the grid, the cube
+            out.push(build());
+            checkbox.click(); out.push(seen());            // Show boxes off: the cube goes, the floor grid stays
+            out.push(layer.flip() + ' ' + seen());         // Toggle Grid
+            out.push(build());
+            out.push(layer.flip() + ' ' + seen());         // on again while the boxes are off
+            checkbox.click(); out.push(seen());
+            out.push(layer.flip() + ' ' + seen());         // Toggle Grid off with the boxes on
+            checkbox.click(); checkbox.click(); out.push(seen());
+            checkbox.click();
+            out.push(layer.flip() + ' ' + seen());
+            return out;
+        }"""));
+    }
+
+    @Test
+    void showReachAndToggleBubblesRestWhileTheBoxesAreOffAndKeepWhatTheyWereSetTo() {
+        assertEquals("false,false true | true,true true | false,false true | true,true", run("(c) => {" + SCENE + """
+            const reach = { checked: true, disabled: false }, bubbles = { disabled: false };
+            const state = () => reach.disabled + ',' + bubbles.disabled;
+            c.disableWithoutBoxes(checkbox, [reach, bubbles]);
+            out.push(state() + ' ' + reach.checked);
+            checkbox.click(); out.push(state() + ' ' + reach.checked);
+            checkbox.click(); out.push(state() + ' ' + reach.checked);
+            const off = { checked: false, addEventListener() {} };      // unchecked from the start
+            c.disableWithoutBoxes(off, [reach, bubbles]);
+            out.push(state());
+            return out;
+        }"""));
+    }
+
+    /** The key handler over two switches that log their flips, and the Show boxes checkbox. */
+    private static final String KEYBOARD = """
+        let spheresOn = false, outlinesOn = true;
+        const handler = c.createKeyHandler({ showToggle: checkbox,
+            spheres: { flip: () => { spheresOn = !spheresOn; return spheresOn; } },
+            boundaries: { flip: () => { outlinesOn = !outlinesOn; return outlinesOn; } } });
+        const press = (key, extra) => { handler(Object.assign({ key }, extra));
+                                        out.push(key + ' ' + [spheresOn, outlinesOn, checkbox.checked].map(Number).join('')); };
+        """;
+
+    @Test
+    void sTurnsTheSpheresBTheOutlinesAndXTheShowBoxesCheckbox() {
+        assertEquals("s 111 | b 101 | x 100 | x 101 | S 001 | B 011 | q 011 | x 011", run("(c) => {" + SCENE + KEYBOARD + """
+            press('s'); press('b'); press('x'); press('x'); press('S'); press('B'); press('q');
+            press('x', { repeat: true });      // held down
+            return out;
+        }"""));
+    }
+
+    @Test
+    void bDoesNothingWhileTheBoxesAreOffAndTheOtherKeysStillWork() {
+        assertEquals("x 010 | b 010 | s 110 | x 111 | b 101", run("(c) => {" + SCENE + KEYBOARD + """
+            press('x'); press('b'); press('s'); press('x'); press('b');
+            return out;
+        }"""));
+    }
+
+    /**
+     * {@code capture} on the panel of {@link #RECORDERS}, over a recorder that does as the test says; a stream's tracks
+     * count their stops.
+     */
+    private static final String CAPTURE = """
+        let fail = null, made2 = [], saved = [];
+        const stream = () => { const track = { stopped: 0, stop() { this.stopped++; } };
+                               return { track, getTracks: () => [track] }; };
+        const create = () => {
+            if (fail === 'create') { throw new Error('no encoder'); }
+            const recorder = { state: 'inactive',
+                               start() { if (fail === 'start') { throw new Error('no start'); } this.state = 'recording'; },
+                               stop() { this.state = 'inactive'; },
+                               end() { this.state = 'inactive'; this.ondataavailable({ data: { size: 3 } });
+                                       this.ondataavailable({ data: { size: 0 } }); this.onstop(); } };
+            made2.push(recorder);
+            return recorder;
+        };
+        const capture = c.createCapture({ panel, name: 'window', create, save: (chunks) => saved.push(chunks.length) });
+        """;
+
+    @Test
+    void aRecordingThatEndsByItselfReleasesTheCaptureSavesItAndGivesTheButtonsBack() {
+        assertEquals("none/inline-block | block 00:00 timers 1 | inline-block/none | none 00:00 timers 0 | stops 1 saved 1",
+                     run("(c) => {" + RECORDERS + CAPTURE + """
+            const s = stream();
+            capture.start(s); out.push(shows('window')); out.push(badge());
+            made2[0].end();                    // sharing ended from the browser
+            out.push(shows('window')); out.push(badge());
+            out.push('stops ' + s.track.stopped + ' saved ' + saved.join());
+            return out;
+        }"""));
+    }
+
+    @Test
+    void stopEndsTheRecorderAndItsTracksAndAnEarlierRecorderLeavesALaterOneAlone() {
+        assertEquals("inactive 1 inline-block/none | none/inline-block 0 | saved 1 | inline-block/none inactive 1",
+                     run("(c) => {" + RECORDERS + CAPTURE + """
+            const first = stream(), second = stream();
+            capture.start(first); capture.stop();
+            out.push(made2[0].state + ' ' + first.track.stopped + ' ' + shows('window'));
+            capture.start(second);
+            made2[0].end();                    // the first recorder's stop event, late
+            out.push(shows('window') + ' ' + second.track.stopped);
+            out.push('saved ' + saved.join());
+            capture.stop();
+            out.push(shows('window') + ' ' + made2[1].state + ' ' + second.track.stopped);
+            return out;
+        }"""));
+    }
+
+    @Test
+    void aRecorderThatCannotBeMadeOrStartedStopsTheCaptureAndGivesTheButtonsBack() {
+        assertEquals("no encoder | 1 inline-block/none - 00:00 timers 0 | no start | 1 inline-block/none - 00:00 timers 0",
+                     run("(c) => {" + RECORDERS + CAPTURE + """
+            for (const what of ['create', 'start']) {
+                fail = what;
+                const s = stream();
+                panel.starting('window');
+                try { capture.start(s); out.push('no error'); } catch (error) { out.push(error.message); }
+                out.push(s.track.stopped + ' ' + shows('window') + ' ' + badge());
+            }
+            return out;
+        }"""));
+    }
+
+    @Test
     void resettingTheViewSpendsTheDragsMomentumSoTheCameraStaysWhereItIsPut() {
         assertEquals("200,400,600 | 10,20,30 | 200,400,600 | true | 7,400,600", run("""
             (c) => {

@@ -13,7 +13,8 @@ import { createEntityMotion } from './predator-prey-grid-motion.js';
 import { BODIES, createBody, createSwimPatch } from './predator-prey-grid-bodies.js';
 import { RESET_VIEW, createBodySizeControl, drawSpecies, outlinesDue, projectedPixels, readBodySize,
          shortfallText } from './predator-prey-grid-view.js';
-import { createLayerSwitch, createRecordingPanel, keyCommand, resetView } from './predator-prey-grid-controls.js';
+import { createCapture, createKeyHandler, createLayerSwitch, createRecordingPanel, disableWithoutBoxes, resetView }
+    from './predator-prey-grid-controls.js';
 
 // ============================================================================
 // Constants
@@ -98,8 +99,13 @@ scene.add(directionalLight2);
 
 let gridHelper = null;
 let worldLine = null;
-// The floor grid and the world's outline go together; the button works before there is a world to draw.
-const gridSwitch = createLayerSwitch({ objects: () => gridHelper ? [gridHelper, worldLine] : [] });
+// The floor grid and the world's cube go together under Toggle Grid, which works before there is a world to draw. The
+// cube is a box too, so Show boxes also hides it.
+const gridSwitch = createLayerSwitch({
+    showToggle: document.getElementById('toggle-boxes'),
+    isBox: (object) => object === worldLine,
+    objects: () => gridHelper ? [gridHelper, worldLine] : []
+});
 
 // Builds the floor grid and the world box for a world of edge `size`, and scales the fog, the clip planes
 // and the orbit limits to it. The camera is moved only when the size changes.
@@ -1120,15 +1126,13 @@ document.getElementById('btn-toggle-grid').addEventListener('click', () => {
     gridSwitch.flip();
 });
 
+// Show reach and Toggle Bubbles change only boxes, so they rest while the boxes are off.
+disableWithoutBoxes(document.getElementById('toggle-boxes'),
+                    [document.getElementById('toggle-reach'), document.getElementById('btn-toggle-bubbles')]);
+
 // ============================================================================
 // Video Recording
 // ============================================================================
-
-let mediaRecorder = null;
-let recordedChunks = [];
-
-let windowMediaRecorder = null;
-let windowRecordedChunks = [];
 
 // Which buttons show, the REC badge and its clock, for both recorders at once.
 const recording = createRecordingPanel({
@@ -1144,55 +1148,48 @@ const recording = createRecordingPanel({
     clearTimer: (timer) => clearInterval(timer)
 });
 
+// Each recorder: what it records with and where its video goes. predator-prey-grid-controls.js runs it.
+function videoRecorder(stream, videoBitsPerSecond) {
+    const options = { mimeType: 'video/webm;codecs=vp9', videoBitsPerSecond };
+
+    // Fallback to vp8 if vp9 not supported
+    if (!MediaRecorder.isTypeSupported(options.mimeType)) {
+        options.mimeType = 'video/webm;codecs=vp8';
+    }
+    return new MediaRecorder(stream, options);
+}
+
+function saveVideo(chunks, filename) {
+    const blob = new Blob(chunks, { type: 'video/webm' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+
+    console.log('Recording saved:', filename);
+}
+
+const canvasCapture = createCapture({
+    panel: recording,
+    name: 'canvas',
+    create: (stream) => videoRecorder(stream, 8000000), // 8 Mbps for high quality
+    save: (chunks) => saveVideo(chunks, `luciferase-s0s5-forest-${Date.now()}.webm`)
+});
+
+const windowCapture = createCapture({
+    panel: recording,
+    name: 'window',
+    create: (stream) => videoRecorder(stream, 10000000), // 10 Mbps for full window
+    save: (chunks) => saveVideo(chunks, `luciferase-s0s5-fullwindow-${Date.now()}.webm`)
+});
+
 document.getElementById('btn-record').addEventListener('click', () => {
     try {
         // Capture canvas stream at 60fps
-        const stream = renderer.domElement.captureStream(60);
-
-        // Create MediaRecorder with high quality settings
-        const options = {
-            mimeType: 'video/webm;codecs=vp9',
-            videoBitsPerSecond: 8000000 // 8 Mbps for high quality
-        };
-
-        // Fallback to vp8 if vp9 not supported
-        if (!MediaRecorder.isTypeSupported(options.mimeType)) {
-            options.mimeType = 'video/webm;codecs=vp8';
-        }
-
-        mediaRecorder = new MediaRecorder(stream, options);
-        recordedChunks = [];
-        const recorder = mediaRecorder;
-
-        mediaRecorder.ondataavailable = (event) => {
-            if (event.data.size > 0) {
-                recordedChunks.push(event.data);
-            }
-        };
-
-        mediaRecorder.onstop = () => {
-            // Create blob and download
-            const blob = new Blob(recordedChunks, { type: 'video/webm' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `luciferase-s0s5-forest-${Date.now()}.webm`;
-            a.click();
-            URL.revokeObjectURL(url);
-
-            console.log('Recording saved:', a.download);
-            // It can stop by itself, without the Stop button.
-            if (recorder === mediaRecorder) {
-                recording.stopped('canvas');
-            }
-        };
-
-        // Start recording
-        mediaRecorder.start(100); // Collect data every 100ms
-        recording.started('canvas');
-
+        canvasCapture.start(renderer.domElement.captureStream(60));
         console.log('Recording started');
-
     } catch (err) {
         console.error('Failed to start recording:', err);
         recording.failed('canvas');
@@ -1201,15 +1198,7 @@ document.getElementById('btn-record').addEventListener('click', () => {
 });
 
 document.getElementById('btn-stop-record').addEventListener('click', () => {
-    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-        mediaRecorder.stop();
-
-        // Stop all tracks
-        mediaRecorder.stream.getTracks().forEach(track => track.stop());
-
-        console.log('Recording stopped');
-    }
-    recording.stopped('canvas');
+    canvasCapture.stop();
 });
 
 // Full Window Recording (captures entire browser window with UI)
@@ -1224,56 +1213,12 @@ document.getElementById('btn-record-window').addEventListener('click', async () 
             },
             audio: false
         });
-
-        // Create MediaRecorder with high quality settings
-        const options = {
-            mimeType: 'video/webm;codecs=vp9',
-            videoBitsPerSecond: 10000000 // 10 Mbps for full window
-        };
-
-        // Fallback to vp8 if vp9 not supported
-        if (!MediaRecorder.isTypeSupported(options.mimeType)) {
-            options.mimeType = 'video/webm;codecs=vp8';
-        }
-
-        windowMediaRecorder = new MediaRecorder(displayStream, options);
-        windowRecordedChunks = [];
-        const recorder = windowMediaRecorder;
-
-        windowMediaRecorder.ondataavailable = (event) => {
-            if (event.data.size > 0) {
-                windowRecordedChunks.push(event.data);
-            }
-        };
-
-        windowMediaRecorder.onstop = () => {
-            // Create blob and download
-            const blob = new Blob(windowRecordedChunks, { type: 'video/webm' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `luciferase-s0s5-fullwindow-${Date.now()}.webm`;
-            a.click();
-            URL.revokeObjectURL(url);
-
-            console.log('Window recording saved:', a.download);
-            // It stops by itself when the sharing is ended from the browser.
-            if (recorder === windowMediaRecorder) {
-                recording.stopped('window');
-            }
-        };
+        windowCapture.start(displayStream);
 
         // Handle user stopping the share (via browser UI)
-        displayStream.getVideoTracks()[0].addEventListener('ended', () => {
-            document.getElementById('btn-stop-record-window').click();
-        });
-
-        // Start recording
-        windowMediaRecorder.start(100);
-        recording.started('window');
+        displayStream.getVideoTracks()[0].addEventListener('ended', () => windowCapture.stop());
 
         console.log('Window recording started');
-
     } catch (err) {
         console.error('Failed to start window recording:', err);
         recording.failed('window');
@@ -1286,15 +1231,7 @@ document.getElementById('btn-record-window').addEventListener('click', async () 
 });
 
 document.getElementById('btn-stop-record-window').addEventListener('click', () => {
-    if (windowMediaRecorder && windowMediaRecorder.state !== 'inactive') {
-        windowMediaRecorder.stop();
-
-        // Stop all tracks
-        windowMediaRecorder.stream.getTracks().forEach(track => track.stop());
-
-        console.log('Window recording stopped');
-    }
-    recording.stopped('window');
+    windowCapture.stop();
 });
 
 // ============================================================================
@@ -1371,19 +1308,12 @@ window.addEventListener('resize', () => {
 // Keyboard Controls
 // ============================================================================
 
-document.addEventListener('keydown', (event) => {
-    const command = keyCommand(event);
-    if (command === 'spheres') {
-        const on = sphereSwitch.flip();
-        console.log(`Bubble spheres ${on ? 'shown' : 'hidden'} (press 'S' to toggle, ${bubbleSpheres.length} spheres with labels)`);
-    } else if (command === 'boundaries') {
-        const on = boundarySwitch.flip();
-        console.log(`Bubble boundaries ${on ? 'on' : 'off'} (press 'B' to toggle)`);
-    } else if (command === 'boxes') {
-        // Every box at once: the checkbox is the one state, and clicking it tells both kinds of box.
-        document.getElementById('toggle-boxes').click();
-    }
-});
+document.addEventListener('keydown', createKeyHandler({
+    spheres: sphereSwitch,
+    boundaries: boundarySwitch,
+    showToggle: document.getElementById('toggle-boxes'),
+    log: (message) => console.log(message)
+}));
 
 // ============================================================================
 // Initialization
@@ -1404,4 +1334,4 @@ setTimeout(() => {
 console.log('Grand Vision Demo initialized');
 console.log('Prey: blue fish | Predators: red sharks');
 console.log('Camera: Left mouse to rotate, right mouse to pan, scroll to zoom');
-console.log('Keyboard: Press \'S\' to toggle inscribed spheres, \'B\' to toggle boundaries');
+console.log('Keyboard: \'X\' toggles the boxes, \'B\' the bubble outlines, \'S\' the bubble spheres');
