@@ -422,6 +422,13 @@ public class Bubble extends EnhancedBubble implements Node {
     }
 
     /**
+     * @return whether {@link #close()} has begun: a migrated bubble is closed.
+     */
+    public boolean isClosed() {
+        return closed.get();
+    }
+
+    /**
      * Close this bubble and release resources.
      * <p>
      * Unregisters message handler. Note: broadcastLeave() is handled by

@@ -68,4 +68,12 @@ public interface RecoveryStateSink {
      * @param entityId entity whose migration was committed
      */
     default void onMigrationCommit(String entityId) {}
+
+    /**
+     * Called when a MIGRATION_ABORT event is replayed: the entity's departure, and any commit before this record, are
+     * cancelled.
+     *
+     * @param entityId entity whose migration was rolled back
+     */
+    default void onMigrationAbort(String entityId) {}
 }
