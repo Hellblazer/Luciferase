@@ -134,6 +134,36 @@ class AdaptiveForestSubdivisionTest {
     }
 
     /**
+     * Three distinct positions leave at least five of the eight clusters empty, so the children are fewer than the
+     * clusters are numbered. Each entity must still go to the child of its own cluster.
+     */
+    @Test
+    void aKMeansSplitWithEmptyClustersKeepsEveryEntityFindable() {
+        var lost = new ArrayList<String>();
+        for (int run = 0; run < 10; run++) {
+            var forest = forest(5, AdaptiveForest.AdaptationConfig.SubdivisionStrategy.K_MEANS);
+            var box = cube(0, 1000);
+            var root = tree(forest, box);
+            var entities = new LinkedHashMap<LongEntityID, Point3f>();
+            var at = new Point3f[] { new Point3f(100, 100, 100), new Point3f(500, 800, 200), new Point3f(900, 300, 700) };
+            for (int i = 0; i < 30; i++) {
+                var id = ids.generateID();
+                var p = new Point3f(at[(i + run) % 3]);
+                root.getSpatialIndex().insert(id, p, (byte) 10, "e");
+                forest.trackEntityInsertion(root.getTreeId(), id, p);
+                entities.put(id, p);
+            }
+
+            forest.checkAndAdapt();
+
+            assertEquals(3, root.getChildTreeIds().size());
+            assertEquals(0, root.getSpatialIndex().entityCount(), "the split tree hands on every entity");
+            lost.addAll(notFindable(forest, entities));
+        }
+        assertEquals(List.of(), lost);
+    }
+
+    /**
      * Twenty trees are over the threshold, and each sends all its entities to one child, which is then over the
      * threshold too. One check splits the twenty and leaves the children for the next check.
      */
@@ -191,9 +221,13 @@ class AdaptiveForestSubdivisionTest {
     }
 
     private AdaptiveForest<MortonKey, LongEntityID, String> forest(int maxEntitiesPerTree) {
+        return forest(maxEntitiesPerTree, AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL);
+    }
+
+    private AdaptiveForest<MortonKey, LongEntityID, String> forest(
+    int maxEntitiesPerTree, AdaptiveForest.AdaptationConfig.SubdivisionStrategy strategy) {
         var config = AdaptiveForest.AdaptationConfig.builder()
-                                                    .subdivisionStrategy(
-                                                    AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
+                                                    .subdivisionStrategy(strategy)
                                                     .maxEntitiesPerTree(maxEntitiesPerTree)
                                                     .minTreeVolume(1.0f)
                                                     .enableAutoSubdivision(false)

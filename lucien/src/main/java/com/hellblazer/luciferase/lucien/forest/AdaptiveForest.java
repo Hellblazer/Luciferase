@@ -879,8 +879,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         // Perform k-means clustering with k=8
         var clusters = performKMeansClustering(positions, 8);
         
-        // Create child trees based on clusters
+        // Create child trees based on clusters; an empty cluster gets none, so keep which child is whose
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>();
+        var childOfCluster = new HashMap<Integer, TreeNode<Key, ID, Content>>();
         
         for (int i = 0; i < clusters.size(); i++) {
             @SuppressWarnings("unchecked")
@@ -889,11 +890,12 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 var clusterBounds = calculateClusterBounds(cluster);
                 var childTree = createChildTree(parentTree, clusterBounds, i);
                 childTrees.add(childTree);
+                childOfCluster.put(i, childTree);
             }
         }
         
         // Redistribute entities based on clustering
-        redistributeEntitiesByClusters(parentTree, childTrees, region, clusters);
+        redistributeEntitiesByClusters(parentTree, childOfCluster, region, clusters);
 
         // Establish hierarchy (Phase 2 - preserve parent)
         establishHierarchy(parentTree, childTrees);
@@ -1204,9 +1206,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * Simple k-means clustering implementation
      */
     private List<List<Point3f>> performKMeansClustering(List<Point3f> points, int k) {
-        // Initialize cluster centers randomly
+        // Initialize cluster centers from the points, the same way for the same points
         var centers = new ArrayList<Point3f>(k);
-        var random = new Random();
+        var random = new Random(points.size());
         
         for (int i = 0; i < k; i++) {
             centers.add(new Point3f(points.get(random.nextInt(points.size()))));
@@ -1444,7 +1446,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * Redistribute entities based on k-means clusters
      */
     private void redistributeEntitiesByClusters(TreeNode<Key, ID, Content> parentTree,
-                                              List<TreeNode<Key, ID, Content>> childTrees,
+                                              Map<Integer, TreeNode<Key, ID, Content>> childOfCluster,
                                               DensityRegion<ID> parentRegion,
                                               List<List<Point3f>> clusters) {
         // Map each position to its cluster
@@ -1463,8 +1465,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             var position = entry.getValue();
             
             var clusterIndex = positionToCluster.get(position);
-            if (clusterIndex != null && clusterIndex < childTrees.size()) {
-                var targetChild = childTrees.get(clusterIndex);
+            if (clusterIndex != null) {
+                var targetChild = childOfCluster.get(clusterIndex);
                 var content = parentIndex.getEntity(entityId);
                 
                 if (content != null) {
