@@ -295,17 +295,9 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
             return Float.POSITIVE_INFINITY;
         }
         
-        // Use nearest intersection point
-        float t = tValues[0];
-        if (t < 0 && tValues[1] >= 0) {
-            t = tValues[1]; // Ray starts inside box
-        }
-        
-        if (t < 0) {
-            return Float.POSITIVE_INFINITY; // No forward intersection
-        }
-        
-        return t;
+        // The distance at which the ray enters the box, 0 when it starts inside. The exit distance would order this cell
+        // after cells farther along the ray and stop a nearest-hit search before it.
+        return tValues[1] >= 0 ? Math.max(0, tValues[0]) : Float.POSITIVE_INFINITY;
     }
     
     protected PrismKey getParentIndex(PrismKey childKey) {
@@ -562,14 +554,11 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     
     @Override
     protected Stream<PrismKey> getRayTraversalOrder(Ray3D ray) {
-        // Find all prisms that the ray intersects, ordered by distance
+        // The occupied cells the ray meets, nearest first, in world coordinates. PrismRayIntersector works in the unit
+        // cube and so cannot be used here.
         return spatialIndex.keySet().stream()
-            .filter(key -> PrismRayIntersector.intersectRayAABB(ray, key))
-            .map(key -> {
-                var result = PrismRayIntersector.intersectRayPrism(ray, key);
-                return new RayIntersection(key, result.tNear);
-            })
-            .filter(intersection -> intersection.t >= 0)
+            .filter(key -> doesRayIntersectNode(key, ray))
+            .map(key -> new RayIntersection(key, getRayNodeIntersectionDistance(key, ray)))
             .sorted((a, b) -> Float.compare(a.t, b.t))
             .map(intersection -> intersection.key);
     }

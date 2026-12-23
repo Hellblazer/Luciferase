@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package com.hellblazer.luciferase.lucien.prism;
+
+import com.hellblazer.luciferase.lucien.Ray3D;
+import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import org.junit.jupiter.api.Test;
+
+import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Ray queries of a {@link Prism} whose world is not the unit cube, against a scan of every entity.
+ *
+ * @author hal.hildebrand
+ */
+class PrismRayWorldSizeTest {
+
+    private static final float WORLD  = 1000f;
+    /** The radius a ray query gives an entity without bounds (Culler.getRayEntityDistance). */
+    private static final float RADIUS = 0.1f;
+
+    @Test
+    void aRayFindsAPointInAWorldLargerThanOne() {
+        var prism = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), WORLD, 21);
+        var id = prism.insert(new Point3f(250, 250, 500), (byte) 4, "p");
+
+        var hits = prism.rayIntersectAll(new Ray3D(new Point3f(250, 250, 400), new Vector3f(0, 0, 1)));
+
+        assertEquals(List.of(id), hits.stream().map(h -> h.entityId()).toList());
+    }
+
+    /**
+     * Each ray is aimed through one entity. It must be found, the nearest hit of a scan must be the first hit, and
+     * nothing farther from the ray than the entity radius may be found.
+     */
+    @Test
+    void everyRayAnswersAsAScanOfTheEntities() {
+        var wrong = new ArrayList<String>();
+        var rays = 0;
+        for (int seed = 0; seed < 6; seed++) {
+            var random = new Random(seed);
+            var prism = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), WORLD, 21);
+            Map<LongEntityID, Point3f> entities = new LinkedHashMap<>();
+            for (int i = 0; i < 200; i++) {
+                var p = point(random);
+                entities.put(prism.insert(p, (byte) (1 + random.nextInt(8)), "e"), p);
+            }
+            var targets = new ArrayList<>(entities.keySet());
+            for (int q = 0; q < 100; q++) {
+                var target = targets.get(random.nextInt(targets.size()));
+                // every fourth ray starts in the cell next to its target, so inside a node the ray must not skip
+                var origin = q % 4 == 0 ? near(entities.get(target), random) : point(random);
+                var direction = new Vector3f();
+                direction.sub(entities.get(target), origin);
+                if (direction.length() < 1) {
+                    continue;
+                }
+                direction.normalize();
+                var ray = new Ray3D(origin, direction);
+                rays++;
+
+                var found = prism.rayIntersectAll(ray).stream().map(h -> h.entityId()).toList();
+                for (var id : found) {
+                    if (distanceToRay(entities.get(id), origin, direction) > RADIUS + 0.01) {
+                        wrong.add("seed " + seed + " ray " + q + " found " + id + " off the ray");
+                    }
+                }
+                var nearest = target;
+                var nearestAlong = along(entities.get(target), origin, direction);
+                for (var entry : entities.entrySet()) {
+                    // entities well inside the radius; those at its rim depend on the sphere test's rounding
+                    if (distanceToRay(entry.getValue(), origin, direction) < RADIUS / 2) {
+                        var t = along(entry.getValue(), origin, direction);
+                        if (t >= 0 && !found.contains(entry.getKey())) {
+                            wrong.add("seed " + seed + " ray " + q + " missed " + entry.getKey() + " at "
+                                      + entry.getValue());
+                        }
+                        if (t >= 0 && t < nearestAlong) {
+                            nearest = entry.getKey();
+                            nearestAlong = t;
+                        }
+                    }
+                }
+                var first = prism.rayIntersectFirst(ray).map(h -> h.entityId()).orElse(null);
+                if (!nearest.equals(first)) {
+                    wrong.add("seed " + seed + " ray " + q + " first " + first + ", nearest " + nearest);
+                }
+            }
+        }
+        assertTrue(rays > 500, "too few rays: " + rays);
+        assertEquals(0, wrong.size(), () -> wrong.size() + " wrong, first " + wrong.getFirst());
+    }
+
+    private static Point3f point(Random random) {
+        return new Point3f(random.nextFloat() * 999, random.nextFloat() * 999, random.nextFloat() * 999);
+    }
+
+    private static Point3f near(Point3f p, Random random) {
+        return new Point3f(clamp(p.x + random.nextInt(41) - 20), clamp(p.y + random.nextInt(41) - 20),
+                           clamp(p.z + random.nextInt(41) - 20));
+    }
+
+    private static float clamp(float c) {
+        return Math.max(0, Math.min(999, c));
+    }
+
+    private static double along(Point3f p, Point3f origin, Vector3f direction) {
+        return (p.x - origin.x) * (double) direction.x + (p.y - origin.y) * (double) direction.y
+               + (p.z - origin.z) * (double) direction.z;
+    }
+
+    private static double distanceToRay(Point3f p, Point3f origin, Vector3f direction) {
+        var t = Math.max(0, along(p, origin, direction));
+        var dx = origin.x + t * direction.x - p.x;
+        var dy = origin.y + t * direction.y - p.y;
+        var dz = origin.z + t * direction.z - p.z;
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+}
