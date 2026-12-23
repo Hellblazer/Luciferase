@@ -90,8 +90,9 @@ const OFF_FRAMES = 4;
 // A frame that arrives sooner than this after the last one, and sooner than 0.6 of the running interval, had queued up
 // behind a busy page: its gap says nothing about the stream. The demo does not send frames closer than 33 ms apart.
 const QUEUED_MS = 25;
-// Once the interval is known (three gaps), a gap of this many intervals is a pause, if it is also over maxIntervalMs;
-// so a slow stream, whose ordinary gap is seconds long, is not read as one pause after another.
+// A gap of this many intervals is a pause, if it is also over maxIntervalMs; so a slow stream, whose ordinary gap is
+// seconds long, is not read as one pause after another. Until the interval is known (three measurements) the last gap
+// stands for it, and the first gap after a start is never a pause.
 const PAUSE_FRAMES = 4;
 // The most a heading or a roll turns in a second of wall time, radians (0.15 in a 60th of a second), at playback speeds
 // up to TURN_SPEED. The rates in SPECIES are per simulation second, so a fast playback would otherwise snap a body
@@ -316,7 +317,9 @@ export function createEntityMotion(options = {}) {
         const time = hasTick ? tick : (newest === null ? 0 : newest + 1);
         const gap = arrivedAt === null ? 0 : now - arrivedAt;
         const interval = msPerUnit * unitsPerFrame;
-        const paused = measured >= 3 && gap > Math.max(maxIntervalMs, PAUSE_FRAMES * interval);
+        // A pause taken for an ordinary gap before the interval is known would set it hundreds of times too long.
+        const paused = (measured >= 3 || gaps > 0)
+            && gap > Math.max(maxIntervalMs, PAUSE_FRAMES * (measured >= 3 ? interval : lastGap));
         const restart = arrivedAt === null || newest === null || hasTick !== ticked || paused || time < newest;
         // The same tick again (a server sends its current frame to a client that connects) replaces the newest frame.
         const repeat = !restart && time === newest;

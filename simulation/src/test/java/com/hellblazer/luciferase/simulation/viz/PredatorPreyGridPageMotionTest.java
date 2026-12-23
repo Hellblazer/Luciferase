@@ -220,6 +220,24 @@ class PredatorPreyGridPageMotionTest {
     }
 
     @Test
+    void aPauseRightAfterAStartIsNotTakenForTheFrameInterval() {
+        // Three frames, then seven seconds of nothing: too few to have measured the interval.
+        var renders = play("{ frames: 60, arrival: (k) => k < 3 ? 1000 + 50 * k : 8000 + 50 * k, "
+                           + "entities: one((k) => [2 * k, 0, 0]) }");
+        double resumed = 8150;
+        int checked = 0;
+        for (var r : renders) {
+            if (r.now() > resumed + 1000) {
+                assertEquals(50, r.interval(), 10, "the interval at " + r.now());
+                assertEquals((r.now() - 8000) / 25 - 4, r.head(), 2.0, "on its delay at " + r.now());
+                assertEquals(r.head(), r.prey()[0][X], 0.1, "and the entity where it was then, at " + r.now());
+                checked++;
+            }
+        }
+        assertTrue(checked > 60, "renders checked: " + checked);
+    }
+
+    @Test
     void theSameTickAgainReplacesTheFrameAndALowerTickStartsOver() {
         motion.getMember("frame").execute(page.eval("[{ id: 'a', x: 1, y: 0, z: 0, type: 'PREY' }]"), 0, 100);
         motion.getMember("frame").execute(page.eval("[{ id: 'a', x: 2, y: 0, z: 0, type: 'PREY' }]"), 7, 100);
