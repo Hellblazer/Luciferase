@@ -198,6 +198,26 @@ change (192, 184, 186 s), because one class sets its length. `test-other-modules
 compile (median 80 to 98 s, about 100 s) and then `test-other-modules` (about 440 to 450 s). Decision for
 8znoq.90: keep 4. Not shown: whether 6 forks does better on batch 1.
 
+**Batch 1 at 4, 6 and 15 forks on a lab host (2026-12-23).** hellmini under `lab-remote -c lab-mac-m`, three
+runs per count, interleaved, `surefire:test -pl simulation -Pci-batch-1`, 2015 tests per run. macOS does not
+enforce the grant, so the runs saw 15 CPUs, and other work on the host put the one-minute load at 5 to 16.
+These figures therefore say nothing about over-commit on 4 vCPUs. Peak RSS is the sum over the Maven process
+tree, sampled each second.
+
+| Forks | Wall time (s) | Summed class time (s) | Peak RSS (GiB) | Failed runs |
+|-------|---------------|-----------------------|----------------|-------------|
+| 4 | 57.3, 55.2, 55.2 | 183, 177, 179 | 3.0 to 3.2 | 0 of 3 |
+| 6 | 49.1, 47.0, 48.1 | 206, 200, 203 | 4.0 to 4.1 | 1 of 3 |
+| 15 | 48.2, 48.3, 48.3 | 425, 426, 424 | 5.8 to 6.2 | 1 of 3 |
+
+The two failures were test defects, fixed with this measurement: `RenderingServerBindTest` counted the
+warnings of a start attempt that lost its port, and `SingleBubbleWithEntitiesTest` asserted a tick-rate ratio
+in the untagged suite (1.44 where it wanted 1.5 to 2.5).
+
+`simulation.forkCount` sets the forks of the simulation module alone. It follows `test.forks`, so CI runs 4
+and a local build 15, as before. To try another count on the runner, change its value in `simulation/pom.xml`
+in a pull request and read the four batch job times; no workflow edit is needed.
+
 Failing runs, all main and pull request runs of the workflow that completed (success or failure; cancelled
 runs are not counted). Two windows, because PR 339 (2026-12-18 22:30 UTC, bead 8znoq.88) removed the
 wall-clock assumptions of three simulation tests and so changes the failure rate by itself. The post-357 counts
