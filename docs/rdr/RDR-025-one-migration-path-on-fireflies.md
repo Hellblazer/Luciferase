@@ -664,7 +664,8 @@ it counts padding members like any other.
   mark in the map shows what each node says of itself. The two are compared when
   a seed is applied and when a batch 0 is, since either can come first. If a
   bubble is placed on a node with the mark, every node reports it and no node
-  runs the bubble. The deployment corrects its list and starts again.
+  runs the bubble. The deployment corrects its list, or that node's setting, and
+  starts again.
 - *Change.* A view change does nothing to the map. The only change that this
   RDR makes is the one in an operator's reassignment, where the entry also holds
   the lost node and its `source_run`. It is skipped if that run has changed, if
@@ -1074,10 +1075,10 @@ started as a new world with four members or more.
 
 A deployment that needs transfers on fewer than four machines can add padding
 members, which host no bubbles, on any of the machines. That is a choice at
-deployment. A padding member says that it is one in its batch 0, and no bubble
-is ever placed on it. Its failure mode: with two of four members on one machine,
-losing that machine leaves two, and transfers stop until members are back. The
-entities on the other machines keep running.
+deployment. A padding member says that it is one in its batch 0, and the seed
+places no bubble on it. Its failure mode: with two of four members on one
+machine, losing that machine leaves two, and transfers stop until members are
+back. The entities on the other machines keep running.
 
 #### Where transfers meet RDR-024
 
@@ -1389,7 +1390,8 @@ at the target, and both nodes run the entity for a moment.
 - **Visible**: age of the oldest undecided batch, number of frozen entities,
   repeats and resubmissions, entities whose owner and bubbles whose node are not
   in the view, transfers refused for too few members, repeated entity
-  identifiers.
+  identifiers, a run closed by another opening, a padding mark that disagrees
+  with the placement.
 - **Silent if done wrong**: a timer that gives a frozen entity back; an
   executor that reads the current view; a node that acts before its first batch
   is applied. The tests target all three.
@@ -1785,11 +1787,11 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   criticals".
   - *Proposed realisation.* Which node hosts a bubble is a fact in the log,
     apart from the resolver. The resolver seeds it once, at genesis, over the
-    members that are not padding, and the first seed in the log wins. Padding
-    members are never in the placement map. A view change does not alter it. No
-    bubble moves in this RDR (D12) with one exception: an operator's
-    reassignment gives the lost node's bubbles, along with its entities (D10),
-    to the receiving node.
+    members that are not padding, and the first seed in the log wins. Neither
+    the seed nor a reassignment places a bubble on a padding member. A view
+    change does not alter it. No bubble moves in this RDR (D12) with one
+    exception: an operator's reassignment gives the lost node's bubbles, along
+    with its entities (D10), to the receiving node.
 - **D16. Removal.** "design in the three significants too".
   - *Proposed realisation.* Removing an entity that is in the ownership map
     leaves a tombstone there, and an undecided removal freezes the entity at its
