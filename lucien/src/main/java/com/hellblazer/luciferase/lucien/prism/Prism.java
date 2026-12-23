@@ -179,8 +179,8 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
             return false;
         }
         
-        // The box, not the prism (PrismRayIntersector): each entity is tested on its own afterwards, with a radius about a
-        // point, so the node test must not be tighter than what an entity test can report
+        // The box, not the prism (PrismRayIntersector). This answers for the cell; the entity queries grow it by the point
+        // radius (Culler), since a point is hit from outside its cell
         return true;
     }
     

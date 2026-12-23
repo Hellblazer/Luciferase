@@ -202,9 +202,9 @@ and do not apply the ray's maximum distance. The methods with a `worldSize` take
 of that world size, answer distances and points in them, and report no hit for a prism entered beyond the maximum
 distance. Both are `float` tests of the prism alone: a ray in the plane of a face may go either way.
 
-`Prism`'s own ray queries do not use this class. They test each cell's box, widened by four ulps of the world size, and
-then each entity. A test against the triangle would be tighter than the entity test, which gives a point a radius, and
-would drop hits.
+`Prism`'s own ray queries do not use this class. They test each cell's box, widened by four ulps of the world size and
+by the point radius of 0.1, then each entity, and every entity with bounds. A test against the triangle would be tighter
+than the entity test, which hits a point from 0.1 away, and would drop hits.
 
 `IntersectionResult` has the fields `hit`, `tNear`, `tFar`, `nearPoint`, `farPoint`, `nearFace` and `farFace`.
 `intersectRayAABB` is a cheap bounding-box test to run before `intersectRayPrism`.

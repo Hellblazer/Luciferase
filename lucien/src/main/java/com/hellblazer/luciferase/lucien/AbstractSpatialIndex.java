@@ -1734,6 +1734,11 @@ implements SpatialIndex<Key, ID, Content>,
      */
     private final class CullGeometryImpl implements CullGeometry<Key, ID, Content> {
         @Override
+        public Spatial getCellBox(Key nodeIndex) {
+            return AbstractSpatialIndex.this.getKnnCellBounds(nodeIndex);
+        }
+
+        @Override
         public Stream<Key> getFrustumTraversalOrder(Frustum3D frustum, Point3f cameraPosition) {
             return AbstractSpatialIndex.this.getFrustumTraversalOrder(frustum, cameraPosition);
         }

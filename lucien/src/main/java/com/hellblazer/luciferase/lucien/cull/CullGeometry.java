@@ -52,6 +52,13 @@ extends com.hellblazer.luciferase.lucien.SpatialIndexGeometry<ID>,
     /** Whether the frustum intersects the node at the given key (subclass-specific geometry test). */
     boolean doesFrustumIntersectNode(Key nodeIndex, Frustum3D frustum);
 
+    /**
+     * A box that holds the node's cell, a {@link com.hellblazer.luciferase.lucien.Spatial.Cube} or
+     * {@link com.hellblazer.luciferase.lucien.Spatial.aabb}, or {@code null} when the node's entities may be anywhere.
+     * Ray queries choose their nodes by it.
+     */
+    com.hellblazer.luciferase.lucien.Spatial getCellBox(Key nodeIndex);
+
     // ===== Plane subclass hooks =====
 
     /** Spatial keys of nodes potentially intersecting the plane, in traversal order. */
@@ -61,6 +68,8 @@ extends com.hellblazer.luciferase.lucien.SpatialIndexGeometry<ID>,
     boolean doesPlaneIntersectNode(Key nodeIndex, Plane3D plane);
 
     // ===== Ray subclass hooks =====
+    // These answer for the cells alone. Culler's entity queries choose nodes by getCellBox instead: an entity can be hit
+    // by a ray that misses its cell.
 
     /** Spatial keys of nodes potentially intersecting the ray, in ray-distance traversal order. */
     Stream<Key> getRayTraversalOrder(Ray3D ray);

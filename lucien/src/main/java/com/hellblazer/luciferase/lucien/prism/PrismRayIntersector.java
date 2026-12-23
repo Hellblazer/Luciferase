@@ -165,7 +165,7 @@ public class PrismRayIntersector {
      * distances and the points are all in them. A prism entered beyond the ray's maximum distance is not hit.
      * <p>
      * This answers for the prism alone, in {@code float} arithmetic: a ray in the plane of a face may go either way. An
-     * index's ray queries do not use it; they test each cell's box and then each entity.
+     * index's ray queries do not use it; they test each cell's box, grown by the point radius, and then each entity.
      */
     public static IntersectionResult intersectRayPrism(Ray3D ray, PrismKey prism, float worldSize) {
         var unit = intersectRayPrism(toUnit(ray, worldSize), prism);

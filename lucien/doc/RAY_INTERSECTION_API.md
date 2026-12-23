@@ -99,14 +99,18 @@ An entity stored without bounds is tested as a sphere of radius 0.1 around its p
 ### Bounded entities
 
 An entity stored with `EntityBounds` is tested as an axis-aligned box (`SpatialDistanceCalculator.rayIntersectsAABB`).
-The distance is to the face where the ray enters the box, and the normal is the normal of that face.
+The distance is to the face where the ray enters the box. The normal of a hit, for a box or a sphere, points from the hit
+back to the ray's origin, and against the ray's direction for a hit at the origin itself.
 
 ## Behavior
 
 - Results are sorted by distance (`Collections.sort` in `Culler`).
 - `rayIntersectFirst` stops the traversal once a closest hit is found.
-- Traversal visits only index nodes that the ray meets. The subclass hooks are `getRayTraversalOrder`,
-  `doesRayIntersectNode` and `getRayNodeIntersectionDistance` in `CullGeometry`.
+- A query tests the entities of the nodes whose cell boxes (`CullGeometry.getCellBox`), grown by the point radius of
+  0.1, the ray meets, every entity with bounds wherever it is filed, and the entities a direct write moved. A node test
+  as tight as the cell would drop hits: a point is hit from outside its cell, and a box reaches beyond it.
+- The indices' own `getRayTraversalOrder`, `doesRayIntersectNode` and `getRayNodeIntersectionDistance` answer for the
+  cells alone. The entity queries do not use them.
 
 No benchmark of ray queries is in the tree at this date, so this document gives no timings. Figures for the
 other index operations are in [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md).
