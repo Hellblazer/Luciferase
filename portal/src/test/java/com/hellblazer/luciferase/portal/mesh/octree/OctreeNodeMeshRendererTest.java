@@ -17,57 +17,32 @@
 package com.hellblazer.luciferase.portal.mesh.octree;
 
 import com.hellblazer.luciferase.esvo.util.ESVOTopology;
-import javafx.application.Application;
-import javafx.application.Platform;
 import javafx.scene.Group;
-import javafx.stage.Stage;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Benchmark test comparing three rendering strategies for octree node visualization:
- * INSTANCING, BATCHED, and HYBRID.
+ * The three rendering strategies of {@link OctreeNodeMeshRenderer} (INSTANCING, BATCHED, HYBRID): the scene graph
+ * each one builds, and, under {@code -Pperformance}, their render times over 100 to 2000 nodes.
  *
- * <p>This test measures rendering time and scene graph node count for each strategy
- * across multiple node counts (100, 500, 1000, 2000) to identify performance characteristics.</p>
+ * <p>{@code render} only builds scene graph nodes, which needs neither a started JavaFX toolkit nor its application
+ * thread.</p>
  *
  * @author hal.hildebrand
  */
-public class OctreeNodeMeshRendererBenchmark {
-
-    /**
-     * Launcher class for JavaFX initialization (required pattern for tests).
-     */
-    public static class Launcher extends Application {
-        private static final CountDownLatch latch = new CountDownLatch(1);
-
-        @Override
-        public void start(Stage primaryStage) {
-            latch.countDown();
-        }
-
-        public static void initJavaFX() throws Exception {
-            new Thread(() -> Application.launch(Launcher.class)).start();
-            if (!latch.await(5, TimeUnit.SECONDS)) {
-                throw new RuntimeException("JavaFX initialization timeout");
-            }
-        }
-    }
+public class OctreeNodeMeshRendererTest {
 
     private static final int MAX_DEPTH = 10; // Octree depth for calculations
     private static final int[] NODE_COUNTS = {100, 500, 1000, 2000};
 
     @Test
-    public void testRenderingStrategiesBenchmark() throws Exception {
-        // Initialize JavaFX
-        Launcher.initJavaFX();
-
+    @Tag("performance")
+    public void testRenderingStrategiesBenchmark() {
         System.out.println("\n=== OCTREE NODE RENDERING BENCHMARK ===");
         System.out.println("Comparing three strategies: INSTANCING, BATCHED, HYBRID\n");
 
@@ -90,119 +65,61 @@ public class OctreeNodeMeshRendererBenchmark {
     }
 
     @Test
-    public void testInstancingStrategy() throws Exception {
-        Launcher.initJavaFX();
+    public void testInstancingStrategy() {
+        var group = render(OctreeNodeMeshRenderer.Strategy.INSTANCING);
 
-        var nodeIndices = generateNodeIndices(100, MAX_DEPTH);
-        var renderer = new OctreeNodeMeshRenderer(MAX_DEPTH, OctreeNodeMeshRenderer.Strategy.INSTANCING);
-
-        var result = new Object[]{null};
-        var latch = new CountDownLatch(1);
-
-        Platform.runLater(() -> {
-            result[0] = renderer.render(nodeIndices);
-            latch.countDown();
-        });
-
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "Rendering timeout");
-        assertNotNull(result[0]);
-        assertTrue(result[0] instanceof Group);
-        
-        var group = (Group) result[0];
         assertEquals(100, group.getChildren().size(), "Should have 100 Box shapes");
     }
 
     @Test
-    public void testBatchedStrategy() throws Exception {
-        Launcher.initJavaFX();
+    public void testBatchedStrategy() {
+        var group = render(OctreeNodeMeshRenderer.Strategy.BATCHED);
 
-        var nodeIndices = generateNodeIndices(100, MAX_DEPTH);
-        var renderer = new OctreeNodeMeshRenderer(MAX_DEPTH, OctreeNodeMeshRenderer.Strategy.BATCHED);
-
-        var result = new Object[]{null};
-        var latch = new CountDownLatch(1);
-
-        Platform.runLater(() -> {
-            result[0] = renderer.render(nodeIndices);
-            latch.countDown();
-        });
-
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "Rendering timeout");
-        assertNotNull(result[0]);
-        assertTrue(result[0] instanceof Group);
-        
-        var group = (Group) result[0];
         assertEquals(1, group.getChildren().size(), "Should have single merged mesh");
     }
 
     @Test
-    public void testHybridStrategy() throws Exception {
-        Launcher.initJavaFX();
+    public void testHybridStrategy() {
+        var group = render(OctreeNodeMeshRenderer.Strategy.HYBRID);
 
-        var nodeIndices = generateNodeIndices(100, MAX_DEPTH);
-        var renderer = new OctreeNodeMeshRenderer(MAX_DEPTH, OctreeNodeMeshRenderer.Strategy.HYBRID);
-
-        var result = new Object[]{null};
-        var latch = new CountDownLatch(1);
-
-        Platform.runLater(() -> {
-            result[0] = renderer.render(nodeIndices);
-            latch.countDown();
-        });
-
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "Rendering timeout");
-        assertNotNull(result[0]);
-        assertTrue(result[0] instanceof Group);
-        
-        var group = (Group) result[0];
         assertEquals(100, group.getChildren().size(), "Should have 100 MeshView instances");
+    }
+
+    private Group render(OctreeNodeMeshRenderer.Strategy strategy) {
+        var renderer = new OctreeNodeMeshRenderer(MAX_DEPTH, strategy);
+        var group = renderer.render(generateNodeIndices(100, MAX_DEPTH));
+        assertNotNull(group);
+        return group;
     }
 
     /**
      * Benchmark a specific rendering strategy.
      */
-    private void benchmarkStrategy(OctreeNodeMeshRenderer.Strategy strategy, List<Integer> nodeIndices) 
-            throws InterruptedException {
-        
+    private void benchmarkStrategy(OctreeNodeMeshRenderer.Strategy strategy, List<Integer> nodeIndices) {
+
         var renderer = new OctreeNodeMeshRenderer(MAX_DEPTH, strategy);
 
         // Warmup
         for (int i = 0; i < 3; i++) {
-            var latch = new CountDownLatch(1);
-            Platform.runLater(() -> {
-                renderer.render(nodeIndices);
-                latch.countDown();
-            });
-            latch.await(5, TimeUnit.SECONDS);
+            renderer.render(nodeIndices);
         }
 
         // Measure
         int iterations = 10;
         long totalTime = 0;
-        int[] sceneGraphNodes = {0};
+        int sceneGraphNodes = 0;
 
         for (int i = 0; i < iterations; i++) {
-            var latch = new CountDownLatch(1);
-            long[] iterationTime = {0};
-
-            Platform.runLater(() -> {
-                long start = System.nanoTime();
-                var group = renderer.render(nodeIndices);
-                long end = System.nanoTime();
-
-                iterationTime[0] = end - start;
-                sceneGraphNodes[0] = countSceneGraphNodes(group);
-                latch.countDown();
-            });
-
-            latch.await(5, TimeUnit.SECONDS);
-            totalTime += iterationTime[0];
+            long start = System.nanoTime();
+            var group = renderer.render(nodeIndices);
+            totalTime += System.nanoTime() - start;
+            sceneGraphNodes = countSceneGraphNodes(group);
         }
 
         double avgTimeMs = (totalTime / iterations) / 1_000_000.0;
 
         System.out.printf("  %s: %.2f ms (avg), %d scene graph nodes%n",
-            strategy.name().toLowerCase(), avgTimeMs, sceneGraphNodes[0]);
+            strategy.name().toLowerCase(), avgTimeMs, sceneGraphNodes);
     }
 
     /**
@@ -241,7 +158,7 @@ public class OctreeNodeMeshRendererBenchmark {
             for (int i = 0; i < levelNodeCount; i++) {
                 int stride = nodeCountAtLevel / levelNodeCount;
                 int nodeIndex = firstNodeAtLevel + (i * stride);
-                
+
                 // Ensure we don't exceed actual node count at this level
                 if (nodeIndex < firstNodeAtLevel + nodeCountAtLevel) {
                     indices.add(nodeIndex);

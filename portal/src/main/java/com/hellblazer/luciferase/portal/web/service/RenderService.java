@@ -230,6 +230,17 @@ public class RenderService {
         return holder;
     }
 
+    /**
+     * The voxel of a position in [0, 1] space on a grid of {@code gridResolution} cells a side; a position outside
+     * that space goes to the nearest edge voxel.
+     */
+    static Point3i toVoxel(Point3f pos, int gridResolution) {
+        int x = Math.max(0, Math.min(gridResolution - 1, (int) (pos.x * gridResolution)));
+        int y = Math.max(0, Math.min(gridResolution - 1, (int) (pos.y * gridResolution)));
+        int z = Math.max(0, Math.min(gridResolution - 1, (int) (pos.z * gridResolution)));
+        return new Point3i(x, y, z);
+    }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
     private RenderHolder createESVT(Object spatialIndex, int maxDepth, int gridResolution) {
         // Extract positions and build ESVT from voxels (like ESVO)
@@ -243,14 +254,9 @@ public class RenderService {
 
         // Convert positions to voxel coordinates
         for (var pos : positions) {
-            int x = (int) (pos.x * gridResolution);
-            int y = (int) (pos.y * gridResolution);
-            int z = (int) (pos.z * gridResolution);
-            x = Math.max(0, Math.min(gridResolution - 1, x));
-            y = Math.max(0, Math.min(gridResolution - 1, y));
-            z = Math.max(0, Math.min(gridResolution - 1, z));
-            voxels.add(new Point3i(x, y, z));
-            uniqueVoxels.add(x + "," + y + "," + z);
+            var voxel = toVoxel(pos, gridResolution);
+            voxels.add(voxel);
+            uniqueVoxels.add(voxel.x + "," + voxel.y + "," + voxel.z);
         }
 
         log.info("createESVT: created {} voxels ({} unique) from positions, maxDepth={}, gridRes={}",
@@ -296,13 +302,7 @@ public class RenderService {
 
         // Convert positions to voxel coordinates
         for (var pos : positions) {
-            int x = (int) (pos.x * gridResolution);
-            int y = (int) (pos.y * gridResolution);
-            int z = (int) (pos.z * gridResolution);
-            x = Math.max(0, Math.min(gridResolution - 1, x));
-            y = Math.max(0, Math.min(gridResolution - 1, y));
-            z = Math.max(0, Math.min(gridResolution - 1, z));
-            voxels.add(new Point3i(x, y, z));
+            voxels.add(toVoxel(pos, gridResolution));
         }
 
         var result = esvoBridgeFactory.get().buildFromVoxels(voxels, maxDepth, gridResolution);
