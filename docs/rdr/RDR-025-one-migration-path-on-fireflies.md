@@ -618,7 +618,7 @@ are not:
 | Made by | Form | Why it repeats |
 |---|---|---|
 | `entity/StringEntityIDGenerator.java:29` | A prefix and a counter | Each process counts from 0 |
-| Counted names in `distributed/grid/GridMultiBubbleSimulation.java:529`, `bubble/EntityPopulationManager.java:111`, `viz/EntityVisualizationServer.java:491-539`, `examples/TwoNodeExample.java:414`, `examples/benchmarks/SimpleCapacityNode.java:160`, `SimpleMigrationNode.java:156`, `:180` | `"entity-" + i` and the like | The same |
+| Counted names in `distributed/grid/GridMultiBubbleSimulation.java:529`, `bubble/EntityPopulationManager.java:111`, `viz/EntityVisualizationServer.java:491-539`, `examples/TwoNodeExample.java:414`, `examples/benchmarks/SimpleCapacityNode.java:160`, `SimpleMigrationNode.java:110` | `"entity-" + i` and the like, in the last one hashed to a UUID | The same |
 | `viz/PredatorPreyGridSimulation.java:1625`, `behavior/Offspring.java:44` | A UUID drawn from a seed, or mixed from the seed, the parent and the tick | Two nodes with one seed draw the same values |
 | `entity/DistributedIDGenerator.java:39-62`, no user in `src/main` | A 16-bit node prefix and a counter | The counter starts again at a restart, and somebody has to hand out the prefixes |
 
