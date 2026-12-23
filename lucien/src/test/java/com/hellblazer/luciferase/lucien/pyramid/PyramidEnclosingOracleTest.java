@@ -5,13 +5,12 @@ import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
-import com.hellblazer.luciferase.lucien.tetree.Tet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
-import javax.vecmath.Point3i;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
@@ -20,17 +19,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@code PyramidIndex.enclosing(Spatial)} against a scan: the finest occupied node whose cell, a pyramid or a
- * tetrahedron, holds the volume's bounding box.
+ * {@code PyramidIndex.enclosing(Spatial)} against a scan. A node is a candidate when it is the one the box's centre is
+ * filed in at the node's level, seen by inserting a point there into an empty index, and its cube holds the box; the
+ * finest candidate is the answer. A third of the cube is in neither root pyramid, and positions there are filed by
+ * their cube.
  *
  * @author hal.hildebrand
  */
 @Timeout(120)
 class PyramidEnclosingOracleTest {
-
-    private static final int[][] TET_FACES = { { 0, 1, 2 }, { 0, 1, 3 }, { 0, 2, 3 }, { 1, 2, 3 } };
-    /** Corners 0 to 3 are the base, in the order 0, 1, 3, 2 around it; corner 4 is the apex. */
-    private static final int[][] PYRAMID_FACES = { { 0, 1, 3 }, { 0, 1, 4 }, { 1, 3, 4 }, { 3, 2, 4 }, { 2, 0, 4 } };
 
     @Test
     void theFinestOccupiedCellThatHoldsTheBoxIsFound() {
@@ -48,6 +45,7 @@ class PyramidEnclosingOracleTest {
 
         var wrong = new ArrayList<String>();
         var found = 0;
+        var foundOutside = 0;
         var foundLevels = new HashSet<Byte>();
         for (int i = 0; i < 4000; i++) {
             var at = positions.get(random.nextInt(positions.size()));
@@ -62,10 +60,14 @@ class PyramidEnclosingOracleTest {
             }
             var box = new Spatial.aabb(low[0], low[1], low[2], high[0], high[1], high[2]);
 
+            var middle = new Point3f((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2);
             var expected = -1;
+            var filedAt = new HashMap<Byte, PyramidKey>();
             for (var node : nodes) {
-                if (node.sfcIndex().getLevel() > expected && holds(node.sfcIndex(), low, high)) {
-                    expected = node.sfcIndex().getLevel();
+                var key = node.sfcIndex();
+                if (key.getLevel() > expected && cubeHolds(key, low, high)
+                && key.equals(filedAt.computeIfAbsent(key.getLevel(), level -> filedIn(middle, level)))) {
+                    expected = key.getLevel();
                 }
             }
             var enclosing = index.enclosing(box);
@@ -76,57 +78,41 @@ class PyramidEnclosingOracleTest {
                 continue;
             }
             var key = enclosing.sfcIndex();
-            if (key.getLevel() != expected || !holds(key, low, high)) {
+            if (key.getLevel() != expected || !cubeHolds(key, low, high)) {
                 wrong.add(box + ": " + key + " of level " + key.getLevel() + ", not " + expected);
                 continue;
             }
             found++;
             foundLevels.add(key.getLevel());
+            // z strictly between x and y: in neither root pyramid
+            if (middle.z > Math.min(middle.x, middle.y) && middle.z < Math.max(middle.x, middle.y)) {
+                foundOutside++;
+            }
         }
         assertEquals(List.of(), wrong.stream().limit(5).toList(), wrong.size() + " boxes differ");
         assertTrue(found > 500, "boxes with an enclosing node: " + found);
+        assertTrue(foundOutside > 100, "boxes found in the third outside the root pyramids: " + foundOutside);
         assertTrue(foundLevels.size() >= 4, "levels found: " + foundLevels);
     }
 
-    /** Whether the key's cell holds the box: the root is the whole cube. */
-    private static boolean holds(PyramidKey key, float[] low, float[] high) {
-        if (key.getLevel() == 0) {
-            var edge = Constants.lengthAtLevel((byte) 0);
-            return low[0] >= 0 && low[1] >= 0 && low[2] >= 0 && high[0] <= edge && high[1] <= edge && high[2] <= edge;
+    /** The key a point inserted at the position at this level is filed under. */
+    private static PyramidKey filedIn(Point3f position, byte level) {
+        var probe = new PyramidIndex<LongEntityID, String>(new SequentialLongIDGenerator());
+        probe.insert(new LongEntityID(0), position, level, "probe");
+        return probe.nodes().findFirst().orElseThrow().sfcIndex();
+    }
+
+    /** Whether the cube of the key's cell holds the box: the root is the whole cube. */
+    private static boolean cubeHolds(PyramidKey key, float[] low, float[] high) {
+        float x = 0, y = 0, z = 0, edge = Constants.lengthAtLevel((byte) 0);
+        if (key.getLevel() > 0) {
+            var element = PyramidIndex.elementFromKey(key);
+            x = element.x();
+            y = element.y();
+            z = element.z();
+            edge = element.length();
         }
-        var element = PyramidIndex.elementFromKey(key);
-        Point3i[] vertices;
-        int[][] faces;
-        if (element instanceof Tet tet) {
-            vertices = tet.coordinates();
-            faces = TET_FACES;
-        } else {
-            vertices = ((Pyramid) element).coordinates();
-            faces = PYRAMID_FACES;
-        }
-        double cx = 0, cy = 0, cz = 0;
-        for (var v : vertices) {
-            cx += v.x / (double) vertices.length;
-            cy += v.y / (double) vertices.length;
-            cz += v.z / (double) vertices.length;
-        }
-        for (var face : faces) {
-            var a = vertices[face[0]];
-            var b = vertices[face[1]];
-            var c = vertices[face[2]];
-            double ux = b.x - (double) a.x, uy = b.y - (double) a.y, uz = b.z - (double) a.z;
-            double vx = c.x - (double) a.x, vy = c.y - (double) a.y, vz = c.z - (double) a.z;
-            double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-            var inward = Math.signum(nx * (cx - a.x) + ny * (cy - a.y) + nz * (cz - a.z));
-            for (int i = 0; i < 8; i++) {
-                double x = (i & 1) == 0 ? low[0] : high[0];
-                double y = (i & 2) == 0 ? low[1] : high[1];
-                double z = (i & 4) == 0 ? low[2] : high[2];
-                if (inward * (nx * (x - a.x) + ny * (y - a.y) + nz * (z - a.z)) < 0) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        return low[0] >= x && low[1] >= y && low[2] >= z && high[0] <= x + edge && high[1] <= y + edge
+        && high[2] <= z + edge;
     }
 }
