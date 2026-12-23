@@ -153,7 +153,7 @@ The drivers were run end to end later the same day, below.
 | 240 s | 12800 | 96990 | 84190 | 181180 | 755 | 3.3, 2.4 | OK |
 | 240 s | 25600 | 55928 | 55928 | 111856 | 466 | 2.3, 2.6 | OK |
 
-The measured limit on this host is 25600 entities: the total there is below the total at 12800 in the same time. In 60 s Node2 takes all 25600 in and has sent none back when the window ends; with 240 s both nodes send, so nothing is lost and the 60 s zero is the window, not a failed transfer. Where the time goes in a tick was not profiled. The extended driver's 51200 and 102400 steps were not run.
+The measured limit on this host is 25600 entities: the total there is below the total at 12800 in the same time. In 60 s Node2 takes all 25600 in and has sent none back when the window ends; with 240 s both nodes send 55928, so the 60 s zero is the window and not a node that cannot send. The last `ENTITY_COUNT` of the two nodes added up to the entity count in the last step of each driver run (the logs of earlier steps are overwritten). Where the time goes in a tick was not profiled. The extended driver's 51200 and 102400 steps were not run.
 
 ---
 
