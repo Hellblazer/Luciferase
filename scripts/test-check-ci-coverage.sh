@@ -949,6 +949,23 @@ expect "an @EnabledIf GPU probe is a gate" 1 "$D" "'p.GpuTest' is gated on a GPU
 gpu_case gpuprobe 'class GpuTest { @Test void a() { if (CL10.clGetDeviceIDs(p, t, d, n) != 0) { log(); } } }'
 gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
 expect "a test that queries the OpenCL devices itself is gated" 1 "$D" "'p.GpuTest' is gated on a GPU"
+gpu_case gpuannot 'class GpuTest { @Test @GPUTest void a() {} }'
+gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+expect "the repo's @GPUTest annotation is a gate" 1 "$D" "'p.GpuTest' is gated on a GPU .*GPUTest"
+gpu_case gpuannotq '@p.gpu.GPUTest(vendor = GPUVendor.NVIDIA) class GpuTest { @Test void a() {} }'
+gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+expect "a qualified class-level @GPUTest with arguments is a gate" 1 "$D" "'p.GpuTest' is gated on a GPU .*GPUTest"
+gpu_case gpuext '@ExtendWith(GPUTestExtension.class) class GpuTest { @Test void a() {} }'
+gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+expect "the extension behind @GPUTest is a gate" 1 "$D" "'p.GpuTest' is gated on a GPU .*GPUTestExtension"
+for base in OpenCLHeadlessTest GPUComputeHeadlessTest CICompatibleGPUTest GLComputeHeadlessTest; do
+  gpu_case "gpubase$base" "class GpuTest extends $base { @Test void a() {} }"
+  gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+  expect "extending the framework's $base is a gate" 1 "$D" "'p.GpuTest' is gated on a GPU .*$base"
+done
+gpu_case gpuother 'class GpuTest extends GLComputeTestSupport { @Test @GPUTestimony void a() {} }'
+gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+expect "a longer annotation name and the repo's Mesa base class are no gate" 0 "$D" "GPU-gated classes=0 "
 gpu_case gputext '// needs RUN_GPU_TESTS and clGetDeviceIDs
 class GpuTest { @Test void a() { assertTrue(x, "OpenCL GPU_VENDOR isGPUAvailable"); } }'
 expect "the names in a comment or a message are no gate" 0 "$D" "GPU-gated classes=0 "

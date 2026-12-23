@@ -1,5 +1,5 @@
 {
-  "about": "The test classes the weekly GPU run (.github/workflows/weekly-gpu.yml) executes, with the number of each one's tests that must execute and the number that skip on hellmini (Apple GPU), and the GPU test classes of render and portal it does not run, with the reason (Luciferase-8znoq.71). scripts/gpu_test_floors.py checks the counts exactly; scripts/check_ci_coverage.py fails on a GPU-gated class named in neither map. Change an entry when the tests change, never to make a run pass.",
+  "about": "The test classes the weekly GPU run (.github/workflows/weekly-gpu.yml) executes, with the number of each one's tests that must execute and the number that skip on hellmini (Apple GPU), and the GPU test classes of render and portal it does not run, with the reason (Luciferase-8znoq.71). scripts/gpu_test_floors.py checks the counts exactly; scripts/check_ci_coverage.py fails on a GPU-gated class named in neither map (its check 17 says which gates it reads). Change an entry when the tests change, never to make a run pass.",
   "classes": {
     "com.hellblazer.luciferase.esvo.gpu.DAGOpenCLRendererBuilderTreeTest": {
       "executed": 4,
@@ -62,7 +62,7 @@
       "skipped": 0
     },
     "com.hellblazer.luciferase.esvo.performance.ESVOPerformanceBenchmark": {
-      "executed": 1,
+      "executed": 2,
       "skipped": 0
     },
     "com.hellblazer.luciferase.esvo.performance.ESVOvsESVTGPUBenchmark": {

@@ -16,8 +16,14 @@
  */
 package com.hellblazer.luciferase.esvo.performance;
 
-import com.hellblazer.luciferase.esvt.gpu.ESVTKernels;
+import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
+import com.hellblazer.luciferase.esvo.core.ESVORay;
+import com.hellblazer.luciferase.esvo.core.ESVOTraversal;
 import com.hellblazer.luciferase.esvo.gpu.ESVOKernels;
+import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
+import com.hellblazer.luciferase.esvt.gpu.ESVTKernels;
+import com.hellblazer.luciferase.esvt.traversal.ESVTRay;
+import com.hellblazer.luciferase.esvt.traversal.ESVTTraversal;
 import com.hellblazer.luciferase.gpu.test.support.TestSupportMatrix;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -31,6 +37,9 @@ import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
@@ -47,9 +56,14 @@ import static org.lwjgl.opencl.CL10.*;
  *   <li>ESVT: 8-way Bey tetrahedral subdivision with contours</li>
  * </ul>
  *
- * <p>With an OpenCL GPU both kernels must compile, and every traversal must end each ray as a hit or a miss, with some
- * hits at finite distances: a kernel that does not build, a call that fails or a tree the kernel cannot read fails the
- * test (Luciferase-8znoq.71). With no GPU the test is skipped.
+ * <p>With an OpenCL GPU the test fails when a kernel does not build, a call fails, a tree has a child index outside its
+ * nodes or a node no parent points at (the host reads the pointers as the kernel does, before the upload), a ray ends as
+ * anything but a hit or a miss, or the kernel and the CPU reader disagree about the same tree on the first
+ * {@value #SAMPLE_RAYS} rays (Luciferase-8znoq.71). With no GPU the test is skipped.
+ *
+ * <p>Both formats hold the same topology. The ESVT root is a tetrahedron of type 0, a sixth of the cube, so it takes
+ * fewer hits than the ESVO tree. An ESVO child pointer is 14 bits and these trees have no far pointers, so a deeper tree
+ * has fewer children per node: every child at depth 4, four at depth 6, three at depth 8.
  *
  * <p>Run with: {@code RUN_GPU_TESTS=true mvn test -Dtest=ESVOvsESVTGPUBenchmark}
  *
@@ -66,9 +80,16 @@ public class ESVOvsESVTGPUBenchmark {
     private static final int[] TREE_DEPTHS = {4, 6, 8};
     private static final int WARMUP_ITERATIONS = 3;
     private static final int BENCHMARK_ITERATIONS = 10;
-    /** A child offset has 14 bits and the hand-made trees have no far pointers, so a tree stays under 2^14 nodes. */
-    private static final int MAX_NODES = 1 << 14;
+    /** Children of each node with children, by tree depth: every leaf is at the depth, and offsets stay under 2^14. */
+    private static final Map<Integer, Integer> FAN_OUT = Map.of(4, 8, 6, 4, 8, 3);
     private static final float RAY_T_MAX = 10.0f;
+    /** The rays the CPU reader traces too; every ray count starts with them. */
+    private static final int SAMPLE_RAYS = 1_000;
+    /** Fewest of those the reader must hit, so that agreeing with it says something. */
+    private static final int MIN_SAMPLE_HITS = 10;
+    /** The reader's t of a ray runs from 0 to 1 along this much of the unit direction. */
+    private static final float ESVO_SPAN = 8.0f;
+    private static final float T_TOLERANCE = 1e-3f;
 
     private TestSupportMatrix supportMatrix;
     private long clContext;
@@ -234,13 +255,24 @@ public class ESVOvsESVTGPUBenchmark {
 
         var results = new ArrayList<ComparisonResult>();
 
+        var nodeCounts = new HashSet<Integer>();
         for (int depth : TREE_DEPTHS) {
+            var shape = shape(depth);
+            var esvo = esvoWords(shape);
+            var esvt = esvtWords(shape);
+            assertTrue(nodeCounts.add(shape.length), "depth " + depth + " is the same tree as another depth");
+            checkReadable("ESVO depth " + depth, esvo, 0x3FFF);
+            checkReadable("ESVT depth " + depth, esvt, 0x7FFF);
+            var sample = generateRays(SAMPLE_RAYS);
+            var esvoReader = readEsvo(esvo, sample);
+            var esvtReader = readEsvt(esvt, sample);
+
             System.out.println("-".repeat(60));
             System.out.printf("Tree Depth: %d%n", depth);
             System.out.println("-".repeat(60));
 
             for (int rayCount : RAY_COUNTS) {
-                var result = runComparison(rayCount, depth);
+                var result = runComparison(rayCount, depth, esvo, esvt, esvoReader, esvtReader);
                 results.add(result);
                 printResult(result);
             }
@@ -253,7 +285,8 @@ public class ESVOvsESVTGPUBenchmark {
         printSummary(results);
     }
 
-    private ComparisonResult runComparison(int rayCount, int depth) {
+    private ComparisonResult runComparison(int rayCount, int depth, int[] octreeData, int[] esvtData,
+                                           float[] esvoReader, float[] esvtReader) {
         try (var stack = MemoryStack.stackPush()) {
             IntBuffer errcode = stack.mallocInt(1);
 
@@ -267,16 +300,14 @@ public class ESVOvsESVTGPUBenchmark {
                 rayBuffer, errcode);
             checkError(errcode.get(0), "create ray buffer");
 
-            // Generate and upload ESVO octree
-            int[] octreeData = generateOctree(depth);
+            // Upload the ESVO octree
             IntBuffer octreeBuffer = MemoryUtil.memAllocInt(octreeData.length);
             octreeBuffer.put(octreeData).flip();
             long clOctreeBuffer = clCreateBuffer(clContext, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
                 octreeBuffer, errcode);
             checkError(errcode.get(0), "create octree buffer");
 
-            // Generate and upload ESVT tree
-            int[] esvtData = generateESVTTree(depth);
+            // Upload the ESVT tree
             IntBuffer esvtBuffer = MemoryUtil.memAllocInt(esvtData.length);
             esvtBuffer.put(esvtData).flip();
             long clEsvtBuffer = clCreateBuffer(clContext, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
@@ -294,11 +325,11 @@ public class ESVOvsESVTGPUBenchmark {
 
             long esvoTimeNs = benchmarkKernel(esvoKernel, clRayBuffer, clOctreeBuffer,
                 clContourBuffer, clResultBuffer, clNormalBuffer, rayCount, depth, octreeData.length / 2);
-            checkResults("ESVO", depth, clResultBuffer, clNormalBuffer, rayCount);
+            checkResults("ESVO", depth, clResultBuffer, clNormalBuffer, rayCount, esvoReader);
 
             long esvtTimeNs = benchmarkKernel(esvtKernel, clRayBuffer, clEsvtBuffer,
                 clContourBuffer, clResultBuffer, clNormalBuffer, rayCount, depth, -1);
-            checkResults("ESVT", depth, clResultBuffer, clNormalBuffer, rayCount);
+            checkResults("ESVT", depth, clResultBuffer, clNormalBuffer, rayCount, esvtReader);
 
             // Cleanup
             clReleaseMemObject(clRayBuffer);
@@ -317,32 +348,42 @@ public class ESVOvsESVTGPUBenchmark {
     }
 
     /**
-     * Every ray ended as a hit or a miss, some hit, and each hit has a distance within the ray. The w of the normal is the
-     * status: 0 miss, 1 hit, and for ESVO 2 a stack that overflowed and 3 an index the tree does not have.
+     * Every ray ended as a hit or a miss with each hit's distance within the ray, and the first rays ended as the CPU
+     * reader has them on the same nodes: {@code reader} holds its distance for each, NaN for a miss. The w of the normal
+     * is the status: 0 miss, 1 hit, and for ESVO 2 a stack that overflowed and 3 an index the tree does not have.
      */
-    private void checkResults(String name, int depth, long resultBuffer, long normalBuffer, int rayCount) {
+    private void checkResults(String name, int depth, long resultBuffer, long normalBuffer, int rayCount,
+                              float[] reader) {
         var results = MemoryUtil.memAllocFloat(rayCount * 4);
         var normals = MemoryUtil.memAllocFloat(rayCount * 4);
         try {
             checkError(clEnqueueReadBuffer(clQueue, resultBuffer, true, 0, results, null, null), "read results");
             checkError(clEnqueueReadBuffer(clQueue, normalBuffer, true, 0, normals, null, null), "read normals");
             var context = name + " depth " + depth + ", " + rayCount + " rays";
-            int hits = 0;
-            float nearest = Float.MAX_VALUE, farthest = 0.0f;
+            int sample = Math.min(rayCount, reader.length);
+            int readerHits = 0, hitOrMiss = 0, distance = 0;
             for (int i = 0; i < rayCount; i++) {
                 float status = normals.get(i * 4 + 3);
                 assertTrue(status == 0.0f || status == 1.0f, context + ": ray " + i + " has status " + status);
+                float t = results.get(i * 4 + 3);
                 if (status == 1.0f) {
-                    float t = results.get(i * 4 + 3);
                     assertTrue(t > 0.0f && t <= RAY_T_MAX, context + ": ray " + i + " hit at distance " + t);
-                    nearest = Math.min(nearest, t);
-                    farthest = Math.max(farthest, t);
-                    hits++;
+                }
+                if (i < sample) {
+                    boolean expected = !Float.isNaN(reader[i]);
+                    readerHits += expected ? 1 : 0;
+                    if (expected != (status == 1.0f)) {
+                        hitOrMiss++;
+                    } else if (expected && Math.abs(t - reader[i]) > T_TOLERANCE) {
+                        distance++;
+                    }
                 }
             }
-            assertTrue(hits > 0, context + ": no ray hit the tree");
-            // the ESVT kernel reports a root it cannot read as a hit of every ray at one fixed distance
-            assertTrue(nearest < farthest, context + ": all " + hits + " hits are at distance " + nearest);
+            log.info("{}: the reader hits {} of {} sampled rays; {} differ in hit or miss, {} in distance", context,
+                     readerHits, sample, hitOrMiss, distance);
+            assertTrue(readerHits >= MIN_SAMPLE_HITS, context + ": the reader hits only " + readerHits);
+            assertEquals(0, hitOrMiss, context + ": rays the kernel and the reader disagree on, hit or miss");
+            assertEquals(0, distance, context + ": hits the kernel puts elsewhere than the reader");
         } finally {
             MemoryUtil.memFree(results);
             MemoryUtil.memFree(normals);
@@ -436,151 +477,133 @@ public class ESVOvsESVTGPUBenchmark {
         return rays;
     }
 
-    private int[] generateOctree(int maxDepth) {
-        // Generate a balanced octree with 2 ints per node (childDescriptor, contourDescriptor)
-        var nodeList = new ArrayList<int[]>();
+    /**
+     * A node of the tree both formats hold, in level order: its children are the nodes from {@code firstChild} on, one per
+     * set bit of {@code childMask}, and {@code leafMask} marks the ones that are leaves.
+     */
+    private record Shape(int childMask, int leafMask, int firstChild) {}
+
+    /** The tree of the depth: {@code FAN_OUT} children in random slots at every node above it. */
+    private static Shape[] shape(int depth) {
+        int fanOut = FAN_OUT.get(depth);
+        int total = 0;
+        for (int level = 0, width = 1; level <= depth; level++, width *= fanOut) {
+            total += width;
+        }
         var random = new Random(42);
+        var shape = new Shape[total];
+        Arrays.fill(shape, new Shape(0, 0, 0));
+        int levelStart = 0, next = 1;
+        for (int level = 0, width = 1; level < depth; level++, width *= fanOut) {
+            for (int i = levelStart; i < levelStart + width; i++) {
+                int mask = 0;
+                while (Integer.bitCount(mask) < fanOut) {
+                    mask |= 1 << random.nextInt(8);
+                }
+                shape[i] = new Shape(mask, level == depth - 1 ? mask : 0, next);
+                next += fanOut;
+            }
+            levelStart += width;
+        }
+        return shape;
+    }
 
-        // Root node
-        nodeList.add(new int[]{0, 0});
+    /** The tree as ESVO nodes, 2 ints each, a leaf as OctreeBuilder writes a voxel. */
+    private static int[] esvoWords(Shape[] shape) {
+        var words = new int[shape.length * 2];
+        for (int i = 0; i < shape.length; i++) {
+            var s = shape[i];
+            var node = s.childMask() == 0
+                       ? new ESVONodeUnified((byte) 0xFF, (byte) 0, false, 0, (byte) 0, 0)
+                       : new ESVONodeUnified((byte) s.leafMask(), (byte) s.childMask(), false, s.firstChild() - i,
+                                             (byte) 0, 0);
+            words[i * 2] = node.getChildDescriptor();
+            words[i * 2 + 1] = node.getContourDescriptor();
+        }
+        return words;
+    }
 
-        // BFS to build tree
-        var queue = new ArrayList<int[]>(); // [nodeIndex, depth]
-        queue.add(new int[]{0, 0});
-
-        int maxNodes = MAX_NODES;
-
-        while (!queue.isEmpty() && nodeList.size() < maxNodes) {
-            var entry = queue.remove(0);
-            int nodeIndex = entry[0];
-            int depth = entry[1];
-
-            boolean makeLeaf = depth >= maxDepth ||
-                              random.nextFloat() > 0.85 ||
-                              nodeList.size() + 8 > maxNodes;
-
-            if (makeLeaf) {
-                // Leaf node: a voxel to the kernel (leafMask 0xFF)
-                nodeList.get(nodeIndex)[0] = 0x800000FF; // valid + voxel
-                nodeList.get(nodeIndex)[1] = random.nextInt(255) + 1;
-            } else {
-                // Internal node with 8 children
-                int firstChildIndex = nodeList.size();
-                int childPtr = firstChildIndex - nodeIndex;
-
-                nodeList.get(nodeIndex)[0] = 0x80000000 | (childPtr << 17) | (0xFF << 8) | 0x00;
-                nodeList.get(nodeIndex)[1] = 0;
-
-                for (int j = 0; j < 8; j++) {
-                    nodeList.add(new int[]{0, 0});
-                    queue.add(new int[]{firstChildIndex + j, depth + 1});
+    /** The tree as ESVT nodes under a root of type 0; each child's type follows from its parent's and its slot. */
+    private static int[] esvtWords(Shape[] shape) {
+        var words = new int[shape.length * 2];
+        var types = new byte[shape.length];
+        for (int i = 0; i < shape.length; i++) {
+            var s = shape[i];
+            var node = new ESVTNodeUnified(types[i]);
+            if (s.childMask() != 0) {
+                node.setChildMask(s.childMask());
+                node.setLeafMask(s.leafMask());
+                node.setChildPtr(s.firstChild() - i);
+                for (int slot = 0, child = s.firstChild(); slot < 8; slot++) {
+                    if ((s.childMask() & (1 << slot)) != 0) {
+                        types[child++] = node.getChildType(slot);
+                    }
                 }
             }
+            words[i * 2] = node.getChildDescriptor();
+            words[i * 2 + 1] = node.getContourDescriptor();
         }
-
-        // Mark remaining as leaves
-        for (var entry : queue) {
-            int nodeIndex = entry[0];
-            if (nodeIndex < nodeList.size()) {
-                nodeList.get(nodeIndex)[0] = 0x800000FF;
-                nodeList.get(nodeIndex)[1] = random.nextInt(255) + 1;
-            }
-        }
-
-        // Flatten to int array
-        int[] result = new int[nodeList.size() * 2];
-        for (int i = 0; i < nodeList.size(); i++) {
-            result[i * 2] = nodeList.get(i)[0];
-            result[i * 2 + 1] = nodeList.get(i)[1];
-        }
-
-        return result;
+        return words;
     }
 
-    private int[] generateESVTTree(int maxDepth) {
-        // Generate ESVT tree (same structure as octree but with tet type in contour descriptor)
-        var nodeList = new ArrayList<int[]>();
-        var random = new Random(42);
-
-        // Root node with type 0
-        nodeList.add(new int[]{0x80000000, 0}); // valid, type 0
-
-        var queue = new ArrayList<int[]>(); // [nodeIndex, depth, parentType, parentIndex, slot in the parent]
-        queue.add(new int[]{0, 0, 0, -1, 0});
-
-        int maxNodes = MAX_NODES;
-
-        while (!queue.isEmpty() && nodeList.size() < maxNodes) {
-            var entry = queue.remove(0);
-            int nodeIndex = entry[0];
-            int depth = entry[1];
-            int parentType = entry[2];
-
-            boolean makeLeaf = depth >= maxDepth ||
-                              random.nextFloat() > 0.85 ||
-                              nodeList.size() + 8 > maxNodes;
-
-            if (makeLeaf) {
-                // Leaf node - keep valid flag, set type; the kernel reads leaf-ness from the parent's leafMask
-                nodeList.get(nodeIndex)[0] = 0x80000000;
-                nodeList.get(nodeIndex)[1] = (parentType & 0x7) << 1; // type in bits 1-3
-                markLeaf(nodeList, entry);
-            } else {
-                // Internal node with 8 children (Bey subdivision)
-                int firstChildIndex = nodeList.size();
-                int childPtr = firstChildIndex - nodeIndex;
-
-                // childDescriptor: valid(1) | childptr(14) | far(1) | childmask(8) | leafmask(8)
-                nodeList.get(nodeIndex)[0] = 0x80000000 | (childPtr << 17) | (0xFF << 8) | 0x00;
-                // contourDescriptor: type in bits 1-3
-                nodeList.get(nodeIndex)[1] = (parentType & 0x7) << 1;
-
-                // Child type derivation based on Bey subdivision
-                int[] childTypes = getChildTypes(parentType);
-
-                for (int j = 0; j < 8; j++) {
-                    nodeList.add(new int[]{0x80000000, (childTypes[j] & 0x7) << 1});
-                    queue.add(new int[]{firstChildIndex + j, depth + 1, childTypes[j], nodeIndex, j});
-                }
+    /**
+     * Every child the kernel can reach is a node of the tree: the pointers are read as the kernel reads them (14 bits for
+     * ESVO, 15 for ESVT, none of them far), each child comes after its parent, and every node but the root is one child.
+     */
+    private static void checkReadable(String name, int[] words, int pointerMask) {
+        int nodes = words.length / 2;
+        var claimed = new boolean[nodes];
+        for (int i = 0; i < nodes; i++) {
+            int childMask = (words[i * 2] >>> 8) & 0xFF;
+            if (childMask == 0) {
+                continue;
+            }
+            assertEquals(0, words[i * 2] & 0x10000, name + ": node " + i + " has the far flag");
+            int first = i + ((words[i * 2] >>> 17) & pointerMask);
+            for (int child = first; child < first + Integer.bitCount(childMask); child++) {
+                assertTrue(child > i && child < nodes,
+                           name + ": node " + i + " points at node " + child + " of " + nodes);
+                assertFalse(claimed[child], name + ": node " + child + " has two parents");
+                claimed[child] = true;
             }
         }
-
-        // Mark remaining as leaves
-        for (var entry : queue) {
-            int nodeIndex = entry[0];
-            if (nodeIndex < nodeList.size()) {
-                nodeList.get(nodeIndex)[0] = 0x80000000;
-                markLeaf(nodeList, entry);
-            }
-        }
-
-        // Flatten to int array
-        int[] result = new int[nodeList.size() * 2];
-        for (int i = 0; i < nodeList.size(); i++) {
-            result[i * 2] = nodeList.get(i)[0];
-            result[i * 2 + 1] = nodeList.get(i)[1];
-        }
-
-        return result;
-    }
-
-    private static void markLeaf(ArrayList<int[]> nodeList, int[] entry) {
-        if (entry[3] >= 0) {
-            nodeList.get(entry[3])[0] |= 1 << entry[4];
+        for (int i = 1; i < nodes; i++) {
+            assertTrue(claimed[i], name + ": no node points at node " + i);
         }
     }
 
-    private int[] getChildTypes(int parentType) {
-        // PARENT_TYPE_TO_CHILD_TYPE from TetreeConnectivity
-        return switch (parentType) {
-            case 0 -> new int[]{0, 0, 0, 0, 4, 5, 2, 1};
-            case 1 -> new int[]{1, 1, 1, 1, 3, 2, 5, 0};
-            case 2 -> new int[]{2, 2, 2, 2, 0, 1, 4, 3};
-            case 3 -> new int[]{3, 3, 3, 3, 5, 4, 1, 2};
-            case 4 -> new int[]{4, 4, 4, 4, 2, 3, 0, 5};
-            case 5 -> new int[]{5, 5, 5, 5, 1, 0, 3, 4};
-            default -> new int[]{0, 0, 0, 0, 0, 0, 0, 0};
-        };
+    /** The distance of the CPU reader's hit for each ray, NaN for a miss. */
+    private static float[] readEsvo(int[] words, float[] rays) {
+        var nodes = new ESVONodeUnified[words.length / 2];
+        for (int i = 0; i < nodes.length; i++) {
+            nodes[i] = new ESVONodeUnified(words[i * 2], words[i * 2 + 1]);
+        }
+        var tree = new ESVOTraversal.Tree(nodes, new int[0]);
+        var distances = new float[rays.length / 8];
+        for (int i = 0; i < distances.length; i++) {
+            int o = i * 8;
+            var hit = ESVOTraversal.castRay(new ESVORay(rays[o], rays[o + 1], rays[o + 2], rays[o + 3] * ESVO_SPAN,
+                                                        rays[o + 4] * ESVO_SPAN, rays[o + 5] * ESVO_SPAN), tree);
+            distances[i] = hit.hit ? hit.t * ESVO_SPAN : Float.NaN;
+        }
+        return distances;
+    }
+
+    /** The distance of the CPU reader's hit for each ray, NaN for a miss. */
+    private static float[] readEsvt(int[] words, float[] rays) {
+        var nodes = new ESVTNodeUnified[words.length / 2];
+        for (int i = 0; i < nodes.length; i++) {
+            nodes[i] = new ESVTNodeUnified(words[i * 2], words[i * 2 + 1]);
+        }
+        var reader = ESVTTraversal.create();
+        var distances = new float[rays.length / 8];
+        for (int i = 0; i < distances.length; i++) {
+            int o = i * 8;
+            var hit = reader.castRay(new ESVTRay(rays[o], rays[o + 1], rays[o + 2], rays[o + 3], rays[o + 4],
+                                                 rays[o + 5]), nodes, 0);
+            distances[i] = hit.hit ? hit.t : Float.NaN;
+        }
+        return distances;
     }
 
     private void printResult(ComparisonResult result) {

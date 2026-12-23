@@ -1,6 +1,7 @@
 package com.hellblazer.luciferase.esvo.performance;
 
 import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
+import com.hellblazer.luciferase.esvo.core.ESVOTraversal;
 import com.hellblazer.luciferase.esvo.gpu.ESVOKernels;
 import com.hellblazer.luciferase.gpu.test.support.TestSupportMatrix;
 import com.hellblazer.luciferase.gpu.test.opencl.ESVODataStructures;
@@ -25,8 +26,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * 
  * Tests various workload sizes to identify the crossover point where GPU becomes beneficial.
  *
- * <p>With no OpenCL GPU only the CPU half runs. With one, a kernel that does not compile, a call that fails or a tree the
- * kernel cannot read fails the class: it used to log "GPU Available: false" and pass (Luciferase-8znoq.71). The CPU half
+ * <p>With no OpenCL GPU only the CPU half runs, unless {@code RUN_GPU_TESTS=true} promises one (the weekly GPU job does):
+ * then the class fails. With a device, a kernel that does not compile, a call that fails or a tree the kernel cannot
+ * read fails the class: it used to log "GPU Available: false" and pass (Luciferase-8znoq.71). The CPU half
  * is a simplified stand-in that follows one branch, so the speedup is not a like-for-like comparison.
  */
 @Tag("performance")
@@ -51,6 +53,7 @@ public class ESVOPerformanceBenchmark {
     void setup() {
         supportMatrix = new TestSupportMatrix();
         gpuAvailable = initializeGPU();
+        requireDeviceIfPromised(gpuAvailable, System.getenv("RUN_GPU_TESTS"));
         
         if (!gpuAvailable) {
             log.warn("GPU not available, will only run CPU benchmarks");
@@ -137,6 +140,7 @@ public class ESVOPerformanceBenchmark {
             OctreeNode[] octree = generateOctree(depth);
             log.info("Generated octree with depth {} ({} nodes)", depth, octree.length);
             var kernelTree = KernelTree.of(octree);
+            checkReadable(kernelTree);
             
             for (int rayCount : RAY_COUNTS) {
                 Ray[] rays = generateRays(rayCount);
@@ -211,6 +215,35 @@ public class ESVOPerformanceBenchmark {
             }
             return new KernelTree(nodes, far.stream().mapToInt(Integer::intValue).toArray());
         }
+    }
+
+    /** Every child of every node is a node of the tree, by the CPU reader's rule, far pointers included. */
+    private static void checkReadable(KernelTree tree) {
+        var reader = new ESVOTraversal.Tree(tree.nodes(), tree.farPointers());
+        for (int i = 0; i < tree.nodes().length; i++) {
+            for (int slot = 0; slot < 8; slot++) {
+                if (tree.nodes()[i].hasChild(slot)) {
+                    assertTrue(reader.childOf(i, slot) >= 0,
+                               "node " + i + " of " + tree.nodes().length + ": slot " + slot + " is outside the tree");
+                }
+            }
+        }
+    }
+
+    /** The weekly GPU job sets RUN_GPU_TESTS=true, which promises a device: without one the class must not pass. */
+    static void requireDeviceIfPromised(boolean found, String runGpuTests) {
+        if (!found && "true".equals(runGpuTests)) {
+            fail("RUN_GPU_TESTS=true and no OpenCL GPU: the GPU half of the benchmark cannot run");
+        }
+    }
+
+    @Test
+    @DisplayName("A missing device fails the class when RUN_GPU_TESTS promises one")
+    void aMissingDeviceFailsWhenOneIsPromised() {
+        assertThrows(AssertionError.class, () -> requireDeviceIfPromised(false, "true"));
+        assertDoesNotThrow(() -> requireDeviceIfPromised(false, null));
+        assertDoesNotThrow(() -> requireDeviceIfPromised(false, "false"));
+        assertDoesNotThrow(() -> requireDeviceIfPromised(true, "true"));
     }
 
     private long createBuffer(ByteBuffer data) {

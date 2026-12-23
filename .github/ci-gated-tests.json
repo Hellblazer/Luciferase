@@ -308,7 +308,7 @@
    "assumes": 0,
    "conditions": 0,
    "reasons": [],
-   "decision": "proposed: GPUPerformanceProfiler returns estimates from a model and touches no device, so the 20 tests of this class are no GPU coverage. 3 of them sit behind @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true) and skip on a GitHub runner. The class is tagged performance, so maven.yml, which excludes that tag, runs none of the 20. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 20 of its tests must execute there (.github/gpu-test-floors.json)."
+   "decision": "proposed: GPUPerformanceProfiler returns estimates from a model and touches no device, so the 20 tests of this class are no GPU coverage. 3 of them sit behind @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true) and skip on a GitHub runner. The class is tagged performance, so maven.yml, which excludes that tag, runs none of the 20; the weekly performance job (weekly-performance.yml, RUN_GPU_TESTS=true) runs all 23. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 20 of its tests must execute there (.github/gpu-test-floors.json)."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/gpu/test/GPUTestExtension.java": {
    "annotations": 0,
@@ -393,7 +393,7 @@
    "reasons": [
     "Test requires Apple GPU but detected "
    ],
-   "decision": "proposed: needs a device (OpenCL or OpenGL) or a vendor that GitHub runners lack. 12 @EnabledIfEnvironmentVariable gate(s) on individual tests: GPU_VENDOR (11), RUN_GPU_TESTS (1); a gated test skips unless that variable is set to the named value. The tests of the class that read no device carry no gate and run in CI. 1 hardware assumption(s) skip a test again when no device opens. The maven.yml test jobs set none of these variables. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 11 of its tests must execute there (.github/gpu-test-floors.json). The upload-time bound is a separate test tagged performance and wall-clock, which the job leaves out. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed)."
+   "decision": "proposed: needs a device (OpenCL or OpenGL) or a vendor that GitHub runners lack. 12 @EnabledIfEnvironmentVariable gate(s) on individual tests: GPU_VENDOR (11), RUN_GPU_TESTS (1); a gated test skips unless that variable is set to the named value. The tests of the class that read no device carry no gate and run in CI. 1 hardware assumption(s) skip a test again when no device opens. The maven.yml test jobs set none of these variables. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 11 of its tests must execute there (.github/gpu-test-floors.json). The upload-time bound is a separate test tagged performance and wall-clock, which that job leaves out and the weekly performance job (weekly-performance.yml, RUN_GPU_TESTS=true) runs. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed)."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/gpu/vendor/IntelGPUTest.java": {
    "annotations": 0,
@@ -417,7 +417,7 @@
    "assumes": 0,
    "conditions": 0,
    "reasons": [],
-   "decision": "proposed: needs a device (OpenCL or OpenGL) or a vendor that GitHub runners lack. 9 @EnabledIfEnvironmentVariable gate(s) on individual tests: RUN_GPU_TESTS (9); a gated test skips unless that variable is set to the named value. The tests of the class that read no device carry no gate and run in CI. The maven.yml test jobs set none of these variables. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 14 of its tests must execute there (.github/gpu-test-floors.json). The upload-time bound is a separate test tagged performance and wall-clock, which the job leaves out. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed)."
+   "decision": "proposed: needs a device (OpenCL or OpenGL) or a vendor that GitHub runners lack. 9 @EnabledIfEnvironmentVariable gate(s) on individual tests: RUN_GPU_TESTS (9); a gated test skips unless that variable is set to the named value. The tests of the class that read no device carry no gate and run in CI. The maven.yml test jobs set none of these variables. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 14 of its tests must execute there (.github/gpu-test-floors.json). The upload-time bound is a separate test tagged performance and wall-clock, which that job leaves out and the weekly performance job (weekly-performance.yml, RUN_GPU_TESTS=true) runs. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed)."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/gpu/vendor/NvidiaGPUTest.java": {
    "annotations": 0,
@@ -447,7 +447,7 @@
     "OpenCL not available",
     "OpenCL not available"
    ],
-   "decision": "proposed: needs a device (OpenCL or OpenGL) or a vendor that GitHub runners lack. 1 @EnabledIfEnvironmentVariable gate(s) on the class: RUN_GPU_TESTS (1); a gated test skips unless that variable is set to the named value. 5 hardware assumption(s) skip a test again when no device opens. The maven.yml test jobs set none of these variables. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 4 of its tests must execute there (.github/gpu-test-floors.json). The fps >= 10 bound is a test tagged performance and wall-clock, which the job leaves out. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed)."
+   "decision": "proposed: needs a device (OpenCL or OpenGL) or a vendor that GitHub runners lack. 1 @EnabledIfEnvironmentVariable gate(s) on the class: RUN_GPU_TESTS (1); a gated test skips unless that variable is set to the named value. 5 hardware assumption(s) skip a test again when no device opens. The maven.yml test jobs set none of these variables. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 4 of its tests must execute there (.github/gpu-test-floors.json). The fps >= 10 bound is a test tagged performance and wall-clock, which that job leaves out and the weekly performance job (weekly-performance.yml, RUN_GPU_TESTS=true) runs. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed)."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/opengl/ESVOGLComputeTest.java": {
    "annotations": 0,
@@ -476,7 +476,7 @@
    "reasons": [
     "GPU not available"
    ],
-   "decision": "proposed: needs an OpenCL device that GitHub runners lack: @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true) on the class and a device assumption. With a device both kernels must compile and every traversal must end each ray as a hit or a miss with some hits, or the test fails. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 1 of its tests must execute there (.github/gpu-test-floors.json)."
+   "decision": "proposed: needs an OpenCL device that GitHub runners lack: @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true) on the class and a device assumption. With a device both kernels must compile, every node of both hand-made trees must be a child of exactly one parent, every traversal must end each ray as a hit or a miss, and on 1,000 sampled rays the kernel must agree with the CPU reader of the same tree, or the test fails. The weekly performance job (weekly-performance.yml, RUN_GPU_TESTS=true) runs it too. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 1 of its tests must execute there (.github/gpu-test-floors.json)."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/performance/RealisticVoxelBenchmark.java": {
    "annotations": 0,
@@ -491,7 +491,7 @@
     "OpenCL not available",
     "OpenCL not available"
    ],
-   "decision": "proposed: GPU benchmark tagged performance; @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true) on the class, and three tests assume an OpenCL device. It checks that each frame of the resolution sweep has something drawn. Its wall-clock floor (fps >= 1) is a separate test tagged wall-clock, which the weekly job leaves out. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 4 of its tests must execute there (.github/gpu-test-floors.json)."
+   "decision": "proposed: GPU benchmark tagged performance; @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true) on the class, and three tests assume an OpenCL device. It checks that each timed frame of the resolution sweep has something drawn. Its wall-clock floor (fps >= 1) is a separate test tagged wall-clock, which the weekly GPU job leaves out and the weekly performance job (weekly-performance.yml, RUN_GPU_TESTS=true) runs. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 4 of its tests must execute there (.github/gpu-test-floors.json)."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/traversal/GPUAddressingModeTest.java": {
    "annotations": 1,
@@ -504,7 +504,7 @@
    "reasons": [
     "needs an OpenCL device, which the GitHub runners lack"
    ],
-   "decision": "proposed: the three tests that read no device (addressing-mode identification, DAG addressing mode, CPU traversal) run in CI, 3 executions. The four that render need an OpenCL device, which GitHub runners lack: the nested class that holds them carries the CI gate and an @EnabledIf probe (isGPUAvailable). They were @Disabled until 2026-12-23. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed). The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 7 of its tests must execute there (.github/gpu-test-floors.json)."
+   "decision": "proposed: the three tests that read no device (addressing-mode identification, DAG addressing mode, CPU traversal) run in CI, 3 executions. Four need an OpenCL device (one uploads a tree, three render it), which GitHub runners lack: the nested class that holds them carries the CI gate and an @EnabledIf probe (isGPUAvailable). They were @Disabled until 2026-12-23. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed). The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 7 of its tests must execute there (.github/gpu-test-floors.json)."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/validation/ESVOAlgorithmValidationTest.java": {
    "annotations": 0,
@@ -520,7 +520,7 @@
     "needs an OpenCL device; set RUN_GPU_TESTS=true",
     "no OpenCL device"
    ],
-   "decision": "proposed: the kernel-against-reader case needs an OpenCL device (RUN_GPU_TESTS=true) that GitHub runners lack; the timing case is tagged performance and wall-clock and gated the same way; the weekly job leaves it out. The class is no longer @Disabled: it builds trees with OctreeBuilder and draws them with ESVOOpenCLRenderer (the old hand-built kernel arguments and node layout no longer exist), and its CPU half (the reader against the geometry of a block on corner, outside, inside, boundary and axis rays) runs in CI. OpenCL works on Apple Silicon: 5 edge-case eyes, 0 pixels differ (2026-12-22, Apple OpenCL GPU; no other device tried). The zero direction clamp of the kernel is pinned in source by KernelDirectionClampPinTest, which CI runs. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 2 of its tests must execute there (.github/gpu-test-floors.json)."
+   "decision": "proposed: the kernel-against-reader case needs an OpenCL device (RUN_GPU_TESTS=true) that GitHub runners lack; the timing case is tagged performance and wall-clock and gated the same way; the weekly GPU job leaves it out and the weekly performance job (weekly-performance.yml, RUN_GPU_TESTS=true) runs it. The class is no longer @Disabled: it builds trees with OctreeBuilder and draws them with ESVOOpenCLRenderer (the old hand-built kernel arguments and node layout no longer exist), and its CPU half (the reader against the geometry of a block on corner, outside, inside, boundary and axis rays) runs in CI. OpenCL works on Apple Silicon: 5 edge-case eyes, 0 pixels differ (2026-12-22, Apple OpenCL GPU; no other device tried). The zero direction clamp of the kernel is pinned in source by KernelDirectionClampPinTest, which CI runs. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 2 of its tests must execute there (.github/gpu-test-floors.json)."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvt/gpu/ESVTGPUCPUParityTest.java": {
    "annotations": 0,
@@ -634,7 +634,7 @@
     "OpenCL not available",
     "OpenCL not available"
    ],
-   "decision": "proposed: needs a device (OpenCL or OpenGL) or a vendor that GitHub runners lack. 1 @EnabledIfEnvironmentVariable gate(s) on the class: RUN_GPU_TESTS (1); a gated test skips unless that variable is set to the named value. 6 hardware assumption(s) skip a test again when no device opens. The maven.yml test jobs set none of these variables. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 6 of its tests must execute there (.github/gpu-test-floors.json). The fps >= 10 bound is a test tagged performance and wall-clock, which the job leaves out. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed)."
+   "decision": "proposed: needs a device (OpenCL or OpenGL) or a vendor that GitHub runners lack. 1 @EnabledIfEnvironmentVariable gate(s) on the class: RUN_GPU_TESTS (1); a gated test skips unless that variable is set to the named value. 6 hardware assumption(s) skip a test again when no device opens. The maven.yml test jobs set none of these variables. The weekly GPU job (weekly-gpu.yml, hellmini, Apple GPU) runs it: exactly 6 of its tests must execute there (.github/gpu-test-floors.json). The fps >= 10 bound is a test tagged performance and wall-clock, which that job leaves out and the weekly performance job (weekly-performance.yml, RUN_GPU_TESTS=true) runs. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed)."
   },
   "render/src/test/java/com/hellblazer/luciferase/gpu/GLComputeTestSupport.java": {
    "annotations": 0,

@@ -11,7 +11,8 @@ counts what executed and what skipped, class by class, against .github/gpu-test-
    "not_run": {"<fully qualified class>": "<why the job does not run it>"}}
 
   list    print the classes, comma separated, for surefire's -Dtest: the floor file is the one
-          list of what the job runs.
+          list of what the job runs. maven.yml runs it on every pull request, so a malformed
+          entry or a class in both maps fails there and not on the next Saturday.
   check   read **/target/surefire-reports/TEST-*.xml under --root and exit 1 when a class's
           executed (tests minus skipped, its @Nested classes included) or skipped count differs
           from its entry, when any test failed or errored, when a report does not parse or when
@@ -20,7 +21,8 @@ counts what executed and what skipped, class by class, against .github/gpu-test-
           request, so the counts are exact in both directions.
 
 Exit 2: the floor file cannot be read or is not the shape above. scripts/check_ci_coverage.py
-checks that every GPU-gated test class of render and portal is in "classes" or "not_run".
+checks that every GPU-gated test class of render and portal (its check 17 says which gates
+it reads) is in "classes" or "not_run".
 Change an entry when the tests change; never to make a run pass.
 """
 import argparse

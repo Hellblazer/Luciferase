@@ -129,7 +129,7 @@ GPU tests are gated by environment variables read in the test sources:
 
 Do not run GPU tests in the sandbox. They need the sandbox disabled and real hardware.
 
-In CI the OpenCL tests run weekly on hellmini's Apple GPU (`.github/workflows/weekly-gpu.yml`; the classes, with the number of tests of each that must execute and skip, and the GPU test classes the job does not run are in `.github/gpu-test-floors.json`), and the OpenGL compute tests run under Mesa on GitHub runners.
+In CI the OpenCL tests run weekly on hellmini's Apple GPU (`.github/workflows/weekly-gpu.yml`; the classes, with the number of tests of each that must execute and skip, and the GPU test classes the job does not run are in `.github/gpu-test-floors.json`), and the OpenGL compute tests run under Mesa on GitHub runners. The frame-rate and upload bounds, tagged `performance` and `wall-clock`, run in the weekly performance job (`.github/workflows/weekly-performance.yml`), which also sets `RUN_GPU_TESTS=true`.
 
 The `gpu-macos` profile in `render/pom.xml` adds `-XstartOnFirstThread` on macOS for GLFW.
 

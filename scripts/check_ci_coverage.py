@@ -91,11 +91,15 @@ Exit 1 when
      property excludes a class that .github/ci-gated-tests.json does not list, a listed
      exception has an enabled test method the entry does not name, or an excluded tag runs in
      no profile (Luciferase-8znoq.70).
- 17. a GPU-gated test class of render or portal (a gate on RUN_GPU_TESTS, GPU_VENDOR or
-     RUN_GPU_VENDOR, a condition or assumption that names a GPU or OpenCL, or a query of the
-     OpenCL devices) is named neither in "classes" (the weekly GPU job runs it) nor in
-     "not_run" (with the reason it does not) of .github/gpu-test-floors.json, or a class that
-     file names has no source file (Luciferase-8znoq.71).
+ 17. a GPU-gated test class of render or portal is named neither in "classes" (the weekly
+     GPU job runs it) nor in "not_run" (with the reason it does not) of
+     .github/gpu-test-floors.json, or a class that file names has no source file
+     (Luciferase-8znoq.71). GPU-gated means, in the class's own source: a gate on
+     RUN_GPU_TESTS, GPU_VENDOR or RUN_GPU_VENDOR; @GPUTest or @ExtendWith of its
+     GPUTestExtension; a base class of gpu-test-framework that needs a device
+     (OpenCLHeadlessTest, GPUComputeHeadlessTest, CICompatibleGPUTest,
+     GLComputeHeadlessTest); a condition or assumption that names a GPU or OpenCL; or a query
+     of the OpenCL devices. A gate hidden in a helper of another file is not seen.
 Exit 2 when an input cannot be read or parsed (a truncated pom, a missing file) or a
 non-vacuity floor is not met (a check that examined too little must not pass).
 
@@ -1194,9 +1198,25 @@ def failsafe_plugins(pom_root):
             if any(text(a) == "maven-failsafe-plugin" for a in children(pl, "artifactId"))]
 
 
+# The gates a GPU test can carry that are not written in its source as a variable, a condition or a device query: the
+# repo's @GPUTest annotation and the extension behind it (esvo/gpu/test), and the base classes of gpu-test-framework
+# that skip or need a device. The framework defines no annotation (checked in 1.0.8). The repo's GLComputeTestSupport
+# is none: its RUN_GPU_TESTS annotation is not inherited, so its subclasses run in CI under Mesa.
+GPU_ANNOTATION = re.compile(r"@(?:[\w.]+\.)?GPUTest\b|\bGPUTestExtension\.class\b")
+GPU_BASE_CLASS = re.compile(r"\bextends\s+(?:[\w.]+\.)?"
+                            r"(OpenCLHeadlessTest|GPUComputeHeadlessTest|CICompatibleGPUTest|GLComputeHeadlessTest)\b")
+
+
 def gpu_gate(src, blank):
-    """What in a test source needs a GPU, or None: a gate on RUN_GPU_TESTS, GPU_VENDOR or RUN_GPU_VENDOR, a condition
-    or an assumption that names a GPU or OpenCL, or a query of the OpenCL devices."""
+    """What in a test source needs a GPU, or None: a gate on RUN_GPU_TESTS, GPU_VENDOR or RUN_GPU_VENDOR, @GPUTest or
+    its extension, a base class of the framework that needs a device, a condition or an assumption that names a GPU or
+    OpenCL, or a query of the OpenCL devices."""
+    annotated = GPU_ANNOTATION.search(blank)
+    if annotated:
+        return f"{annotated.group(0)}"
+    base = GPU_BASE_CLASS.search(blank)
+    if base:
+        return f"the base class {base.group(1)}"
     named = re.search(r'(?:named\s*=\s*|getenv\s*\(\s*)"(RUN_GPU_TESTS|GPU_VENDOR|RUN_GPU_VENDOR)"', src)
     if named:
         return f"a gate on {named.group(1)}"

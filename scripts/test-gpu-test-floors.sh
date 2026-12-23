@@ -100,5 +100,11 @@ check "a missing floor file is an error" 2 "cannot read" check --floors "$tmp/ab
 
 check "list prints the classes for -Dtest" 0 "x.A,x.B" list --floors "$two"
 
+# maven.yml's compile job runs `list` on the committed file, so that a pull request cannot merge a floor file the
+# weekly job would refuse to read
+check "list refuses a class listed both ways" 2 "both" list --floors "$tmp/both.json"
+check "list refuses a malformed entry" 2 "executed >= 1" list --floors "$tmp/zero.json"
+check "the committed floor file is readable" 0 "com.hellblazer." list --floors "$here/../.github/gpu-test-floors.json"
+
 if [ "$fails" -ne 0 ]; then echo "$fails case(s) failed"; exit 1; fi
 echo "all cases passed"

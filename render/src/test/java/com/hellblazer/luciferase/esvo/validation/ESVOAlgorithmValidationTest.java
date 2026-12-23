@@ -48,7 +48,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  *
  * <p>Two halves. The reader against the geometry of the scene (the block {@code [0.25, 0.75)^3}) runs everywhere. The
  * kernel against the reader needs an OpenCL device, so it runs only with {@code RUN_GPU_TESTS=true} on a machine that has
- * one. The timing comparison of the two is {@code @Tag("performance")}.
+ * one. The timing comparison of the two is {@code @Tag("performance")}; the weekly
+ * performance job runs it.
  */
 @DisplayName("ESVO CPU reader and OpenCL kernel on ray edge cases")
 class ESVOAlgorithmValidationTest {
@@ -195,7 +196,9 @@ class ESVOAlgorithmValidationTest {
 
     /**
      * The kernel is faster than the reader on a frame of enough rays. A timing bound: it runs under {@code -Pperformance}
-     * on a machine with a device, and the correctness of the same frames is the test above.
+     * with {@code RUN_GPU_TESTS=true} on a machine with a device, which the weekly performance job
+     * ({@code weekly-performance.yml}) is; the weekly GPU job leaves it out. The correctness of the same frames is the
+     * test above.
      */
     @Test
     @Tag("performance")

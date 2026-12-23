@@ -365,6 +365,8 @@ Actions at all. The commands and the numbers below come from the same commands r
 - The job cleans its checkout, uses a Maven repository inside the workspace (`-Dmaven.repo.local`) so it
   neither reads nor writes the runner user's `~/.m2/repository` that other jobs share, and installs Java
   through `setup-graalvm` into the tool cache like the other workflows.
+- It sets `RUN_GPU_TESTS=true` (owner, 2026-12-23), which turns on the performance-tagged, GPU-gated tests of
+  `render` on hellmini's Apple GPU. `-Dtest.forks=4` does not reach `render`: its pom sets `render.forkCount`, 2.
 - It records `uptime`, `vm.loadavg`, `memory_pressure` and `vm_stat` at the start into the job summary and
   into the uploaded artifact (30 days), with the surefire reports, `performance.log` and the comparison
   output. If the one-minute load at the start is above 12 (`LOAD_ADVISORY_ABOVE`), the comparison is
