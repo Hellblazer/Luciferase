@@ -59,8 +59,8 @@ The owner decided the following on 2026-12-23.
 
 Later the same day he answered the questions that the previous version of this
 document left open. Those answers are D5 to D14, under "Decisions by the owner,
-2026-12-23". D15 to D17 followed the first gate round. Everything that is not
-in D1 to D17 is a proposal.
+2026-12-23". D15 to D18 followed the first gate round. Everything that is not
+in D1 to D18 is a proposal.
 
 Luciferase line numbers are for
 `simulation/src/main/java/com/hellblazer/luciferase/simulation` at commit
@@ -554,7 +554,8 @@ and the runs that are closed. Applying a batch follows fixed rules:
    batch counts only if its run is the current one. Then apply its placement
    entries, by the rules under "The placement map".
 2. For each move, compare the version with the map. An entity that is not in
-   the map has version 0 and belongs to the node that created it. If the
+   the map has version 0 and belongs to the node that created it. That is the
+   source of its first move, and the new entry records it as the creator. If the
    version matches, the source is the owner, the target node hosts the target
    bubble in the placement map, and a `source_run` in the move is still the
    source's current run, set the new owner and bubble, store the snapshot and
@@ -603,6 +604,37 @@ not stop it; the check of `source_run` in rule 2 does, once the lost node has
 opened a new run. If a late opening of an older run closes the run of a live
 node, that node sees it in the log, opens a new run and proposes its moves
 again.
+
+#### Entity identifiers
+
+Creating an entity needs no transaction. Until its first move the entity belongs
+to the node that created it, no other node knows of it, and it is in no map. The
+map learns of it, and of its creator, from that move.
+
+The maps are keyed by the entity identifier, so it has to be unique across nodes
+and across restarts of one node (D18). The identifiers made in `src/main` today
+are not:
+
+| Made by | Form | Why it repeats |
+|---|---|---|
+| `entity/StringEntityIDGenerator.java:29` | A prefix and a counter | Each process counts from 0 |
+| Counted names in `distributed/grid/GridMultiBubbleSimulation.java:529`, `bubble/EntityPopulationManager.java:111`, `viz/EntityVisualizationServer.java:491-539`, `examples/TwoNodeExample.java:414`, `examples/benchmarks/SimpleCapacityNode.java:160`, `SimpleMigrationNode.java:156`, `:180` | `"entity-" + i` and the like | The same |
+| `viz/PredatorPreyGridSimulation.java:1625`, `behavior/Offspring.java:44` | A UUID drawn from a seed, or mixed from the seed, the parent and the tick | Two nodes with one seed draw the same values |
+| `entity/DistributedIDGenerator.java:39-62`, no user in `src/main` | A 16-bit node prefix and a counter | The counter starts again at a restart, and somebody has to hand out the prefixes |
+
+A node of a cluster with a log therefore names each entity that it creates, a
+newborn included, with a random UUID from lucien's `UUIDGenerator`
+(`lucien/entity/UUIDGenerator.java`, `UUID.randomUUID()`). Phase 3 introduces it
+there. The store takes the identifier as a string and `EntityAccountant` as a
+UUID already. A simulation in a single process keeps the identifiers it has.
+
+If an identifier repeats all the same, the second entity is rejected. A node
+refuses to create an entity whose identifier is in its map or has a tombstone
+there. A first move of an entity that the map already holds has version 0 and is
+skipped by rule 2; if its source is not the recorded creator, the identifier
+repeats. A node that finds an entity of its own, never moved, in the map under
+another creator stops running it. The refusals are reported to the operator with
+the identifier and both nodes.
 
 #### The placement map
 
@@ -1210,7 +1242,8 @@ at the target, and both nodes run the entity for a moment.
 
 - **Visible**: age of the oldest undecided batch, number of frozen entities,
   repeats and resubmissions, entities whose owner and bubbles whose node are not
-  in the view, transfers refused for too few members.
+  in the view, transfers refused for too few members, repeated entity
+  identifiers.
 - **Silent if done wrong**: a timer that gives a frozen entity back; an
   executor that reads the current view; a node that acts before its first batch
   is applied. The tests target all three.
@@ -1298,11 +1331,11 @@ restorer that write and read them, and the listener that passes view changes to
 `rotateViewKeys` in the order that E6 finds.
 
 Then the node, in `DistributedBubbleNode`: the seed, bubbles built from the
-placement map, one batch per tick, submission until decided, effects in the
-apply phase, the calls to the logic of phase 2, the refusal below four members,
-limits and counters, and the operator's reassignment. The state machine follows
-the map. The suite runs against the scripted log, and a smaller one against the
-phase 1 cluster.
+placement map, random entity identifiers, one batch per tick, submission until
+decided, effects in the apply phase, the calls to the logic of phase 2, the
+refusal below four members, limits and counters, and the operator's
+reassignment. The state machine follows the map. The suite runs against the
+scripted log, and a smaller one against the phase 1 cluster.
 
 Then the callers move. The multi-process integration tests
 (`simulation/src/integration-test`, 11 tests in five classes) start two or three
@@ -1450,6 +1483,10 @@ or a time.
 - **Scenario**: a reassignment in two batches, and the lost node comes back
   between them. **Verify**: it runs no entity of a bubble placed elsewhere, and
   the entities it still owns reach the receiving node.
+- **Scenario**: two nodes create an entity with the same identifier, and each
+  proposes a move of it. Both orders, and with a tombstone in place of the first
+  entity. **Verify**: one entity is run under that identifier, the other is not
+  run and is reported.
 - **Scenario**: a node restarts with a new identity. **Verify**: it hosts and
   runs nothing, and the bubbles and entities of the old identity are reported
   until an operator reassigns them.
@@ -1537,6 +1574,9 @@ reported to him.
   keys, KERL and identifier persist across restarts. Its bubbles and entities
   come back under the same member digest only. A node with a new identity is a
   new member (D10).
+- **D18. Entity identifiers.** "design in the three significants too". A cluster
+  with a log names entities with random UUIDs. A second entity with an identifier
+  that the ownership map holds is rejected and reported.
 
 ### Established in phase 1
 
