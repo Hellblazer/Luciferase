@@ -179,8 +179,8 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
             return false;
         }
         
-        // For now, use AABB intersection as final result
-        // TODO: Implement exact prism-ray intersection
+        // The box, not the prism (PrismRayIntersector): each entity is tested on its own afterwards, with a radius about a
+        // point, so the node test must not be tighter than what an entity test can report
         return true;
     }
     
@@ -559,8 +559,7 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     
     @Override
     protected Stream<PrismKey> getRayTraversalOrder(Ray3D ray) {
-        // The occupied cells the ray meets, nearest first, in world coordinates. PrismRayIntersector works in the unit
-        // cube and so cannot be used here.
+        // The occupied cells the ray meets, nearest first, in world coordinates.
         return spatialIndex.keySet().stream()
             .filter(key -> doesRayIntersectNode(key, ray))
             .map(key -> new RayIntersection(key, getRayNodeIntersectionDistance(key, ray)))

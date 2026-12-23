@@ -208,4 +208,125 @@ class PrismRayWorldSizeTest {
         }
         assertEquals(0, missed.size(), () -> missed.size() + " missed, first " + missed.getFirst());
     }
+
+    /**
+     * The single prism test in world coordinates, against clipping the ray by the prism's five faces in double. Rays
+     * within a thousandth of the cell of a face are left out: there the two float answers may differ.
+     */
+    @Test
+    void theIntersectorAnswersInWorldCoordinatesAsClippingByTheFaces() {
+        var random = new Random(73);
+        var wrong = new ArrayList<String>();
+        for (var world : new float[] { 1, WORLD, 123456.7f }) {
+            var hits = 0;
+            var misses = 0;
+            for (int i = 0; i < 3000; i++) {
+                var level = random.nextInt(13);
+                var x = random.nextFloat() * 0.999f;
+                var y = random.nextFloat() * 0.999f;
+                var z = random.nextFloat() * 0.999f;
+                var prism = PrismKey.fromWorldCoordinates(x, y, z, level);
+                var cell = world / (double) (1 << level);
+                // aim near the cell, from a few cells away; every third ray starts at the point the cell was found by
+                var at = new Point3f(x * world, y * world, z * world);
+                var target = around(at, cell, random);
+                var origin = i % 3 == 0 ? at : around(at, 4 * cell, random);
+                var direction = new Vector3f();
+                direction.sub(target, origin);
+                if (direction.length() < cell / 100) {
+                    continue;
+                }
+                direction.normalize();
+                var ray = new Ray3D(origin, direction);
+                var within = clip(prism, world, ray, -cell / 1000);
+                var around = clip(prism, world, ray, cell / 1000);
+
+                var result = PrismRayIntersector.intersectRayPrism(ray, prism, world);
+
+                if (within != null) {
+                    hits++;
+                    var exact = clip(prism, world, ray, 0);
+                    var tolerance = cell / 1000 + 8 * Math.ulp(world);
+                    if (!result.hit || Math.abs(result.tNear - exact[0]) > tolerance
+                        || Math.abs(result.tFar - exact[1]) > tolerance) {
+                        wrong.add("world " + world + " level " + level + " ray " + i + " expected " + exact[0] + ".."
+                                  + exact[1] + " got " + result.hit + " " + result.tNear + ".." + result.tFar);
+                    }
+                } else if (around == null) {
+                    misses++;
+                    if (result.hit) {
+                        wrong.add("world " + world + " level " + level + " ray " + i + " hit a prism it misses");
+                    }
+                }
+            }
+            assertTrue(hits > 500 && misses > 500, "world " + world + ": " + hits + " hits, " + misses + " misses");
+        }
+        assertEquals(0, wrong.size(), () -> wrong.size() + " wrong, first " + wrong.getFirst());
+    }
+
+    @Test
+    void theIntersectorStopsAtTheRaysMaximumDistance() {
+        var prism = PrismKey.fromWorldCoordinates(0.6f, 0.2f, 0.5f, 3);
+        var origin = new Point3f(600, 200, 10);
+        var up = new Vector3f(0, 0, 1);
+        var entry = 500 - origin.z;
+
+        var reaching = PrismRayIntersector.intersectRayPrism(new Ray3D(origin, up, entry + 1), prism, WORLD);
+        var short_ = PrismRayIntersector.intersectRayPrism(new Ray3D(origin, up, entry - 1), prism, WORLD);
+
+        assertTrue(reaching.hit);
+        assertEquals(entry, reaching.tNear, 0.01f);
+        assertEquals(new Point3f(600, 200, 500), reaching.nearPoint);
+        assertTrue(!short_.hit, "the prism is beyond the ray's reach");
+        assertTrue(PrismRayIntersector.intersectRayAABB(new Ray3D(origin, up), prism, WORLD));
+        assertEquals(entry, PrismRayIntersector.findEntryExitPoints(new Ray3D(origin, up), prism, WORLD)[0], 0.01f);
+    }
+
+    private static Point3f around(Point3f at, double reach, Random random) {
+        return new Point3f((float) (at.x + (random.nextDouble() - 0.5) * 2 * reach),
+                           (float) (at.y + (random.nextDouble() - 0.5) * 2 * reach),
+                           (float) (at.z + (random.nextDouble() - 0.5) * 2 * reach));
+    }
+
+    /**
+     * Where the ray runs inside the prism of the given world size with every face moved out by {@code grow}: its entry
+     * and exit distances, or null when it does not.
+     */
+    private static double[] clip(PrismKey prism, float world, Ray3D ray, double grow) {
+        var vertices = PrismGeometry.getVertices(prism);
+        double enter = 0;
+        double exit = Double.MAX_VALUE;
+        var planes = new ArrayList<double[]>();
+        var centreX = (vertices.get(0).x + vertices.get(1).x + vertices.get(2).x) / 3.0 * world;
+        var centreY = (vertices.get(0).y + vertices.get(1).y + vertices.get(2).y) / 3.0 * world;
+        for (int i = 0; i < 3; i++) {
+            var a = vertices.get(i);
+            var b = vertices.get((i + 1) % 3);
+            double nx = -(b.y - a.y), ny = b.x - a.x;
+            var length = Math.hypot(nx, ny);
+            var sign = nx * (centreX - a.x * (double) world) + ny * (centreY - a.y * (double) world) < 0 ? 1 : -1;
+            nx *= sign / length;
+            ny *= sign / length;
+            // outward normal and offset: inside where n.p <= d
+            planes.add(new double[] { nx, ny, 0, nx * a.x * world + ny * a.y * world });
+        }
+        planes.add(new double[] { 0, 0, -1, -(double) vertices.get(0).z * world });
+        planes.add(new double[] { 0, 0, 1, (double) vertices.get(3).z * world });
+        var o = ray.origin();
+        var d = ray.direction();
+        for (var plane : planes) {
+            var toward = plane[0] * d.x + plane[1] * d.y + plane[2] * d.z;
+            var room = plane[3] + grow - (plane[0] * o.x + plane[1] * o.y + plane[2] * o.z);
+            if (toward == 0) {
+                if (room < 0) {
+                    return null;
+                }
+            } else if (toward > 0) {
+                exit = Math.min(exit, room / toward);
+            } else {
+                enter = Math.max(enter, room / toward);
+            }
+        }
+        return enter < exit ? new double[] { enter, exit } : null;
+    }
 }

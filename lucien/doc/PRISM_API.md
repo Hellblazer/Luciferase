@@ -1,6 +1,6 @@
 # Prism Spatial Index API Documentation
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-23
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -191,7 +191,20 @@ for the three side faces, `FACE_TRIANGLE_BOTTOM` (3) and `FACE_TRIANGLE_TOP` (4)
 public static IntersectionResult intersectRayPrism(Ray3D ray, PrismKey prism)
 public static boolean intersectRayAABB(Ray3D ray, PrismKey prism)
 public static float[] findEntryExitPoints(Ray3D ray, PrismKey prism)
+
+public static IntersectionResult intersectRayPrism(Ray3D ray, PrismKey prism, float worldSize)
+public static boolean intersectRayAABB(Ray3D ray, PrismKey prism, float worldSize)
+public static float[] findEntryExitPoints(Ray3D ray, PrismKey prism, float worldSize)
 ```
+
+A `PrismKey` describes a cell of the unit cube. The methods without a `worldSize` take a ray in unit cube coordinates
+and do not apply the ray's maximum distance. The methods with a `worldSize` take a ray in the coordinates of a `Prism`
+of that world size, answer distances and points in them, and report no hit for a prism entered beyond the maximum
+distance. Both are `float` tests of the prism alone: a ray in the plane of a face may go either way.
+
+`Prism`'s own ray queries do not use this class. They test each cell's box, widened by four ulps of the world size, and
+then each entity. A test against the triangle would be tighter than the entity test, which gives a point a radius, and
+would drop hits.
 
 `IntersectionResult` has the fields `hit`, `tNear`, `tFar`, `nearPoint`, `farPoint`, `nearFace` and `farFace`.
 `intersectRayAABB` is a cheap bounding-box test to run before `intersectRayPrism`.
