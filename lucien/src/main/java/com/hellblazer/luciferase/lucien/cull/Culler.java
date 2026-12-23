@@ -624,8 +624,8 @@ implements FrustumCullProvider<Key, ID, Content> {
     }
 
     /**
-     * Offer the entities that a ray's cells say nothing of: every one with bounds, which is filed by its position and
-     * whose box may reach anywhere, and those a direct write moved.
+     * Offer the entities that the cells near a ray or a plane say nothing of: every one with bounds, whose box may reach
+     * beyond the cells it is filed in, and those a direct write moved.
      */
     private void forEachBoundedOrAway(java.util.function.Consumer<ID> test) {
         var entities = core.entityManager();
