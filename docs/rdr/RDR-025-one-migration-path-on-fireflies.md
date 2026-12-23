@@ -771,6 +771,38 @@ a shared count the target starts at the snapshot's position. The estimator can
 hide the difference in what is drawn, as a slide backwards over 30 frames. It
 cannot remove it from the simulation.
 
+#### The node's tick
+
+A node holds the set of bubbles that the placement map gives it: none, one or
+many. The repository has no such node. `DistributedBubbleNode` holds one
+`final EnhancedBubble` (`distributed/network/DistributedBubbleNode.java:31`), and
+its `processTick` (`:113-119`) drives the old migration, delivers messages and
+computes no behaviour. The tick that computes behaviour is
+`PredatorPreyGridSimulation.tick()` (`viz/PredatorPreyGridSimulation.java:765`),
+in one process that holds the whole world.
+
+The node has one tick for all its bubbles. A `RealTimeController` of its own
+drives it, since the node may host no bubble to borrow one from. Each step ends
+for every bubble before the next begins:
+
+1. Snapshot, advertise and send, as in RDR-024, among the bubbles of this node.
+2. Sense: behaviour is computed for the entities that the node runs.
+3. Apply: positions and velocities are written. An entity that left its cell for
+   another bubble of this node moves there. One that left for a bubble of
+   another node is frozen and enters the batch. Removals and births happen in
+   this step too.
+4. The node submits the batch.
+5. The effects of the blocks decided since the last tick are carried out on the
+   entity stores.
+
+RDR-024's code supplies steps 1 and 2: `BubbleSnapshot`, `Perception`,
+`EntityBehavior`, `GhostRule`, and `BubbleExchange` with its in-process
+implementation. The demo's `tick()` gives the order of the phases and cannot be
+called: its phase methods are private, they work on one grid with every bubble
+of the world, and three of its nine phases (resolve, remove, birth) are the
+demo's own rules. The node's tick has no topology phase, because D14 leaves
+splits and merges in a cluster to their own RDR.
+
 #### Per tick: batching and back-pressure
 
 - A node submits at most one batch per tick, at the end of the apply phase. A
@@ -949,9 +981,10 @@ entities on the other machines keep running.
   that owns its new position. When the placement map names another node for that
   bubble, the entity enters the batch of this tick instead. This replaces the
   migration oracle's cube grid.
-- *Applying.* Blocks arrive on CHOAM's thread. The map changes there. The effects
-  on the entity store are queued and carried out in the next apply phase, so a
-  tick sees one state from start to end, as RDR-024 requires.
+- *Applying.* Blocks arrive on CHOAM's thread. The map changes there. The
+  effects on the entity store are queued and carried out at the end of the tick,
+  after the batch is submitted, so the behaviour of a tick sees one state, as
+  RDR-024 requires.
 - *Ghosts.* The source keeps the frozen entity in its store and goes on
   advertising it, so its neighbours still sense it. A bubble that takes
   ownership drops any ghost it holds of that entity, as RDR-024 phase 5 says.
@@ -1035,15 +1068,16 @@ caller is not the reason.
 
 New code is small and has one job each: an `OwnershipLog` interface (submit a
 batch; deliver applied batches in order) with a CHOAM implementation in main
-code and a scripted one in the test tree; the ownership and placement maps; and
-the piece of the node's tick that fills a batch and applies decided ones.
+code and a scripted one in the test tree; the ownership and placement maps with
+their rules; and the node's tick over a set of bubbles, which fills a batch and
+applies decided ones.
 
 #### Path 1
 
 | Class | Disposition | What happens |
 |---|---|---|
 | `EntityMigrationStateMachine`, `EntityMigrationState`, `MigrationStateListener` | Rework | Per-entity state, driven by the map |
-| `DistributedBubbleNode` | Rework | Hosts the map, the batch and the tick hook |
+| `DistributedBubbleNode` | Rework | Its one `EnhancedBubble` becomes the set of bubbles placed on the node. `processTick` becomes the tick described under "The node's tick" and no longer calls `EnhancedBubbleMigrationIntegration` (R3). It holds the two maps and the undecided batches |
 | `GrpcBubbleNetworkChannel`, `BubbleNetworkChannel` | Rework | Lose their migration calls (R11). The channel with its mutual TLS (RDR-023) stays |
 | `GhostStateListener` | Not changed | RDR-024 leaves its fate to the owner |
 | `EnhancedBubbleMigrationIntegration` | Retire (R3), approved 2026-12-23 | Its target self-commit is what Gap 4 describes |
@@ -1330,12 +1364,15 @@ The CHOAM implementation of `OwnershipLog` comes first, in main code: the
 restorer that write and read them, and the listener that passes view changes to
 `rotateViewKeys` in the order that E6 finds.
 
-Then the node, in `DistributedBubbleNode`: the seed, bubbles built from the
-placement map, random entity identifiers, one batch per tick, submission until
-decided, effects in the apply phase, the calls to the logic of phase 2, the
+Then the node, in `DistributedBubbleNode`: a set of bubbles in place of the one
+it holds now, and the one tick described under "The node's tick". With it come
+the seed, bubbles built from the placement map, random entity identifiers, one
+batch per tick, submission until decided, the calls to the logic of phase 2, the
 refusal below four members, limits and counters, and the operator's
 reassignment. The state machine follows the map. The suite runs against the
-scripted log, and a smaller one against the phase 1 cluster.
+scripted log, and a smaller one against the phase 1 cluster. In both, the
+crossings come from entity behaviour computed by that tick; no test of this
+phase puts a crossing into a batch by hand.
 
 Then the callers move. The multi-process integration tests
 (`simulation/src/integration-test`, 11 tests in five classes) start two or three
@@ -1366,7 +1403,8 @@ node's directory; four or more members; which of them generate the genesis, and
 that a restarted one does not; view changes to CHOAM in the order that E6 finds;
 the address of each member; and the list of genesis members with the padding
 members marked, which the seed needs. A deployment on fewer than four machines
-adds padding members (D9).
+adds padding members (D9). `NodeBootstrap` then starts the node of phase 3 and
+its tick; the tick itself is not part of phase 4.
 
 ### After this plan
 
@@ -1490,8 +1528,14 @@ or a time.
 - **Scenario**: a node restarts with a new identity. **Verify**: it hosts and
   runs nothing, and the bubbles and entities of the old identity are reported
   until an operator reassigns them.
-- **Scenario** (real CHOAM, in process): five nodes move entities under load, one
-  is removed from the view and one joins. **Verify**: I2 to I5.
+- **Scenario** (the node's tick, scripted log): one node hosts no bubble, one
+  hosts one and one hosts two. A behaviour steers entities over faces between
+  bubbles of one node and between nodes. **Verify**: I1 to I6 after every tick;
+  crossings of both kinds happened, and the node without a bubble ticked and
+  applied every block.
+- **Scenario** (real CHOAM, in process): five nodes tick, and the behaviour of
+  their entities moves them between nodes under load; one is removed from the
+  view and one joins. **Verify**: I2 to I5.
 
 ## Validation
 
