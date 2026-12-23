@@ -1,0 +1,244 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.luciferase.simulation.consensus.ownership;
+
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
+
+import javax.vecmath.Point3d;
+import javax.vecmath.Vector3f;
+import java.util.*;
+
+/**
+ * As much of a node as the two decision functions need: the maps, the outbox, and a store that holds entities in the
+ * cells of bubbles. It asks {@link RunRule} what it runs and {@link SubmitRule} what it submits, and carries out the
+ * effects of the blocks it applies. It is not the node of phase 3: the test says which entity crosses or is removed.
+ */
+final class TestNode implements OwnershipLog.Subscriber {
+
+    /** An entity in this node's store. */
+    record Resident(TetreeKey<?> cell, EntityState state) {
+    }
+
+    final Digest              self;
+    final ScriptedLog.Port    log;
+    private final World       world;
+    final boolean             padding;
+    List<PlacementEntry>      seed;
+
+    OwnershipMaps                  maps     = new OwnershipMaps();
+    Outbox                         outbox;
+    final TreeMap<String, Resident> store   = new TreeMap<>();
+    final Set<String>              created  = new TreeSet<>();
+    final Set<String>              rejected = new TreeSet<>();
+    final List<String>             reports  = new ArrayList<>();
+    final Set<BatchId>             ended    = new LinkedHashSet<>();
+    final Map<String, UUID>        crossing = new TreeMap<>();
+    final List<String>             removing = new ArrayList<>();
+    final List<ApplyResult>        applied  = new ArrayList<>();
+    SubmitRule.Refusals            refusals = SubmitRule.Refusals.NONE;
+    Reassignment                   reassignment;
+    Reassignment.Progress          progress;
+    Set<Digest>                    view     = new TreeSet<>(OwnershipMap.NODE_ORDER);
+    ApplyFailure                   failure;
+    /** The identifier this node takes if it has to open another run; drawn once, so that ticks draw nothing. */
+    private long                   nextRun;
+    boolean                        alive    = true;
+    boolean                        built;
+    int                            maxUndecided  = 16;
+    int                            maxBatchBytes = 256 * 1024;
+
+    TestNode(World world, Digest self, boolean padding) {
+        this.world = world;
+        this.self = self;
+        this.padding = padding;
+        this.log = world.log.port(self);
+        this.outbox = Outbox.start(world.freshRun());
+        this.nextRun = world.freshRun();
+        log.subscribe(this);
+    }
+
+    /** The process stops: everything in memory is gone. */
+    void crash() {
+        alive = false;
+        maps = new OwnershipMaps();
+        store.clear();
+        created.clear();
+        rejected.clear();
+        ended.clear();
+        crossing.clear();
+        removing.clear();
+        reassignment = null;
+        built = false;
+        refusals = SubmitRule.Refusals.NONE;
+    }
+
+    /** The process starts again with an empty map, at the start of the log. */
+    void restart() {
+        alive = true;
+        outbox = Outbox.start(world.freshRun());
+        seed = null;
+        log.restart(0);
+    }
+
+    /** The process starts again from a checkpoint taken at {@code height}. */
+    void restartFrom(byte[] checkpoint, long height) {
+        alive = true;
+        maps = OwnershipMaps.restore(checkpoint);
+        log.restart(height);
+        maps.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
+    }
+
+    static EntityState state(double x) {
+        return new EntityState(new Point3d(x, 0.5, 0.5), new Vector3f(1, 0, 0), EntityType.PREY, 0.1f, 1L, null);
+    }
+
+    void create(String entityId, TetreeKey<?> cell) {
+        if (maps.ownership().creator(entityId).isPresent()) {
+            throw new IllegalStateException("the identifier is in the map: " + entityId);
+        }
+        created.add(entityId);
+        store.put(entityId, new Resident(cell, state(entityId.hashCode() & 0xff)));
+    }
+
+    /** The entity has left its cell for {@code bubble}; said again every tick until it is gone. */
+    void cross(String entityId, UUID bubble) {
+        crossing.put(entityId, bubble);
+    }
+
+    /** The entity leaves the world. One that never moved is deleted at once; a frozen one refuses. */
+    void remove(String entityId) {
+        if (maps.ownership().creator(entityId).isPresent()) {
+            removing.add(entityId);
+        } else if (running().contains(entityId)) {
+            store.remove(entityId);
+        }
+    }
+
+    RunRule.NodeView nodeView() {
+        return new RunRule.NodeView(true, self, maps, outbox, rejected);
+    }
+
+    RunRule.Verdict verdict(String entityId) {
+        var resident = store.get(entityId);
+        return resident == null ? null : RunRule.mayRun(entityId, created.contains(entityId), resident.cell(),
+                                                        nodeView());
+    }
+
+    /** The entities this node runs now. */
+    Set<String> running() {
+        var running = new TreeSet<String>();
+        if (alive && failure == null) {
+            store.keySet().stream().filter(id -> verdict(id) == RunRule.Verdict.RUN).forEach(running::add);
+        }
+        return running;
+    }
+
+    /** One tick: build what the maps give the node, decide, submit. */
+    SubmitRule.Decision tick() {
+        if (!alive || failure != null) {
+            return null;
+        }
+        build();
+        var frozen = new ArrayList<SubmitRule.Frozen>();
+        var cells = new TreeMap<String, TetreeKey<?>>();
+        store.forEach((id, resident) -> {
+            cells.put(id, resident.cell());
+            if (verdict(id) == RunRule.Verdict.PLACED_ELSEWHERE) {
+                frozen.add(new SubmitRule.Frozen(id, resident.state()));
+            }
+        });
+        var crossings = new ArrayList<SubmitRule.Crossing>();
+        crossing.forEach((id, bubble) -> {
+            if (store.containsKey(id)) {
+                crossings.add(new SubmitRule.Crossing(id, bubble, store.get(id).state()));
+            }
+        });
+        Reassignment.Step step = null;
+        if (reassignment != null) {
+            step = reassignment.next(self, maps, outbox);
+            progress = step.progress();
+        }
+        var decision = SubmitRule.decide(new SubmitRule.Inputs(
+        nodeView(), created, cells, log.height(), padding, seed == null ? List.of() : seed, nextRun, null,
+        world.tick, crossings, List.copyOf(removing), frozen, step == null ? List.of() : step.entries(),
+        step == null ? List.of() : step.moves(), Set.copyOf(ended), view, log.members(), maxUndecided, maxBatchBytes));
+        outbox = decision.outbox();
+        if (outbox.run() == nextRun) {
+            nextRun = world.freshRun();
+        }
+        refusals = new SubmitRule.Refusals(refusals.fewerThanFour() + decision.refusals().fewerThanFour(),
+                                           refusals.targetAbsent() + decision.refusals().targetAbsent(),
+                                           refusals.targetPadding() + decision.refusals().targetPadding(),
+                                           refusals.atLimit() + decision.refusals().atLimit());
+        removing.clear();
+        ended.clear();
+        if (step != null) {
+            reassignment = step.reassignment().filled(decision.newBatch());
+        }
+        for (var batch : decision.submit()) {
+            log.submit(batch).whenComplete((v, e) -> ended.add(batch.id()));
+        }
+        return decision;
+    }
+
+    /** A node that has applied its first batch builds the entities the ownership map gives it, from their snapshots. */
+    private void build() {
+        if (built || !outbox.firstBatchApplied(self, maps)) {
+            return;
+        }
+        built = true;
+        maps.ownership().entities().forEach((id, entry) -> {
+            if (entry.owner().equals(self)) {
+                maps.placement()
+                    .get(entry.bubble())
+                    .ifPresent(p -> store.putIfAbsent(id, new Resident(p.cell(), entry.state())));
+            }
+        });
+    }
+
+    @Override
+    public void decided(Batch batch, long height) {
+        var result = maps.apply(batch, height);
+        applied.add(result);
+        var written = new ArrayList<String>();
+        for (var moved : result.moved()) {
+            var id = moved.move().entityId();
+            written.add(id);
+            if (moved.now().owner().equals(self)) {
+                var cell = maps.placement().get(moved.now().bubble()).orElseThrow().cell();
+                store.put(id, new Resident(cell, moved.now().state()));
+                crossing.remove(id);
+            } else if (moved.move().source().equals(self)) {
+                store.remove(id);
+                crossing.remove(id);
+            }
+        }
+        for (var removed : result.removed()) {
+            written.add(removed.entityId());
+            if (removed.owner().equals(self)) {
+                store.remove(removed.entityId());
+            }
+        }
+        for (var id : written) {
+            if (RunRule.identifierRepeats(id, created.contains(id), self, maps)) {
+                rejected.add(id);
+                reports.add("duplicate " + id + " here and at " + maps.ownership().creator(id).orElseThrow());
+            }
+        }
+        result.duplicates().forEach(d -> reports.add("duplicate " + d.entityId() + " of " + d.claimant()));
+        result.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
+    }
+
+    @Override
+    public void failed(ApplyFailure cause) {
+        failure = cause;
+    }
+
+    @Override
+    public String toString() {
+        return world.name(self);
+    }
+}
