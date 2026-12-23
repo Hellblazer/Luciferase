@@ -426,6 +426,7 @@ class PredatorPreyGridStatusTest {
                 "updateEntities(data.entities, data.tick, data.entityBoxes);",
                 "drawSpecies(species, entityMotion, now, scale, buildMesh, view);",
                 "entityBoxes.draw(carried.from?.boxes ?? null, carried.to?.boxes ?? null, carried.a);",
+                "entityBoxes.cover(species.mesh.instanceMatrix.array, species.mesh.count, entityMotion.count(species.type), scale);",
                 "readBodySize(new URLSearchParams(window.location.search).get('bodySize'), storedBodySize);",
                 "const carried = entityMotion.attached();",
                 "const silent = entityMotion.silent(now);",
