@@ -14,11 +14,16 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Point3i;
 import javax.vecmath.Tuple3f;
 import javax.vecmath.Tuple3i;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Spliterator;
+import java.util.Spliterators;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 
 import static com.hellblazer.luciferase.lucien.Constants.*;
 
@@ -2321,36 +2326,73 @@ public class Tet implements Spatial.aabt, HybridElement {
     /**
      * The keys of the tetrahedra of every level that meet the box, the root's first and then level by level, found by
      * descent from the six tetrahedra of the root cube: a child lies in its parent, so nothing under a tetrahedron that
-     * misses the box meets it. The stream is lazy. A wide box meets very many tetrahedra at the deep levels, so take
-     * from it what is needed.
+     * misses the box meets it. A key is made when it is taken, however the stream is consumed. A wide box meets very
+     * many tetrahedra at the deep levels, so take from the stream what is needed.
      */
     private static Stream<TetreeKey<?>> keysMeeting(VolumeBounds bounds) {
+        return keysMeeting(bounds, tet -> {
+        });
+    }
+
+    /** As {@link #keysMeeting(VolumeBounds)}, telling {@code tested} of each tetrahedron the descent tests. */
+    static Stream<TetreeKey<?>> keysMeeting(VolumeBounds bounds, Consumer<Tet> tested) {
         var cube = Constants.lengthAtLevel((byte) 0);
         if (bounds.maxX() < 0 || bounds.maxY() < 0 || bounds.maxZ() < 0 || bounds.minX() > cube || bounds.minY() > cube
         || bounds.minZ() > cube) {
             return Stream.empty();
         }
-        return Stream.concat(Stream.of(ROOT_TET), IntStream.rangeClosed(1, Constants.getMaxRefinementLevel())
-                                                           .boxed()
-                                                           .flatMap(level -> IntStream.range(0, 6)
-                                                                                      .mapToObj(type -> rootTetrahedron(
-                                                                                      (byte) type))
-                                                                                      .flatMap(root -> descend(root,
-                                                                                                               level,
-                                                                                                               bounds))));
+        return StreamSupport.stream(new KeysMeeting(bounds, tested), false);
     }
 
-    private static Stream<TetreeKey<?>> descend(Tet tet, int level, VolumeBounds bounds) {
-        if (!tet.intersects12DOP(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(),
-                                 bounds.maxZ())) {
-            return Stream.empty();
+    /**
+     * One depth-first descent for each level. A spliterator of its own, because a stream of nested {@code flatMap}s
+     * holds a whole inner stream at once when it is read one element at a time.
+     */
+    private static final class KeysMeeting extends Spliterators.AbstractSpliterator<TetreeKey<?>> {
+        private final VolumeBounds    bounds;
+        private final Consumer<Tet>   tested;
+        private final ArrayDeque<Tet> pending = new ArrayDeque<>();
+        private       int             level   = -1;
+
+        private KeysMeeting(VolumeBounds bounds, Consumer<Tet> tested) {
+            super(Long.MAX_VALUE, Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.NONNULL);
+            this.bounds = bounds;
+            this.tested = tested;
         }
-        if (tet.l == level) {
-            return Stream.of(tet.tmIndex());
+
+        @Override
+        public boolean tryAdvance(Consumer<? super TetreeKey<?>> action) {
+            while (true) {
+                var tet = pending.pollLast();
+                if (tet == null) {
+                    if (level == Constants.getMaxRefinementLevel()) {
+                        return false;
+                    }
+                    level++;
+                    if (level == 0) {
+                        action.accept(ROOT_TET);
+                        return true;
+                    }
+                    // the last pushed is the first taken
+                    for (var type = 5; type >= 0; type--) {
+                        pending.add(rootTetrahedron((byte) type));
+                    }
+                    continue;
+                }
+                tested.accept(tet);
+                if (!tet.intersects12DOP(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(),
+                                         bounds.maxZ())) {
+                    continue;
+                }
+                if (tet.l == level) {
+                    action.accept(tet.tmIndex());
+                    return true;
+                }
+                for (var child = TetreeConnectivity.CHILDREN_PER_TET - 1; child >= 0; child--) {
+                    pending.add(tet.child(child));
+                }
+            }
         }
-        return IntStream.range(0, TetreeConnectivity.CHILDREN_PER_TET)
-                        .mapToObj(tet::child)
-                        .flatMap(child -> descend(child, level, bounds));
     }
 
     public record FaceNeighbor(byte face, Tet tet) {
