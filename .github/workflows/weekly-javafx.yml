@@ -1,0 +1,132 @@
+name: Weekly JavaFX (hellmini)
+
+# Weekly run of the @Tag("javafx") tests of the portal module.
+# maven.yml excludes the tag (-Dportal.excludedGroups= | javafx), so without this job they
+# run only in a local build. They need the native JavaFX toolkit, so the job runs on the
+# macOS pool runner (label lab-mac-m, host hellmini), not under a headless renderer.
+# The owner, 2026-12-23: "scheduled job on hellmini, confirm they pass headed first".
+#
+# Display, NOT yet confirmed for this runner: the tests were confirmed on hellmini in an ssh
+# session of the console user (screen locked, display asleep). A pool job runs as the CI
+# user ghlab, started by a root daemon, and ghlab is not the console user. Apple's TN2083
+# says only root and the console user's processes may connect to the window server, so the
+# toolkit is expected not to start here unless that has changed. The first manual dispatch
+# settles it: the job summary records the user and console owner, and if the toolkit cannot
+# start, the run is red. The remedy would be a change to how the host runs the job.
+#
+# CI is set to 'false': GitHub sets CI=true on every runner, and JavaFXTestBase does not
+# start the toolkit when it reads that.
+#
+# The run fails on any test failure or skip, and when the number of tests executed is not
+# the census below (scripts/weekly_report_summary.py), so it cannot pass having run
+# nothing. A PR that adds or removes a javafx-tagged test changes EXACT_EXECUTED_TESTS
+# (and MIN_REPORT_FILES for a class) here; a new class is also named in UNRUN_GROUPS in
+# scripts/check_ci_coverage.py.
+#
+# SECURITY: the runner is self-hosted and the repository is public. This workflow must never
+# be triggered by pull_request, pull_request_target or push: a pull request could run its own
+# code on the pool. Only the schedule and a manual dispatch (which needs write access) start
+# it, and the job runs only in Hellblazer/Luciferase, never in a fork. GitHub runs a schedule
+# only from the default branch, so the first scheduled run is after the merge to main.
+#
+# Cost: one run a week, concurrency of one. The tests take under two minutes after a build.
+# The build step allows 20 minutes for a build into an empty Maven repository on a busy host,
+# and the whole job 40.
+
+on:
+  schedule:
+    - cron: '23 10 * * 6'   # Saturdays 10:23 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: weekly-javafx
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  javafx:
+    if: github.repository == 'Hellblazer/Luciferase'
+    runs-on: lab-mac-m
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      CI: 'false'
+
+    steps:
+      # Self-hosted: the workspace outlives the job. clean removes anything a previous run
+      # left (untracked files, target/ directories), so nothing here depends on it.
+      - uses: actions/checkout@v5
+        with:
+          clean: true
+
+      - name: Remove leftovers of earlier runs
+        run: rm -rf javafx.log m2-repo
+
+      - name: Record the session
+        run: |
+          {
+            echo "### Session"
+            echo '```'
+            echo "host: $(hostname)"
+            echo "commit: $GITHUB_SHA"
+            echo "user: $(id -un)"
+            echo "console owner: $(stat -f %Su /dev/console)"
+            echo "launchd session: $(launchctl managername)"
+            system_profiler SPDisplaysDataType | grep -E 'Resolution|Online|Display Asleep' || echo "no display listed"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # A private repository directory inside the workspace, so the job neither reads nor
+      # writes the runner user's ~/.m2/repository that other jobs on the host share.
+      - name: Build portal and its upstream modules
+        timeout-minutes: 20
+        run: ./mvnw -batch-mode -s .github/settings.xml -Dmaven.repo.local="$PWD/m2-repo" install -DskipTests -pl portal -am --file pom.xml
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # -Dgroups=javafx selects the tagged tests; the upstream modules -am brings in have
+      # none. prism.verbose puts the graphics pipeline the toolkit chose in the log.
+      # continue-on-error lets the summary step run and decide.
+      - name: Run the javafx tests
+        id: javafx
+        continue-on-error: true
+        timeout-minutes: 15
+        run: ./mvnw -batch-mode -s .github/settings.xml -Dmaven.repo.local="$PWD/m2-repo" test -pl portal -am -Dgroups=javafx -Dtest.forks=4 -Dsurefire.rerunFailingTestsCount=0 -Dprism.verbose=true --file pom.xml > javafx.log 2>&1 || { tail -n 80 javafx.log; exit 1; }
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Write job summary
+        if: always()
+        env:
+          STEP_OUTCOME: ${{ steps.javafx.outcome }}
+          REPORT_TITLE: Weekly JavaFX tests
+          REPORT_LABEL: javafx
+          REPORT_GLOB: portal/target/surefire-reports/TEST-*.xml
+          FAIL_ON_TEST_FAILURE: 'true'
+          # portal's javafx-tagged test methods, without the @Disabled and performance-tagged ones;
+          # check_ci_coverage.py fails a PR that changes that number, or the number of classes that hold
+          # those methods, and not these figures
+          EXACT_EXECUTED_TESTS: '51'
+          MIN_EXECUTED_TESTS: '51'
+          MIN_REPORT_FILES: '12'
+        run: python3 -I scripts/weekly_report_summary.py
+
+      - name: Upload the reports and the log
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: javafx-${{ github.run_id }}
+          path: |
+            portal/target/surefire-reports/
+            javafx.log
+          retention-days: 30
+          if-no-files-found: warn
