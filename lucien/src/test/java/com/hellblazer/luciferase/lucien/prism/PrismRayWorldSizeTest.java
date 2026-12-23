@@ -125,4 +125,56 @@ class PrismRayWorldSizeTest {
         var dz = origin.z + t * direction.z - p.z;
         return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
+
+    /**
+     * The ray starts inside the coarse cell that holds the nearest entity, and a fine cell further along holds another.
+     * Ordered by where the ray leaves it, the coarse cell would come after the fine one and the search would stop first.
+     */
+    @Test
+    void theNearestEntityOfTheCellTheRayStartsInIsTheFirstHit() {
+        var prism = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), WORLD, 21);
+        var near = prism.insert(new Point3f(100, 100, 105), (byte) 1, "coarse");
+        prism.insert(new Point3f(100, 100, 150), (byte) 10, "fine");
+
+        var first = prism.rayIntersectFirst(new Ray3D(new Point3f(100, 100, 100), new Vector3f(0, 0, 1)));
+
+        assertEquals(near, first.orElseThrow().entityId());
+    }
+
+    /**
+     * Fifteen entities on one ray, along each axis and diagonal both ways, so that whatever order the keys have some
+     * ray meets them against it.
+     */
+    @Test
+    void theFirstHitIsTheNearestWhateverOrderTheKeysAreIn() {
+        var wrong = new ArrayList<String>();
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (dx == 0 && dy == 0 && dz == 0) {
+                        continue;
+                    }
+                    var prism = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), WORLD, 21);
+                    // a prism world holds x + y < world, so the line stays in the low triangle of the square
+                    var origin = new Point3f(dx < 0 ? 420 : 20, dy < 0 ? 420 : 20, dz < 0 ? 500 : 20);
+                    var direction = new Vector3f(dx, dy, dz);
+                    direction.normalize();
+                    LongEntityID nearest = null;
+                    for (int i = 0; i < 15; i++) {
+                        var p = new Point3f();
+                        p.scaleAdd(10 + 27 * ((i * 7) % 15), direction, origin);
+                        var id = prism.insert(p, (byte) 8, "e");
+                        if (i == 0) {
+                            nearest = id;
+                        }
+                    }
+                    var first = prism.rayIntersectFirst(new Ray3D(origin, direction)).orElseThrow().entityId();
+                    if (!nearest.equals(first)) {
+                        wrong.add("direction " + dx + "," + dy + "," + dz + " found " + first);
+                    }
+                }
+            }
+        }
+        assertEquals(List.of(), wrong);
+    }
 }

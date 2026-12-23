@@ -68,7 +68,7 @@ class AdaptiveForestSubdivisionTest {
             var root = tree(forest, box);
             var entities = fill(forest, root, box, 40, random);
             forest.checkAndAdapt();
-            assertTrue(root.isSubdivided(), "the tree over " + box + " must split");
+            assertEquals(6, root.getChildTreeIds().size(), "the tree over " + box + " must split");
             lost.addAll(notFindable(forest, entities));
         }
         assertEquals(0, lost.size(), () -> lost.size() + " entities lost, first " + lost.getFirst());
@@ -185,6 +185,47 @@ class AdaptiveForestSubdivisionTest {
             assertEquals(6, root.getChildTreeIds().size());
             assertEquals(6, forest.getDescendants(root.getTreeId()).size(), "no child split in the same check");
         }
+    }
+
+    /** A split that fails must not keep the same check from splitting the other over-full trees. */
+    @Test
+    void aTreeThatCannotSplitDoesNotStopTheOthers() {
+        var forest = forest(5);
+        var broken = new ArrayList<String>();
+        var sound = new ArrayList<TreeNode<MortonKey, LongEntityID, String>>();
+        var random = new Random(13);
+        for (int r = 0; r < 20; r++) {
+            var box = new EntityBounds(new Point3f(r * 1024, 0, 0), new Point3f((r + 1) * 1024, 1024, 1024));
+            var fails = r % 2 == 0;
+            var index = new Octree<LongEntityID, String>(new SequentialLongIDGenerator()) {
+                @Override
+                public String getEntity(LongEntityID id) {
+                    if (fails) {
+                        throw new IllegalStateException("this index cannot hand its entities on");
+                    }
+                    return super.getEntity(id);
+                }
+            };
+            var metadata = TreeMetadata.builder()
+                                       .name("root")
+                                       .treeType(TreeMetadata.TreeType.OCTREE)
+                                       .property("initialBounds", new CubicBounds(box))
+                                       .build();
+            var tree = forest.getTree(forest.addTree(index, metadata));
+            fill(forest, tree, box, 20, random);
+            if (fails) {
+                broken.add(tree.getTreeId());
+            } else {
+                sound.add(tree);
+            }
+        }
+
+        forest.checkAndAdapt();
+
+        for (var tree : sound) {
+            assertEquals(6, tree.getChildTreeIds().size(), "a sound tree is split, whatever its neighbours do");
+        }
+        assertEquals(10, broken.size());
     }
 
     /** A reader must never see a subdivided tree with some of its children. */

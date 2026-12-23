@@ -113,4 +113,16 @@ class PyramidFrustumCullOracleTest {
     private static Point3f point(Random random, float extent) {
         return new Point3f(random.nextFloat() * extent, random.nextFloat() * extent, random.nextFloat() * extent);
     }
+
+    /** A position beyond the root cube is filed in a cell neither root pyramid owns, and is culled like any other. */
+    @Test
+    void aPointInACellNoRootPyramidOwnsIsVisible() {
+        var index = new PyramidIndex<LongEntityID, String>(new SequentialLongIDGenerator());
+        var point = new Point3f(2_500_000, 1000, 1000);
+        var id = index.insert(point, (byte) 10, "p");
+        var camera = new Camera(new Point3f(2_500_000, 1000, 100_000), point, (float) Math.toRadians(30), 10, 200_000);
+
+        assertTrue(camera.insideBy(point) > 0, "the camera sees the point");
+        assertEquals(Set.of(id), new TreeSet<>(index.frustumCullVisible(camera.frustum())));
+    }
 }

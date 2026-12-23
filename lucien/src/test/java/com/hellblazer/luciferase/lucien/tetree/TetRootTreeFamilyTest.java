@@ -18,6 +18,7 @@ import java.util.Random;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -262,4 +263,16 @@ class TetRootTreeFamilyTest {
         assertTrue(tets > 0, "some face neighbour is a tetrahedron");
     }
 
+
+    /**
+     * A root tree's tetrahedron is not a node: the level 0 node is the whole root cube, which has no face neighbour.
+     */
+    @Test
+    void aRootTreeTetrahedronHasNoFaceNeighbor() {
+        for (byte type = 0; type < 6; type++) {
+            for (int face = 0; face < 4; face++) {
+                assertNull(Tet.rootTetrahedron(type).faceNeighbor(face), "type " + type + " face " + face);
+            }
+        }
+    }
 }
