@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.opencl.CL10.*;
 
 /**
@@ -45,6 +46,10 @@ import static org.lwjgl.opencl.CL10.*;
  *   <li>ESVO: 8-way octree subdivision with contours</li>
  *   <li>ESVT: 8-way Bey tetrahedral subdivision with contours</li>
  * </ul>
+ *
+ * <p>With an OpenCL GPU both kernels must compile, and every traversal must end each ray as a hit or a miss, with some
+ * hits at finite distances: a kernel that does not build, a call that fails or a tree the kernel cannot read fails the
+ * test (Luciferase-8znoq.71). With no GPU the test is skipped.
  *
  * <p>Run with: {@code RUN_GPU_TESTS=true mvn test -Dtest=ESVOvsESVTGPUBenchmark}
  *
@@ -61,6 +66,9 @@ public class ESVOvsESVTGPUBenchmark {
     private static final int[] TREE_DEPTHS = {4, 6, 8};
     private static final int WARMUP_ITERATIONS = 3;
     private static final int BENCHMARK_ITERATIONS = 10;
+    /** A child offset has 14 bits and the hand-made trees have no far pointers, so a tree stays under 2^14 nodes. */
+    private static final int MAX_NODES = 1 << 14;
+    private static final float RAY_T_MAX = 10.0f;
 
     private TestSupportMatrix supportMatrix;
     private long clContext;
@@ -100,82 +108,64 @@ public class ESVOvsESVTGPUBenchmark {
         }
     }
 
+    /** @return false when there is no OpenCL GPU; anything that fails once there is one is thrown. */
     private boolean initializeGPU() {
-        try {
-            if (supportMatrix.getBackendSupport(TestSupportMatrix.Backend.OPENCL)
-                == TestSupportMatrix.SupportLevel.NOT_AVAILABLE) {
+        if (supportMatrix.getBackendSupport(TestSupportMatrix.Backend.OPENCL)
+            == TestSupportMatrix.SupportLevel.NOT_AVAILABLE) {
+            return false;
+        }
+
+        try (var stack = MemoryStack.stackPush()) {
+            IntBuffer errcode = stack.mallocInt(1);
+
+            // Get platform
+            IntBuffer numPlatforms = stack.mallocInt(1);
+            clGetPlatformIDs(null, numPlatforms);
+            if (numPlatforms.get(0) == 0) {
+                log.warn("No OpenCL platforms found");
                 return false;
             }
 
-            try (var stack = MemoryStack.stackPush()) {
-                IntBuffer errcode = stack.mallocInt(1);
+            var platforms = stack.mallocPointer(numPlatforms.get(0));
+            clGetPlatformIDs(platforms, (IntBuffer) null);
+            long platform = platforms.get(0);
 
-                // Get platform
-                IntBuffer numPlatforms = stack.mallocInt(1);
-                clGetPlatformIDs(null, numPlatforms);
-                if (numPlatforms.get(0) == 0) {
-                    log.warn("No OpenCL platforms found");
-                    return false;
-                }
-
-                var platforms = stack.mallocPointer(numPlatforms.get(0));
-                clGetPlatformIDs(platforms, (IntBuffer) null);
-                long platform = platforms.get(0);
-
-                // Get device
-                IntBuffer numDevices = stack.mallocInt(1);
-                int err = clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, null, numDevices);
-                if (err != CL_SUCCESS || numDevices.get(0) == 0) {
-                    log.warn("No GPU devices found");
-                    return false;
-                }
-
-                var devices = stack.mallocPointer(1);
-                clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, devices, (IntBuffer) null);
-                clDevice = devices.get(0);
-
-                // Print device info
-                printDeviceInfo(clDevice);
-
-                // Create context
-                var contextProps = stack.mallocPointer(3);
-                contextProps.put(CL_CONTEXT_PLATFORM).put(platform).put(0);
-                contextProps.flip();
-
-                clContext = clCreateContext(contextProps, clDevice, null, 0, errcode);
-                checkError(errcode.get(0), "clCreateContext");
-
-                // Create queue
-                clQueue = clCreateCommandQueue(clContext, clDevice, CL_QUEUE_PROFILING_ENABLE, errcode);
-                checkError(errcode.get(0), "clCreateCommandQueue");
-
-                // Compile ESVO kernel
-                var esvoSource = ESVOKernels.getOpenCLKernel();
-                esvoProgram = compileProgram(clContext, clDevice, esvoSource, "ESVO");
-                if (esvoProgram != 0) {
-                    esvoKernel = clCreateKernel(esvoProgram, "traverseOctree", errcode);
-                    if (errcode.get(0) != CL_SUCCESS) {
-                        log.warn("Failed to create ESVO kernel: {}", errcode.get(0));
-                        esvoKernel = 0;
-                    }
-                }
-
-                // Compile ESVT kernel
-                var esvtSource = ESVTKernels.getOpenCLKernel();
-                esvtProgram = compileProgram(clContext, clDevice, esvtSource, "ESVT");
-                if (esvtProgram != 0) {
-                    esvtKernel = clCreateKernel(esvtProgram, "traverseESVT", errcode);
-                    if (errcode.get(0) != CL_SUCCESS) {
-                        log.warn("Failed to create ESVT kernel: {}", errcode.get(0));
-                        esvtKernel = 0;
-                    }
-                }
-
-                return esvoKernel != 0 || esvtKernel != 0;
+            // Get device
+            IntBuffer numDevices = stack.mallocInt(1);
+            int err = clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, null, numDevices);
+            if (err != CL_SUCCESS || numDevices.get(0) == 0) {
+                log.warn("No GPU devices found");
+                return false;
             }
-        } catch (Exception e) {
-            log.warn("GPU initialization failed: {}", e.getMessage(), e);
-            return false;
+
+            var devices = stack.mallocPointer(1);
+            clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, devices, (IntBuffer) null);
+            clDevice = devices.get(0);
+
+            // Print device info
+            printDeviceInfo(clDevice);
+
+            // Create context
+            var contextProps = stack.mallocPointer(3);
+            contextProps.put(CL_CONTEXT_PLATFORM).put(platform).put(0);
+            contextProps.flip();
+
+            clContext = clCreateContext(contextProps, clDevice, null, 0, errcode);
+            checkError(errcode.get(0), "clCreateContext");
+
+            // Create queue
+            clQueue = clCreateCommandQueue(clContext, clDevice, CL_QUEUE_PROFILING_ENABLE, errcode);
+            checkError(errcode.get(0), "clCreateCommandQueue");
+
+            esvoProgram = compileProgram(clContext, clDevice, ESVOKernels.getOpenCLKernel(), "ESVO");
+            esvoKernel = clCreateKernel(esvoProgram, "traverseOctree", errcode);
+            checkError(errcode.get(0), "create the ESVO kernel");
+
+            esvtProgram = compileProgram(clContext, clDevice, ESVTKernels.getOpenCLKernel(), "ESVT");
+            esvtKernel = clCreateKernel(esvtProgram, "traverseESVT", errcode);
+            checkError(errcode.get(0), "create the ESVT kernel");
+
+            return true;
         }
     }
 
@@ -184,10 +174,7 @@ public class ESVOvsESVTGPUBenchmark {
             IntBuffer errcode = stack.mallocInt(1);
 
             long program = clCreateProgramWithSource(context, source, errcode);
-            if (errcode.get(0) != CL_SUCCESS) {
-                log.warn("{} program creation failed: {}", name, errcode.get(0));
-                return 0;
-            }
+            checkError(errcode.get(0), name + " program creation");
 
             int buildErr = clBuildProgram(program, device, "", null, 0);
             if (buildErr != CL_SUCCESS) {
@@ -195,14 +182,13 @@ public class ESVOvsESVTGPUBenchmark {
                 var logSize = stack.mallocPointer(1);
                 clGetProgramBuildInfo(program, device, CL_PROGRAM_BUILD_LOG, (ByteBuffer) null, logSize);
 
-                ByteBuffer logBuffer = stack.malloc((int) logSize.get(0));
-                clGetProgramBuildInfo(program, device, CL_PROGRAM_BUILD_LOG, logBuffer, null);
-
-                String buildLog = MemoryUtil.memUTF8(logBuffer);
-                log.warn("{} build failed:\n{}", name, buildLog);
-
-                clReleaseProgram(program);
-                return 0;
+                ByteBuffer logBuffer = MemoryUtil.memAlloc((int) logSize.get(0));
+                try {
+                    clGetProgramBuildInfo(program, device, CL_PROGRAM_BUILD_LOG, logBuffer, null);
+                    fail("the " + name + " kernel does not compile (" + buildErr + "):\n" + MemoryUtil.memUTF8(logBuffer));
+                } finally {
+                    MemoryUtil.memFree(logBuffer);
+                }
             }
 
             log.info("{} kernel compiled successfully", name);
@@ -255,13 +241,13 @@ public class ESVOvsESVTGPUBenchmark {
 
             for (int rayCount : RAY_COUNTS) {
                 var result = runComparison(rayCount, depth);
-                if (result != null) {
-                    results.add(result);
-                    printResult(result);
-                }
+                results.add(result);
+                printResult(result);
             }
             System.out.println();
         }
+
+        assertEquals(TREE_DEPTHS.length * RAY_COUNTS.length, results.size(), "comparisons run");
 
         // Print summary
         printSummary(results);
@@ -306,20 +292,13 @@ public class ESVOvsESVTGPUBenchmark {
             // Contour buffer (empty for benchmark)
             long clContourBuffer = clCreateBuffer(clContext, CL_MEM_READ_ONLY, 4, errcode);
 
-            long esvoTimeNs = 0;
-            long esvtTimeNs = 0;
+            long esvoTimeNs = benchmarkKernel(esvoKernel, clRayBuffer, clOctreeBuffer,
+                clContourBuffer, clResultBuffer, clNormalBuffer, rayCount, depth, octreeData.length / 2);
+            checkResults("ESVO", depth, clResultBuffer, clNormalBuffer, rayCount);
 
-            // Benchmark ESVO
-            if (esvoKernel != 0) {
-                esvoTimeNs = benchmarkKernel(esvoKernel, clRayBuffer, clOctreeBuffer,
-                    clContourBuffer, clResultBuffer, clNormalBuffer, rayCount, depth, octreeData.length / 2);
-            }
-
-            // Benchmark ESVT
-            if (esvtKernel != 0) {
-                esvtTimeNs = benchmarkKernel(esvtKernel, clRayBuffer, clEsvtBuffer,
-                    clContourBuffer, clResultBuffer, clNormalBuffer, rayCount, depth, -1);
-            }
+            long esvtTimeNs = benchmarkKernel(esvtKernel, clRayBuffer, clEsvtBuffer,
+                clContourBuffer, clResultBuffer, clNormalBuffer, rayCount, depth, -1);
+            checkResults("ESVT", depth, clResultBuffer, clNormalBuffer, rayCount);
 
             // Cleanup
             clReleaseMemObject(clRayBuffer);
@@ -334,10 +313,39 @@ public class ESVOvsESVTGPUBenchmark {
 
             return new ComparisonResult(rayCount, depth, octreeData.length / 2, esvtData.length / 2,
                 esvoTimeNs, esvtTimeNs);
+        }
+    }
 
-        } catch (Exception e) {
-            log.warn("Benchmark failed for rays={}, depth={}: {}", rayCount, depth, e.getMessage());
-            return null;
+    /**
+     * Every ray ended as a hit or a miss, some hit, and each hit has a distance within the ray. The w of the normal is the
+     * status: 0 miss, 1 hit, and for ESVO 2 a stack that overflowed and 3 an index the tree does not have.
+     */
+    private void checkResults(String name, int depth, long resultBuffer, long normalBuffer, int rayCount) {
+        var results = MemoryUtil.memAllocFloat(rayCount * 4);
+        var normals = MemoryUtil.memAllocFloat(rayCount * 4);
+        try {
+            checkError(clEnqueueReadBuffer(clQueue, resultBuffer, true, 0, results, null, null), "read results");
+            checkError(clEnqueueReadBuffer(clQueue, normalBuffer, true, 0, normals, null, null), "read normals");
+            var context = name + " depth " + depth + ", " + rayCount + " rays";
+            int hits = 0;
+            float nearest = Float.MAX_VALUE, farthest = 0.0f;
+            for (int i = 0; i < rayCount; i++) {
+                float status = normals.get(i * 4 + 3);
+                assertTrue(status == 0.0f || status == 1.0f, context + ": ray " + i + " has status " + status);
+                if (status == 1.0f) {
+                    float t = results.get(i * 4 + 3);
+                    assertTrue(t > 0.0f && t <= RAY_T_MAX, context + ": ray " + i + " hit at distance " + t);
+                    nearest = Math.min(nearest, t);
+                    farthest = Math.max(farthest, t);
+                    hits++;
+                }
+            }
+            assertTrue(hits > 0, context + ": no ray hit the tree");
+            // the ESVT kernel reports a root it cannot read as a hit of every ray at one fixed distance
+            assertTrue(nearest < farthest, context + ": all " + hits + " hits are at distance " + nearest);
+        } finally {
+            MemoryUtil.memFree(results);
+            MemoryUtil.memFree(normals);
         }
     }
 
@@ -378,7 +386,7 @@ public class ESVOvsESVTGPUBenchmark {
             for (int i = 0; i < WARMUP_ITERATIONS; i++) {
                 int err = clEnqueueNDRangeKernel(clQueue, kernel, 1, null, globalSize, null, null, null);
                 checkError(err, "enqueue kernel (a wrong argument list fails here)");
-                clFinish(clQueue);
+                checkError(clFinish(clQueue), "clFinish");
             }
 
             // Benchmark
@@ -386,7 +394,8 @@ public class ESVOvsESVTGPUBenchmark {
             for (int i = 0; i < BENCHMARK_ITERATIONS; i++) {
                 long startNs = System.nanoTime();
                 int err = clEnqueueNDRangeKernel(clQueue, kernel, 1, null, globalSize, null, null, null);
-                clFinish(clQueue);
+                checkError(err, "enqueue kernel");
+                checkError(clFinish(clQueue), "clFinish");
                 long endNs = System.nanoTime();
                 totalTimeNs += (endNs - startNs);
             }
@@ -421,7 +430,7 @@ public class ESVOvsESVTGPUBenchmark {
             rays[offset + 4] = dy / len; // direction.y
             rays[offset + 5] = dz / len; // direction.z
             rays[offset + 6] = 0.0f;     // tmin
-            rays[offset + 7] = 10.0f;    // tmax
+            rays[offset + 7] = RAY_T_MAX; // tmax
         }
 
         return rays;
@@ -439,7 +448,7 @@ public class ESVOvsESVTGPUBenchmark {
         var queue = new ArrayList<int[]>(); // [nodeIndex, depth]
         queue.add(new int[]{0, 0});
 
-        int maxNodes = 50_000;
+        int maxNodes = MAX_NODES;
 
         while (!queue.isEmpty() && nodeList.size() < maxNodes) {
             var entry = queue.remove(0);
@@ -451,8 +460,8 @@ public class ESVOvsESVTGPUBenchmark {
                               nodeList.size() + 8 > maxNodes;
 
             if (makeLeaf) {
-                // Leaf node
-                nodeList.get(nodeIndex)[0] = 0x80000000; // valid + leaf
+                // Leaf node: a voxel to the kernel (leafMask 0xFF)
+                nodeList.get(nodeIndex)[0] = 0x800000FF; // valid + voxel
                 nodeList.get(nodeIndex)[1] = random.nextInt(255) + 1;
             } else {
                 // Internal node with 8 children
@@ -473,7 +482,7 @@ public class ESVOvsESVTGPUBenchmark {
         for (var entry : queue) {
             int nodeIndex = entry[0];
             if (nodeIndex < nodeList.size()) {
-                nodeList.get(nodeIndex)[0] = 0x80000000;
+                nodeList.get(nodeIndex)[0] = 0x800000FF;
                 nodeList.get(nodeIndex)[1] = random.nextInt(255) + 1;
             }
         }
@@ -496,10 +505,10 @@ public class ESVOvsESVTGPUBenchmark {
         // Root node with type 0
         nodeList.add(new int[]{0x80000000, 0}); // valid, type 0
 
-        var queue = new ArrayList<int[]>(); // [nodeIndex, depth, parentType]
-        queue.add(new int[]{0, 0, 0});
+        var queue = new ArrayList<int[]>(); // [nodeIndex, depth, parentType, parentIndex, slot in the parent]
+        queue.add(new int[]{0, 0, 0, -1, 0});
 
-        int maxNodes = 50_000;
+        int maxNodes = MAX_NODES;
 
         while (!queue.isEmpty() && nodeList.size() < maxNodes) {
             var entry = queue.remove(0);
@@ -512,9 +521,10 @@ public class ESVOvsESVTGPUBenchmark {
                               nodeList.size() + 8 > maxNodes;
 
             if (makeLeaf) {
-                // Leaf node - keep valid flag, set type
+                // Leaf node - keep valid flag, set type; the kernel reads leaf-ness from the parent's leafMask
                 nodeList.get(nodeIndex)[0] = 0x80000000;
                 nodeList.get(nodeIndex)[1] = (parentType & 0x7) << 1; // type in bits 1-3
+                markLeaf(nodeList, entry);
             } else {
                 // Internal node with 8 children (Bey subdivision)
                 int firstChildIndex = nodeList.size();
@@ -530,7 +540,7 @@ public class ESVOvsESVTGPUBenchmark {
 
                 for (int j = 0; j < 8; j++) {
                     nodeList.add(new int[]{0x80000000, (childTypes[j] & 0x7) << 1});
-                    queue.add(new int[]{firstChildIndex + j, depth + 1, childTypes[j]});
+                    queue.add(new int[]{firstChildIndex + j, depth + 1, childTypes[j], nodeIndex, j});
                 }
             }
         }
@@ -540,6 +550,7 @@ public class ESVOvsESVTGPUBenchmark {
             int nodeIndex = entry[0];
             if (nodeIndex < nodeList.size()) {
                 nodeList.get(nodeIndex)[0] = 0x80000000;
+                markLeaf(nodeList, entry);
             }
         }
 
@@ -551,6 +562,12 @@ public class ESVOvsESVTGPUBenchmark {
         }
 
         return result;
+    }
+
+    private static void markLeaf(ArrayList<int[]> nodeList, int[] entry) {
+        if (entry[3] >= 0) {
+            nodeList.get(entry[3])[0] |= 1 << entry[4];
+        }
     }
 
     private int[] getChildTypes(int parentType) {

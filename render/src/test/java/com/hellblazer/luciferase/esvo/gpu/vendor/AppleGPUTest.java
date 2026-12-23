@@ -285,8 +285,23 @@ class AppleGPUTest {
 
     @EnabledIfEnvironmentVariable(named = "GPU_VENDOR", matches = "Apple")
     @Test
-    @DisplayName("Apple GPU execution performance with workarounds")
-    void testApplePerformanceWithWorkarounds() {
+    @DisplayName("Apple GPU upload with workarounds")
+    void testAppleUploadWithWorkarounds() {
+        assumeAppleGPU();
+
+        var renderer = createRendererForVendor(GPUVendor.APPLE);
+
+        assertDoesNotThrow(() -> {
+            renderer.uploadData(testDAG);
+        }, "Apple execution with workarounds should succeed");
+    }
+
+    @Tag("performance")
+    @Tag("wall-clock")
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    @Test
+    @DisplayName("Apple GPU upload with workarounds takes under a second")
+    void appleUploadTakesUnderASecond() {
         assumeAppleGPU();
 
         var renderer = createRendererForVendor(GPUVendor.APPLE);

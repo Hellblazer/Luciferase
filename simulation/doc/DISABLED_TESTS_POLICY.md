@@ -30,9 +30,9 @@ It keeps the decision of each entry, drops entries whose tests no longer skip, a
 
 A GPU test skips on a GitHub-hosted runner and runs in one of these places (Luciferase-8znoq.71):
 
-- `.github/workflows/weekly-gpu.yml`, Saturdays 14:00 UTC and on manual dispatch, on hellmini (Apple GPU, OpenCL). The job sets `CI=false`, `RUN_GPU_TESTS=true` and `GPU_VENDOR=Apple`, which opens the gates without changing a test. The classes it runs and how many tests of each must execute are in `.github/gpu-test-floors.json`; `scripts/gpu_test_floors.py` fails the job on a failing test or a class below its floor. A new OpenCL test class is added to that file by hand; nothing detects a missing one.
-- `maven.yml` (`test-other-modules`) and the `mesa-software-test` job of `gpu-shader-validation.yml`, under Mesa software OpenGL: the OpenGL compute tests, which need GL 4.3 (macOS stops at 4.1).
-- Nowhere: the tests that need an NVIDIA, AMD or Intel GPU, and the `@Disabled` GPU tests. qwent has a GPU but no runner label in this repository.
+- `.github/workflows/weekly-gpu.yml`, Saturdays 14:00 UTC and on manual dispatch, on hellmini (Apple GPU, OpenCL). The job sets `CI=false`, `RUN_GPU_TESTS=true` and `GPU_VENDOR=Apple`, which opens the gates without changing a test. The classes it runs, and how many tests of each must execute and how many skip, are in `.github/gpu-test-floors.json`; `scripts/gpu_test_floors.py` fails the job on a failing test or a count that differs. `scripts/check_ci_coverage.py` fails a change that adds a GPU-gated test class to `render` or `portal` without naming it in that file, under `classes` or, with the reason the job does not run it, under `not_run`. The job leaves out the tests tagged `wall-clock` (bounds on elapsed time and frame rate, also tagged `performance`), which run under `-Pperformance` with `RUN_GPU_TESTS=true`; the weekly performance job does not set that variable, so they run in no scheduled job.
+- The `mesa-software-test` job of `gpu-shader-validation.yml`, under Mesa software OpenGL: the OpenGL compute and ESVT shader tests, which need more than the OpenGL 4.1 of macOS.
+- Nowhere: the tests that need an NVIDIA, AMD or Intel GPU. qwent has an NVIDIA GPU but no runner label in this repository.
 
 ## Policy
 
@@ -54,21 +54,16 @@ python3 -I -c "import json; d = json.load(open('.github/ci-gated-tests.json'))['
 
 or, for a rough text search that also finds imports and comments, with both spellings (a grep for `@Disabled` alone misses the fully qualified `@org.junit.jupiter.api.Disabled(`): `git grep -nE '@(org\.junit\.jupiter\.api\.)?Disabled\b' -- '*.java'`.
 
-On 2026-12-20 there were 22 sites in 15 files; the table below omits the three files enabled since (see the paragraph after it):
+On 2026-12-23 there are 4 sites in 4 files:
 
 | Module | File | Sites | Reason |
 | --- | --- | --- | --- |
 | lucien | `DSOCBenchmarkRunner.java` | 1 | Manual benchmark - run explicitly when needed |
 | lucien | `DSOCPerformanceBenchmark.java` | 1 | JMH benchmark - run manually |
-| render | `BatchKernelValidationTest.java` | 1 | ByteBuffer epsilon tolerance comparison needs refinement - skipping for now |
-| render | `DAGTraversalCorrectnessTest.java` | 2 | Tree depth calculation has issues with complex tree structures in test infrastructure |
-| render | `GPUAddressingModeTest.java` | 4 | (nested class `OnDevice`; the three tests outside it run in CI) GPU tests require OpenGL context and OpenCL hardware not available in CI; GPU tests require OpenCL hardware not available in CI |
-| render | `ESVOAlgorithmValidationTest.java` | 1 | Pending gpu-framework integration - OpenCL not functional on Apple Silicon |
-| render | `Phase5a5BenchmarkTest.java` | 2 | CameraMovementScene generates identical static frames — cache-hit/invalidation assertions require real camera movement; see CameraMovementScene.generateFrames() TODO |
-| simulation | `MultiBubbleSimulationGhostSyncTest.java` | 2 | Long-running memory test - enable manually for performance validation; Large-scale performance test - enable manually for stress testing |
-| simulation | `RegionStreamerValidationTest.java` | 1 | TODO: Investigate session state interaction between tests |
 | simulation | `SpatialNeighborIndexBaselineBenchmark.java` | 1 | JMH benchmark — run manually via main() or -Djunit.jupiter.conditions.deactivate=* |
 | simulation | `TetreeKNearestColdCacheBenchmark.java` | 1 | JMH benchmark — run manually via main() or -Djunit.jupiter.conditions.deactivate=* |
+
+No `@Disabled` site is left in `render`. The four in `GPUAddressingModeTest` were removed on 2026-12-23: the tests never initialized their renderer, and with that fixed they run on a device.
 
 `BeyRefinementValidationTest` and `TetGeometricSubdivisionTest` are enabled: their reasons were stale, since the Tet types were aligned with t8code dtet (`T8codeDtetOracleTest`), and the stale `testSubdivisionCoordinatesMethod` became `testSubdivisionCoordinatesMatchCoordinates` (`subdivisionCoordinates()` now delegates to `coordinates()`). The containment test runs for all six types at six levels and the round trip follows seeded descents to level 20. `ConcurrentAccessTest.multipleSeparateSessions` is enabled with a seeded `Random` and with failures, stack frames included, reported in the assertion messages; its original failure did not reproduce in 2000 repetitions of five sessions, nor in 270 fresh-JVM first-use races of five Tetrees, with and without CPU load. Reading the server found a different race, fixed with `deleteRacingWithTouchesLeavesNoSession`: a request that touched a session put it back after a racing DELETE had removed it. PR 388 enabled `BubbleMergerTest.testMergeDetectsDuplicates` (Luciferase-fy4fu; its reason, that `EntityAccountant` prevents registering one entity in two bubbles, had gone stale). PR 393 enabled `BubbleMoverTest.testMoveOfEmptyBubbleFailsAsNotYetImplemented` (now `testMoveOfEmptyBubbleFailsForWantOfBounds`), and deleted `ESVOCrossValidationTest` and `topology/MoveIntegrationTest` (owner decision 2026-12-20: relocation is not implemented and nothing plans it, so the six tests could not pass).
 

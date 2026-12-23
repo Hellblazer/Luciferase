@@ -161,8 +161,24 @@ class MultiVendorConsistencyTest {
 
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
     @Test
-    @DisplayName("Upload performance is within acceptable range")
-    void testUploadPerformanceConsistency() {
+    @DisplayName("Upload succeeds on the detected vendor")
+    void testUploadOnDetectedVendor() {
+        var detector = GPUVendorDetector.getInstance();
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
+
+        var renderer = createRendererForVendor(detector.getVendor());
+
+        assertDoesNotThrow(() -> {
+            renderer.uploadData(testDAG);
+        });
+    }
+
+    @Tag("performance")
+    @Tag("wall-clock")
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    @Test
+    @DisplayName("Upload takes under a second")
+    void uploadOnDetectedVendorTakesUnderASecond() {
         var detector = GPUVendorDetector.getInstance();
         assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 

@@ -51,6 +51,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>Run with: {@code RUN_GPU_TESTS=true mvn test -Dtest=RealisticVoxelBenchmark}
  *
+ * <p>The weekly GPU job runs the class as a check that the bunny renders, without the {@code wall-clock} frame rate
+ * bound.
+ *
  * @author hal.hildebrand
  */
 @Tag("performance")
@@ -197,7 +200,20 @@ public class RealisticVoxelBenchmark {
         }
     }
 
-    private void benchmarkAtResolution(List<Point3i> voxels, String name, int resolution, int depth) {
+    @Test
+    @Tag("wall-clock")
+    @DisplayName("Stanford Bunny: at least one frame per second at each resolution")
+    void rendersTheBunnyAtOneFramePerSecondOrBetter() {
+        Assumptions.assumeTrue(openclAvailable, "OpenCL not available");
+
+        for (int resolution : RESOLUTIONS) {
+            double fps = benchmarkAtResolution(bunny64.voxels(), "Bunny 64³", resolution, 6);
+            assertTrue(fps >= 1.0, "Should achieve at least 1 FPS at " + resolution + ", got " + fps);
+        }
+    }
+
+    /** Render the orbit at a resolution, check that the last frame has something in it, and return the frame rate. */
+    private double benchmarkAtResolution(List<Point3i> voxels, String name, int resolution, int depth) {
         var esvtData = buildESVTFromVoxels(voxels, depth);
 
         try (var renderer = new ESVTOpenCLRenderer(resolution, resolution)) {
@@ -227,8 +243,14 @@ public class RealisticVoxelBenchmark {
             System.out.printf("  %s @ %dx%d: %.2f ms/frame, %.1f FPS, %,.0f rays/sec%n",
                              name, resolution, resolution, avgFrameTimeMs, fps, raysPerSec);
 
-            // Verify reasonable performance
-            assertTrue(fps >= 1.0, "Should achieve at least 1 FPS at " + resolution);
+            var frame = renderer.getOutputImage();
+            int first = frame.getInt(frame.position());
+            boolean drawn = false;
+            for (int i = frame.position() + 4; i < frame.limit() && !drawn; i += 4) {
+                drawn = frame.getInt(i) != first;
+            }
+            assertTrue(drawn, "every pixel of the " + resolution + " frame is the same: nothing was drawn");
+            return fps;
         }
     }
 

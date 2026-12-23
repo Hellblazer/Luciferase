@@ -91,6 +91,11 @@ Exit 1 when
      property excludes a class that .github/ci-gated-tests.json does not list, a listed
      exception has an enabled test method the entry does not name, or an excluded tag runs in
      no profile (Luciferase-8znoq.70).
+ 17. a GPU-gated test class of render or portal (a gate on RUN_GPU_TESTS, GPU_VENDOR or
+     RUN_GPU_VENDOR, a condition or assumption that names a GPU or OpenCL, or a query of the
+     OpenCL devices) is named neither in "classes" (the weekly GPU job runs it) nor in
+     "not_run" (with the reason it does not) of .github/gpu-test-floors.json, or a class that
+     file names has no source file (Luciferase-8znoq.71).
 Exit 2 when an input cannot be read or parsed (a truncated pom, a missing file) or a
 non-vacuity floor is not met (a check that examined too little must not pass).
 
@@ -182,7 +187,11 @@ UNNAMED_TEST_ALLOWLIST = [
 # modules 9 to 8, with tests 8 to 7) lowers the floor in the same PR; raise a
 # floor when the count grows.
 FLOORS = {"modules": 8, "modules_with_tests": 7, "batches": 4, "sim_tests": 400, "pkg_files": 1200,
-          "ci_gate_files": 56, "selection_classes": 1200}
+          "ci_gate_files": 56, "selection_classes": 1200, "gpu_classes": 32}
+
+# The modules .github/workflows/weekly-gpu.yml runs, and what makes a test class of theirs need a GPU (check 17).
+GPU_MODULES = ("render", "portal")
+GPU_FLOOR_FILE = ".github/gpu-test-floors.json"
 
 # (path relative to the repository root, reason). Test classes of modules other than
 # simulation that neither the module's default surefire run nor -Pperformance can
@@ -1185,6 +1194,55 @@ def failsafe_plugins(pom_root):
             if any(text(a) == "maven-failsafe-plugin" for a in children(pl, "artifactId"))]
 
 
+def gpu_gate(src, blank):
+    """What in a test source needs a GPU, or None: a gate on RUN_GPU_TESTS, GPU_VENDOR or RUN_GPU_VENDOR, a condition
+    or an assumption that names a GPU or OpenCL, or a query of the OpenCL devices."""
+    named = re.search(r'(?:named\s*=\s*|getenv\s*\(\s*)"(RUN_GPU_TESTS|GPU_VENDOR|RUN_GPU_VENDOR)"', src)
+    if named:
+        return f"a gate on {named.group(1)}"
+    device = re.compile(r"(?i)opencl|gpu")
+    for m in re.finditer(r"@(?:[\w.]+\.)?(?:Enabled|Disabled)If\s*\(", blank):
+        if device.search(src[m.end():balanced_args(blank, m.end() - 1)[1]]):
+            return "an @EnabledIf or @DisabledIf on a GPU probe"
+    for m in ASSUME_CALL.finditer(blank):
+        if device.search(src[m.end():balanced_args(blank, m.end() - 1)[1]]):
+            return "an assumption on an OpenCL device"
+    probe = re.search(r"\b(clGetPlatformIDs|clGetDeviceIDs|isOpenCLAvailable|isGPUAvailable)\b", blank)
+    return f"a device query ({probe.group(1)})" if probe else None
+
+
+def gpu_census(root, classes, fail):
+    """Check 17: every GPU-gated test class of the GPU modules is in the floor file, under "classes" (the weekly GPU
+    job runs it) or "not_run" (with the reason it does not), and every class the file names has a source file.
+    -> the number of GPU-gated classes."""
+    listed = {}
+    floor_file = root / GPU_FLOOR_FILE
+    if floor_file.is_file():
+        try:
+            doc = json.loads(floor_file.read_text())
+            listed = {**doc.get("classes", {}), **doc.get("not_run", {})}
+        except (ValueError, AttributeError, TypeError) as e:
+            fail(f"{GPU_FLOOR_FILE} cannot be read: {e}")
+    gated = 0
+    for m, sub, rel, _ in classes:
+        if m not in GPU_MODULES or sub != "src/test/java":
+            continue
+        src = strip_java_comments((root / m / sub / rel).read_text(errors="replace"))
+        why = gpu_gate(src, blank_string_literals(src))
+        if not why:
+            continue
+        gated += 1
+        name = rel[:-len(".java")].replace("/", ".")
+        if name not in listed:
+            fail(f"test class '{name}' is gated on a GPU ({why}) and {GPU_FLOOR_FILE} names it neither in "
+                 '"classes" (the weekly GPU job runs it) nor in "not_run" (with the reason it does not)')
+    for name in sorted(listed):
+        if not any((root / m / "src/test/java" / (name.replace(".", "/") + ".java")).is_file() for m in GPU_MODULES):
+            fail(f"'{name}' is in {GPU_FLOOR_FILE} and has no source file under "
+                 f"{' or '.join(f'{m}/src/test/java' for m in GPU_MODULES)}")
+    return gated
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--root", default=".")
@@ -1672,11 +1730,13 @@ def main(argv):
     for m, tag in sorted(set(listed_groups) - excluded_tags):
         fail(f"UNRUN_GROUPS entry ({m}, {tag}) is stale (the module does not exclude the tag)")
 
+    gpu_examined = gpu_census(root, classes, fail)
+
     # non-vacuity floors
     for key, have in (("modules", len(modules)), ("modules_with_tests", len(with_tests)),
                       ("batches", len(batches)), ("sim_tests", len(test_files)),
                       ("pkg_files", pkg_examined), ("ci_gate_files", len(inv)),
-                      ("selection_classes", selection_examined)):
+                      ("selection_classes", selection_examined), ("gpu_classes", gpu_examined)):
         if have < floors[key]:
             errors.append(f"examined {have} {key.replace('_', ' ')}, floor is {floors[key]} "
                           f"(check parsing, or lower the floor in {Path(__file__).name} in a PR that says why)")
@@ -1693,6 +1753,7 @@ def main(argv):
           f"@EnabledIf={sum(v['enabled_if_env'] for v in inv.values())} @RequiresJavaFX={sum(v['requires_javafx'] for v in inv.values())} "
           f"hardware assumptions={sum(v['assumes'] for v in inv.values())} "
           f"conditions={sum(v['conditions'] for v in inv.values())} CI policy reads={policy['count']}; "
+          f"GPU-gated classes={gpu_examined} "
           f"unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}; "
           f"test classes selection-checked={selection_examined} outside-default-run: "
           f"performance-tagged={outside_tagged} listed={outside_listed} ci-gated-by-property={outside_gated} unrun-tagged={unrun_tagged}; member classes with tests={selection_counts['members']} abstract test types={selection_counts['abstract']}")

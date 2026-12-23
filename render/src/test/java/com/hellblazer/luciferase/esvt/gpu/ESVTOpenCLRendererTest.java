@@ -187,6 +187,8 @@ class ESVTOpenCLRendererTest {
         }
     }
 
+    @Tag("performance")
+    @Tag("wall-clock")
     @Test
     @DisplayName("Performance benchmark")
     void testPerformance() {

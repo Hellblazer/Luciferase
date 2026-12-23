@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.esvo.performance;
 
+import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.gpu.ESVOKernels;
 import com.hellblazer.luciferase.gpu.test.support.TestSupportMatrix;
 import com.hellblazer.luciferase.gpu.test.opencl.ESVODataStructures;
@@ -7,22 +8,26 @@ import com.hellblazer.luciferase.gpu.test.opencl.ESVODataStructures.*;
 import org.junit.jupiter.api.*;
 import org.lwjgl.opencl.*;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.nio.IntBuffer;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Performance benchmarks comparing CPU vs GPU implementations of ESVO algorithms.
  * 
  * Tests various workload sizes to identify the crossover point where GPU becomes beneficial.
+ *
+ * <p>With no OpenCL GPU only the CPU half runs. With one, a kernel that does not compile, a call that fails or a tree the
+ * kernel cannot read fails the class: it used to log "GPU Available: false" and pass (Luciferase-8znoq.71). The CPU half
+ * is a simplified stand-in that follows one branch, so the speedup is not a like-for-like comparison.
  */
 @Tag("performance")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -62,54 +67,54 @@ public class ESVOPerformanceBenchmark {
         }
     }
     
+    /** @return false when there is no OpenCL GPU; anything that fails once there is one is thrown. */
     private boolean initializeGPU() {
-        try {
-            // Check if OpenCL is available
-            if (supportMatrix.getBackendSupport(TestSupportMatrix.Backend.OPENCL)
-                == TestSupportMatrix.SupportLevel.NOT_AVAILABLE) {
+        if (supportMatrix.getBackendSupport(TestSupportMatrix.Backend.OPENCL)
+            == TestSupportMatrix.SupportLevel.NOT_AVAILABLE) {
+            return false;
+        }
+        try (var stack = MemoryStack.stackPush()) {
+            var count = stack.mallocInt(1);
+            var platforms = stack.mallocPointer(1);
+            if (CL10.clGetPlatformIDs(platforms, count) != CL10.CL_SUCCESS || count.get(0) == 0) {
                 return false;
             }
-            
-            // Initialize OpenCL context
-            try (var stack = MemoryStack.stackPush()) {
-                IntBuffer errcode = stack.mallocInt(1);
-                
-                // Get platform and device
-                var platforms = stack.mallocPointer(1);
-                CL10.clGetPlatformIDs(platforms, (IntBuffer)null);
-                long platform = platforms.get(0);
-                
-                var devices = stack.mallocPointer(1);
-                CL10.clGetDeviceIDs(platform, CL10.CL_DEVICE_TYPE_GPU, devices, (IntBuffer)null);
-                long device = devices.get(0);
-                
-                // Create context and queue
-                var contextProps = stack.mallocPointer(3);
-                contextProps.put(CL10.CL_CONTEXT_PLATFORM).put(platform).put(0);
-                contextProps.flip();
-                
-                clContext = CL10.clCreateContext(
-                    contextProps, device, null, 0, errcode
-                );
-                checkError(errcode.get(0), "clCreateContext");
-                
-                clQueue = CL10.clCreateCommandQueue(
-                    clContext, device, 0, errcode
-                );
-                checkError(errcode.get(0), "clCreateCommandQueue");
-                
-                // Compile kernel
-                String kernelSource = ESVOKernels.getOpenCLKernel();
-                clProgram = ESVODataStructures.BufferUtils.compileProgram(clContext, kernelSource);
-                
-                clKernel = CL10.clCreateKernel(clProgram, "traverseOctree", errcode);
-                checkError(errcode.get(0), "clCreateKernel");
-                
-                return true;
+            long platform = platforms.get(0);
+            var devices = stack.mallocPointer(1);
+            if (CL10.clGetDeviceIDs(platform, CL10.CL_DEVICE_TYPE_GPU, devices, count) != CL10.CL_SUCCESS
+            || count.get(0) == 0) {
+                return false;
             }
-        } catch (Exception e) {
-            log.warn("GPU initialization failed: {}", e.getMessage());
-            return false;
+            long device = devices.get(0);
+
+            var errcode = stack.mallocInt(1);
+            var contextProps = stack.mallocPointer(3);
+            contextProps.put(CL10.CL_CONTEXT_PLATFORM).put(platform).put(0);
+            contextProps.flip();
+            clContext = CL10.clCreateContext(contextProps, device, null, 0, errcode);
+            checkError(errcode.get(0), "clCreateContext");
+            clQueue = CL10.clCreateCommandQueue(clContext, device, 0, errcode);
+            checkError(errcode.get(0), "clCreateCommandQueue");
+
+            // LWJGL takes the byte length of the UTF-8 source. ESVODataStructures.BufferUtils.compileProgram passes the
+            // character count, which cuts the end off a source that has a character outside ASCII
+            clProgram = CL10.clCreateProgramWithSource(clContext, ESVOKernels.getOpenCLKernel(), errcode);
+            checkError(errcode.get(0), "clCreateProgramWithSource");
+            int built = CL10.clBuildProgram(clProgram, device, "", null, 0);
+            if (built != CL10.CL_SUCCESS) {
+                var size = stack.mallocPointer(1);
+                CL10.clGetProgramBuildInfo(clProgram, device, CL10.CL_PROGRAM_BUILD_LOG, (ByteBuffer) null, size);
+                var buildLog = MemoryUtil.memAlloc((int) size.get(0));
+                try {
+                    CL10.clGetProgramBuildInfo(clProgram, device, CL10.CL_PROGRAM_BUILD_LOG, buildLog, null);
+                    fail("the ESVO kernel does not compile (" + built + "): " + MemoryUtil.memUTF8(buildLog));
+                } finally {
+                    MemoryUtil.memFree(buildLog);
+                }
+            }
+            clKernel = CL10.clCreateKernel(clProgram, "traverseOctree", errcode);
+            checkError(errcode.get(0), "clCreateKernel");
+            return true;
         }
     }
     
@@ -131,6 +136,7 @@ public class ESVOPerformanceBenchmark {
         for (int depth : OCTREE_DEPTHS) {
             OctreeNode[] octree = generateOctree(depth);
             log.info("Generated octree with depth {} ({} nodes)", depth, octree.length);
+            var kernelTree = KernelTree.of(octree);
             
             for (int rayCount : RAY_COUNTS) {
                 Ray[] rays = generateRays(rayCount);
@@ -139,7 +145,7 @@ public class ESVOPerformanceBenchmark {
                 long cpuTime = benchmarkCPU(rays, octree);
                 
                 // GPU benchmark (if available)
-                long gpuTime = gpuAvailable ? benchmarkGPU(rays, octree) : -1;
+                long gpuTime = gpuAvailable ? benchmarkGPU(rays, kernelTree) : -1;
                 
                 var result = new BenchmarkResult(
                     rayCount, depth, octree.length, cpuTime, gpuTime
@@ -180,84 +186,121 @@ public class ESVOPerformanceBenchmark {
         return totalTime / BENCHMARK_ITERATIONS;
     }
     
-    private long benchmarkGPU(Ray[] rays, OctreeNode[] octree) {
+    /** The tree in the node layout the kernel reads ({@link ESVONodeUnified}), with its far-pointer table. */
+    private record KernelTree(ESVONodeUnified[] nodes, int[] farPointers) {
+        static KernelTree of(OctreeNode[] octree) {
+            var nodes = new ESVONodeUnified[octree.length];
+            var far = new ArrayList<Integer>();
+            for (int i = 0; i < octree.length; i++) {
+                var node = new ESVONodeUnified();
+                node.setValid(true);
+                if ((octree[i].childDescriptor & 0x80000000) != 0) {
+                    node.setLeafMask(octree[i].attributes != 0 ? 0xFF : 0);
+                } else {
+                    node.setChildMask(0xFF);
+                    int offset = octree[i].childDescriptor - i;
+                    if (offset < 1 << 14) {
+                        node.setChildPtr(offset);
+                    } else {
+                        node.setFar(true);
+                        node.setChildPtr(far.size());
+                        far.add(offset);
+                    }
+                }
+                nodes[i] = node;
+            }
+            return new KernelTree(nodes, far.stream().mapToInt(Integer::intValue).toArray());
+        }
+    }
+
+    private long createBuffer(ByteBuffer data) {
+        var errcode = new int[1];
+        long buffer = CL10.clCreateBuffer(clContext, CL10.CL_MEM_READ_ONLY | CL10.CL_MEM_COPY_HOST_PTR, data, errcode);
+        checkError(errcode[0], "clCreateBuffer");
+        return buffer;
+    }
+
+    private long createBuffer(long bytes) {
         try (var stack = MemoryStack.stackPush()) {
-            IntBuffer errcode = stack.mallocInt(1);
-            
-            // Allocate buffers
+            var errcode = stack.mallocInt(1);
+            long buffer = CL10.clCreateBuffer(clContext, CL10.CL_MEM_WRITE_ONLY, bytes, errcode);
+            checkError(errcode.get(0), "clCreateBuffer");
+            return buffer;
+        }
+    }
+
+    private long benchmarkGPU(Ray[] rays, KernelTree tree) {
+        var nodeData = MemoryUtil.memAlloc(tree.nodes().length * ESVONodeUnified.SIZE_BYTES);
+        var farData = MemoryUtil.memCalloc(Math.max(1, tree.farPointers().length) * Integer.BYTES);
+        try (var stack = MemoryStack.stackPush()) {
+            for (var node : tree.nodes()) {
+                node.writeTo(nodeData);
+            }
+            nodeData.flip();
+            farData.asIntBuffer().put(tree.farPointers());
+
             long rayBuffer = ESVODataStructures.BufferUtils.createRayBuffer(
                 clContext, rays, CL10.CL_MEM_READ_ONLY | CL10.CL_MEM_COPY_HOST_PTR
             );
+            long octreeBuffer = createBuffer(nodeData);
+            long farBuffer = createBuffer(farData);
+            long resultBuffer = createBuffer(rays.length * 16L); // float4 per ray
+            long normalBuffer = createBuffer(rays.length * 16L); // float4 per ray, the status in w
             
-            long octreeBuffer = ESVODataStructures.BufferUtils.createNodeBuffer(
-                clContext, octree, CL10.CL_MEM_READ_ONLY | CL10.CL_MEM_COPY_HOST_PTR
-            );
-            
-            long resultBuffer = CL10.clCreateBuffer(
-                clContext,
-                CL10.CL_MEM_WRITE_ONLY,
-                rays.length * 16L, // float4 per ray
-                errcode
-            );
-            checkError(errcode.get(0), "clCreateBuffer results");
-            
-            // the normal and status of each ray (float4), and a far-pointer table that holds nothing (the kernel takes its size)
-            long normalBuffer = CL10.clCreateBuffer(clContext, CL10.CL_MEM_WRITE_ONLY, rays.length * 16L, errcode);
-            checkError(errcode.get(0), "clCreateBuffer normals");
-            long farBuffer = CL10.clCreateBuffer(clContext, CL10.CL_MEM_READ_ONLY, 4L, errcode);
-            checkError(errcode.get(0), "clCreateBuffer far pointers");
-            
-            // Set kernel arguments
-            CL10.clSetKernelArg(clKernel, 0, rayBuffer);
-            CL10.clSetKernelArg(clKernel, 1, octreeBuffer);
             // traverseOctree(rays, octree, farPointers, hitResults, maxDepth, sceneMin, sceneMax, normals, nodeCount, farCount)
-            CL10.clSetKernelArg(clKernel, 2, farBuffer);
-            CL10.clSetKernelArg(clKernel, 3, resultBuffer);
-            CL10.clSetKernelArg(clKernel, 4, stack.ints(10)); // max depth
-            CL10.clSetKernelArg(clKernel, 5, stack.floats(0, 0, 0, 0)); // scene min (a float3 is 16 bytes)
-            CL10.clSetKernelArg(clKernel, 6, stack.floats(1, 1, 1, 0)); // scene max
-            CL10.clSetKernelArg(clKernel, 7, normalBuffer);
-            CL10.clSetKernelArg(clKernel, 8, stack.ints(Math.max(1, octree.length)));
-            CL10.clSetKernelArg(clKernel, 9, stack.ints(0));
-            
+            checkError(CL10.clSetKernelArg(clKernel, 0, stack.pointers(rayBuffer)), "rays");
+            checkError(CL10.clSetKernelArg(clKernel, 1, stack.pointers(octreeBuffer)), "octree");
+            checkError(CL10.clSetKernelArg(clKernel, 2, stack.pointers(farBuffer)), "farPointers");
+            checkError(CL10.clSetKernelArg(clKernel, 3, stack.pointers(resultBuffer)), "hitResults");
+            checkError(CL10.clSetKernelArg(clKernel, 4, stack.ints(10)), "maxDepth");
+            checkError(CL10.clSetKernelArg(clKernel, 5, stack.floats(0, 0, 0, 0)), "sceneMin"); // a float3 is 16 bytes
+            checkError(CL10.clSetKernelArg(clKernel, 6, stack.floats(1, 1, 1, 0)), "sceneMax");
+            checkError(CL10.clSetKernelArg(clKernel, 7, stack.pointers(normalBuffer)), "normals");
+            checkError(CL10.clSetKernelArg(clKernel, 8, stack.ints(tree.nodes().length)), "nodeCount");
+            checkError(CL10.clSetKernelArg(clKernel, 9, stack.ints(tree.farPointers().length)), "farCount");
+
+            var global = stack.pointers(rays.length);
             // Warmup
             for (int i = 0; i < WARMUP_ITERATIONS; i++) {
-                CL10.clEnqueueNDRangeKernel(
-                    clQueue, clKernel, 1, null,
-                    stack.pointers(rays.length), null,
-                    null, null
-                );
-                CL10.clFinish(clQueue);
+                checkError(CL10.clEnqueueNDRangeKernel(clQueue, clKernel, 1, null, global, null, null, null), "enqueue");
+                checkError(CL10.clFinish(clQueue), "clFinish");
             }
             
             // Benchmark
             long totalTime = 0;
             for (int i = 0; i < BENCHMARK_ITERATIONS; i++) {
                 long start = System.nanoTime();
-                
-                CL10.clEnqueueNDRangeKernel(
-                    clQueue, clKernel, 1, null,
-                    stack.pointers(rays.length), null,
-                    null, null
-                );
-                CL10.clFinish(clQueue);
-                
-                long end = System.nanoTime();
-                totalTime += (end - start);
+                checkError(CL10.clEnqueueNDRangeKernel(clQueue, clKernel, 1, null, global, null, null, null), "enqueue");
+                checkError(CL10.clFinish(clQueue), "clFinish");
+                totalTime += System.nanoTime() - start;
+            }
+
+            // Every ray ended as a hit or a miss: a tree the kernel cannot read shows as RAY_INVALID or RAY_OVERFLOW
+            var normals = MemoryUtil.memAllocFloat(rays.length * 4);
+            try {
+                checkError(CL10.clEnqueueReadBuffer(clQueue, normalBuffer, true, 0, normals, null, null), "read");
+                int hits = 0;
+                for (int i = 0; i < rays.length; i++) {
+                    float status = normals.get(i * 4 + 3);
+                    assertTrue(status == 0.0f || status == 1.0f, "ray " + i + " of " + rays.length + ": status " + status);
+                    hits += status == 1.0f ? 1 : 0;
+                }
+                assertTrue(hits > 0, "none of " + rays.length + " rays hit the tree");
+            } finally {
+                MemoryUtil.memFree(normals);
             }
             
             // Cleanup
             CL10.clReleaseMemObject(rayBuffer);
             CL10.clReleaseMemObject(octreeBuffer);
+            CL10.clReleaseMemObject(farBuffer);
             CL10.clReleaseMemObject(resultBuffer);
             CL10.clReleaseMemObject(normalBuffer);
-            CL10.clReleaseMemObject(farBuffer);
             
             return totalTime / BENCHMARK_ITERATIONS;
-            
-        } catch (Exception e) {
-            log.error("GPU benchmark failed: {}", e.getMessage());
-            return -1;
+        } finally {
+            MemoryUtil.memFree(nodeData);
+            MemoryUtil.memFree(farData);
         }
     }
     

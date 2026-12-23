@@ -1,31 +1,122 @@
 {
-  "about": "Executed tests per class in the weekly GPU job (.github/workflows/weekly-gpu.yml) on hellmini, Apple GPU. This file is also the list the job runs. Checked by scripts/gpu_test_floors.py: raise a floor when tests are added; never lower one to make a run pass. Skips that remain are NVIDIA, AMD and Intel tests and @Disabled tests.",
+  "about": "The test classes the weekly GPU run (.github/workflows/weekly-gpu.yml) executes, with the number of each one's tests that must execute and the number that skip on hellmini (Apple GPU), and the GPU test classes of render and portal it does not run, with the reason (Luciferase-8znoq.71). scripts/gpu_test_floors.py checks the counts exactly; scripts/check_ci_coverage.py fails on a GPU-gated class named in neither map. Change an entry when the tests change, never to make a run pass.",
   "classes": {
-    "com.hellblazer.luciferase.esvo.gpu.DAGOpenCLRendererBuilderTreeTest": 4,
-    "com.hellblazer.luciferase.esvo.gpu.DAGOpenCLRendererTest": 14,
-    "com.hellblazer.luciferase.esvo.gpu.DAGOpenCLRendererVendorTest": 13,
-    "com.hellblazer.luciferase.esvo.gpu.DynamicKernelSelectionTest": 9,
-    "com.hellblazer.luciferase.esvo.gpu.ESVOOpenCLRendererBuilderTreeTest": 8,
-    "com.hellblazer.luciferase.esvo.gpu.ESVOOpenCLRendererFarPointerTest": 9,
-    "com.hellblazer.luciferase.esvo.gpu.GPUVendorDetectorTest": 12,
-    "com.hellblazer.luciferase.esvo.gpu.profiler.GPUPerformanceProfilerTest": 20,
-    "com.hellblazer.luciferase.esvo.gpu.test.GPUTestExtensionTest": 11,
-    "com.hellblazer.luciferase.esvo.gpu.validation.F312ValidationTest": 21,
-    "com.hellblazer.luciferase.esvo.gpu.validation.F313ConditionalActivationTest": 18,
-    "com.hellblazer.luciferase.esvo.gpu.validation.F314MultiVendorValidationTest": 28,
-    "com.hellblazer.luciferase.esvo.gpu.vendor.AppleGPUTest": 11,
-    "com.hellblazer.luciferase.esvo.gpu.vendor.MultiVendorConsistencyTest": 14,
-    "com.hellblazer.luciferase.esvo.opencl.ESVOOpenCLValidatorTest": 5,
-    "com.hellblazer.luciferase.esvo.performance.ESVOvsESVTGPUBenchmark": 1,
-    "com.hellblazer.luciferase.esvo.performance.RealisticVoxelBenchmark": 4,
-    "com.hellblazer.luciferase.esvo.traversal.GPUAddressingModeTest": 3,
-    "com.hellblazer.luciferase.esvo.validation.ESVOAlgorithmValidationTest": 3,
-    "com.hellblazer.luciferase.esvt.gpu.ESVTGPUCPUParityTest": 13,
-    "com.hellblazer.luciferase.esvt.gpu.ESVTOpenCLRendererDebugTest": 4,
-    "com.hellblazer.luciferase.esvt.gpu.ESVTOpenCLRendererFarPointerTest": 9,
-    "com.hellblazer.luciferase.esvt.gpu.ESVTOpenCLRendererTest": 7,
-    "com.hellblazer.luciferase.portal.web.GpuEndpointTest": 13,
-    "com.hellblazer.luciferase.render.tile.TileBasedDispatcherIntegrationTest": 2,
-    "com.hellblazer.luciferase.sparse.gpu.EnhancedOpenCLKernelTest": 18
+    "com.hellblazer.luciferase.esvo.gpu.DAGOpenCLRendererBuilderTreeTest": {
+      "executed": 4,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvo.gpu.DAGOpenCLRendererTest": {
+      "executed": 14,
+      "skipped": 2
+    },
+    "com.hellblazer.luciferase.esvo.gpu.DAGOpenCLRendererVendorTest": {
+      "executed": 13,
+      "skipped": 21
+    },
+    "com.hellblazer.luciferase.esvo.gpu.DynamicKernelSelectionTest": {
+      "executed": 9,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvo.gpu.ESVOOpenCLRendererBuilderTreeTest": {
+      "executed": 8,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvo.gpu.ESVOOpenCLRendererFarPointerTest": {
+      "executed": 9,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvo.gpu.GPUVendorDetectorTest": {
+      "executed": 12,
+      "skipped": 3
+    },
+    "com.hellblazer.luciferase.esvo.gpu.profiler.GPUPerformanceProfilerTest": {
+      "executed": 20,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvo.gpu.test.GPUTestExtensionTest": {
+      "executed": 11,
+      "skipped": 3
+    },
+    "com.hellblazer.luciferase.esvo.gpu.validation.F312ValidationTest": {
+      "executed": 21,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvo.gpu.validation.F313ConditionalActivationTest": {
+      "executed": 18,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvo.gpu.validation.F314MultiVendorValidationTest": {
+      "executed": 28,
+      "skipped": 3
+    },
+    "com.hellblazer.luciferase.esvo.gpu.vendor.AppleGPUTest": {
+      "executed": 11,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvo.gpu.vendor.MultiVendorConsistencyTest": {
+      "executed": 14,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvo.opencl.ESVOOpenCLValidatorTest": {
+      "executed": 4,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvo.performance.ESVOPerformanceBenchmark": {
+      "executed": 1,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvo.performance.ESVOvsESVTGPUBenchmark": {
+      "executed": 1,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvo.performance.RealisticVoxelBenchmark": {
+      "executed": 4,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvo.traversal.GPUAddressingModeTest": {
+      "executed": 7,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvo.validation.ESVOAlgorithmValidationTest": {
+      "executed": 2,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvt.gpu.ESVTGPUCPUParityTest": {
+      "executed": 13,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvt.gpu.ESVTOpenCLRendererDebugTest": {
+      "executed": 4,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvt.gpu.ESVTOpenCLRendererFarPointerTest": {
+      "executed": 9,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.esvt.gpu.ESVTOpenCLRendererTest": {
+      "executed": 6,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.portal.web.GpuEndpointTest": {
+      "executed": 13,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.render.tile.TileBasedDispatcherIntegrationTest": {
+      "executed": 2,
+      "skipped": 0
+    },
+    "com.hellblazer.luciferase.sparse.gpu.EnhancedOpenCLKernelTest": {
+      "executed": 18,
+      "skipped": 0
+    }
+  },
+  "not_run": {
+    "com.hellblazer.luciferase.esvo.gpu.OctreeGPUMemoryConcurrencyTest": "host memory only, no device; 9 of its 11 tests are disabled on macOS (memAlignedAlloc under -XstartOnFirstThread); maven.yml runs it on Linux",
+    "com.hellblazer.luciferase.esvo.gpu.vendor.AmdGPUTest": "needs an AMD device; no runner has one",
+    "com.hellblazer.luciferase.esvo.gpu.vendor.IntelGPUTest": "needs an Intel device; no runner has one",
+    "com.hellblazer.luciferase.esvo.gpu.vendor.NvidiaGPUTest": "needs an NVIDIA device; qwent has one and no runner label in this repository",
+    "com.hellblazer.luciferase.esvo.opengl.ESVOGLComputeTest": "needs an OpenGL 4.3 compute context and macOS stops at 4.1; the gl-software step of gpu-shader-validation.yml runs it under Mesa",
+    "com.hellblazer.luciferase.esvt.gpu.ESVTGPUIntegrationTest": "OpenGL; this job runs no OpenGL. The ESVT step of gpu-shader-validation.yml runs it under Mesa",
+    "com.hellblazer.luciferase.esvt.gpu.ESVTGPUMemoryTest": "host memory only, no device; 10 of its 12 tests are disabled on macOS (memAlignedAlloc under -XstartOnFirstThread); maven.yml runs it on Linux"
   }
 }

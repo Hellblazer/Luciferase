@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
-"""Per-class executed-test floors for the weekly GPU run (Luciferase-8znoq.71).
+"""Per-class executed and skipped counts for the weekly GPU run (Luciferase-8znoq.71).
 
 The tests that need a GPU skip themselves on a GitHub runner, and they skip the same way on a
 self-hosted host that has lost its device: an unset variable, an @EnabledIf probe or a JUnit
 assumption, and surefire still reports BUILD SUCCESS. So .github/workflows/weekly-gpu.yml
-counts what executed, class by class, against .github/gpu-test-floors.json
-({"about": ..., "classes": {"<fully qualified class>": <executed tests>}}).
+counts what executed and what skipped, class by class, against .github/gpu-test-floors.json:
+
+  {"about": ...,
+   "classes": {"<fully qualified class>": {"executed": <n>, "skipped": <m>}},
+   "not_run": {"<fully qualified class>": "<why the job does not run it>"}}
 
   list    print the classes, comma separated, for surefire's -Dtest: the floor file is the one
           list of what the job runs.
-  check   read **/target/surefire-reports/TEST-*.xml under --root and exit 1 when a class
-          executed (tests minus skipped, its @Nested classes included) fewer than its floor, when
-          any test failed or errored, when a report does not parse or when there is no report.
-          Skips are allowed: a listed class holds tests for other vendors and for GL 4.3, which
-          this host cannot run. A count above a floor passes and says to raise it.
+  check   read **/target/surefire-reports/TEST-*.xml under --root and exit 1 when a class's
+          executed (tests minus skipped, its @Nested classes included) or skipped count differs
+          from its entry, when any test failed or errored, when a report does not parse or when
+          there is no report. A recorded skip is a test for another vendor or for GL 4.3, which
+          this host cannot run; one more is a test that stopped running. The job runs on no pull
+          request, so the counts are exact in both directions.
 
-Exit 2: the floor file cannot be read or is not the shape above.
-Raise a floor when tests are added; never lower one to make a run pass.
+Exit 2: the floor file cannot be read or is not the shape above. scripts/check_ci_coverage.py
+checks that every GPU-gated test class of render and portal is in "classes" or "not_run".
+Change an entry when the tests change; never to make a run pass.
 """
 import argparse
 import json
@@ -29,19 +34,34 @@ DEFAULT_FLOORS = ".github/gpu-test-floors.json"
 
 
 def read_floors(path):
+    """-> {class: (executed, skipped)}, or None after saying why"""
+    def error(message):
+        print(f"ERROR: {message}", file=sys.stderr)
+
     try:
         doc = json.loads(Path(path).read_text())
     except (OSError, ValueError) as e:
-        print(f"ERROR: cannot read floor file {path}: {e}", file=sys.stderr)
-        return None
-    floors = doc.get("classes") if isinstance(doc, dict) else None
-    if not isinstance(floors, dict) or not floors:
-        print(f"ERROR: {path} must be {{\"classes\": {{class: executed tests}}}} with at least one class",
-              file=sys.stderr)
-        return None
-    if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 1 for v in floors.values()):
-        print(f"ERROR: {path}: every floor must be an integer >= 1", file=sys.stderr)
-        return None
+        return error(f"cannot read floor file {path}: {e}")
+    classes = doc.get("classes") if isinstance(doc, dict) else None
+    if not isinstance(classes, dict) or not classes:
+        return error(f"{path} must have \"classes\": {{class: counts}} with at least one class")
+
+    def count(entry, key, least):
+        v = entry.get(key) if isinstance(entry, dict) else None
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= least else None
+
+    floors = {}
+    for cls, entry in classes.items():
+        floors[cls] = (count(entry, "executed", 1), count(entry, "skipped", 0))
+        if None in floors[cls]:
+            return error(f"{path}: {cls} needs {{\"executed\": n, \"skipped\": m}} with integers, "
+                         "executed >= 1 and skipped >= 0")
+    not_run = doc.get("not_run", {})
+    if not isinstance(not_run, dict) or not all(isinstance(v, str) and v.strip() for v in not_run.values()):
+        return error(f"{path}: \"not_run\" must map each class to the reason the job does not run it")
+    both = sorted(set(classes) & set(not_run))
+    if both:
+        return error(f"{path}: listed both in \"classes\" and in \"not_run\": {', '.join(both)}")
     return floors
 
 
@@ -68,23 +88,23 @@ def check(floors, root):
     reports, counts, failed, problems = read_reports(root)
     if reports == 0:
         problems.append(f"no surefire report under {root}: the run verified nothing")
-    raise_to = []
-    lines = ["## GPU tests", "", "| Class | Executed | Floor | Skipped |", "|---|---|---|---|"]
+    lines = ["## GPU tests", "", "| Class | Executed | Expected | Skipped | Expected |", "|---|---|---|---|---|"]
     for cls in sorted(floors):
         executed, skipped = counts.get(cls, [0, 0])
-        floor = floors[cls]
-        lines.append(f"| {cls.rsplit('.', 1)[-1]} | {executed} | {floor} | {skipped} |")
+        floor, skips = floors[cls]
+        lines.append(f"| {cls.rsplit('.', 1)[-1]} | {executed} | {floor} | {skipped} | {skips} |")
         if executed < floor:
             problems.append(f"{cls} executed {executed}, floor {floor}")
         elif executed > floor:
-            raise_to.append(f"raise the floor of {cls} from {floor} to {executed}")
+            problems.append(f"{cls} executed {executed}, floor {floor}: raise the floor in the floor file")
+        if skipped != skips:
+            problems.append(f"{cls} skipped {skipped}, expected {skips}")
     problems += [f"failed: {name}" for name in failed]
     total = sum(counts.get(c, [0, 0])[0] for c in floors)
     head = (f"{total} executed in {len(floors)} listed classes, {reports} report files, "
             f"{len(failed)} failed.")
     lines += ["", ("FAIL: " if problems else "PASS: ") + head]
     lines += [f"- {p}" for p in problems]
-    lines += [f"- {r}" for r in raise_to]
     text = "\n".join(lines) + "\n"
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -93,8 +113,6 @@ def check(floors, root):
             out.write(text)
     if problems:
         print(f"::error::GPU tests: {len(problems)} problem(s), see the job summary")
-    for r in raise_to:
-        print(f"::warning::{r}")
     return 1 if problems else 0
 
 

@@ -199,6 +199,7 @@ class ESVOAlgorithmValidationTest {
      */
     @Test
     @Tag("performance")
+    @Tag("wall-clock")
     @DisplayName("the kernel is faster than the reader on a large frame")
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
     void theKernelIsFasterThanTheReaderOnALargeFrame() throws Exception {

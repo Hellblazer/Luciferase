@@ -1379,7 +1379,8 @@ class ESVTGPUIntegrationTest {
      * boxes do not. A view with too few hits fails, so a blank picture cannot agree with a blank reference. The maxima
      * over the views are logged as an {@code ESVO_PARITY maxima} line.
      *
-     * <p>The test lives in this class because the Mesa ESVT step selects it; that step gates the job (owner, 2026-12-23).
+     * <p>The test lives in this class because the Mesa ESVT step selects it; that step gates the job (owner, 2026-12-23,
+     * replacing the "not gating" decision of Luciferase-8znoq.7).
      */
     @Test
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")

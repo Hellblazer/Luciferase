@@ -18,6 +18,11 @@ on:
       - 'render/src/main/java/**/esvt/**'
       - 'render/src/test/java/**/esvt/**'
       - 'render/src/test/java/**/gpu/**'
+      # The ESVT tests build their trees from lucien and common classes, and scripts/weekly_report_summary.py is the
+      # check that every one of them executed.
+      - 'lucien/src/main/**'
+      - 'common/src/main/**'
+      - 'scripts/weekly_report_summary.py'
       # A dependency change in render or the root pom can break the Mesa job (Luciferase-8znoq.66).
       - 'render/pom.xml'
       - 'pom.xml'
@@ -31,6 +36,11 @@ on:
       - 'render/src/main/java/**/esvt/**'
       - 'render/src/test/java/**/esvt/**'
       - 'render/src/test/java/**/gpu/**'
+      # The ESVT tests build their trees from lucien and common classes, and scripts/weekly_report_summary.py is the
+      # check that every one of them executed.
+      - 'lucien/src/main/**'
+      - 'common/src/main/**'
+      - 'scripts/weekly_report_summary.py'
       # A dependency change in render or the root pom can break the Mesa job (Luciferase-8znoq.66).
       - 'render/pom.xml'
       - 'pom.xml'
@@ -101,9 +111,11 @@ jobs:
             echo "$shader: $lines lines"
           done
 
-  # Optional: Test with Mesa software renderer
+  # Mesa software GL: the gl-software tests and the ESVT GPU tests. A failure of either fails the job.
   mesa-software-test:
     runs-on: ubuntu-latest
+    # Successful runs have taken under 6 minutes, with up to 4 of them waiting for the Maven cache.
+    timeout-minutes: 20
     permissions:
       contents: read
       # gh cache list, to wait for maven.yml's compile job to save its cache (below).
@@ -262,7 +274,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # Gating (owner, 2026-12-23): the job fails when a test of ESVTGPUIntegrationTest fails, and
+      # Gating (owner, 2026-12-23, replacing the "not gating" decision of Luciferase-8znoq.7): the job fails when a test of ESVTGPUIntegrationTest fails, and
       # when fewer than all of them ran. It was continue-on-error until then, on the expectation that
       # software-GL output varies. It did not: in the runs that executed the test from 2026-12-20 to
       # 2026-12-23 the only failures were one real defect, and because the step could not fail the job,

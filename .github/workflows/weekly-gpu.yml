@@ -11,15 +11,26 @@ name: Weekly GPU Tests (hellmini)
 #                        which the root pom passes to the test JVM
 # No test was changed to open a gate, so every gate stays closed on hosted runners.
 #
-# The classes it runs, and how many tests of each must execute, are .github/gpu-test-floors.json.
-# scripts/gpu_test_floors.py fails the run on any failing test and on any class that executed
-# fewer tests than its floor: a host that lost its OpenCL device skips tests and surefire still
-# says BUILD SUCCESS. The runner's jobs run as a service user with no window session, so a red
-# first run with everything skipped means that user cannot see the GPU.
+# The classes it runs, and how many tests of each must execute and how many skip, are
+# .github/gpu-test-floors.json. scripts/gpu_test_floors.py fails the run on any failing test and on
+# any class whose executed or skipped count differs from the file: a host that lost its OpenCL
+# device skips tests and surefire still says BUILD SUCCESS. scripts/check_ci_coverage.py fails a
+# change that adds a GPU-gated test class to render or portal without naming it in that file. The
+# runner's jobs run as a service user with no window session, so a red first run with everything
+# skipped means that user cannot see the GPU.
 #
-# Not run here: the OpenGL compute tests (macOS stops at OpenGL 4.1; they need 4.3 and run under
-# Mesa in gpu-shader-validation.yml and maven.yml), and the NVIDIA, AMD and Intel tests (no such
-# runner). qwent has a GPU but no runner label in this repository.
+# Not run here (the "not_run" map of the floor file gives each reason):
+#   AmdGPUTest, IntelGPUTest        no AMD or Intel device on any runner
+#   NvidiaGPUTest                   qwent has an NVIDIA GPU and no runner label in this repository
+#   ESVOGLComputeTest               needs OpenGL 4.3 (macOS stops at 4.1); gpu-shader-validation.yml
+#                                   runs it under Mesa
+#   ESVTGPUIntegrationTest          OpenGL; gpu-shader-validation.yml runs it under Mesa
+#   ESVTGPUMemoryTest, OctreeGPUMemoryConcurrencyTest
+#                                   no device involved; disabled on macOS, maven.yml runs them on Linux
+# Also not run: the tests tagged wall-clock, the bounds on elapsed time and frame rate in AppleGPUTest,
+# MultiVendorConsistencyTest, ESVOOpenCLValidatorTest, ESVTOpenCLRendererTest,
+# ESVOAlgorithmValidationTest and RealisticVoxelBenchmark. They are also tagged performance. Inside
+# the listed classes the tests for other vendors' devices skip, and the floor file records how many.
 #
 # SECURITY: the runner is self-hosted and the repository is public. This workflow must never
 # be triggered by pull_request, pull_request_target or push: a pull request could run its own
@@ -28,8 +39,9 @@ name: Weekly GPU Tests (hellmini)
 # only from the default branch, so the first scheduled run is after the merge to main.
 #
 # Cost: one run a week, concurrency of one, on the pool, which is outside GitHub's runner
-# minutes. The same commands took a few minutes on hellmini with a warm Maven repository; the job
-# allows 45 for a first build with an empty one and a busy host.
+# minutes. Every run starts from an empty Maven repository (the leftovers step removes m2-repo), so
+# it downloads its dependencies each time; the job allows 45 minutes and the test step 25, so a
+# hung test ends the step, and the check and upload steps still report what ran.
 
 on:
   schedule:
@@ -92,14 +104,16 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # -Dtest names the classes of the floor file; it also lifts the default exclusion of the
-      # performance tag and of the *Benchmark classes, which two of them need.
+      # performance tag and of the *Benchmark classes, which some of them need.
+      # -Dtest.excluded.groups=wall-clock keeps the bounds on time and frame rate out of this job.
       # render's gpu-macos surefire profile (-XstartOnFirstThread) activates by itself on macOS.
       # -Dmaven.test.failure.ignore=true so both modules report; the check step below decides.
       - name: Run the GPU tests
+        timeout-minutes: 25
         run: |
           classes="$(python3 -I scripts/gpu_test_floors.py list)"
           ./mvnw -batch-mode -s .github/settings.xml -Dmaven.repo.local="$PWD/m2-repo" test -pl render,portal --file pom.xml \
-            -Dtest="$classes" -Dsurefire.failIfNoSpecifiedTests=false \
+            -Dtest="$classes" -Dtest.excluded.groups=wall-clock -Dsurefire.failIfNoSpecifiedTests=false \
             -Dsurefire.rerunFailingTestsCount=0 -Dmaven.test.failure.ignore=true > gpu-tests.log 2>&1 \
             || { tail -n 80 gpu-tests.log; exit 1; }
         env:
