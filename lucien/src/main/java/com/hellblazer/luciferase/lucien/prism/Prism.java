@@ -172,7 +172,7 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     @Override
     protected boolean doesRayIntersectNode(PrismKey prismKey, Ray3D ray) {
         // Get prism bounds for initial AABB test
-        var bounds = getBounds(prismKey);
+        var bounds = getCellBoundsWithMargin(prismKey);
         
         // Quick AABB rejection test
         if (!AABBIntersector.intersectsRay(bounds, ray)) {
@@ -286,7 +286,7 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     @Override
     protected float getRayNodeIntersectionDistance(PrismKey nodeIndex, Ray3D ray) {
         // Get prism bounds
-        var bounds = getBounds(nodeIndex);
+        var bounds = getCellBoundsWithMargin(nodeIndex);
         
         // Compute AABB intersection
         float[] tValues = AABBIntersector.computeRayAABBIntersection(bounds, ray);
@@ -528,16 +528,21 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
         );
     }
     
+    @Override
+    protected Spatial getKnnCellBounds(PrismKey index) {
+        var bounds = getCellBoundsWithMargin(index);
+        return new Spatial.aabb(bounds[0], bounds[1], bounds[2], bounds[3], bounds[4], bounds[5]);
+    }
+
     /**
      * The node bounds, widened by a few ulps of the world size: a position is put in a prism by {@code float}
      * arithmetic of its own, which can leave it that far outside the bounds computed here.
      */
-    @Override
-    protected Spatial getKnnCellBounds(PrismKey index) {
+    private float[] getCellBoundsWithMargin(PrismKey index) {
         var bounds = getBounds(index);
         var margin = 4 * Math.ulp(worldSize);
-        return new Spatial.aabb(bounds[0] - margin, bounds[1] - margin, bounds[2] - margin, bounds[3] + margin,
-                                bounds[4] + margin, bounds[5] + margin);
+        return new float[] { bounds[0] - margin, bounds[1] - margin, bounds[2] - margin, bounds[3] + margin,
+                             bounds[4] + margin, bounds[5] + margin };
     }
 
     @Override

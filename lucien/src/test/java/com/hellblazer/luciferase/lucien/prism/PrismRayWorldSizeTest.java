@@ -177,4 +177,35 @@ class PrismRayWorldSizeTest {
         }
         assertEquals(List.of(), wrong);
     }
+
+    /**
+     * Rays in the plane of a cell face, through an entity on that face or one float beside it. The cell is chosen by
+     * float arithmetic of its own, so the entity can be just outside the bounds computed for the cell it is filed in.
+     */
+    @Test
+    void aRayAlongACellFaceFindsTheEntityOnIt() {
+        var world = 123456.7f;
+        var random = new Random(71);
+        var missed = new ArrayList<Point3f>();
+        for (int i = 0; i < 4000; i++) {
+            var level = 1 + random.nextInt(10);
+            var cell = world / (1 << level);
+            var face = (1 + random.nextInt((1 << level) - 1)) * cell;
+            var x = switch (i % 3) {
+                case 0 -> Math.nextDown(face);
+                case 1 -> face;
+                default -> Math.nextUp(face);
+            };
+            var p = new Point3f(x, random.nextFloat() * (world - x) * 0.999f, random.nextFloat() * world * 0.999f);
+            var prism = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), world, 21);
+            var id = prism.insert(p, (byte) level, "e");
+
+            var hits = prism.rayIntersectAll(new Ray3D(new Point3f(p.x, p.y, 0), new Vector3f(0, 0, 1)));
+
+            if (hits.stream().noneMatch(h -> h.entityId().equals(id))) {
+                missed.add(p);
+            }
+        }
+        assertEquals(0, missed.size(), () -> missed.size() + " missed, first " + missed.getFirst());
+    }
 }
