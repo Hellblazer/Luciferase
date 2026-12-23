@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package com.hellblazer.luciferase.lucien.forest;
+
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
+import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import javax.vecmath.Point3f;
+import javax.vecmath.Point3i;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Tetrahedral subdivision of an {@link AdaptiveForest}: every tracked entity stays findable, and one check splits each
+ * over-full tree once. Adaptation runs on the calling thread, so the order in which the forest meets its trees is the
+ * same on every run.
+ *
+ * @author hal.hildebrand
+ */
+@Timeout(60)
+class AdaptiveForestSubdivisionTest {
+
+    private final List<AdaptiveForest<MortonKey, LongEntityID, String>> forests = new ArrayList<>();
+
+    @AfterEach
+    void shutDown() {
+        forests.forEach(AdaptiveForest::shutdown);
+    }
+
+    @Test
+    void everyEntityOfASplitTreeStaysFindable() {
+        var boxes = new ArrayList<EntityBounds>();
+        boxes.add(cube(0, 1_500_000));
+        boxes.add(cube(1_048_000, 1000));
+        boxes.add(cube(0, 1000));
+        boxes.add(cube(0, 1024));
+        boxes.add(cube(1 << 20, 1 << 20));
+        boxes.add(new EntityBounds(new Point3f(0, 0, 0), new Point3f(1024, 1024, 512)));
+        var random = new Random(42);
+        for (int i = 0; i < 20; i++) {
+            var min = new Point3f(random.nextInt(1_000_000), random.nextInt(1_000_000), random.nextInt(1_000_000));
+            var side = 200 + random.nextInt(500_000);
+            boxes.add(new EntityBounds(min, new Point3f(min.x + side, min.y + side, min.z + side)));
+        }
+
+        var lost = new ArrayList<String>();
+        for (var box : boxes) {
+            var forest = forest(5);
+            var root = tree(forest, box);
+            var entities = fill(forest, root, box, 40, random);
+            forest.checkAndAdapt();
+            assertTrue(root.isSubdivided(), "the tree over " + box + " must split");
+            lost.addAll(notFindable(forest, entities));
+        }
+        assertEquals(0, lost.size(), () -> lost.size() + " entities lost, first " + lost.getFirst());
+    }
+
+    @Test
+    void aSecondSplitKeepsEveryEntityFindable() {
+        var random = new Random(7);
+        var lost = new ArrayList<String>();
+        for (var box : List.of(cube(0, 1024), cube(4096, 4096), cube(0, 1500))) {
+            var forest = forest(5);
+            var root = tree(forest, box);
+            var entities = fill(forest, root, box, 400, random);
+            forest.checkAndAdapt();
+            forest.checkAndAdapt();
+            assertTrue(root.getChildTreeIds().stream().anyMatch(id -> forest.getTree(id).isSubdivided()),
+                       "a child of the tree over " + box + " must split");
+            lost.addAll(notFindable(forest, entities));
+        }
+        assertEquals(0, lost.size(), () -> lost.size() + " entities lost, first " + lost.getFirst());
+    }
+
+    /** A box that is one cell of the tetrahedral grid is tiled by the six tetrahedra of that cell, at its level. */
+    @Test
+    void aCellSplitsIntoItsOwnSixTetrahedra() {
+        var box = new EntityBounds(new Point3f(1024, 2048, 3072), new Point3f(2048, 3072, 4096));
+        var forest = forest(5);
+        var root = tree(forest, box);
+        fill(forest, root, box, 40, new Random(3));
+        forest.checkAndAdapt();
+
+        var tets = root.getChildTreeIds()
+                       .stream()
+                       .map(id -> assertInstanceOf(TetrahedralBounds.class, forest.getTree(id).getTreeBounds()).tet())
+                       .toList();
+        var expected = new ArrayList<Tet>();
+        for (byte type = 0; type < 6; type++) {
+            expected.add(new Tet(1024, 2048, 3072, (byte) 11, type)); // side 2^(21 - 11)
+        }
+        assertEquals(expected, tets);
+    }
+
+    @Test
+    void anEntityTrackedOutsideTheCellItSplitsStaysFindable() {
+        var box = cube(0, 1024);
+        var forest = forest(5);
+        var root = tree(forest, box);
+        var entities = fill(forest, root, box, 20, new Random(5));
+        var outside = new Point3f(1_500_000, 100, 100);
+        var id = root.getSpatialIndex().insert(outside, (byte) 0, "outside");
+        forest.trackEntityInsertion(root.getTreeId(), id, outside);
+        entities.put(id, outside);
+
+        forest.checkAndAdapt();
+
+        assertEquals(List.of(), notFindable(forest, entities));
+    }
+
+    /**
+     * Twenty trees are over the threshold, and each sends all its entities to one child, which is then over the
+     * threshold too. One check splits the twenty and leaves the children for the next check.
+     */
+    @Test
+    void oneCheckSplitsOnlyTheTreesThatWereOverTheThreshold() {
+        var forest = forest(10);
+        var roots = new ArrayList<TreeNode<MortonKey, LongEntityID, String>>();
+        for (int r = 0; r < 20; r++) {
+            var root = tree(forest, new EntityBounds(new Point3f(r * 1024, 0, 0), new Point3f((r + 1) * 1024, 1024, 1024)));
+            for (int i = 0; i < 16; i++) {
+                var p = new Point3f(r * 1024 + 500 + i, 100 + i, 300 + i);
+                var id = root.getSpatialIndex().insert(p, (byte) 0, "e");
+                forest.trackEntityInsertion(root.getTreeId(), id, p);
+            }
+            roots.add(root);
+        }
+
+        forest.checkAndAdapt();
+
+        for (var root : roots) {
+            assertEquals(6, root.getChildTreeIds().size());
+            assertEquals(6, forest.getDescendants(root.getTreeId()).size(), "no child split in the same check");
+        }
+    }
+
+    /** A reader must never see a subdivided tree with some of its children. */
+    @Test
+    void aTreeGainsAllItsChildrenInOneStep() throws ReflectiveOperationException {
+        var forest = forest(5);
+        var box = cube(0, 1024);
+        var root = tree(forest, box);
+        var sizes = new ArrayList<Integer>();
+        var children = TreeNode.class.getDeclaredField("childTreeIds");
+        children.setAccessible(true);
+        children.set(root, new CopyOnWriteArrayList<String>() {
+            @Override
+            public boolean add(String id) {
+                var added = super.add(id);
+                sizes.add(size());
+                return added;
+            }
+
+            @Override
+            public boolean addAll(Collection<? extends String> ids) {
+                var added = super.addAll(ids);
+                sizes.add(size());
+                return added;
+            }
+        });
+        fill(forest, root, box, 20, new Random(11));
+
+        forest.checkAndAdapt();
+
+        assertEquals(List.of(6), sizes);
+    }
+
+    private AdaptiveForest<MortonKey, LongEntityID, String> forest(int maxEntitiesPerTree) {
+        var config = AdaptiveForest.AdaptationConfig.builder()
+                                                    .subdivisionStrategy(
+                                                    AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
+                                                    .maxEntitiesPerTree(maxEntitiesPerTree)
+                                                    .minTreeVolume(1.0f)
+                                                    .enableAutoSubdivision(false)
+                                                    .enableAutoMerging(false)
+                                                    .build();
+        var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig(), config,
+                                                                         new SequentialLongIDGenerator(),
+                                                                         "subdivision-" + forests.size());
+        forests.add(forest);
+        adaptOnTheCallingThread(forest);
+        return forest;
+    }
+
+    private static void adaptOnTheCallingThread(AdaptiveForest<?, ?, ?> forest) {
+        try {
+            var field = AdaptiveForest.class.getDeclaredField("adaptationExecutor");
+            field.setAccessible(true);
+            ((ScheduledExecutorService) field.get(forest)).shutdownNow();
+            field.set(forest, new ScheduledThreadPoolExecutor(1) {
+                @Override
+                public void execute(Runnable command) {
+                    command.run();
+                }
+            });
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static TreeNode<MortonKey, LongEntityID, String> tree(
+    AdaptiveForest<MortonKey, LongEntityID, String> forest, EntityBounds box) {
+        var metadata = TreeMetadata.builder()
+                                   .name("root")
+                                   .treeType(TreeMetadata.TreeType.OCTREE)
+                                   .property("initialBounds", new CubicBounds(box))
+                                   .build();
+        return forest.getTree(forest.addTree(new Octree<>(new SequentialLongIDGenerator()), metadata));
+    }
+
+    private final SequentialLongIDGenerator ids = new SequentialLongIDGenerator();
+
+    private Map<LongEntityID, Point3f> fill(AdaptiveForest<MortonKey, LongEntityID, String> forest,
+                                            TreeNode<MortonKey, LongEntityID, String> root, EntityBounds box, int count,
+                                            Random random) {
+        var entities = new LinkedHashMap<LongEntityID, Point3f>();
+        for (int i = 0; i < count; i++) {
+            var min = box.getMin();
+            var max = box.getMax();
+            var p = new Point3f(min.x + random.nextFloat() * (max.x - min.x),
+                                min.y + random.nextFloat() * (max.y - min.y),
+                                min.z + random.nextFloat() * (max.z - min.z));
+            var id = ids.generateID();
+            root.getSpatialIndex().insert(id, p, (byte) 0, "e");
+            forest.trackEntityInsertion(root.getTreeId(), id, p);
+            entities.put(id, p);
+        }
+        return entities;
+    }
+
+    /**
+     * The entities that no tree answering a query at their position holds. A tetrahedral tree that holds one must also
+     * contain it, unless the position is outside the box the forest was built over.
+     */
+    private static List<String> notFindable(AdaptiveForest<MortonKey, LongEntityID, String> forest,
+                                            Map<LongEntityID, Point3f> entities) {
+        var lost = new ArrayList<String>();
+        entities.forEach((id, p) -> {
+            var holders = forest.routeQuery(new EntityBounds(p, p))
+                                .filter(t -> t.getSpatialIndex().containsEntity(id))
+                                .toList();
+            if (holders.size() != 1) {
+                lost.add(p + " is held by " + holders.size() + " trees at its position");
+            } else if (holders.getFirst().getTreeBounds() instanceof TetrahedralBounds bounds && p.x < 1_100_000
+            && !inside(bounds.tet(), p)) {
+                lost.add(p + " is outside " + bounds.tet() + " which holds it");
+            }
+        });
+        return lost;
+    }
+
+    /** Barycentric containment from the four vertices, independent of the tetree's own containment test. */
+    private static boolean inside(Tet tet, Point3f p) {
+        var v = tet.coordinates();
+        var whole = volume(v[0], v[1], v[2], v[3]);
+        var at = new Point3i[] { v[0], v[1], v[2], v[3] };
+        for (int i = 0; i < 4; i++) {
+            var opposite = new double[4][];
+            for (int k = 0; k < 4; k++) {
+                opposite[k] = k == i ? new double[] { p.x, p.y, p.z } : new double[] { at[k].x, at[k].y, at[k].z };
+            }
+            if (determinant(opposite) * whole < -1e-6 * whole * whole) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static double volume(Point3i a, Point3i b, Point3i c, Point3i d) {
+        return determinant(new double[][] { { a.x, a.y, a.z }, { b.x, b.y, b.z }, { c.x, c.y, c.z },
+                                            { d.x, d.y, d.z } });
+    }
+
+    private static double determinant(double[][] p) {
+        double ax = p[1][0] - p[0][0], ay = p[1][1] - p[0][1], az = p[1][2] - p[0][2];
+        double bx = p[2][0] - p[0][0], by = p[2][1] - p[0][1], bz = p[2][2] - p[0][2];
+        double cx = p[3][0] - p[0][0], cy = p[3][1] - p[0][1], cz = p[3][2] - p[0][2];
+        return ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+    }
+
+    private static EntityBounds cube(float origin, float side) {
+        return new EntityBounds(new Point3f(origin, origin, origin),
+                                new Point3f(origin + side, origin + side, origin + side));
+    }
+}

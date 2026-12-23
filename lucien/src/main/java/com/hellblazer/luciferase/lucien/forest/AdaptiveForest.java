@@ -17,6 +17,8 @@
 package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.geometry.MortonCurve;
+import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -80,7 +82,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             BINARY_Z,    // Binary split along Z axis
             ADAPTIVE,    // Choose split axis based on entity distribution
             K_MEANS,     // Use k-means clustering for subdivision
-            TETRAHEDRAL  // Dual-path tetrahedral subdivision (Phase 1: cubic→6 S0-S5 tets, tet→8 Bey children)
+            TETRAHEDRAL  // tetree grid cell→6 S0-S5 tets, other cubic bounds→8 octants, tet→8 Bey children
         }
         
         private AdaptationConfig(Builder builder) {
@@ -511,16 +513,28 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
     
     /**
-     * Check if immediate adaptation is needed based on triggers
+     * Check if immediate adaptation is needed based on triggers. The check runs on the adaptation thread, so it never
+     * meets a tree that is half split.
      */
     private void checkAdaptationTriggers() {
-        // Quick check for obvious triggers
-        for (var region : densityRegions.values()) {
-            if (region.entityCount.get() > adaptationConfig.maxEntitiesPerTree * 1.5) {
-                // Urgent subdivision needed
-                adaptationExecutor.execute(() -> considerSubdivision(region.treeId));
-            }
+        if (!adaptationExecutor.isShutdown()) {
+            adaptationExecutor.execute(this::subdivideOverFullTrees);
         }
+    }
+
+    /**
+     * Split the trees that are over the threshold now. They are all named before the first is split: a split registers
+     * its children in {@code densityRegions}, and a child that took most of its parent's entities waits for the next
+     * check. Iterating the live map while splitting met such a child or not by the timing of the two.
+     */
+    private void subdivideOverFullTrees() {
+        var overFull = densityRegions.values()
+                                     .stream()
+                                     .filter(region -> region.entityCount.get()
+                                                       > adaptationConfig.maxEntitiesPerTree * 1.5)
+                                     .map(region -> region.treeId)
+                                     .toList();
+        overFull.forEach(this::considerSubdivision);
     }
     
     /**
@@ -661,20 +675,19 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
 
             // Set level (volatile write)
             child.setHierarchyLevel(parent.getHierarchyLevel() + 1);
-
-            // Add to parent's child list (CopyOnWriteArrayList)
-            parent.addChildTreeId(child.getTreeId());
         }
+
+        // Add to parent's child list in one step, so no reader sees some of the children
+        var childIds = children.stream()
+            .map(TreeNode::getTreeId)
+            .collect(Collectors.toList());
+        parent.addChildTreeIds(childIds);
 
         // Determine subdivision strategy and child shape
         var strategy = determineSubdivisionStrategy(children.size());
         var childShape = determineChildShape(children);
 
         // Emit TreeSubdivided event
-        var childIds = children.stream()
-            .map(TreeNode::getTreeId)
-            .collect(Collectors.toList());
-
         emitEvent(new ForestEvent.TreeSubdivided(
             clock().currentTimeMillis(),
             forestId,
@@ -740,7 +753,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * The octant split itself, for a caller that already holds the tree's subdivision mark.
      */
     private void splitIntoOctants(TreeNode<Key, ID, Content> parentTree, DensityRegion region) {
-        var bounds = region.bounds;
+        // A child tree's density region does not record its box; its TreeBounds do.
+        var bounds = parentTree.getTreeBounds() instanceof CubicBounds cubic ? cubic.bounds() : region.bounds;
 
         // Create 8 child trees
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>(8);
@@ -915,8 +929,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     /**
      * Case A: Subdivide cubic bounds into 6 S0-S5 characteristic tetrahedra.
      *
-     * Creates 6 child trees, one for each S0-S5 type that tiles the parent cube.
-     * All 6 children share the same anchor point and level.
+     * The six tetrahedra of a grid cell tile that cell, so this applies only to bounds that are one: the children have
+     * the cell's anchor and level, one per type 0-5. Other bounds have no such tiling in the tetrahedral grid and are
+     * split into octants; tetrahedra that did not cover them left entities in children that did not contain them.
      *
      * @param parentTree the parent tree with cubic bounds
      * @param region the density region
@@ -926,38 +941,16 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                                        DensityRegion region,
                                        CubicBounds cubicBounds) {
         var aabb = cubicBounds.bounds();
-
-        // Pre-validate: coordinates must be non-negative for Tetree
-        if (aabb.getMinX() < 0 || aabb.getMinY() < 0 || aabb.getMinZ() < 0) {
-            log.warn("Negative coordinates in bounds for tree {}, falling back to OCTANT",
-                     parentTree.getTreeId());
+        byte tetLevel = gridCellLevel(aabb);
+        if (tetLevel < 0) {
+            log.debug("Bounds of tree {} are not a tetree grid cell, splitting into octants",
+                      parentTree.getTreeId());
             splitIntoOctants(parentTree, region);
             return;
         }
-
-        // 1. Compute containing cube (max dimension for cubic shape)
-        float maxDim = Math.max(
-            aabb.getMaxX() - aabb.getMinX(),
-            Math.max(aabb.getMaxY() - aabb.getMinY(),
-                     aabb.getMaxZ() - aabb.getMinZ()));
-
-        // 2. Compute Tetree level from cube edge length
-        // The S0-S5 children are ONE LEVEL DEEPER than the containing cube
-        byte parentTetLevel = computeTetLevelFromCubeSize(maxDim);
-        if (parentTetLevel < 0 || parentTetLevel >= 21) {
-            log.warn("Invalid tetree level for edge length {}, falling back to OCTANT", maxDim);
-            splitIntoOctants(parentTree, region);
-            return;
-        }
-
-        // Children are at level + 1 (subdivision creates finer resolution)
-        byte tetLevel = (byte)(parentTetLevel + 1);
-        int cellSize = 1 << (21 - tetLevel);
-
-        // 3. Snap anchor to grid
-        int anchorX = ((int)(aabb.getMinX() / cellSize)) * cellSize;
-        int anchorY = ((int)(aabb.getMinY() / cellSize)) * cellSize;
-        int anchorZ = ((int)(aabb.getMinZ() / cellSize)) * cellSize;
+        int anchorX = (int) aabb.getMinX();
+        int anchorY = (int) aabb.getMinY();
+        int anchorZ = (int) aabb.getMinZ();
 
         // 4. Create 6 child trees (one per S0-S5 type)
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>(6);
@@ -1118,7 +1111,10 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             if (!assigned) {
                 orphanCount.incrementAndGet();
                 var nearestIdx = findNearestTetCentroid(position, childBounds);
-                assignEntityToChild(parentIndex, entityId, position, childTrees.get(nearestIdx));
+                var child = childTrees.get(nearestIdx);
+                assignEntityToChild(parentIndex, entityId, position, child);
+                // the child's tetrahedron does not hold it, so queries must find the child by the position itself
+                child.expandGlobalBounds(new EntityBounds(position, position));
             }
         }
 
@@ -1178,36 +1174,25 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
 
     /**
-     * Compute the appropriate tetree level for a given cube edge length.
-     *
-     * At level L, cellSize = 1 << (21 - L), so for a given edge length,
-     * we find the level where cellSize >= edge.
-     *
-     * @param cubeSize the edge length of the cube
-     * @return the tetree level, or -1 if out of range
+     * The level of the tetree grid cell that {@code box} is, or -1 when it is not one: a cube of side
+     * 2^(21 - level), at least 2, inside the root cube, with each origin coordinate a multiple of the side.
      */
-    private byte computeTetLevelFromCubeSize(float cubeSize) {
-        // Find the smallest level where cellSize >= cubeSize
-        // cellSize = 1 << (21 - level)
-        // So: 1 << (21 - level) >= cubeSize
-        //     21 - level >= log2(cubeSize)
-        //     level <= 21 - log2(cubeSize)
-
-        if (cubeSize <= 0 || cubeSize > (1 << 21)) {
-            return -1; // Out of range
+    private static byte gridCellLevel(EntityBounds box) {
+        float width = box.getMaxX() - box.getMinX();
+        int side = (int) width;
+        int rootSide = Constants.lengthAtLevel((byte) 0);
+        if (width != side || side < 2 || side > rootSide || Integer.bitCount(side) != 1
+        || box.getMaxY() - box.getMinY() != width || box.getMaxZ() - box.getMinZ() != width) {
+            return -1;
         }
-
-        // Find the level where cellSize is just large enough
-        for (byte level = 0; level <= 21; level++) {
-            int cellSize = 1 << (21 - level);
-            if (cellSize >= cubeSize) {
-                return level;
+        for (float origin : new float[] { box.getMinX(), box.getMinY(), box.getMinZ() }) {
+            if (origin < 0 || origin % side != 0 || origin + side > rootSide) {
+                return -1;
             }
         }
-
-        return -1; // Should not reach here
+        return (byte) (MortonCurve.MAX_REFINEMENT_LEVEL - Integer.numberOfTrailingZeros(side));
     }
-
+    
     /**
      * Simple k-means clustering implementation
      */
@@ -1383,8 +1368,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         var childTree = getTree(childId);
         childTree.expandGlobalBounds(bounds);
 
-        // Create CubicBounds for event
         var cubicBounds = new CubicBounds(bounds);
+        childTree.setTreeBounds(cubicBounds);
 
         // Set hierarchy level
         childTree.setHierarchyLevel(parentTree.getHierarchyLevel() + 1);
