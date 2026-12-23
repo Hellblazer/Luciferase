@@ -194,7 +194,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
-      # Same rules as the failsafe summary: red when fewer than the eight oracle runs
+      # Same rules as the failsafe summary: red when fewer than the nine oracle runs
       # executed, when any was skipped, and on any failure. Raise the floor when a run is
       # added to PredatorPreyGridOracleLongTest; never lower it to make a run pass.
       - name: Write oracle summary
@@ -204,7 +204,7 @@ jobs:
           REPORT_TITLE: Weekly full-length oracle tests
           REPORT_LABEL: oracle
           REPORT_GLOB: simulation/target/surefire-reports/TEST-*PredatorPreyGridOracleLongTest.xml
-          MIN_EXECUTED_TESTS: '8'
+          MIN_EXECUTED_TESTS: '9'
           MIN_REPORT_FILES: '1'
         run: python3 scripts/weekly_report_summary.py
 
