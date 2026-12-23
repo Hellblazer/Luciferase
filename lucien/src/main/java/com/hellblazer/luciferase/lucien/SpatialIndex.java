@@ -410,8 +410,9 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      *
      * @param queryPoint  the query point
      * @param k           the number of neighbors to find
-     * @param maxDistance maximum distance to search
-     * @return list of entity IDs sorted by distance
+     * @param maxDistance maximum distance to search, inclusive; 0 finds the entities exactly at the point
+     * @return list of entity IDs sorted by distance, equal distances in ascending id order
+     * @throws IllegalArgumentException if maxDistance is negative and k is positive
      */
     List<ID> kNearestNeighbors(Point3f queryPoint, int k, float maxDistance);
 

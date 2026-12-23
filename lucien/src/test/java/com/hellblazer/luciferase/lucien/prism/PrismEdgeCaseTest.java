@@ -155,9 +155,13 @@ public class PrismEdgeCaseTest {
         var negativeK = prism.kNearestNeighbors(new Point3f(25.0f, 25.0f, 50.0f), -5, Float.MAX_VALUE);
         assertTrue(negativeK.isEmpty());
         
-        // k-NN with zero search radius - should throw IllegalArgumentException
-        assertThrows(IllegalArgumentException.class, () -> 
-            prism.kNearestNeighbors(new Point3f(25.0f, 25.0f, 50.0f), 10, 0.0f));
+        // k-NN with zero search radius finds the entity exactly at the point
+        var atThePoint = prism.kNearestNeighbors(new Point3f(25.0f, 25.0f, 50.0f), 10, 0.0f);
+        assertEquals(1, atThePoint.size());
+
+        // a negative search radius is refused
+        assertThrows(IllegalArgumentException.class, () ->
+            prism.kNearestNeighbors(new Point3f(25.0f, 25.0f, 50.0f), 10, -1.0f));
         
         // Range query with zero-size cube
         var zeroCube = new Spatial.Cube(50.0f, 25.0f, 50.0f, 0.0f);
