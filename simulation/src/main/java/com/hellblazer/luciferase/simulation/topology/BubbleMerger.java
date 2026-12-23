@@ -604,9 +604,10 @@ public class BubbleMerger {
 
         // 2. Derive the parent tetrahedron and the full 8-sibling key set.
         var anchorTet = Tet.tetrahedron(anchorKey);
-        if (anchorTet.l() < 1) {
+        var coarsest = CollapseProposal.coarsestLeafLevel(bubbleGrid);
+        if (anchorTet.l() <= coarsest) {
             return CollapseExecutionResult.failure(
-                "Anchor child at level " + anchorTet.l() + " has no parent to collapse into");
+                "Anchor child at level " + anchorTet.l() + ": a collapse needs a cell below level " + coarsest);
         }
         var parentTet   = anchorTet.parent();
         var parentKey   = parentTet.tmIndex();
