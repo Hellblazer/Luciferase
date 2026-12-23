@@ -44,13 +44,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * The grid is a partition ({@code createBubbles(int, WorldBounds, long)}), the only kind a split can run
  * on; a legacy nested grid holds parent and children together and every split on it fails. Run with
- * {@code mvn test -pl simulation -Dtest=DynamicTopologyDemo}. The name does not end in {@code Test}, so
- * no CI batch runs it; the same split and collapse are asserted in CI by
- * {@code TopologyExecutorSplitTest} and {@code PredatorPreyGridSimulationTest}.
+ * {@code mvn test -pl simulation -Dtest=DynamicTopologyDemoTest}. It runs in the default build and in
+ * {@code ci-batch-2}.
  *
  * @author hal.hildebrand
  */
-class DynamicTopologyDemo {
+class DynamicTopologyDemoTest {
     private static final TestClock   CLOCK = new TestClock(1_000L); // determinism mandate (Luciferase-jc1kh)
     private static final WorldBounds WORLD = new WorldBounds(0f, 100f);
 

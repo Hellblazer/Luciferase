@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
-class RegionStreamerPoolingBenchmark {
+class RegionStreamerPoolingTest {
 
     private AdaptiveRegionManager regionManager;
     private ViewportTracker viewportTracker;
