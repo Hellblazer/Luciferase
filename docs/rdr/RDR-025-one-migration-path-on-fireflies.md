@@ -68,9 +68,9 @@ Luciferase line numbers are for
 `simulation/src/main/java/com/hellblazer/luciferase/simulation` at commit
 04b16278, and paths are relative to that directory unless they start with
 another module. Pull request 444, which that commit belongs to, was merged on
-2026-12-23 (eda0bd67). Pull request 446, open when this was written, changes
-some of the classes cited; the text says where that matters. Delos line numbers
-are for the tag v0.5.1; CHOAM paths are relative to
+2026-12-23 (eda0bd67). Pull request 446, merged later that day (14acc1b8),
+changed some of the classes cited; the text says where that matters. Delos line
+numbers are for the tag v0.5.1; CHOAM paths are relative to
 `choam/src/main/java/com/hellblazer/delos/choam`.
 
 ### Enumerated gaps to close
@@ -231,9 +231,10 @@ What CHOAM leaves to the application:
   (`Producer.java:396-401`).
 - *Unknown outcome.* A future can time out and its transaction still be applied
   later. With one node down that was common.
-- *Origin.* No code in `choam`'s main tree checks a transaction's signature;
-  `Session.verify` has no caller there. A committee member only checks that
-  the submitter is a member (`CHOAM.java:973-987`).
+- *Origin.* No code in `choam`'s main tree checks the signature of a transaction
+  that another node sent. `Session.verify` is called in `Session.submit`
+  (`Session.java:272`), on the submitting side. A committee member only checks
+  that the submitter is a member (`CHOAM.java:973-987`).
 - *Exceptions.* An exception from `execute` is logged and the log goes on
   (`CHOAM.java:754-757`), so an executor that throws leaves its node with a
   different state from the others.
@@ -599,7 +600,8 @@ removals add to them, but there is at most one for each entity that it created.
 Rule 1 looks redundant next to the version. It is needed once a tombstone is
 dropped, against a repeated copy of the first move. The identifiers cost little,
 because a node repeats a batch until it is applied: the current run is one
-number and a few exceptions above it, and a closed run is one value.
+number with the `seen` of that batch and a few exceptions above it with theirs,
+and a closed run is one value.
 
 Closing runs covers a crash. A batch that a node submitted before it crashed can
 still be waiting in a committee member's queue when the node is back. The
@@ -706,12 +708,13 @@ does the parent that a collapse puts back. A collapse stops at the cell of an
 entry, as the demo's stops at its base cells
 (`viz/PredatorPreyGridSimulation.java:743`).
 
-*Run* means that the node computes behaviour, moves the entity, or lets
-anything act on it. The source stops running the entity before it submits. The
-target starts after the block that decides. No node runs it in between, so no
-two nodes run it at once, whichever of them applies the block first. The rule
-fails in one case, when an operator reassigns the entities of a node that is cut
-off and still running; see "Reassigning a lost node's entities".
+*Run* means that the node computes behaviour, moves the entity, or lets anything
+act on it. The source stops running the entity before it submits. The target
+starts after the block that decides. No node runs it in between, so no two nodes
+run it at once, whichever of them applies the block first. This assumes that one
+process has a node's identity (see "Failures"). The rule fails in one case, when
+an operator reassigns the entities of a node that is cut off and still running;
+see "Reassigning a lost node's entities".
 
 A node that owns an entity whose bubble is placed on another node keeps it
 frozen and proposes it to that node. The entity is *frozen for placement*. This
@@ -862,9 +865,11 @@ splits and merges in a cluster to their own RDR.
 
 A future that ends in a timeout, a cancellation or an error says nothing about
 the outcome. The source submits the same batch again, with the same identifier,
-until it sees the batch in its own applied blocks. Rule 1 makes repeats
-harmless. The entities stay frozen: a timer never gives an entity back, because
-the first submission may still be decided.
+until its map records the batch as applied. It does not wait to execute the
+batch itself, because a node never executes a batch that lies inside a
+checkpoint it restores. Rule 1 makes repeats harmless. The entities stay frozen:
+a timer never gives an entity back, because the first submission may still be
+decided.
 
 The source can change its mind through the log. If the target leaves the view
 while the batch is undecided, the source submits a *withdrawal*: a second batch
@@ -904,6 +909,7 @@ does.
 | One member of four is silent | Decisions take about ten seconds until the membership changes (E2). Then three are left, and the path stops proposing (D9). What CHOAM does with batches already submitted is not known (E3); their entities stay frozen and are reported |
 | Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, except those already in an undecided batch, which stay frozen. They are counted and reported |
 | The smaller side of a split | The same, for as long as it is cut off |
+| Two processes are started on one identity directory | They would be one member twice: each opening batch closes the other's run, and both would run the same entities. The process locks the directory while it runs (`FileChannel.tryLock`), and a second one on it does not start. A copy of the directory on another machine is not caught. Its sign is a node whose run is closed again and again, which is reported |
 | The log is lost while some nodes still run, because too few members stayed up | Transfers end for this cluster. Each node goes on running what its last map gives it. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A restarted node never forms a genesis by itself |
 
 #### Restart
@@ -931,12 +937,12 @@ receiving node.
 A restarted node starts with an empty block store and an empty map, joins the
 view and lets CHOAM bring it the log or a checkpoint. It must not act on a
 half-replayed log. So its first act is to submit the batch that opens its new
-run. When it applies that batch, its map contains everything decided before it
-restarted, and neither a batch from before the crash nor a reassignment that
-names its old run can take effect any more. It then builds the bubbles that the
-placement map gives it and the entities that the ownership map gives it, from
-their snapshots, and starts to run them. Both maps come back the same way, from
-the log or from the checkpoint.
+run. When its map records that batch as applied, the map contains everything
+decided before it restarted, and neither a batch from before the crash nor a
+reassignment that names its old run can take effect any more. It then builds the
+bubbles that the placement map gives it and the entities that the ownership map
+gives it, from their snapshots, and starts to run those that the run rule
+allows. Both maps come back the same way, from the log or from the checkpoint.
 
 The log recovers less than a whole world. It gives back who owns each entity
 that ever changed nodes, and its state when it last changed. It does not give
@@ -948,6 +954,13 @@ If all nodes stop, the log is lost too (D5). The whole world is then gone from
 memory as well, and a new log for a new world is consistent. Restarting from
 stored blocks waits for the fix in Delos. Until then a node deletes its block
 store when it starts.
+
+Whether a start forms a new world or joins one is an input of the deployment. A
+node does not work it out from what it finds. For a new world, every genesis
+member is started with that input and the list of genesis members with the
+padding members marked, and CHOAM's `generateGenesis` is set from it. Every
+other start is a join, a restart included. After a full stop the deployment
+starts the nodes as a new world.
 
 #### Reassigning a lost node's entities
 
@@ -1038,8 +1051,15 @@ log and so has no placement map; its nodes take their bubbles from their own
 configuration, as the two processes of `examples/TwoNodeExample.java` do now. No
 other way of deciding is offered, since that would be the second path D1 rules
 out. The leaf slack described above then grows as far as entities wander, so
-such a cluster suits only a world whose entities stay near their nodes. The
-check reads the current Fireflies view, and it applies to a larger cluster that
+such a cluster suits only a world whose entities stay near their nodes.
+
+The check needs four members in two places. The first is CHOAM's own membership
+(`CHOAM.context()`, `CHOAM.java:346-348`), which is what D9 speaks of. The
+second is the current Fireflies view. A running CHOAM replaces its membership
+when it processes a block that changes the committee
+(`support/ReconfigurationCoordinator.java:105-110`), and a cluster that falls
+from four to three may never get one (E3); the view shows the loss as soon as
+Fireflies has removed the member. The check applies to a larger cluster that
 shrinks below four as well. It stops new moves to another node. A node still
 submits an undecided batch again, and still submits a withdrawal or a removal,
 in case the log decides them.
@@ -1073,10 +1093,11 @@ entities on the other machines keep running.
   advertising it, so its neighbours still sense it. A bubble that takes
   ownership drops any ghost it holds of that entity, as RDR-024 phase 5 says.
 - *Two senders.* Between the moments at which target and source apply the block,
-  both have the entity in their stores. A third node would receive two ghosts of
-  it. It accepts a ghost only from the node its own map names as owner. This
-  rule belongs in the exchange of ghosts between nodes, which RDR-024 leaves as
-  future work behind `BubbleExchange`. RDR-024 itself does not change.
+  both have the entity in their stores. No ghost goes from node to node in this
+  RDR, so no third node sees it twice. The exchange of ghosts between nodes,
+  which RDR-024 leaves as future work behind `BubbleExchange`, will need a rule
+  for it: accept a ghost only from the node that one's own map names as the
+  owner. RDR-024 itself does not change.
 - *Not supplied.* An entity can be transferred before ghosts are exchanged
   between nodes, but bubbles on different nodes will not sense each other's
   entities until then.
@@ -1198,8 +1219,10 @@ constructor.
 
 R11 has users outside the paths. `examples/TwoNodeExample`,
 `examples/benchmarks/SimpleMigrationNode` and `MigrationTestNode`, the child
-process of the multi-process integration tests, send `EntityDepartureEvent`.
-Phase 3 moves them to the new path before R11 goes.
+process of the multi-process integration tests, send `EntityDepartureEvent`. In
+`src/test`, so do `integration/NodeProcess`, the child process of
+`TwoJvmGrpcTest`, and `benchmarks/distributed/SimpleMigrationNode`. Phase 3
+moves them to the new path before R11 goes.
 
 #### Path 3
 
@@ -1325,6 +1348,9 @@ at the target, and both nodes run the entity for a moment.
   operator acts.
 - Transfers need four members, and stop when a quorum is gone. Everything else
   in the simulation goes on.
+- Placement is fixed when the world starts. A member that joins later hosts no
+  bubble, unless an operator reassigns those of a lost node to it, until the RDR
+  on bubble placement.
 - After a restart a node gets back the entities it had received, as they were
   when they arrived.
 - Most of Path 1 goes in phase 3. Path 2 stays until the owner decides on R10.
@@ -1451,7 +1477,8 @@ that phase 3 calls and does not write again:
   submission ended while the map does not show it as applied; a withdrawal; or
   an empty batch for a tombstone. Inputs: the same, with the crossings and
   removals of the tick, the entities frozen for placement, which submissions
-  have ended, the members of the view, and the limit on undecided batches.
+  have ended, the members of the view and of CHOAM, and the limit on undecided
+  batches.
 
 No CHOAM, no threads, no `DistributedBubbleNode`. The minimum viable validation
 passes at the end. It loses submissions, so it needs the second function.
@@ -1485,13 +1512,18 @@ phase 1 cluster does not serve: it is one JVM. The bootstrap is a class in main
 code, next to the CHOAM implementation of `OwnershipLog`, because
 `TwoNodeExample` and `SimpleMigrationNode` are in `src/main` and cannot use one
 from the integration tests. It gives a process an identity on disk, which it
-reuses at a restart, the addresses of the other members, and the list of genesis
-members with the padding members marked, and starts its Fireflies view and CHOAM
-over gRPC. The integration tests choose loopback ports at run time and pass
-them in. `NodeBootstrap` does not change before phase 4, which calls this class.
+locks while it runs and reuses at a restart, the choice between a new world and
+joining one, the addresses of the other members, and the list of genesis members
+with the padding members marked, and starts its Fireflies view and CHOAM over
+gRPC. The integration tests choose loopback ports at run time and pass them in.
+`NodeBootstrap` does not change before phase 4, which calls this class.
 
 When all of that passes, R1 to R9 and R11 leave the tree (R1 as described under
-"Path 2"), and R10 if the owner has approved it by then.
+"Path 2"), and R10 if the owner has approved it by then. Their tests go with
+them, so the count of the `simulation` module can fall below its floor in
+`.github/test-floors.json`, which has to match exactly. A pull request that
+lowers a floor has to name a bead (`scripts/check_test_floors.py`) and needs the
+owner's approval (`CLAUDE.md`, "CI/CD").
 
 ### Phase 4: What `Luciferase-ut59r` must supply
 
@@ -1499,8 +1531,8 @@ In `NodeBootstrap`, through the bootstrap of phase 3: the Fireflies view and
 CHOAM on one router and one identity (CHOAM's genesis casts its member to
 `ControlledIdentifierMember`, `support/GenesisFormation.java:56`); that identity
 made at the first start and read from disk at every later one, with its keys,
-KERL and identifier in the node's directory; four or more members; which of them
-generate the genesis, and that a restarted one does not; view changes to CHOAM
+KERL and identifier in the node's directory; four or more members; the input
+that says whether a start forms a new world or joins one; view changes to CHOAM
 in the order that E6 finds; the address of each member; and the list of genesis
 members with the padding members marked, which the seed needs. A deployment on
 fewer than four machines adds padding members (D9). `NodeBootstrap` then starts
@@ -1596,7 +1628,7 @@ or a time.
   moves the entities to itself. Both orders. **Verify**: one owner, the same on
   all nodes.
 - **Scenario**: the target applies the block 20 ticks before the source, and
-  the reverse. **Verify**: I1; a third node accepts one ghost.
+  the reverse. **Verify**: I1.
 - **Scenario**: a node restarts in the middle of a long log. **Verify**: it does
   not run an entity that a later block gives away.
 - **Scenario**: a source that received an entity crashes with a batch queued that
@@ -1665,6 +1697,11 @@ or a time.
   entity. **Verify**: one entity is run under that identifier, and the other is
   not run and is reported. With the tombstone no entity is run under it, also
   after the tombstone is dropped.
+- **Scenario**: a second process is started on an identity directory in use.
+  **Verify**: it does not start.
+- **Scenario**: a node restores a checkpoint that contains its own opening
+  batch. **Verify**: it starts to run its entities, and does not submit that
+  batch again.
 - **Scenario**: a node restarts with a new identity. **Verify**: it hosts and
   runs nothing, and the bubbles and entities of the old identity are reported
   until an operator reassigns them.
@@ -1955,3 +1992,4 @@ be cut: D7 puts drift outside every phase.
   what dead reckoning offers for drift, reassignment by an operator, and the
   case of a log lost while nodes still run.
 - 2026-12-23: Gate round 1 — BLOCKED (2 Critical, 7 Significant, 2 ship-blocker(s)); blob `04cead1b6717`; critique `Luciferase_rdr/025-gate-critique-2026-12-23-r1`.
+- 2026-12-23: Gate round 2 — PASSED (0 Critical, 3 Significant, 0 ship-blocker(s)); blob `a089f1840267`; critique `Luciferase_rdr/025-gate-critique-2026-12-23-r2`.
