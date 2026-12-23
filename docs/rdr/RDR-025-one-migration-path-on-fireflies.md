@@ -1319,9 +1319,9 @@ The batch format, the ownership and placement maps, their rules, their
 checkpoint form and the scripted log. With them, as pure logic that takes the
 two maps and the node's undecided batches and returns a decision: whether the
 node runs an entity, whether an undecided move or removal freezes it, and what
-it may do before its first batch is applied. Phase 3 calls this logic and does not write its own.
-No CHOAM, no threads, no `DistributedBubbleNode`. The minimum viable validation
-passes at the end.
+it may do before its first batch is applied. Phase 3 calls this logic and does
+not write its own. No CHOAM, no threads, no `DistributedBubbleNode`. The minimum
+viable validation passes at the end.
 
 ### Phase 3: The node
 
