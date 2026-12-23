@@ -711,10 +711,9 @@ The *entity's bubble* in the third condition is the placement entry whose cell
 covers the cell of the bubble that holds the entity. The entity's own position
 does not count. An entity that has left its cell and is not proposed, because of
 back-pressure, too few members or an absent target, goes on running. The bubbles
-that a split makes lie inside the cell of the entry and resolve to it, and so
-does the parent that a collapse puts back. A collapse stops at the cell of an
-entry, as the demo's stops at its base cells
-(`viz/PredatorPreyGridSimulation.java:743`).
+that a split makes lie inside the cell of the entry and resolve to it. A node of
+phase 3 neither splits nor collapses a bubble; the RDR on splits and merges
+(D14) has to keep this rule.
 
 *Run* means that the node computes behaviour, moves the entity, or lets anything
 act on it. The source stops running the entity before it submits. The target
@@ -904,10 +903,9 @@ version, and the moves of the other are skipped.
 A batch names a view and does not depend on it. A batch submitted in one view
 and decided in the next is valid. The source reads the target node from the
 placement map and checks before it submits that this node is in the current
-view. If the target has split or merged the bubble, it adds the entity to the
-local bubble whose cell contains it. If the bubble was placed on another node
-before the move is applied, rule 2 skips the move; the source still owns the
-entity, runs it again and proposes it to the new node.
+view. If the bubble was placed on another node before the move is applied, rule
+2 skips the move; the source still owns the entity, runs it again and proposes
+it to the new node.
 
 A view change leaves every bubble where it is placed. The bubbles of a node that
 left stay placed on it until it comes back or an operator reassigns them (D10).
@@ -1254,8 +1252,18 @@ R11 has users outside the paths. `examples/TwoNodeExample`,
 `examples/benchmarks/SimpleMigrationNode` and `MigrationTestNode`, the child
 process of the multi-process integration tests, send `EntityDepartureEvent`. In
 `src/test`, so do `integration/NodeProcess`, the child process of
-`TwoJvmGrpcTest`, and `benchmarks/distributed/SimpleMigrationNode`. Phase 3
-moves them to the new path before R11 goes.
+`TwoJvmGrpcTest`, `benchmarks/distributed/SimpleMigrationNode`, and
+`examples/benchmarks/SimpleMigrationNodeTest`. Phase 3 moves them off it before
+R11 goes:
+
+- `TwoNodeExample` and both `SimpleMigrationNode` show or measure transfers.
+  Each is started as four members, two of them padding.
+- `MigrationTestNode` is started as four members (see phase 3).
+- `NodeProcess` holds no simulation and sends one event. Its test starts the two
+  processes without a log, no longer shows a transfer, and checks that they
+  reach each other over gRPC.
+- `SimpleMigrationNodeTest` connects two halves of the program in memory. Its
+  cases that send the event go with R11.
 
 #### Path 3
 
@@ -1447,12 +1455,13 @@ other. Phase 3 needs both, and the owner's reading of phase 1's results.
 
 ### Minimum Viable Validation
 
-Two source nodes and one target, each with its own store and map, share a
-scripted log in one process. The test chooses the order of batches, repeats
-them, loses submissions, delays any node's view of the log and restarts any
-node. After every step at most one node runs the entity. At the end every map is
-equal and every entity in it is run by its owner or reported. An entity that
-never moved and whose node was restarted is gone (D6).
+Two source nodes, one target and a padding member, each with its own store and
+map, share a scripted log in one process. The test chooses the order of batches,
+repeats them, loses submissions, delays any node's view of the log and restarts
+any node. After every step at most one node runs the entity. At the end every
+map is equal, every entity in it is run by its owner or reported, and at least
+one move between nodes has been applied. An entity that never moved and whose
+node was restarted is gone (D6).
 
 ### Phase 0: The real view identifier
 
@@ -1582,7 +1591,8 @@ none of the three is built in phase 4.
 
 ### After this plan
 
-Named here so that nobody looks for them in a phase: splits and merges on CHOAM
+Named here so that nobody looks for them in a phase: splits and merges on CHOAM,
+with how far a collapse may go and the test of a split under a placement entry
 (D14), durable storage of entities (D6), and changes of bubble placement, apart
 from an operator's reassignment, with automatic reassignment (D10, D12), each
 designed on its own; in Delos, restart from stored blocks (D5), the accessor for
@@ -1666,8 +1676,8 @@ or a time.
 - **Scenario**: entities are created, moved and removed for a long time, and one
   creator stops for good. **Verify**: the tombstones of the others are dropped,
   and those of the stopped creator are never more than the entities it created.
-  While a tombstone waits for a creator with nothing to send, one empty batch is
-  undecided and not one per tick.
+  While tombstones wait for a creator with nothing to send, at most one empty
+  batch is undecided for each block that holds a removal, and not one per tick.
 - **Scenario**: a future is cancelled and the batch is decided later. **Verify**:
   the entity stays frozen until then and is run by the target only.
 - **Scenario**: the target leaves while the batch is undecided, and the source
@@ -1709,12 +1719,6 @@ or a time.
 - **Scenario**: the seed places a bubble on a node whose batch 0 has the padding
   mark. Both orders, and once from a checkpoint. **Verify**: every node reports
   it and none runs the bubble.
-- **Scenario**: a bubble splits while its node holds entities inside and outside
-  the cell, one of them beyond the cell of the placement entry; then the
-  children collapse. Once with the log deciding, once with it stopped.
-  **Verify**: every entity goes on running on its node, apart from those in an
-  undecided batch, and a move from another node lands in the child that contains
-  it.
 - **Scenario**: three nodes start without a log, and a fourth joins. **Verify**:
   each node runs the bubbles of its configuration before and after, and
   transfers stay refused.
@@ -1752,10 +1756,11 @@ or a time.
   runs nothing, and the bubbles and entities of the old identity are reported
   until an operator reassigns them.
 - **Scenario** (the node's tick, scripted log): one node hosts no bubble, one
-  hosts one and one hosts two. A behaviour steers entities over faces between
-  bubbles of one node and between nodes. **Verify**: I1 to I6 after every tick;
-  crossings of both kinds happened, and the node without a bubble ticked and
-  applied every block.
+  hosts one, one hosts two and a fourth is a padding member. A behaviour steers
+  entities over faces between bubbles of one node and between nodes. **Verify**:
+  I1 to I6 after every tick; crossings of both kinds happened, at least one move
+  between nodes was applied, and the node without a bubble ticked and applied
+  every block.
 - **Scenario** (real CHOAM, in process): five nodes tick, and the behaviour of
   their entities moves them between nodes under load; one is removed from the
   view and one joins. **Verify**: I2 to I5.
