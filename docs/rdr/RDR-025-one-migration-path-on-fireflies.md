@@ -1715,6 +1715,15 @@ entity stores, and splits and merges.
   shrinks when tombstones are dropped (rule 5); the block store shrinks at
   checkpoints.
 
+### Proportionality
+
+The document decides among three migration paths, takes a new consensus
+dependency and orders the removal of most of one path, so it is long. The parts
+that a reader needs to build from are the Technical Design and the
+Implementation Plan. The research on CHOAM and the disposition tables are there
+because the owner decides on them. The section on drift is the part that could
+be cut: D7 puts drift outside every phase.
+
 ## Revision History
 
 - 2026-12-23: Draft. The source's own log decides a transfer.
