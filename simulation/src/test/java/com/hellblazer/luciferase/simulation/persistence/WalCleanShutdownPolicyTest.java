@@ -38,8 +38,9 @@ class WalCleanShutdownPolicyTest {
         var pm = new PersistenceManager(nodeId, walDir);
         // MIGRATION_COMMIT fsyncs (so the segment has flushed content on disk); the departures are
         // buffered. Either way closeClean must leave an empty segment afterward.
-        pm.logEntityDeparture(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
-        pm.logMigrationCommit(UUID.randomUUID());
+        var moved = UUID.randomUUID();
+        pm.logEntityDeparture(moved, UUID.randomUUID(), UUID.randomUUID());
+        pm.logMigrationCommit(moved);
         pm.logMigrationCommit(UUID.randomUUID());
         assertTrue(logLineCount(walDir, nodeId) > 0, "fsynced commits must be on disk before shutdown");
 
@@ -63,9 +64,10 @@ class WalCleanShutdownPolicyTest {
     void postTruncateAppendsContinueSequencePastCheckpoint_noCollision(@TempDir Path walDir) throws IOException {
         var nodeId = UUID.randomUUID();
         var pm = new PersistenceManager(nodeId, walDir);
-        pm.logEntityDeparture(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
-        pm.logEntityDeparture(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
-        pm.logEntityDeparture(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+        var moved = UUID.randomUUID();
+        pm.logEntityDeparture(moved, UUID.randomUUID(), UUID.randomUUID());
+        pm.logEntityDeparture(moved, UUID.randomUUID(), UUID.randomUUID());
+        pm.logMigrationCommit(moved);
         pm.closeClean();   // checkpoint at seq=3, logs truncated
 
         // A fresh manager appends a NEW event, then "crashes" (crash-safe close retains the WAL).
