@@ -44,7 +44,7 @@ import java.util.Objects;
  *       re-established on node startup, not during WAL replay).</li>
  * </ul>
  *
- * <p>Both {@code ENTITY_DEPARTURE} and {@code MIGRATION_COMMIT} use
+ * <p>{@code ENTITY_DEPARTURE}, {@code MIGRATION_COMMIT} and {@code MIGRATION_ABORT} use
  * {@link EntityMigrationStateMachine#recoverEntityState} which bypasses the normal
  * view-stability guard — appropriate because recovery happens before the view is formed.
  *
@@ -96,13 +96,6 @@ public class MigrationRecoveryStateSink implements RecoveryStateSink {
     public void onMigrationCommit(String entityId) {
         log.debug("Recovery: MIGRATION_COMMIT for {}", entityId);
         fsm.recoverEntityState(entityId, EntityMigrationState.DEPARTED);
-    }
-
-    /** {@inheritDoc} <p>Forces the entity to {@link EntityMigrationState#MIGRATING_OUT}: it has not departed. */
-    @Override
-    public void onMigrationInDoubt(String entityId) {
-        log.debug("Recovery: {} is in doubt", entityId);
-        fsm.recoverEntityState(entityId, EntityMigrationState.MIGRATING_OUT);
     }
 
     /** {@inheritDoc} <p>Removes the entity's state: it is on this node and in no migration. */

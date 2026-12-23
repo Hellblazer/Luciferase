@@ -20,7 +20,6 @@ package com.hellblazer.luciferase.simulation.persistence;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 /**
  * State recovered from write-ahead log during crash recovery.
@@ -33,14 +32,12 @@ public record RecoveredState(
     List<Map<String, Object>> events,
     long totalEventsReplayed,
     int skippedEvents,
-    int skippedCorrupt,
-    Set<String> inDoubt
+    int skippedCorrupt
 ) {
 
     public RecoveredState {
         Objects.requireNonNull(checkpoint, "checkpoint must not be null");
         Objects.requireNonNull(events, "events must not be null");
-        inDoubt = Set.copyOf(inDoubt);
         if (totalEventsReplayed < 0) {
             throw new IllegalArgumentException("totalEventsReplayed must be non-negative");
         }
@@ -59,12 +56,6 @@ public record RecoveredState(
     public RecoveredState(CheckpointMetadata checkpoint, List<Map<String, Object>> events,
                           long totalEventsReplayed, int skippedEvents) {
         this(checkpoint, events, totalEventsReplayed, skippedEvents, 0);
-    }
-
-    /** A state with nothing in doubt. */
-    public RecoveredState(CheckpointMetadata checkpoint, List<Map<String, Object>> events,
-                          long totalEventsReplayed, int skippedEvents, int skippedCorrupt) {
-        this(checkpoint, events, totalEventsReplayed, skippedEvents, skippedCorrupt, Set.of());
     }
 
     /**

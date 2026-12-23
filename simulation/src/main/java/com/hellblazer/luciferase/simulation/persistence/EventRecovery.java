@@ -141,15 +141,6 @@ public class EventRecovery {
                 + "recovery can proceed. Inspect the log files in " + logDirectory);
         }
 
-        // A commit record that failed but is still in the log did not happen. Nothing was appended after it, so it is the
-        // last record if it is there at all.
-        var doubt = WalLogReader.readInDoubt(logDirectory, nodeId);
-        var doubted = doubt == null ? Set.<String>of() : Set.copyOf(doubt.entityIds());
-        if (doubt != null && !allEvents.isEmpty() && "MIGRATION_COMMIT".equals(allEvents.getLast().get("type"))
-            && doubted.equals(Set.copyOf(WriteAheadLog.entityIds(allEvents.getLast())))) {
-            allEvents = allEvents.subList(0, allEvents.size() - 1);
-        }
-
         // Replay events with validation
         var validEvents = new ArrayList<Map<String, Object>>();
         var skippedCount = 0;
@@ -193,11 +184,6 @@ public class EventRecovery {
 
         // Replay valid events — capture per-event exception-skip count (M3)
         skippedCount += replayEvents(validEvents);
-        if (!doubted.isEmpty()) {
-            log.error("Recovery: the commit of these entities failed and could not be cut out of the log; they are IN "
-                      + "DOUBT, at the source, not departed: {}", doubted);
-            doubted.forEach(stateSink::onMigrationInDoubt);
-        }
 
         // RDR-019 (Luciferase-punhr): replay is now FULL (no checkpoint bound), so every replayed
         // event is counted directly. The previous "checkpointedPrefix + tail" arithmetic existed only
@@ -205,8 +191,7 @@ public class EventRecovery {
         // to add back. Kept as a long for headroom on long-lived logs.
         long totalReplayed = (long) validEvents.size();
 
-        var recovered = new RecoveredState(checkpoint, validEvents, totalReplayed, skippedCount, skippedCorrupt,
-                                           doubted);
+        var recovered = new RecoveredState(checkpoint, validEvents, totalReplayed, skippedCount, skippedCorrupt);
 
         // M1 — wire the integrity gate: a non-monotonic replayed sequence indicates a corrupt or
         // double-opened WAL. Fail loud; same rationale as C1 (Luciferase-7wzml.209).

@@ -76,11 +76,4 @@ public interface RecoveryStateSink {
      * @param entityId entity whose migration was rolled back
      */
     default void onMigrationAbort(String entityId) {}
-
-    /**
-     * The commit of this entity failed and its record could not be cut out of the log (the in-doubt marker says so). It
-     * is at the source, not departed, whatever the other records say. Called after they have been replayed.
-     */
-    default void onMigrationInDoubt(String entityId) {
-    }
 }

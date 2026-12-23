@@ -75,32 +75,6 @@ public final class WalLogReader {
      */
     static final String REPLACES_EARLIER = "SEGMENTS_REPLACED";
 
-    /** A commit record that failed and could not be cut back out: where it starts, and whose it is. */
-    record InDoubt(String segment, long offset, List<String> entityIds) {
-    }
-
-    static Path inDoubtFile(Path logDirectory, UUID nodeId) {
-        return logDirectory.resolve("node-" + nodeId + ".indoubt");
-    }
-
-    /**
-     * @return the node's in-doubt marker, or null if there is none
-     * @throws IOException if there is one that cannot be read: recovery must not go on as if nothing were in doubt
-     */
-    static InDoubt readInDoubt(Path logDirectory, UUID nodeId) throws IOException {
-        var file = inDoubtFile(logDirectory, nodeId);
-        if (!Files.exists(file)) {
-            return null;
-        }
-        var tree = MAPPER.readTree(Files.readAllBytes(file));
-        var ids = new ArrayList<String>();
-        tree.path("entityIds").forEach(id -> ids.add(id.asText()));
-        if (ids.isEmpty() || !tree.path("segment").isTextual() || !tree.path("offset").canConvertToLong()) {
-            throw new IOException("Unreadable in-doubt marker " + file);
-        }
-        return new InDoubt(tree.path("segment").asText(), tree.path("offset").asLong(), List.copyOf(ids));
-    }
-
     private final UUID nodeId;
     private final Path logDirectory;
 

@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.tumbler;
 
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.persistence.PersistenceManager;
+import com.hellblazer.luciferase.simulation.persistence.WriteAheadLog;
 import com.hellblazer.luciferase.simulation.bubble.MutationLocks;
 import com.hellblazer.luciferase.simulation.von.Bubble;
 import com.hellblazer.luciferase.simulation.von.Manager;
@@ -197,28 +198,26 @@ public class BubbleMigrator {
     }
 
     /**
-     * @return whether {@link #migrate} refuses this bubble as in doubt: a commit of it failed and its record could neither
-     * be cut back out of the WAL nor followed by an abort, or it holds an entity that the persistence manager reports in
-     * doubt, which after a restart is what the in-doubt marker names. Its entities are the source's, not departed.
+     * @return whether a commit of this bubble failed and its record could not be cut back out of the WAL, so that no
+     * abort could be written behind it. Its entities are still the source's, and {@link #migrate} refuses the bubble for
+     * as long as this process runs, also once a later cut succeeds.
      * <p>
-     * Open departures that are not in doubt do not stop a bubble from being migrated again. An open departure is a move
-     * with no commit on record, and the commit is forced before the source closes, so the source never closed. Nothing
-     * acts on an open departure: {@code PersistenceManagerAdapter} drops the recovered state, and a
-     * {@code MigrationRecoveryStateSink}, where one is installed, marks a state machine that this class does not read.
-     * The next migration's commit or abort closes the earlier departure too.
+     * <b>The loss case.</b> A commit record in the log is terminal. If a commit's write or force fails, leaving the whole
+     * record in the file, and it cannot be cut out (and the cut forced) before the process stops, or the process dies
+     * after the record is written and before it is cut, the source held the entities but a restart reads them as
+     * departed. No abort can be written behind such a record: every append cuts it first and fails if it cannot. So a
+     * disk that will not shorten the file ends here, even one that would still take appends. Nothing recovers this. A
+     * commit that cannot be cut, and a stop that still cannot cut it, log an ERROR naming the entity ids for an
+     * operator; a process that dies before that logs none.
+     * <p>
+     * Open departures do not stop a bubble from being migrated again. An open departure is a move with no commit on
+     * record, and the commit is forced before the source closes, so the source never closed. Nothing acts on an open
+     * departure: {@code PersistenceManagerAdapter} drops the recovered state, and a {@code MigrationRecoveryStateSink},
+     * where one is installed, marks a state machine that this class does not read. The next migration's commit or abort
+     * closes the earlier departure too.
      */
-    public boolean isInDoubt(Bubble bubble) {
-        return inDoubt.containsKey(bubble.id()) || holdsInDoubtEntity(bubble);
-    }
-
-    private boolean holdsInDoubtEntity(Bubble bubble) {
-        var wal = persistenceManager;
-        if (wal == null) {
-            return false;
-        }
-        var doubted = wal.inDoubtEntities();
-        return !doubted.isEmpty() && bubble.getAllEntityRecords().stream()
-                                           .anyMatch(e -> doubted.stream().anyMatch(id -> id.toString().equals(e.id())));
+    public boolean isInDoubt(UUID bubbleId) {
+        return inDoubt.containsKey(bubbleId);
     }
 
     /**
@@ -257,7 +256,7 @@ public class BubbleMigrator {
      * @return CompletableFuture with migration result. It reports a timeout only for a migration that has not started
      * to commit, and that one never commits; its slot is held until its worker has stopped. A migration past its commit
      * point has no deadline: the future completes with its real outcome when that arrives. A caller that will wait only
-     * so long uses {@link #awaitOutcome}, which tells a commit in progress apart from a failure.
+     * so long uses {@link #awaitOutcome}, which says whether the migration has reached its commit.
      */
     public CompletableFuture<MigrationResult> migrate(Bubble bubble, UUID sourceServerId, UUID targetServerId) {
         var bubbleId = bubble.id();
@@ -361,8 +360,9 @@ public class BubbleMigrator {
         if (bubble.isClosed()) {
             return "Bubble is closed";
         }
-        return isInDoubt(bubble) ? "IN DOUBT: an earlier commit of its entities failed and may still be in the log"
-                                 : null;
+        var doubted = inDoubt.get(bubble.id());
+        return doubted == null ? null : "IN DOUBT: an earlier commit of " + doubted.size()
+                                        + " entities failed and may still be in the log";
     }
 
     /** Where a bounded wait for a migration ended, see {@link #awaitOutcome}. */
@@ -371,7 +371,7 @@ public class BubbleMigrator {
         FINISHED,
         /** No outcome yet, and the migration has not begun to commit: it commits or times out. */
         RUNNING,
-        /** No outcome yet because the migration is committing. It has not failed, and may well succeed. */
+        /** No outcome yet: the migration has reached its commit and will not time out; the future carries the outcome. */
         COMMIT_IN_PROGRESS
     }
 
@@ -381,7 +381,7 @@ public class BubbleMigrator {
      *
      * @param migration a future that {@link #migrate} returned
      * @param wait      the longest the caller will wait
-     * @return whether the outcome is there, and if not, whether the migration is committing
+     * @return whether the outcome is there, and if not, whether the migration has reached its commit
      * @throws InterruptedException if the caller is interrupted while waiting
      */
     public Waited awaitOutcome(CompletableFuture<MigrationResult> migration, Duration wait)
@@ -464,7 +464,7 @@ public class BubbleMigrator {
             var staged = new java.util.ArrayList<String>(entities.size());
             var wal = persistenceManager;
             var departed = new ArrayList<UUID>(entities.size());
-            var commitLeftInLog = false;
+            WriteAheadLog.RecordLeftInLogException uncutCommit = null;    // this migration's commit, if left in
             try {
                 // WAL bracket open: ENTITY_DEPARTURE logged and forced to disk before staging. Fail loud: when
                 // persistence is enabled the WAL bracket MUST be durable (RDR-016 R2).
@@ -535,7 +535,9 @@ public class BubbleMigrator {
                     try {
                         wal.logMigrationCommit(departed);
                     } catch (java.io.IOException walEx) {
-                        commitLeftInLog = wal.holdsFailedRecord();
+                        if (walEx instanceof WriteAheadLog.RecordLeftInLogException left) {
+                            uncutCommit = left;
+                        }
                         throw new RuntimeException(
                             "WAL MIGRATION_COMMIT log failed for bubble " + bubbleId
                             + " — aborting migration before source close: " + walEx.getMessage(), walEx);
@@ -552,11 +554,12 @@ public class BubbleMigrator {
                         wal.logMigrationAbort(departed);
                     } catch (Exception walEx) {
                         // A failed write leaves no abort in the log; after a failed force alone it is there. The abort's
-                        // write first retries the cut-back of a failed commit, so what is still held tells the two apart.
-                        if (commitLeftInLog && wal.holdsFailedRecord()) {
+                        // write first retries the cut-back of a failed commit, so whether it is still there tells the two
+                        // apart.
+                        if (uncutCommit != null && wal.stillInLog(uncutCommit)) {
                             // The log may say the entities moved while this process keeps them. Fail closed.
                             inDoubt.put(bubbleId, List.copyOf(departed));
-                            failure = "IN DOUBT: the failed commit could be neither cut out of the log nor aborted ("
+                            failure = "IN DOUBT: the failed commit could not be cut out of the log ("
                                       + walEx.getMessage() + "); " + failure;
                             log.error("IN DOUBT: bubble {} moving to server {}: a restart may read these entities as "
                                       + "moved, though the source keeps them: {}",
@@ -651,6 +654,7 @@ public class BubbleMigrator {
         return bubbles.stream()
                       .filter(b -> !inFlightMigrations.containsKey(b.id()))
                       .filter(b -> !inDoubt.containsKey(b.id()))
+                      .filter(b -> !b.isClosed())    // refused by migrate: do not pick it again each cycle
                       .filter(b -> !isInCooldown(b.id()))
                       .max(Comparator.comparingInt(Bubble::entityCount))
                       .orElse(null);

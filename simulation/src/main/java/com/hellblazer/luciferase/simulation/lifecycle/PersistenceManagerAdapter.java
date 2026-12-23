@@ -33,8 +33,8 @@ import java.util.Objects;
  * the periodic checkpoint scheduler entirely — gate O1.)
  * <p>
  * The state {@code recover()} returns is dropped here: a restarted node does nothing with an open departure, and a
- * bubble that holds one may be migrated again (see {@code BubbleMigrator.isInDoubt} for why that is safe). Entities an
- * in-doubt marker names are different: the persistence manager keeps them, and the migrator refuses their bubble.
+ * bubble that holds one may be migrated again (see {@code BubbleMigrator.isInDoubt} for why that is safe, and for the
+ * case in which a restart reads entities as departed that did not leave).
  *
  * @author hal.hildebrand
  */

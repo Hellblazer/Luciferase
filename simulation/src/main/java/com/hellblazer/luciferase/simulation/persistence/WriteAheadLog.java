@@ -58,27 +58,21 @@ import java.util.concurrent.atomic.AtomicLong;
  *     open departures: no segment before it counts any longer.</li>
  * </ul>
  * <p>
- * Beside the segments, node-{id}.indoubt exists while a MIGRATION_COMMIT that failed could not be cut back out:
- * {"version":1,"segment":"node-{id}.log","offset":512,"entityIds":[...]}. Recovery does not take that record as done: it
- * reports the entities at the source and in doubt. The next write, flush, rotation, compaction or close cuts the record
- * off at the offset and then removes the file. If the disk will not take this file either, a restart reads those
- * entities as departed: that is the limit of what this log records.
- * <p>
- * Reading a log that earlier code wrote (up to commit 14acc1b8, which had no MIGRATION_ABORT, no entityIds, no
- * SEGMENTS_REPLACED and no in-doubt file): departures and single-entity commits read as they did. A compaction of that
+ * Reading a log that earlier code wrote (up to commit 14acc1b8, which had no MIGRATION_ABORT, no entityIds and no
+ * SEGMENTS_REPLACED): departures and single-entity commits read as they did. A compaction of that
  * code cut short between its rename and its deletes has no marker to go by: both copies are read, and recovery can
  * refuse the log for a non-monotonic sequence, as that code does.
  * <p>
  * That earlier code reading a log this code wrote reports committed and rolled-back entities as MIGRATING_OUT: it skips
  * a MIGRATION_COMMIT that has entityIds, ignores MIGRATION_ABORT, never compacts such a move's records away, and deletes
- * the whole log at a clean stop, open departures included. It does not read the in-doubt file. A reader without the
- * SEGMENTS_REPLACED check reads a log caught between a rename and the deletes whole, and can refuse it.
- * Do not downgrade a node whose log still holds records. The version stays 1: that code checks only that the field is
- * there, never its value, so a new number would not make it refuse the log.
+ * the whole log at a clean stop, open departures included. A reader without the SEGMENTS_REPLACED check reads a log
+ * caught between a rename and the deletes whole, and can refuse it.
+ * Do not downgrade a node with a log that still holds records. The version stays 1: that code checks only that the field
+ * is there, never its value, so a new number would not make it refuse the log.
  *
  * DURABILITY:
  * - Every record is written through to the file as it is appended; a record whose write or force fails is cut back out
- *   of the file, unless the cut-back also fails (then see the in-doubt file below)
+ *   of the file, unless the cut-back also fails (see THE LOSS CASE below)
  * - Every force is a FileChannel force, on a channel opened for it: it reaches the device, and an interrupt neither
  *   stops it nor closes the segment
  * - Critical events (migration commit and abort) fsync immediately; the migrator forces its departures
@@ -86,6 +80,14 @@ import java.util.concurrent.atomic.AtomicLong;
  * - Log rotation at 10MB file size; a segment is forced before it is left
  * - The directory is forced after a segment is created, renamed or deleted (not on Windows, which refuses it)
  * - Metadata file tracks recovery checkpoints
+ *
+ * THE LOSS CASE:
+ * A commit record in the file is terminal. If a commit's write or force fails, leaving the whole record in the file, and
+ * it cannot be cut out (and the cut forced) before the process stops, or the process dies after the record is written
+ * and before it is cut, the source held the entities but a restart reads them as departed. No abort can be written
+ * behind such a record: every append cuts it first and fails if it cannot. So a disk that will not shorten the file ends
+ * here, even one that would still take appends. Nothing recovers this. A commit that cannot be cut, and a stop that
+ * still cannot cut it, log an ERROR naming the entity ids for an operator; a process that dies before that logs none.
  *
  * THREAD SAFETY:
  * All operations are thread-safe via synchronized methods on the writer.
@@ -116,9 +118,8 @@ public class WriteAheadLog implements AutoCloseable {
     private long uncut = -1;
     // When that record is a MIGRATION_COMMIT, its entities; else null. The log may say they moved.
     private List<String> heldCommit;
-    private boolean markerWritten;
-    // The entities an in-doubt marker named when this log was opened: in doubt for as long as this process runs.
-    private Set<String> doubtAtOpen = Set.of();
+    // The failure that left it there.
+    private RecordLeftInLogException leftInLog;
     // Bytes in the sealed segments, so that the size is known without opening a file.
     private final AtomicLong sealedBytes = new AtomicLong();
     private volatile Io io;
@@ -175,15 +176,6 @@ public class WriteAheadLog implements AutoCloseable {
 
         default long size(Path file) throws IOException {
             return Files.size(file);
-        }
-
-        /** Put the in-doubt marker on the disk: whole and forced, with its directory entry. */
-        default void writeMarker(Path marker, byte[] content) throws IOException {
-            var temp = marker.resolveSibling(marker.getFileName() + ".tmp");
-            Files.write(temp, content);
-            sync(temp);
-            publish(temp, marker);
-            syncDirectory(marker.getParent());
         }
     }
 
@@ -338,8 +330,9 @@ public class WriteAheadLog implements AutoCloseable {
                 uncut = before;
                 heldCommit = commit;
                 e.addSuppressed(cut);
-                log.error("A failed record could not be cut back out of {}", currentLogFile, cut);
-                leaveMarker();
+                leftInLog = new RecordLeftInLogException(e);
+                log.error("A failed record could not be cut back out of {}{}", currentLogFile, inDoubt(), cut);
+                throw leftInLog;
             }
             throw e;
         }
@@ -356,11 +349,21 @@ public class WriteAheadLog implements AutoCloseable {
     }
 
     /**
-     * @return whether a record that failed is still in the file because it could not be cut back out. The next append,
-     * flush, rotation, compaction, truncation or close tries again.
+     * A record that failed and could not be cut back out: it is in the file. The next append, flush, rotation,
+     * compaction, truncation or close tries the cut again. An append that fails because that cut fails again throws a
+     * plain {@link IOException}: its own record was never written.
      */
-    synchronized boolean holdsFailedRecord() {
-        return uncut >= 0;
+    public static final class RecordLeftInLogException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        private RecordLeftInLogException(IOException failure) {
+            super(failure.getMessage(), failure);
+        }
+    }
+
+    /** @return whether the record of that failure is still in the file */
+    synchronized boolean stillInLog(RecordLeftInLogException failure) {
+        return uncut >= 0 && leftInLog == failure;
     }
 
     /**
@@ -373,75 +376,16 @@ public class WriteAheadLog implements AutoCloseable {
             cutBack();
             return true;
         } catch (IOException e) {
-            log.error("A failed record is still in {}{}", currentLogFile,
-                      heldCommit == null ? "" : ": the commit of " + heldCommit + " is IN DOUBT", e);
+            log.error("A failed record is still in {}{}", currentLogFile, inDoubt(), e);
             return false;
         }
     }
 
-    /**
-     * @return the entities whose commit is in doubt: those of a failed commit record that is still in the log, and those
-     * an in-doubt marker named when the log was opened
-     */
-    synchronized Set<String> inDoubtEntities() {
-        var doubt = new HashSet<>(doubtAtOpen);
-        if (heldCommit != null) {
-            doubt.addAll(heldCommit);
-        }
-        return doubt;
+    /** What an operator needs to hear about a commit record that is still in the log. */
+    private String inDoubt() {
+        return heldCommit == null ? "" : ": IN DOUBT, a restart will read these entities as departed: " + heldCommit;
     }
 
-    /** Say beside the log, in a file recovery reads without it, that a commit record in it did not happen. */
-    private void leaveMarker() {
-        if (heldCommit == null || markerWritten) {
-            return;
-        }
-        var marker = Map.of("version", 1, "segment", currentLogFile.getFileName().toString(), "offset", uncut,
-                            "entityIds", heldCommit);
-        var file = WalLogReader.inDoubtFile(logDirectory, nodeId);
-        try {
-            io.writeMarker(file, MAPPER.writeValueAsBytes(marker));
-            markerWritten = true;
-            log.error("IN DOUBT: a failed MIGRATION_COMMIT is still in {}; {} names its entities: {}",
-                      currentLogFile, file, heldCommit);
-        } catch (IOException e) {
-            log.error("IN DOUBT: a failed MIGRATION_COMMIT is still in {} and {} could not be written either: a "
-                      + "restart will read these entities as departed: {}", currentLogFile, file, heldCommit, e);
-        }
-    }
-
-    /** Take up the marker a process left behind: its entities are in doubt, and its cut-back is still to be done. */
-    private void readMarker() throws IOException {
-        var marker = WalLogReader.readInDoubt(logDirectory, nodeId);
-        if (marker == null) {
-            return;
-        }
-        doubtAtOpen = Set.copyOf(marker.entityIds());
-        var offset = Math.min(marker.offset(), segment.length());
-        if (marker.segment().equals(currentLogFile.getFileName().toString()) && atMostOneRecordFrom(offset)) {
-            uncut = offset;
-            heldCommit = marker.entityIds();
-            markerWritten = true;
-            log.error("IN DOUBT: the commit of these entities failed and may still be in {}: {}", currentLogFile,
-                      heldCommit);
-        } else {
-            log.error("IN DOUBT: {} names {} at {}:{}, which is not where the log ends; nothing is cut, and the marker "
-                      + "stays until someone looks", WalLogReader.inDoubtFile(logDirectory, nodeId),
-                      marker.entityIds(), marker.segment(), marker.offset());
-        }
-    }
-
-    private boolean atMostOneRecordFrom(long offset) throws IOException {
-        var tail = new byte[Math.toIntExact(segment.length() - offset)];
-        segment.seek(offset);
-        segment.readFully(tail);
-        for (int i = 0; i < tail.length - 1; i++) {
-            if (tail[i] == '\n') {
-                return false;
-            }
-        }
-        return true;
-    }
 
     /**
      * Force fsync to disk (thread-safe).
@@ -609,7 +553,7 @@ public class WriteAheadLog implements AutoCloseable {
     @Override
     public synchronized void close() throws IOException {
         if (!isClosed.get()) {
-            cutBackFailedRecord();    // what cannot be cut out is left as it is, with its marker
+            cutBackFailedRecord();    // what cannot be cut out is left as it is, and reported
         }
         if (isClosed.compareAndSet(false, true)) {
             if (segment != null) {
@@ -651,7 +595,6 @@ public class WriteAheadLog implements AutoCloseable {
             // Set rotation count from file name (robust against UUID hyphens)
             rotationCount = rotationSuffix(currentLogFile);
         }
-        readMarker();
 
         // Restore sequence counter from existing log content so sequence numbers remain
         // globally monotonic across process restarts (otherwise they restart at 1,2,3...
@@ -748,7 +691,8 @@ public class WriteAheadLog implements AutoCloseable {
      * survives in the checkpoint metadata (see {@link #readCheckpointSequence()}), so a later restart
      * continues the monotonic sequence rather than restarting at 1 and colliding below the checkpoint.
      *
-     * @throws IOException if segment deletion or base-log recreation fails
+     * @throws IOException if a failed record cannot be cut out first (nothing is deleted then), or if segment deletion
+     *                     or base-log recreation fails
      */
     public synchronized void truncate() throws IOException {
         checkNotClosed();
@@ -774,7 +718,8 @@ public class WriteAheadLog implements AutoCloseable {
      * run that died in the middle of it, or could not write its abort) is still open after a clean stop. With nothing
      * open this is {@code truncate()}. A log with a corrupt line is left as it is, for recovery to refuse.
      *
-     * @throws IOException if the log cannot be read or rewritten
+     * @throws IOException if a failed record cannot be cut out first (compaction would read it as written), or if the
+     *                     log cannot be read or rewritten
      */
     public synchronized void truncateKeepingOpenDepartures() throws IOException {
         checkNotClosed();
@@ -1089,27 +1034,19 @@ public class WriteAheadLog implements AutoCloseable {
     /**
      * Remove a failed record that could not be cut back out when it failed. Done before anything is appended, forced or
      * rewritten, and before the segment is left or closed: the record would otherwise be glued to half a line, sit in the
-     * middle of the log, or be followed by records that assume it failed. A commit's cut is forced before its in-doubt
-     * marker goes, so while the marker is there nothing has been appended after the record it speaks of.
+     * middle of the log, or be followed by records that assume it failed. A commit is not gone until its cut is forced.
      */
     private void cutBack() throws IOException {
         if (uncut < 0) {
             return;
         }
-        try {
-            io.truncate(segment, uncut);
-            if (heldCommit != null) {
-                sync();
-                io.delete(WalLogReader.inDoubtFile(logDirectory, nodeId));
-                io.syncDirectory(logDirectory);
-            }
-        } catch (IOException e) {
-            leaveMarker();
-            throw e;
+        io.truncate(segment, uncut);
+        if (heldCommit != null) {
+            sync();
         }
         uncut = -1;
         heldCommit = null;
-        markerWritten = false;
+        leftInLog = null;
     }
 
     /** Every segment on the disk, in rotation order, replaced ones included. */

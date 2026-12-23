@@ -35,7 +35,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.stream.Collectors;
 
 /**
  * PersistenceManager - Checkpoint and recovery orchestration (Phase 7G Day 2)
@@ -135,11 +134,11 @@ public class PersistenceManager implements AutoCloseable {
         // Precise hazard (Phase 1 vs Phase 2): under Phase 1 full-replay, a mid-run checkpoint() call is
         // harmless on its own — it only updates the metadata sequence and does NOT bound replay
         // (EventRecovery.recover always reads the full log). The data-loss regression returns only if a
-        // mid-run/periodic checkpoint AND a checkpoint-bounded replay are present together. Phase 2
-        // (compaction) re-introduces a bounded replay for compaction-backed logs; at that point any
-        // checkpoint() that is NOT backed by truncate() (clean shutdown) or a compaction watermark will
-        // again silently drop events. Do NOT re-introduce a periodic/mid-run checkpoint, and when Phase 2
-        // lands, audit every checkpoint() call to ensure it is compaction- or truncation-backed.
+        // mid-run/periodic checkpoint AND a checkpoint-bounded replay are present together. Not every
+        // checkpoint is backed by truncation or compaction: a clean stop that keeps open departures leaves
+        // them below its checkpoint. That is safe because replay is full. Compaction removes records from
+        // the disk and bounds nothing by the checkpoint. Do NOT re-introduce a periodic/mid-run checkpoint,
+        // and do NOT bound replay by one.
         log.info("PersistenceManager constructed for node {} at {} (schedulers idle until startSchedulers())",
                  nodeId, logDirectory);
     }
@@ -278,7 +277,8 @@ public class PersistenceManager implements AutoCloseable {
      *
      * @param entityIds entities being committed, at least one
      * @throws IOException if the write fails, or the force after it. Either way the record is cut back out of the log;
-     *                     if the cut-back fails too it stays there, see {@link #holdsFailedRecord()}
+     *                     if the cut-back fails too it stays there, and this throws a
+     *                     {@link WriteAheadLog.RecordLeftInLogException}
      */
     public void logMigrationCommit(Collection<UUID> entityIds) throws IOException {
         // Durably or not at all: the caller rolls back when this throws, so the record must not stay.
@@ -287,19 +287,11 @@ public class PersistenceManager implements AutoCloseable {
     }
 
     /**
-     * @return whether a record that failed is still in the log because it could not be cut back out. The next write or
-     * rotation tries again.
+     * @return whether the record of that failure is still in the log. Every later write, rotation or close tries to cut
+     * it out first.
      */
-    public boolean holdsFailedRecord() {
-        return writeAheadLog.holdsFailedRecord();
-    }
-
-    /**
-     * @return the entities whose commit is in doubt: the log may say they moved, or a marker left by an earlier run says
-     * the commit in it failed. They are not to be migrated by this process
-     */
-    public Set<UUID> inDoubtEntities() {
-        return writeAheadLog.inDoubtEntities().stream().map(UUID::fromString).collect(Collectors.toSet());
+    public boolean stillInLog(WriteAheadLog.RecordLeftInLogException failure) {
+        return writeAheadLog.stillInLog(failure);
     }
 
     /**
@@ -506,6 +498,9 @@ public class PersistenceManager implements AutoCloseable {
      * path), which flushes and closes WITHOUT checkpoint or compaction so a crash retains the full WAL tail for
      * recovery. Use this from the lifecycle stop path; use {@link #close()} on abort/error paths.
      * <p>
+     * If a failed record is still in the log and cannot be cut out, nothing is checkpointed or compacted: this closes
+     * as {@link #close()} does, after an ERROR.
+     * <p>
      * Idempotent: a no-op if the manager is already closed.
      *
      * @throws IOException if checkpoint, truncate, or close fails
@@ -515,9 +510,8 @@ public class PersistenceManager implements AutoCloseable {
             return;
         }
         if (!writeAheadLog.cutBackFailedRecord()) {
-            // Nothing further is written: the marker speaks for the record, and only while the log ends with it.
-            log.error("Node {} is stopping with a failed record in its log; not compacting. In doubt: {}", nodeId,
-                      inDoubtEntities());
+            // Nothing further is written, so that the failed record stays the last one in the log.
+            log.error("Node {} is stopping with a failed record in its log; not compacting", nodeId);
             close();
             return;
         }
