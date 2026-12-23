@@ -76,9 +76,15 @@ class RegionBoxOracleTest {
             && hiZ >= low[2];
         }
 
-        private boolean within(float[] low, float[] high) {
-            return loX >= low[0] && hiX <= high[0] && loY >= low[1] && hiY <= high[1] && loZ >= low[2]
-            && hiZ <= high[2];
+        /** Whether the convex volume holds every corner, and so the whole extent. */
+        private boolean within(Points volume) {
+            for (var corner = 0; corner < 8; corner++) {
+                if (!volume.contains((corner & 1) == 0 ? loX : hiX, (corner & 2) == 0 ? loY : hiY,
+                                     (corner & 4) == 0 ? loZ : hiZ)) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private boolean meets(Spatial.Sphere sphere) {
@@ -280,24 +286,80 @@ class RegionBoxOracleTest {
     private static <Key extends SpatialKey<Key>> void checkBoundedBy(AbstractSpatialIndex<Key, LongEntityID, String> index,
                                                                      Map<LongEntityID, Extent> extents, Random random,
                                                                      String mode, Set<String> missed) {
-        var low = new float[] { 1000 + random.nextFloat() * 30_000, 1000 + random.nextFloat() * 30_000,
-                                1000 + random.nextFloat() * 30_000 };
-        var edge = 20_000 + random.nextFloat() * 20_000;
-        var high = new float[] { low[0] + edge, low[1] + edge, low[2] + edge };
-        var cube = new Spatial.Cube(low[0], low[1], low[2], edge);
-        var returned = index.boundedBy(cube).collect(Collectors.toMap(SpatialIndex.SpatialNode::sfcIndex,
-                                                                      SpatialIndex.SpatialNode::entityIds));
+        var volume = largeVolume(random);
+        var returned = index.boundedBy(volume.volume()).collect(Collectors.toMap(SpatialIndex.SpatialNode::sfcIndex,
+                                                                                 SpatialIndex.SpatialNode::entityIds));
         var cells = new HashMap<Key, Boolean>();
         index.nodes().forEach(node -> {
             var ids = node.entityIds();
-            var allInside = !ids.isEmpty() && ids.stream().allMatch(id -> extents.get(id).within(low, high));
+            var allInside = !ids.isEmpty() && ids.stream().allMatch(id -> extents.get(id).within(volume.holds()));
             var anyBox = ids.stream().anyMatch(id -> extents.get(id).boxed);
             if (allInside && anyBox && !returned.containsKey(node.sfcIndex())) {
-                missed.add(mode + "boundedBy");
+                missed.add(mode + "boundedBy " + volume.volume().getClass().getSimpleName());
             }
             cells.put(node.sfcIndex(), allInside);
         });
         assertTrue(cells.keySet().containsAll(returned.keySet()));
+    }
+
+    /** A volume and, independently of it, the points it holds. */
+    private record Holding(Spatial volume, Points holds) {
+    }
+
+    private interface Points {
+        boolean contains(double x, double y, double z);
+    }
+
+    private static Holding largeVolume(Random random) {
+        var x = 25_000 + random.nextFloat() * 10_000;
+        var y = 25_000 + random.nextFloat() * 10_000;
+        var z = 25_000 + random.nextFloat() * 10_000;
+        var half = 12_000 + random.nextFloat() * 10_000;
+        return switch (random.nextInt(4)) {
+            case 0 -> new Holding(new Spatial.Cube(x - half, y - half, z - half, 2 * half), box(x, y, z, half, half));
+            case 1 -> new Holding(new Spatial.Parallelepiped(x - half, y - half / 2, z - half, 2 * half, half, 2 * half),
+                                  box(x, y, z, half, half / 2));
+            case 2 -> new Holding(new Spatial.Sphere(x, y, z, half),
+                                  (px, py, pz) -> (px - x) * (px - x) + (py - y) * (py - y) + (pz - z) * (pz - z)
+                                  <= (double) half * half);
+            // the regular tetrahedron on alternate corners of the cube of half-width half
+            default -> new Holding(new Spatial.Tetrahedron(new Point3f(x + half, y + half, z + half),
+                                                           new Point3f(x + half, y - half, z - half),
+                                                           new Point3f(x - half, y + half, z - half),
+                                                           new Point3f(x - half, y - half, z + half)),
+                                   (px, py, pz) -> {
+                                       double a = px - x, b = py - y, c = pz - z;
+                                       return a + b + c >= -half && a - b - c >= -half && -a + b - c >= -half
+                                       && -a - b + c >= -half;
+                                   });
+        };
+    }
+
+    private static Points box(float x, float y, float z, float half, float halfY) {
+        return (px, py, pz) -> Math.abs(px - x) <= half && Math.abs(py - y) <= halfY && Math.abs(pz - z) <= half;
+    }
+
+    /** Two boxes in one node, each inside a sphere that does not hold the box around both. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aNodeOfBoxesInsideASphereIsBoundedThoughTheirUnionIsNot(Index kind) {
+        var index = kind.create(false);
+        float c = 30_000, out = 11_000;
+        var first = new LongEntityID(1);
+        var second = new LongEntityID(2);
+        for (var entry : Map.of(first, new Point3f(c + out, c, c), second, new Point3f(c + 100, c, c + out))
+                            .entrySet()) {
+            var p = entry.getValue();
+            index.insert(entry.getKey(), p, (byte) 0, "box",
+                         new EntityBounds(new Point3f(p.x - 50, p.y - 50, p.z - 50),
+                                          new Point3f(p.x + 50, p.y + 50, p.z + 50)));
+        }
+
+        var bounded = index.boundedBy(new Spatial.Sphere(c, c, c, 12_000))
+                           .flatMap(node -> node.entityIds().stream())
+                           .collect(Collectors.toSet());
+
+        assertEquals(Set.of(first, second), bounded);
     }
 
     private static <Key extends SpatialKey<Key>> Set<LongEntityID> listed(

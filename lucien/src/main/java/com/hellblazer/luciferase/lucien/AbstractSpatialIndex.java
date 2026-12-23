@@ -298,7 +298,9 @@ implements SpatialIndex<Key, ID, Content>,
                 // everything it lists is inside
                 var nodes = new TreeMap<Key, SpatialNodeImpl<ID>>();
                 contained.forEach(entry -> nodes.put(entry.getKey(), entry.getValue()));
-                forEachNodeReaching(box -> Spatial.containsBox(volume, box), (key, node) -> {
+                // the union of a node's boxes may reach out of a volume that holds each of them, so it is only asked
+                // to meet the volume; what is inside is decided entity by entity
+                forEachNodeReaching(box -> Spatial.meetsBox(volume, box), (key, node) -> {
                     if (node.getEntityIds().stream().allMatch(id -> isEntityInside(id, volume))) {
                         nodes.put(key, node);
                     }
