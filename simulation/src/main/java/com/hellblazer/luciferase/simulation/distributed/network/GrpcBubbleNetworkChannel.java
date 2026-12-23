@@ -60,6 +60,11 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
      * it unreachable so callers stop attempting delivery and can trigger rollback.
      */
     private static final int UNREACHABLE_FAILURE_THRESHOLD = 3;
+    /**
+     * How long an unreachable node is refused before delivery is attempted again. Without it a peer that restarts at
+     * its address would never be reached: a refused send cannot succeed, and success is what clears the count.
+     */
+    static final long UNREACHABLE_RETRY_MS = 30_000;
 
     private UUID localNodeId;
     private String localAddress;
@@ -73,6 +78,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     private final Map<UUID, String> nodeAddresses = new ConcurrentHashMap<>();
     // Per-node consecutive terminal-failure counter for liveness gating (Luciferase-0frcy.99).
     private final Map<UUID, java.util.concurrent.atomic.AtomicInteger> consecutiveFailures = new ConcurrentHashMap<>();
+    // When each node last failed terminally, on the clock's nanoTime: the start of the retry delay.
+    private final Map<UUID, Long> lastFailureNanos = new ConcurrentHashMap<>();
     // Luciferase-zwyf2: bounded pool. newCachedThreadPool() is unbounded — under a migration/RPC
     // storm it spawns one thread per queued callback with no cap, risking thread/stack OOM. Cap at
     // 2x CPU cores; excess callbacks queue rather than spawning unbounded threads.
@@ -269,6 +276,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     @Override
     public void registerNode(UUID nodeId, String nodeAddress) {
         nodeAddresses.put(nodeId, nodeAddress);
+        consecutiveFailures.remove(nodeId); // whatever failed was the previous registration
         log.debug("Registered remote node: {} at {}", nodeId, nodeAddress);
     }
 
@@ -347,6 +355,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     // Terminal failure (non-transient, or retries exhausted): bump the node's
                     // consecutive-failure count so isNodeReachable() can mark it unreachable
                     // (Luciferase-0frcy.99).
+                    lastFailureNanos.put(peerId, clock.nanoTime()); // before the count, which readers test first
                     var failures = consecutiveFailures
                         .computeIfAbsent(peerId, k -> new java.util.concurrent.atomic.AtomicInteger())
                         .incrementAndGet();
@@ -447,17 +456,23 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     public boolean isNodeReachable(UUID nodeId) {
         // Luciferase-0frcy.99: registry presence alone does not mean live — a crashed/partitioned node
         // remains registered. Treat a node as unreachable once it has accumulated
-        // UNREACHABLE_FAILURE_THRESHOLD consecutive terminal delivery failures (reset on any success).
+        // UNREACHABLE_FAILURE_THRESHOLD consecutive terminal delivery failures (reset on any success). After
+        // UNREACHABLE_RETRY_MS it is reachable again for a probe: a success resets the count, a failure restarts the
+        // delay.
         if (!nodeAddresses.containsKey(nodeId)) {
             return false;
         }
         var failures = consecutiveFailures.get(nodeId);
-        return failures == null || failures.get() < UNREACHABLE_FAILURE_THRESHOLD;
+        if (failures == null || failures.get() < UNREACHABLE_FAILURE_THRESHOLD) {
+            return true;
+        }
+        var last = lastFailureNanos.get(nodeId);
+        return last == null || clock.nanoTime() - last >= TimeUnit.MILLISECONDS.toNanos(UNREACHABLE_RETRY_MS);
     }
 
     /**
-     * Re-register a node, clearing any accumulated failure count (Luciferase-0frcy.99). Use when a
-     * previously-unreachable node has recovered and should be considered live again.
+     * Clear a node's accumulated failure count without waiting out the retry delay (Luciferase-0frcy.99). Use when a
+     * previously-unreachable node is known to have recovered.
      *
      * @param nodeId the node to mark reachable again
      */

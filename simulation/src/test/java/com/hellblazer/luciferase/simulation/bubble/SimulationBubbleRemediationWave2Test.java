@@ -2,46 +2,37 @@ package com.hellblazer.luciferase.simulation.bubble;
 
 import com.hellblazer.luciferase.simulation.behavior.RandomWalkBehavior;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
+import com.hellblazer.primeMover.runtime.Kairos;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Regression tests for wave-2 remediation beads on SimulationBubble:
- * Luciferase-0frcy.9 (Kairos.setController global side-effect made observable) and
+ * Luciferase-0frcy.9 (the Kairos controller binding, now scoped to start()) and
  * .10 (physicsTick() running guard).
  */
 class SimulationBubbleRemediationWave2Test {
 
-    // ---- Luciferase-0frcy.9: global Kairos controller overwrite must be tracked/observable ----
+    // ---- Luciferase-0frcy.9: constructing a bubble used to overwrite the thread's Kairos controller ----
 
     @Test
-    @SuppressWarnings("unchecked")
-    void secondSimulationBubbleOverwritesAndTracksGlobalController() throws Exception {
+    void constructingASimulationBubbleLeavesTheCallersControllerAlone() {
+        var before = Kairos.queryController();
         var b1 = new EnhancedBubble(UUID.randomUUID(), (byte) 10, 16L);
         var b2 = new EnhancedBubble(UUID.randomUUID(), (byte) 10, 16L);
 
         var sim1 = new SimulationBubble(b1, new RandomWalkBehavior(), 16L, WorldBounds.DEFAULT);
-
-        Field active = SimulationBubble.class.getDeclaredField("ACTIVE_CONTROLLER");
-        active.setAccessible(true);
-        var ref = (AtomicReference<Object>) active.get(null);
-        var afterFirst = ref.get();
-        assertNotNull(afterFirst, "constructing a SimulationBubble must register its controller globally");
-
-        // Constructing a second SimulationBubble overwrites the global Kairos controller; the
-        // tracker must observe the change (this is the documented last-writer-wins hazard).
         var sim2 = new SimulationBubble(b2, new RandomWalkBehavior(), 16L, WorldBounds.DEFAULT);
-        var afterSecond = ref.get();
-        assertNotSame(afterFirst, afterSecond,
-                      "second SimulationBubble must overwrite the tracked global controller");
-
-        sim1.shutdown();
-        sim2.shutdown();
+        try {
+            assertNotSame(sim1.getController(), sim2.getController(), "each bubble has its own controller");
+            assertSame(before, Kairos.queryController(), "and neither binds it to this thread");
+        } finally {
+            sim1.shutdown();
+            sim2.shutdown();
+        }
     }
 
     // ---- Luciferase-0frcy.10: physicsTick() must guard on running before rescheduling ----

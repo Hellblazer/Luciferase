@@ -58,15 +58,10 @@ import java.util.concurrent.TimeUnit;
  * </ul>
  *
  * <p>
- * <b>Global controller limitation</b>: the constructor registers its Prime-Mover
- * {@code RealTimeController} via {@link com.hellblazer.primeMover.Kairos#setController}, which
- * mutates <em>global static</em> Prime-Mover state. {@code Kairos} exposes no per-entity or
- * per-thread controller scoping, so constructing more than one {@code SimulationBubble} in the
- * same JVM context is unsafe: the most recently constructed instance's controller wins for
- * <em>all</em> {@code @Entity} scheduling, silently breaking earlier instances. Construct at most
- * one live {@code SimulationBubble} per JVM context. When a second instance is constructed while a
- * different controller is already registered, a warning is logged (see {@link #ACTIVE_CONTROLLER})
- * so the otherwise-silent last-writer-wins overwrite is observable.
+ * <b>Controller scope</b>: each instance has its own Prime-Mover {@code RealTimeController}. {@code Kairos.setController}
+ * is thread-local, so {@link #start()} binds the controller to the calling thread only while it posts the first tick
+ * and puts the caller's binding back; later ticks are posted from the controller's own thread. Several simulations can
+ * be built and started on one thread.
  *
  * @author hal.hildebrand
  * @see com.hellblazer.luciferase.simulation.loop.SimulationLoop
@@ -77,14 +72,6 @@ public class SimulationBubble {
     private static final Logger log = LoggerFactory.getLogger(SimulationBubble.class);
 
     private final RefusedMoveLog refusedPositions = new RefusedMoveLog();
-
-    /**
-     * Tracks the controller most recently registered with the global {@link com.hellblazer.primeMover.Kairos}
-     * state. Used solely to detect and warn on the last-writer-wins overwrite described in the class
-     * documentation — it does not make multi-instance construction safe.
-     */
-    private static final java.util.concurrent.atomic.AtomicReference<com.hellblazer.primeMover.controllers.RealTimeController> ACTIVE_CONTROLLER =
-        new java.util.concurrent.atomic.AtomicReference<>();
 
     /**
      * Default tick rate: 60 ticks per second (16.67ms per tick).
@@ -162,17 +149,6 @@ public class SimulationBubble {
         this.worldBounds = worldBounds;
         this.controller = new com.hellblazer.primeMover.controllers.RealTimeController("SimBubble-" + bubble.id());
         this.entity = new SimulationBubbleEntity(tickIntervalMs);
-        // Kairos.setController mutates GLOBAL static Prime-Mover state (last-writer-wins).
-        // Detect overwriting a different, already-registered controller and warn so the
-        // otherwise-silent multi-instance hazard is observable. See class documentation.
-        var previous = ACTIVE_CONTROLLER.getAndSet(controller);
-        if (previous != null && previous != controller) {
-            log.warn("SimulationBubble {} is overwriting the global Kairos controller previously "
-                     + "registered by another SimulationBubble; only one live SimulationBubble is "
-                     + "supported per JVM context — earlier instances' @Entity scheduling is now broken",
-                     bubble.id());
-        }
-        Kairos.setController(controller);
 
         log.debug("Created SimulationBubble: bubble={}, tickIntervalMs={}, worldBounds={}",
                   bubble.id(), tickIntervalMs, worldBounds);
@@ -189,19 +165,34 @@ public class SimulationBubble {
 
     /**
      * Start the simulation bubble.
-     * Triggers the initial physicsTick() event and starts the Prime-Mover controller.
+     * Triggers the initial physicsTick() event and starts the Prime-Mover controller. Does nothing if it is already
+     * running.
      */
-    public void start() {
+    public synchronized void start() {
+        if (running) {
+            return;
+        }
         running = true;
-        entity.physicsTick();
-        controller.start();
+
+        // The event goes to the controller bound to the posting thread, which belongs to the caller
+        var previous = Kairos.queryController();
+        Kairos.setController(controller);
+        try {
+            entity.physicsTick();
+        } finally {
+            Kairos.setController(previous);
+        }
+
+        // Take up the controller's simulated time where it stands. The first tick of a run is posted at that time,
+        // so a start counting from zero would hold it back for as long as the controller had already run
+        controller.start(Clock.system().nanoTime() - controller.getCurrentTime());
         log.info("Simulation started: {} entities", bubble.entityCount());
     }
 
     /**
      * Stop the simulation bubble.
      */
-    public void stop() {
+    public synchronized void stop() {
         running = false;
         controller.stop();
         log.info("Simulation stopped after {} ticks", entity.getTickCount());
@@ -341,8 +332,8 @@ public class SimulationBubble {
      * Deterministic test seam: runs the same per-tick work as the Prime-Mover
      * {@code physicsTick()} event (buffer swap, per-entity behavior + integration,
      * metrics) but without {@code Kronos.sleep()}, the wall-clock-driven
-     * {@code RealTimeController}, or any global {@link com.hellblazer.primeMover.Kairos}
-     * controller registration. Callers drive a fixed number of ticks to obtain
+     * {@code RealTimeController}, or a {@link com.hellblazer.primeMover.runtime.Kairos}
+     * controller binding. Callers drive a fixed number of ticks to obtain
      * reproducible, clock-independent behavior instead of starting the bubble and
      * sleeping. Does not touch the {@code running} flag and never starts the controller.
      * <p>

@@ -286,27 +286,42 @@ class SimulationBubbleTest {
         }
     }
 
+    /** Every entity is driven far past the bounds in one tick, so only the clamp keeps it inside them. */
     @Test
-    void testEntitiesStayInBounds() throws Exception {
-        var worldBounds = new WorldBounds(0.0f, 200.0f);  // [0, 200] bounds
-        var behavior = new RandomWalkBehavior(new Random(42), 20.0f, 30.0f, 1.0f, WorldBounds.DEFAULT);  // Fast movement
-        simulation = new SimulationBubble(bubble, behavior, 16, worldBounds);
+    void testEntitiesStayInBounds() {
+        var worldBounds = new WorldBounds(50.0f, 150.0f);
+        var direction = new float[]{1000f};
+        var push = new EntityBehavior() {
+            @Override
+            public javax.vecmath.Vector3f computeVelocity(String entityId, Point3f position,
+                                                          javax.vecmath.Vector3f velocity, EnhancedBubble b,
+                                                          float deltaTime) {
+                return new javax.vecmath.Vector3f(direction[0], direction[0], direction[0]);
+            }
 
-        for (int i = 0; i < 31; i++) {  // about 500 ms at 16 ms per tick
-            simulation.step(0.016f);
+            @Override
+            public float getAoiRadius() {
+                return 10f;
+            }
+
+            @Override
+            public float getMaxSpeed() {
+                return 1000f;
+            }
+        };
+        simulation = new SimulationBubble(bubble, push, 16, worldBounds);
+
+        simulation.step(1.0f);
+        for (var entity : bubble.getAllEntityRecords()) {
+            assertEquals(new Point3f(150f, 150f, 150f), entity.position(), entity.id() + " stops at the upper bound");
         }
 
-        // Verify all entities are within bounds
-        var entities = bubble.getAllEntityRecords();
-        for (var entity : entities) {
-            var pos = entity.position();
-            assertTrue(pos.x >= 0.0f && pos.x <= 200.0f,
-                       "Entity " + entity.id() + " x out of bounds: " + pos.x);
-            assertTrue(pos.y >= 0.0f && pos.y <= 200.0f,
-                       "Entity " + entity.id() + " y out of bounds: " + pos.y);
-            assertTrue(pos.z >= 0.0f && pos.z <= 200.0f,
-                       "Entity " + entity.id() + " z out of bounds: " + pos.z);
+        direction[0] = -1000f;
+        simulation.step(1.0f);
+        for (var entity : bubble.getAllEntityRecords()) {
+            assertEquals(new Point3f(50f, 50f, 50f), entity.position(), entity.id() + " stops at the lower bound");
         }
+        assertEquals(10, bubble.getAllEntityRecords().size());
     }
 
     /**
@@ -379,8 +394,6 @@ class SimulationBubbleTest {
         var worldBounds = WorldBounds.DEFAULT;
         var completedTicks = 3;  // ticks 2 and 3 only run if the Kronos reschedule works
 
-        // Constructing a SimulationBubble registers it as the global Kairos controller, so the twin is
-        // built first and the timer-driven simulation last.
         var twinBubble = TestBubbleFactory.createTestBubble(10, new Random(seed));
         var twinBehavior = new RandomWalkBehavior(new Random(seed), 10.0f, 20.0f, 0.5f, worldBounds);
         var twin = new SimulationBubble(twinBubble, twinBehavior, 16L, worldBounds);
@@ -580,7 +593,8 @@ class SimulationBubbleTest {
 
     @Test
     void testEntityChurnRobustness() throws Exception {
-        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        // A direction change every tick, so every entity a tick updates has moved
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 1.0f, WorldBounds.DEFAULT);
         simulation = new SimulationBubble(bubble, behavior);
 
         // Add initial entities
@@ -611,14 +625,70 @@ class SimulationBubbleTest {
 
         simulation.stop();
 
-        // Verify: Simulation handles entity churn without crashing
-        var finalEntities = bubble.getAllEntityRecords();
-        assertTrue(finalEntities.size() > 0, "Should have entities after churn");
-        assertTrue(simulation.getTickCount() > 0, "Should have executed ticks during churn");
+        // Only the last cycle's entities remain (no tick brought a removed one back), and the ticks moved each
+        var expected = new HashMap<String, Point3f>();
+        for (int i = 0; i < 10; i++) {
+            expected.put("cycle-4-entity-" + i, new Point3f(100 + i * 10, 100, 100));
+        }
+        var finalPositions = capturePositions(bubble);
+        assertEquals(expected.keySet(), finalPositions.keySet());
+        for (var entry : expected.entrySet()) {
+            assertNotEquals(entry.getValue(), finalPositions.get(entry.getKey()), entry.getKey() + " was ticked");
+        }
+    }
 
-        System.out.println("Entity churn test: " + simulation.getTickCount() +
-                          " ticks, " + finalEntities.size() + " final entities, " +
-                          "5 churn cycles completed successfully");
+    /** Two simulations built and started on one thread each tick on their own controller (they used to share one). */
+    @Test
+    void twoSimulationsOnOneThreadBothTick() throws Exception {
+        var callers = com.hellblazer.primeMover.runtime.Kairos.queryController();
+        var other = TestBubbleFactory.createTestBubble(10, new Random(7));
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        simulation = new SimulationBubble(bubble, behavior);
+        var second = new SimulationBubble(other, new RandomWalkBehavior(new Random(43), 5.0f, 10.0f, 0.1f,
+                                                                        WorldBounds.DEFAULT));
+        try {
+            simulation.start();
+            second.start();
+
+            awaitTicks(simulation, 3);
+            awaitTicks(second, 3);
+            assertSame(callers, com.hellblazer.primeMover.runtime.Kairos.queryController(),
+                       "building and starting a simulation leaves the calling thread's controller as it was");
+        } finally {
+            second.shutdown();
+        }
+    }
+
+    /** A start after a stop ticks at once, without first waiting out the simulated time of the earlier run. */
+    @Test
+    void restartDoesNotWaitOutThePreviousRun() throws Exception {
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        simulation = new SimulationBubble(bubble, behavior, 100_000L);   // one tick per run, 100 s apart
+        simulation.start();
+        awaitTicks(simulation, 1);
+        simulation.stop();
+
+        simulation.start();
+
+        awaitTicks(simulation, 2);
+    }
+
+    /** A second start() of a running simulation does not add a second chain of ticks. */
+    @Test
+    void startingARunningSimulationDoesNotDoubleItsRate() throws Exception {
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        simulation = new SimulationBubble(bubble, behavior, 16L);
+        simulation.start();
+        simulation.start();
+
+        awaitTicks(simulation, 60);
+        var ticks = simulation.getMetrics().getTotalTicks();
+        var simulatedMs = simulation.getController().getCurrentTime() / 1_000_000;
+        simulation.stop();
+
+        // One chain ticks once per 16 ms of simulated time; two tick twice. The margin covers the reads being apart
+        assertTrue(ticks * 16 <= simulatedMs * 3 / 2,
+                   ticks + " ticks in " + simulatedMs + " ms of simulated time");
     }
 
     /**

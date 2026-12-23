@@ -6,6 +6,7 @@ package com.hellblazer.luciferase.simulation.distributed.network;
 
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -88,5 +89,61 @@ class GrpcBubbleNetworkChannelReachabilityTest {
             channel.markNodeRecovered(dead);
             assertTrue(channel.isNodeReachable(dead), "markNodeRecovered must restore reachability");
         });
+    }
+
+    @Test
+    void anUnreachableNodeIsTriedAgainAfterTheRetryDelay() {
+        assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
+            var clock = new TestClock(1_000L);
+            channel.setClock(clock);
+            var dead = UUID.randomUUID();
+            channel.registerNode(dead, "localhost:1");
+            driveUntilUnreachable(dead);
+
+            clock.advance(GrpcBubbleNetworkChannel.UNREACHABLE_RETRY_MS - 1);
+            assertFalse(channel.isNodeReachable(dead), "still within the retry delay");
+            assertFalse(channel.sendEntityDeparture(dead, departureTo(dead)), "refused without an attempt");
+
+            clock.advance(1);
+            assertTrue(channel.isNodeReachable(dead),
+                       "a peer that restarted at its address must be tried again, or it is never reached");
+            assertTrue(channel.sendEntityDeparture(dead, departureTo(dead)), "the probe is attempted");
+
+            // The probe finds nobody: the node is closed again for another delay.
+            long deadline = System.nanoTime() + Duration.ofSeconds(25).toNanos();
+            while (channel.isNodeReachable(dead) && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            assertFalse(channel.isNodeReachable(dead), "a failed probe makes the node unreachable again");
+        });
+    }
+
+    @Test
+    void reRegisteringANodeClearsItsFailures() {
+        assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
+            var peer = UUID.randomUUID();
+            channel.registerNode(peer, "localhost:1");
+            driveUntilUnreachable(peer);
+
+            channel.registerNode(peer, "localhost:2");
+
+            assertTrue(channel.isNodeReachable(peer), "the node was just registered again");
+        });
+    }
+
+    private EntityDepartureEvent departureTo(UUID target) {
+        return new EntityDepartureEvent(UUID.randomUUID(), UUID.randomUUID(), target,
+                                        EntityMigrationState.MIGRATING_OUT, 0L);
+    }
+
+    private void driveUntilUnreachable(UUID dead) throws InterruptedException {
+        for (int i = 0; i < 6; i++) {
+            channel.sendEntityDeparture(dead, departureTo(dead));
+        }
+        long deadline = System.nanoTime() + Duration.ofSeconds(25).toNanos();
+        while (channel.isNodeReachable(dead) && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertFalse(channel.isNodeReachable(dead), "six terminal failures should have closed the node");
     }
 }
