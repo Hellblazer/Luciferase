@@ -82,8 +82,12 @@ class AdaptiveForestSubdivisionTest {
             var entities = fill(forest, root, box, 400, random);
             forest.checkAndAdapt();
             forest.checkAndAdapt();
-            assertTrue(root.getChildTreeIds().stream().anyMatch(id -> forest.getTree(id).isSubdivided()),
-                       "a child of the tree over " + box + " must split");
+            var split = root.getChildTreeIds().stream().map(forest::getTree).filter(TreeNode::isSubdivided).toList();
+            assertTrue(!split.isEmpty(), "a child of the tree over " + box + " must split");
+            for (var child : split) {
+                assertEquals(0, child.getSpatialIndex().entityCount(),
+                             "a split child hands its entities to its own children, over " + box);
+            }
             lost.addAll(notFindable(forest, entities));
         }
         assertEquals(0, lost.size(), () -> lost.size() + " entities lost, first " + lost.getFirst());
