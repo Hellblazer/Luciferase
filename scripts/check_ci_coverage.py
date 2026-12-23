@@ -84,7 +84,7 @@ Exit 1 when
      path::Outer$Inner when deliberate. A stale UNSELECTED_ALLOWLIST entry fails.
  16. the selection configuration holds something check 15 does not model (surefire selection
      elements, executions, profiles, compiler testExcludes, patterns that are not path globs,
-     -D selection on a workflow line or in .mvn, a -P outside ci-batch-N and ci-build), a CI
+     -D selection on a workflow line or in .mvn, a profile in Maven settings, a -P outside ci-batch-N and ci-build), a CI
      property excludes a class that .github/ci-gated-tests.json does not list, a listed
      exception has an enabled test method the entry does not name, or an excluded tag runs in
      no profile (Luciferase-8znoq.70).
@@ -618,6 +618,9 @@ MAVEN_CONFIG_SELECTION = re.compile(r"(?<![\w-])(-P|--activate-profiles|-s(?![\w
                                     r"-D\s*(?:" + SUREFIRE_USER_PROPERTY + r")(?![\w.]))")
 
 
+SETTINGS_PROFILE = re.compile(r"<(profile|activeProfile)\b")
+
+
 def selection_properties(poms):
     """Names of the ${properties} that an include, exclude or group of any surefire configuration reads."""
     names = set()
@@ -714,6 +717,15 @@ def command_line_selection(root):
                 if not line.lstrip().startswith("#"):
                     for hit in COMMAND_SELECTION.finditer(line):
                         found.append(f"{wf}:{n}: -D{hit.group(1)} selects tests in a way the guards do not model")
+    # a profile in a settings file, committed or written by a workflow heredoc, can set surefire properties
+    for settings in (".github/workflows/maven.yml", ".github/workflows/weekly-integration.yml",
+                     ".github/settings.xml"):
+        if (root / settings).is_file():
+            for n, line in enumerate((root / settings).read_text().splitlines(), 1):
+                hit = SETTINGS_PROFILE.search(line)
+                if hit:
+                    found.append(f"{settings}:{n}: <{hit.group(1)}> in Maven settings can set surefire "
+                                 "properties the guards do not model")
     for config in (".mvn/maven.config", ".mvn/jvm.config"):
         if (root / config).is_file():
             for n, line in enumerate((root / config).read_text().splitlines(), 1):
