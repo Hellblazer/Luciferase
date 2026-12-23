@@ -306,7 +306,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 filed = true;
             } finally {
                 // Whatever threw, a listener or a box the index rejects, the index is as it was: a new id is gone,
-                // and one it held is where it was
+                // and one it held is where it was, with its velocity history and any deferred move
                 if (!filed && core.entityManager().containsEntity(entityId)) {
                     undoBatch(List.of(entityId), before == null ? Map.of() : Map.of(entityId, before));
                 }
@@ -492,8 +492,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
     /**
      * Insert every entity under the id it gives, as {@link #insert(EntityID, Point3f, byte, Object, EntityBounds)} does,
-     * or none: when it throws, the ids the index did not hold are gone, and those it held have their position, bounds and
-     * nodes as before.
+     * or none: when it throws, the ids the index did not hold are gone, and those it held have their position, bounds,
+     * nodes, velocity history and deferred move as before.
      */
     public List<ID> insertAllOrNothing(List<EntityData<ID, Content>> batch) {
         var ids = new ArrayList<ID>(batch.size());
@@ -514,14 +514,24 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         return ids;
     }
 
-    /** What an entity the index holds is before a write of it. */
-    private record Prior<K>(Set<K> locations, Point3f position, EntityBounds bounds, boolean away) {
+    /**
+     * What an entity the index holds is before a write of it. {@code sample} puts its velocity history back and
+     * {@code deferral} what DSOC holds for it, its deferred move included.
+     */
+    private record Prior<K>(Set<K> locations, Point3f position, EntityBounds bounds, boolean away, Runnable sample,
+                            Runnable deferral) {
     }
 
     private Prior<Key> prior(ID entityId) {
         var manager = core.entityManager();
+        var dynamics = manager.getDynamics(entityId);
+        var dsoc = host.dsocController();
+        Runnable nothing = () -> {
+        };
         return new Prior<>(manager.getEntityLocations(entityId), manager.getEntityPosition(entityId),
-                           manager.getEntityBounds(entityId), manager.entitiesAwayFromNodes().contains(entityId));
+                           manager.getEntityBounds(entityId), manager.entitiesAwayFromNodes().contains(entityId),
+                           dynamics == null ? nothing : dynamics.snapshot(),
+                           dsoc == null ? nothing : dsoc.snapshot(entityId));
     }
 
     /**
@@ -560,6 +570,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                     }
                     core.entityManager()
                         .restoreEntity(id, prior.position(), prior.bounds(), prior.locations(), prior.away());
+                    prior.sample().run();
+                    prior.deferral().run(); // after the position is back
                 }
             }
             core.spatialVersion().incrementAndGet();
@@ -726,12 +738,13 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             }
 
             // What a change listener throws is thrown once the move is made, and leaves the entity moved
-            core.entityManager().holdingListenerFailures(() -> move(entityId, newPosition, level, fresh));
-
-            // Update visibility state if DSOC is enabled (RDR-008 P1).
-            if (dsoc != null) {
-                dsoc.markVisibleOnUpdate(entityId);
-            }
+            core.entityManager().holdingListenerFailures(() -> {
+                move(entityId, newPosition, level, fresh);
+                // Update visibility state if DSOC is enabled (RDR-008 P1).
+                if (dsoc != null) {
+                    dsoc.markVisibleOnUpdate(entityId);
+                }
+            });
         } finally {
             core.lock().writeLock().unlock();
         }

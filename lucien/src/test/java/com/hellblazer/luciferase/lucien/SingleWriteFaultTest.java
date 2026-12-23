@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntityData;
+import com.hellblazer.luciferase.lucien.entity.EntityDynamics;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.occlusion.DeferredMoveScene;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -11,15 +15,18 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -42,6 +49,16 @@ class SingleWriteFaultTest {
     enum Write { INSERT_NEW, INSERT_HELD_SAME, INSERT_HELD_MOVED, INSERT_SPANNING, INSERT_HELD_SPANNING, UPDATE, REMOVE }
 
     private record State(Point3f position, EntityBounds bounds) {
+    }
+
+    /** What an entity's dynamics hold. */
+    private record Motion(Vector3f velocity, Vector3f acceleration, Vector3f average, int samples, Point3f latest,
+                          long at) {
+        private static Motion of(EntityDynamics dynamics) {
+            return new Motion(dynamics.getVelocity(), dynamics.getAcceleration(), dynamics.getAverageVelocity(),
+                              dynamics.getHistoryCount(), dynamics.getCurrentPosition(),
+                              dynamics.getCurrentTimestamp());
+        }
     }
 
     private static final class Fixture<K extends SpatialKey<K>> {
@@ -78,6 +95,23 @@ class SingleWriteFaultTest {
                 case UPDATE -> index.updateEntity(id, FAR, LEVEL);
                 case REMOVE -> index.removeEntity(id);
             }
+        }
+
+        /**
+         * Give the held entity that the writes write a history of moves, more than its dynamics keep, ending where it
+         * started.
+         */
+        private EntityDynamics moveToAndFro(TestClock clock) {
+            var id = held.get(2);
+            var manager = index.getEntityManager();
+            manager.setAutoDynamicsEnabled(true);
+            manager.setClock(clock);
+            var dynamics = manager.getOrCreateDynamics(id);
+            for (var i = 0; i < 12; i++) {
+                clock.advance(100 + 10 * i);
+                index.updateEntity(id, i % 2 == 0 ? new Point3f(10 + i, 1_600, 10) : HELD.get(2), LEVEL);
+            }
+            return dynamics;
         }
 
         private Map<LongEntityID, State> state() {
@@ -135,6 +169,176 @@ class SingleWriteFaultTest {
             IndexKind.assertRemovable(fixture.index);
         }
         assertTrue(faults > 0, "the write tells the listeners something");
+    }
+
+    static Stream<Arguments> kindsAndHeldInserts() {
+        return Stream.of(IndexKind.values())
+                     .flatMap(kind -> Stream.of(Write.INSERT_HELD_SAME, Write.INSERT_HELD_MOVED,
+                                                Write.INSERT_HELD_SPANNING)
+                                            .map(write -> Arguments.of(kind, write)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("kindsAndHeldInserts")
+    void anUndoneInsertOfAHeldIdTakesBackItsVelocitySample(IndexKind kind, Write write) {
+        var completed = new Fixture<>(kind);
+        var clock = new TestClock(1_000);
+        var sampled = completed.moveToAndFro(clock);
+        var unwritten = Motion.of(sampled);
+        clock.advance(500);
+        completed.write(write);
+        assertNotEquals(unwritten, Motion.of(sampled), "a completed write is a sample");
+
+        var faults = 0;
+        for (var at = 1; at <= 60; at++) {
+            var fixture = new Fixture<>(kind);
+            clock = new TestClock(1_000);
+            var dynamics = fixture.moveToAndFro(clock);
+            var before = Motion.of(dynamics);
+            clock.advance(500);
+            fixture.countdown = at;
+            try {
+                fixture.write(write);
+            } catch (IllegalStateException forced) {
+                assertEquals("forced", forced.getMessage());
+            }
+            if (!fixture.fired) {
+                break;
+            }
+            faults++;
+            fixture.countdown = 0;
+            assertEquals(before, Motion.of(dynamics), "listener failing at its call " + at);
+
+            // and the next sample follows on from the last one before the write
+            clock.advance(500);
+            fixture.index.updateEntity(fixture.held.get(2), FAR, LEVEL);
+            var seconds = (clock.currentTimeMillis() - before.at()) / 1000.0f;
+            var expected = new Vector3f(FAR);
+            expected.sub(before.latest());
+            expected.scale(1.0f / seconds);
+            assertEquals(expected, dynamics.getVelocity());
+        }
+        assertTrue(faults > 0, "the write tells the listeners something");
+    }
+
+    /** A batch that fails after it has written a held id takes back that write's sample too. */
+    @ParameterizedTest
+    @EnumSource(IndexKind.class)
+    void anUndoneBatchTakesBackTheVelocitySampleOfAHeldId(IndexKind kind) {
+        var fixture = new Fixture<>(kind);
+        var clock = new TestClock(1_000);
+        var dynamics = fixture.moveToAndFro(clock);
+        var before = Motion.of(dynamics);
+        var state = fixture.state();
+        clock.advance(500);
+        fixture.index.getEntityManager().addChangeListener(id -> {
+            if (FRESH.equals(id)) {
+                throw new IllegalStateException("forced");
+            }
+        });
+
+        var batch = List.of(new EntityData<>(fixture.held.get(2), FAR, LEVEL, "held"),
+                            new EntityData<>(FRESH, new Point3f(20, 20, 20), LEVEL, "new"));
+        assertThrows(IllegalStateException.class, () -> fixture.index.insertAllOrNothing(batch));
+
+        assertEquals(state, fixture.state());
+        assertEquals(before, Motion.of(dynamics));
+    }
+
+    static Stream<Arguments> deferredScenes() {
+        var either = List.of(false, true);
+        return IntStream.range(0, DeferredMoveScene.KINDS)
+                        .boxed()
+                        .flatMap(kind -> either.stream()
+                                               .flatMap(batched -> either.stream()
+                                                                         .map(over -> Arguments.of(kind, batched,
+                                                                                                   over))));
+    }
+
+    /**
+     * A write of a held id drops its deferred move, with what DSOC holds about the deferral, and gives its dynamics a
+     * sample. When the write is undone, alone or with its batch, all of it is back: {@code over} says the deferral had
+     * ended and the move was still to be applied.
+     */
+    @ParameterizedTest
+    @MethodSource("deferredScenes")
+    void anUndoneWriteOfAHeldIdKeepsItsDeferredMove(int kind, boolean batched, boolean over) throws Exception {
+        var faults = 0;
+        for (var at = 1; at <= 60; at++) {
+            var scene = new DeferredMoveScene(kind, over);
+            var index = scene.index();
+            var id = scene.entity();
+            var dynamics = index.getEntityManager().getDynamics(id);
+            var before = Motion.of(dynamics);
+            var held = scene.dsocState();
+            assertTrue(held.startsWith("pending=1 over=" + over) && held.endsWith("needsUpdate=" + over), held);
+            var countdown = new int[] { at };
+            var fired = new boolean[1];
+            index.getEntityManager().addChangeListener(changed -> {
+                // the batch fails at its second entry, once the held id is written
+                if (countdown[0] > 0 && (!batched || FRESH.equals(changed)) && --countdown[0] == 0) {
+                    fired[0] = true;
+                    throw new IllegalStateException("forced");
+                }
+            });
+
+            try {
+                if (batched) {
+                    index.insertAllOrNothing(List.of(new EntityData<>(id, scene.elsewhere(), scene.level(), "held"),
+                                                     new EntityData<>(FRESH, scene.elsewhere(), scene.level(),
+                                                                      "new")));
+                } else {
+                    index.insert(id, scene.elsewhere(), scene.level(), "held");
+                }
+            } catch (IllegalStateException forced) {
+                assertEquals("forced", forced.getMessage());
+            }
+            if (!fired[0]) {
+                assertEquals(0, scene.pendingMoves(), "a completed write drops the move");
+                break;
+            }
+            faults++;
+            countdown[0] = 0;
+            var message = "listener failing at its call " + at;
+            assertEquals(scene.stored(), index.getEntityPosition(id), message);
+            assertEquals(before, Motion.of(dynamics), message);
+            assertEquals(held, scene.dsocState(), message);
+
+            if (!over) {
+                scene.cullNextFrame();
+                assertEquals(1, scene.pendingMoves(), message + ": still deferred after a cull");
+            }
+            scene.applyDeferred();
+            assertEquals(scene.target(), index.getEntityPosition(id), message + ": the move is still the entity's");
+        }
+        assertTrue(faults > 0, "the write tells the listeners something");
+    }
+
+    /** A move that stands although a listener threw has told DSOC, as one that did not throw. */
+    @ParameterizedTest
+    @MethodSource("deferredKinds")
+    void aMoveMadeAlthoughAListenerThrewIsMadeForDsocToo(int kind) throws Exception {
+        var quiet = new DeferredMoveScene(kind, false);
+        quiet.applyDeferred();
+        var scene = new DeferredMoveScene(kind, false);
+        var index = scene.index();
+        var fired = new boolean[1];
+        index.getEntityManager().addChangeListener(changed -> {
+            if (!fired[0]) {
+                fired[0] = true;
+                throw new IllegalStateException("forced");
+            }
+        });
+
+        scene.applyDeferred(); // the apply logs what the listener threw
+
+        assertTrue(fired[0]);
+        assertEquals(scene.target(), index.getEntityPosition(scene.entity()));
+        assertEquals(quiet.dsocState(), scene.dsocState());
+    }
+
+    static IntStream deferredKinds() {
+        return IntStream.range(0, DeferredMoveScene.KINDS);
     }
 
     /** A new id whose insert fails is not stored: there is nothing half written for a caller to clean up. */

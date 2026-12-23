@@ -363,6 +363,21 @@ public class VisibilityStateManager<ID extends EntityID> {
         activeTBVs.remove(entityId);
     }
 
+    /** What puts the visibility data of {@code entityId} back as it is now. */
+    Runnable snapshot(ID entityId) {
+        var info = entityStates.get(entityId);
+        var tbv = activeTBVs.get(entityId);
+        return () -> {
+            clearEntity(entityId);
+            if (tbv != null) {
+                activeTBVs.put(entityId, tbv); // before the state that requires it
+            }
+            if (info != null) {
+                entityStates.put(entityId, info);
+            }
+        };
+    }
+
     /**
      * Clear all visibility data
      */

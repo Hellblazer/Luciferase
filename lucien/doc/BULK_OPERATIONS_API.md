@@ -45,7 +45,8 @@ if (result.hasErrors()) {
 An `insertBatch` or `insertBatchWithSpanning` that throws stores nothing: it takes out what it had stored, and so does
 each region of a parallel insert. `Tetree`'s loaders (`insertBatchParallel(List<EntityData>)`,
 `insertBatchWithPrecomputation`, `insertBatchParallelThreshold` and `insertLocalityAware`) store nothing either, and an
-id the index held before the call is restored to what it was. The rollback is visible to change listeners, which are
+id the index held before the call is restored to what it was, with its velocity history and any deferred DSOC move.
+A single insert that throws restores a held id the same way. The rollback is visible to change listeners, which are
 told of the entities as they are added and again as they are removed; a listener that throws again does not stop it.
 
 `insertAll` takes the caller's ids and does not roll back the list: the entries before the failing one stay stored, and

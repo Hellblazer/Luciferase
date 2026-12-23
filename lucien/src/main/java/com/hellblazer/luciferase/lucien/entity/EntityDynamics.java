@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.lucien.entity;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -301,11 +302,27 @@ public class EntityDynamics {
      * Clear all history and reset velocity/acceleration
      */
     public void reset() {
-        positionHistory.clear();
+        Collections.fill(positionHistory, null); // the slots stay: a sample is written into one
         velocity.set(0, 0, 0);
         acceleration.set(0, 0, 0);
         historyIndex = 0;
         historyWrapped = false;
+    }
+
+    /** What puts this object back as it is now: for a write that is undone. */
+    Runnable snapshot() {
+        var history = new ArrayList<>(positionHistory); // an entry is never changed once made
+        var wasVelocity = new Vector3f(velocity);
+        var wasAcceleration = new Vector3f(acceleration);
+        var index = historyIndex;
+        var wrapped = historyWrapped;
+        return () -> {
+            Collections.copy(positionHistory, history);
+            velocity.set(wasVelocity);
+            acceleration.set(wasAcceleration);
+            historyIndex = index;
+            historyWrapped = wrapped;
+        };
     }
 
     /**
