@@ -8,15 +8,21 @@
 export const HARD_MAX_PER_TYPE = 20000;
 
 /** The body-size control: a factor on the size the bodies have had so far. */
-export const BODY_SIZE = { min: 0.25, max: 1.5, step: 0.05, initial: 1 };
+export const BODY_SIZE = { min: 0.25, max: 1.5, step: 0.05, initial: 0.35 };
+
+/**
+ * Where Reset Camera puts the camera and what it looks at, in world edges from the world's corner. Close enough that a
+ * prey at the initial body size reads as a fish; the target is under the world's middle so that the cube still fits.
+ */
+export const RESET_VIEW = { position: [1.478, 0.952, 1.478], target: [0.5, 0.3, 0.5] };
 
 // A species is drawn with its plain mesh when it has many entities or they are a few pixels long. The second pair of
 // figures is where it goes back, so a camera or a count near the edge does not switch to and fro. The pixel figures are
-// under what the reset camera shows (a prey is about 28 pixels long in a window 1000 high, 10 at the smallest default
-// anyone has proposed for the body size), so the default view has the detailed fish, also after a first frame drawn before
-// the world size arrived; the count is what limits the load.
+// under what the reset view shows (a prey is about 12 pixels long in a window 1000 high, half that in one 500 high), so
+// the default view has the detailed fish, also after a first frame drawn before the world size arrived; the count is
+// what limits the load.
 const LOW_ABOVE_COUNT = 4000, HIGH_BELOW_COUNT = 3500;
-const LOW_BELOW_PIXELS = 7, HIGH_ABOVE_PIXELS = 9;
+const LOW_BELOW_PIXELS = 4.5, HIGH_ABOVE_PIXELS = 5.5;
 
 export function clampBodySize(value) {
     const size = Number(value);
@@ -40,7 +46,7 @@ function givenSize(value) {
 
 /**
  * The body size to start with: the address's `?bodySize=` when it is a size the control allows, else what was stored last
- * time when that is one, else 1. Either argument is the text as read, or null when there was none.
+ * time when that is one, else BODY_SIZE.initial. Either argument is the text as read, or null when there was none.
  */
 export function readBodySize(fromAddress, stored) {
     return givenSize(fromAddress) ?? givenSize(stored) ?? BODY_SIZE.initial;

@@ -35,6 +35,12 @@ const TWO_PI = 2 * Math.PI;
  * How each species swims and turns. Speeds are simulation units per simulation second; turn and roll rates are radians
  * per simulation second (at playback speed 2 they look twice as fast); tail beats are per wall second.
  * <p>
+ * The tail follows the speed in body lengths, of the body as it is drawn: `length` model units times the scale write() is
+ * given. Its beat is `beat + beatPerLength * pace` a second and its sweep `amplitude + amplitudePerLength * pace` of the
+ * body, where pace is body lengths per simulation second, up to maxPace. A speed-up of `surge` body lengths a second
+ * over the recent speed adds the whole of beatBurst and amplitudeBurst for a moment. So a prey cruising at 1.5 body
+ * lengths a second beats 2 times a second and one bursting at 4.5 beats 4.4 times, with nearly twice the sweep.
+ * <p>
  * The prey's 3.0 rad/s is just above what the demo's recorded prey do (at speed 1 their paths turn at 1.4 rad/s at the
  * 99th percentile and 2.9 at the 99.9th), so a heading keeps up with its path but for one step in a thousand, and a slow
  * fish whose velocity swings round still does not spin. A shark is longer and is held to 2.0, under what its path does
@@ -42,21 +48,21 @@ const TWO_PI = 2 * Math.PI;
  */
 export const SPECIES = {
     PREY: {
-        cruise: 18, maxTurn: 3.0, maxRoll: 2.0, maxBank: 0.7, bankGain: 0.55,
-        beat: 0.9, beatPerSpeed: 1.5, beatBurst: 1.6,
-        amplitude: 0.045, amplitudePerSpeed: 0.035, amplitudeBurst: 0.035,
+        length: 6, maxTurn: 3.0, maxRoll: 2.0, maxBank: 0.7, bankGain: 0.55,
+        beat: 0.8, beatPerLength: 0.8, beatBurst: 2.0, maxPace: 6, surge: 0.5,
+        amplitude: 0.04, amplitudePerLength: 0.016, amplitudeBurst: 0.02,
         bendGain: 0.09, maxBend: 0.22
     },
     PREDATOR: {
-        cruise: 14, maxTurn: 2.0, maxRoll: 1.2, maxBank: 0.45, bankGain: 0.45,
-        beat: 0.4, beatPerSpeed: 0.65, beatBurst: 0.8,
-        amplitude: 0.028, amplitudePerSpeed: 0.022, amplitudeBurst: 0.022,
+        length: 12.5, maxTurn: 2.0, maxRoll: 1.2, maxBank: 0.45, bankGain: 0.45,
+        beat: 0.4, beatPerLength: 0.5, beatBurst: 1.0, maxPace: 5, surge: 0.4,
+        amplitude: 0.03, amplitudePerLength: 0.012, amplitudeBurst: 0.012,
         bendGain: 0.07, maxBend: 0.13
     },
     DEFAULT: {
-        cruise: 15, maxTurn: 2.5, maxRoll: 1.5, maxBank: 0.5, bankGain: 0.5,
-        beat: 0.8, beatPerSpeed: 1.0, beatBurst: 1.0,
-        amplitude: 0.02, amplitudePerSpeed: 0.01, amplitudeBurst: 0.01,
+        length: 5, maxTurn: 2.5, maxRoll: 1.5, maxBank: 0.5, bankGain: 0.5,
+        beat: 0.7, beatPerLength: 0.7, beatBurst: 1.6, maxPace: 6, surge: 0.5,
+        amplitude: 0.03, amplitudePerLength: 0.012, amplitudeBurst: 0.015,
         bendGain: 0.05, maxBend: 0.1
     }
 };
@@ -546,7 +552,7 @@ export function createEntityMotion(options = {}) {
     }
 
     // Brings a track to the playhead.
-    function update(track, kind) {
+    function update(track, kind, bodyLength) {
         track.step = step;
         const s = track.state;
         // A track that began within the history, after the frames the others have: it shows once the playhead gets there.
@@ -578,23 +584,24 @@ export function createEntityMotion(options = {}) {
         if (s[HEADING] === 0) {
             s[SPEED] = speed;
         } else {
-            excess = (speed - s[SPEED]) / kind.cruise;
+            excess = (speed - s[SPEED]) / bodyLength;
             s[SPEED] += (speed - s[SPEED]) * (1 - Math.exp(-simDt / 0.3));
         }
         orient(s, kind);
 
-        // The body: the tail beats faster and wider the faster it swims, and harder for a moment when it speeds up.
-        const pace = Math.min(s[SPEED] / kind.cruise, 1.6);
+        // The body: the tail beats faster and wider the more body lengths a second it swims, and harder for a moment
+        // when it speeds up.
+        const pace = Math.min(s[SPEED] / bodyLength, kind.maxPace);
         // The effort comes on over a quarter of a second and wears off more slowly, so the beat rate has no step in it.
-        const effort = clamp(5 * excess, 0, 1);
+        const effort = clamp(excess / kind.surge, 0, 1);
         s[BURST] *= Math.exp(-wallDt / 600);
         if (effort > s[BURST]) {
             s[BURST] += (effort - s[BURST]) * (1 - Math.exp(-wallDt / 250));
         }
-        const beat = kind.beat + kind.beatPerSpeed * pace + kind.beatBurst * s[BURST];
+        const beat = kind.beat + kind.beatPerLength * pace + kind.beatBurst * s[BURST];
         // A silent stream stops the swim: the entities hold where they are, as they were.
         s[PHASE] = (s[PHASE] + (still ? 0 : TWO_PI * beat * wallDt / 1000)) % TWO_PI;
-        const amplitude = kind.amplitude + kind.amplitudePerSpeed * pace + kind.amplitudeBurst * s[BURST];
+        const amplitude = kind.amplitude + kind.amplitudePerLength * pace + kind.amplitudeBurst * s[BURST];
         const ease = 1 - Math.exp(-wallDt / 150);
         s[AMPLITUDE] += (amplitude - s[AMPLITUDE]) * (s[AMPLITUDE] === 0 ? 1 : ease);
         s[BEND] = clamp(kind.bendGain * s[YAW], -kind.maxBend, kind.maxBend);
@@ -614,10 +621,11 @@ export function createEntityMotion(options = {}) {
         }
         const kind = species[type] ?? species.DEFAULT;
         const n = Math.min(group.length, max);
+        const bodyLength = kind.length * scale;
         for (let i = 0; i < n; i++) {
             const track = group[i];
             if (track.step !== step) {
-                update(track, kind);
+                update(track, kind, bodyLength);
             }
             const s = track.state;
             const grown = Math.min(1, s[AGE] / scaleInMs);

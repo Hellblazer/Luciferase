@@ -11,7 +11,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { boxesById, createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';
 import { createEntityMotion } from './predator-prey-grid-motion.js';
 import { BODIES, createBody, createSwimPatch } from './predator-prey-grid-bodies.js';
-import { BODY_SIZE, clampBodySize, drawSpecies, outlinesDue, projectedPixels, readBodySize,
+import { BODY_SIZE, RESET_VIEW, clampBodySize, drawSpecies, outlinesDue, projectedPixels, readBodySize,
          shortfallText } from './predator-prey-grid-view.js';
 
 // ============================================================================
@@ -71,8 +71,8 @@ function resetCamera() {
     if (worldSize <= 0) {
         return;
     }
-    camera.position.set(1.7 * worldSize, 1.3 * worldSize, 1.7 * worldSize);
-    controls.target.set(worldSize / 2, worldSize / 2, worldSize / 2);
+    camera.position.fromArray(RESET_VIEW.position).multiplyScalar(worldSize);
+    controls.target.fromArray(RESET_VIEW.target).multiplyScalar(worldSize);
     controls.update();
 }
 

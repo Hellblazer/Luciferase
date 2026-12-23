@@ -354,6 +354,8 @@ class PredatorPreyGridStatusTest {
                 "newestBubbles = data.bubbles;",
                 "const bubbles = outlinesDue(carried, newestBubbles, silent);",
                 "showBubbles(bubbles);",
+                "camera.position.fromArray(RESET_VIEW.position).multiplyScalar(worldSize);",
+                "controls.target.fromArray(RESET_VIEW.target).multiplyScalar(worldSize);",
                 "updateEntities(data.entities, data.tick, data.entityBoxes);",
                 "drawSpecies(species, entityMotion, now, scale, buildMesh, view);",
                 "entityBoxes.draw(carried.from?.boxes ?? null, carried.to?.boxes ?? null, carried.a);",

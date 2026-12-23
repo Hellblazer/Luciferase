@@ -45,13 +45,14 @@ class PredatorPreyGridPageMotionTest {
      *   attach(k)        what frame k carries beside its entities (default nothing)
      *   hidden(now)      true when nothing renders at `now` (a hidden tab); frames still arrive
      *   hz               renders a second (60)
+     *   size             the scale the bodies are drawn at (1: a prey is 6 units long)
      * A render's row per entity of a type: {id, x, y, z, fx, fy, fz, ux, uy, uz, size, phase, amp, bend}; size 0 means
      * not visible, and then the direction columns are 0.
      */
     private static final String PLAY = """
-        globalThis.render = (motion, type, now) => {
+        globalThis.render = (motion, type, now, scale = 1) => {
             const matrices = new Float32Array(16 * 64), swim = new Float32Array(3 * 64);
-            const n = motion.write(type, now, matrices, swim, 1, 64);
+            const n = motion.write(type, now, matrices, swim, scale, 64);
             const rows = [];
             for (let i = 0; i < n; i++) {
                 const m = matrices.subarray(16 * i, 16 * i + 16);
@@ -82,7 +83,8 @@ class PredatorPreyGridPageMotionTest {
                 if (options.hidden?.(now)) {
                     continue;
                 }
-                const prey = render(motion, 'PREY', now), predator = render(motion, 'PREDATOR', now);
+                const prey = render(motion, 'PREY', now, options.size),
+                      predator = render(motion, 'PREDATOR', now, options.size);
                 const carried = motion.attached?.();
                 renders.push({ now, head: motion.playhead(), prey, predator, interval: motion.intervalMs(),
                                silent: motion.silent?.(now) ?? false,
@@ -361,6 +363,48 @@ class PredatorPreyGridPageMotionTest {
         assertTrue(shark < 0.6 * fast, "a shark beats slower: " + shark + " against " + fast);
         assertTrue(last.prey()[1][AMP] > 1.3 * last.prey()[0][AMP], "and wider when faster");
         assertTrue(last.predator()[0][AMP] < 0.8 * last.prey()[1][AMP], "a shark is stiffer");
+    }
+
+    @Test
+    void theTailFollowsSpeedInBodyLengthsOfTheBodyAsDrawn() {
+        // The demo's prey at body size 0.35 is 6 * 10.24 * 0.35 = 21.5 units long. A frame is 0.1 s of simulation.
+        double length = 6 * 3.584;
+        double[][] seen = new double[2][];
+        double[] paces = { 1.5, 4.5 };
+        for (int p = 0; p < 2; p++) {
+            motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
+            seen[p] = steadySwim("{ frames: 80, size: 3.584, entities: one((k) => [" + 0.1 * paces[p] * length
+                                 + " * k, 0, 0]) }");
+        }
+        assertEquals(2.0, seen[0][0], 0.1, "cruise beats a second");
+        assertEquals(4.4, seen[1][0], 0.2, "burst beats a second");
+        assertEquals(0.064, seen[0][1], 0.003, "cruise sweep");
+        assertEquals(0.112, seen[1][1], 0.005, "burst sweep");
+
+        // The same 32 units a second in a body three times as long is half a length a second: slower and narrower.
+        motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
+        double[] big = steadySwim("{ frames: 80, size: 10.752, entities: one((k) => [" + 0.15 * length + " * k, 0, 0]) }");
+        assertEquals(1.2, big[0], 0.1, "beats a second of the big body");
+    }
+
+    /** {beats a wall second, sweep} of the first prey over the last second of a run at a steady speed. */
+    private double[] steadySwim(String options) {
+        var renders = play(options);
+        double turned = 0;
+        for (int i = renders.length - 60; i < renders.length; i++) {
+            turned += advance(renders[i - 1].prey()[0], renders[i].prey()[0]);
+        }
+        return new double[] { turned / (2 * Math.PI), renders[renders.length - 1].prey()[0][AMP] };
+    }
+
+    @Test
+    void theSwimKnowsTheBodiesAsLongAsTheyAre() {
+        var bodies = page.module("predator-prey-grid-bodies.js").getMember("BODIES");
+        var species = page.module("predator-prey-grid-motion.js").getMember("SPECIES");
+        for (var type : new String[] { "PREY", "PREDATOR", "DEFAULT" }) {
+            assertEquals(bodies.getMember(type).getMember("length").asDouble(),
+                         species.getMember(type).getMember("length").asDouble(), type);
+        }
     }
 
     /** How far the tail-beat phase went between two renders. */
