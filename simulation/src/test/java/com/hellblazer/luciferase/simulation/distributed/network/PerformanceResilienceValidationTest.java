@@ -249,9 +249,11 @@ class PerformanceResilienceValidationTest {
             nodes[i].setPacketLoss(0.20); // 20% packet loss
             var node = nodes[i];
             channels[i].setEntityDepartureListener((source, event) -> {
-                node.onEntityDeparture(source, event);
+                // Recorded first: what is checked is what the network delivers, and the node then refuses an entity it
+                // has never tracked by throwing
                 delivered.add(event.getEntityId());
                 arrivals.release();
+                node.onEntityDeparture(source, event);
             });
         }
 
