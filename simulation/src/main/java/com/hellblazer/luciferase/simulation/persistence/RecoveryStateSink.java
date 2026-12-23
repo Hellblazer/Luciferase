@@ -76,4 +76,12 @@ public interface RecoveryStateSink {
      * @param entityId entity whose migration was rolled back
      */
     default void onMigrationAbort(String entityId) {}
+
+    /**
+     * Called when a MIGRATION_COMMIT record that was never confirmed is replayed: whether its force succeeded is not
+     * known, and it is not to be taken as committed. See {@link RecoveredState#inDoubt()}.
+     *
+     * @param entityId entity whose migration is in doubt
+     */
+    default void onMigrationInDoubt(String entityId) {}
 }

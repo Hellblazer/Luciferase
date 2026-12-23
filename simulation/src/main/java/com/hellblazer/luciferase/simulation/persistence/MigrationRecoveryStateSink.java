@@ -38,6 +38,8 @@ import java.util.Objects;
  *       {@link EntityMigrationState#DEPARTED}.</li>
  *   <li>{@code MIGRATION_ABORT} — the migration was rolled back; the entity's state is removed, as if it had not
  *       departed.</li>
+ *   <li>A {@code MIGRATION_COMMIT} that was never confirmed — in doubt; the state stays
+ *       {@link EntityMigrationState#MIGRATING_OUT}, not {@code DEPARTED}.</li>
  *   <li>{@code DEFERRED_UPDATE} — positional update replayed; no FSM state change (the
  *       entity store is updated when the live consumer is wired in).</li>
  *   <li>{@code VIEW_SYNC_ACK} — ack replayed; no FSM state change (view membership is
@@ -97,6 +99,15 @@ public class MigrationRecoveryStateSink implements RecoveryStateSink {
     public void onMigrationCommit(String entityId) {
         log.debug("Recovery: MIGRATION_COMMIT for {}", entityId);
         fsm.recoverEntityState(entityId, EntityMigrationState.DEPARTED);
+    }
+
+    /**
+     * {@inheritDoc} <p>The state machine has no state for doubt: the entity is left {@code MIGRATING_OUT}, neither
+     * departed nor settled, and recovery lists it in {@link RecoveredState#inDoubt()}.
+     */
+    @Override
+    public void onMigrationInDoubt(String entityId) {
+        fsm.recoverEntityState(entityId, EntityMigrationState.MIGRATING_OUT);
     }
 
     /** {@inheritDoc} <p>Removes the entity's state: it is on this node and in no migration. */

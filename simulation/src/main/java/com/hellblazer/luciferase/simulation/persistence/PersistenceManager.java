@@ -274,15 +274,33 @@ public class PersistenceManager implements AutoCloseable {
     }
 
     /**
-     * Log the commit of one migration of several entities, as ONE record, forced to disk: the log holds the commit of
-     * all of them or of none.
+     * Log the commit of one migration of several entities, as ONE record: the log holds the commit of all of them or of
+     * none. The record is forced to disk and then confirmed by a second record ({@code MIGRATION_CONFIRM}). Recovery
+     * takes a commit as done only with its confirmation; without one it reports the entities as in doubt
+     * ({@link RecoveredState#inDoubt()}), because the process may have died, or lost the disk, before the force
+     * succeeded.
      *
      * @param entityIds entities being committed, at least one
-     * @throws IOException if log write fails; the record is then not in the log
+     * @throws IOException if the commit record cannot be written and forced. It has then been cut back out of the log,
+     *                     unless that failed too, in which case it stays there unconfirmed
      */
     public void logMigrationCommit(Collection<UUID> entityIds) throws IOException {
+        var commit = migrationOutcome("MIGRATION_COMMIT", entityIds);
+        var commitId = UUID.randomUUID().toString();
+        commit.put("commitId", commitId);
         // Durably or not at all: the caller rolls back when this throws, so the record must not stay.
-        writeAheadLog.appendDurably(migrationOutcome("MIGRATION_COMMIT", entityIds));
+        writeAheadLog.appendDurably(commit);
+
+        // The commit is on the disk, so nothing from here on may tell the caller it failed.
+        var confirm = createEvent("MIGRATION_CONFIRM");
+        confirm.put("commitId", commitId);
+        try {
+            writeAheadLog.append(confirm);
+            writeAheadLog.flush();
+        } catch (IOException e) {
+            log.error("MIGRATION_COMMIT of {} is on the disk but its confirmation could not be written: "
+                      + "recovery will report these entities as in doubt", entityIds, e);
+        }
         log.debug("Logged MIGRATION_COMMIT: {} entities (fsynced)", entityIds.size());
     }
 
@@ -356,6 +374,10 @@ public class PersistenceManager implements AutoCloseable {
 
             log.info("Recovery completed: {} events replayed, {} skipped, {} corrupt WAL lines",
                     recovered.totalEventsReplayed(), recovered.skippedEvents(), recovered.skippedCorrupt());
+            if (!recovered.inDoubt().isEmpty()) {
+                log.error("Recovery: the commit of these entities was never confirmed on disk, so they are IN DOUBT, "
+                          + "not committed: {}", recovered.inDoubt());
+            }
 
             return recovered;
         } finally {
@@ -484,8 +506,9 @@ public class PersistenceManager implements AutoCloseable {
      * truncation-backed checkpoint in the system (gate O1).
      * <p>
      * <b>Retention semantics.</b> A clean shutdown drops every closed migration and everything else, and keeps only
-     * departures that no commit or abort record closed: with the migrator drained first (RDR-017 P2) those come from an
-     * earlier run that died in the middle of a move, or from a rollback whose abort could not be written. With none, the
+     * departures that no commit or abort record closed, and commit records that were never confirmed: with the migrator
+     * drained first (RDR-017 P2) those come from an earlier run that died in the middle of a move, or from a rollback
+     * whose abort could not be written. With none, the
      * log is left empty and the next start recovers nothing. This is distinct from {@link #close()} (the crash-safe path), which
      * flushes and closes WITHOUT checkpoint/truncate so a crash retains the full WAL tail for recovery.
      * Use this from the lifecycle stop path; use {@link #close()} on abort/error paths.
