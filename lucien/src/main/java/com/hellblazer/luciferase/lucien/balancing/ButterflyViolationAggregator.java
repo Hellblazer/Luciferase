@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,6 +55,7 @@ public class ButterflyViolationAggregator<Key extends SpatialKey<Key>> {
     private final int myRank;
     private final int totalPartitions;
     private final BiFunction<Integer, ViolationBatch<Key>, ViolationBatch<Key>> violationExchanger;
+    private volatile Clock clock;
 
     /**
      * Creates a new butterfly violation aggregator.
@@ -66,6 +68,18 @@ public class ButterflyViolationAggregator<Key extends SpatialKey<Key>> {
      */
     public ButterflyViolationAggregator(int myRank, int totalPartitions,
                                        BiFunction<Integer, ViolationBatch<Key>, ViolationBatch<Key>> violationExchanger) {
+        this(myRank, totalPartitions, violationExchanger, Clock.system());
+    }
+
+    /**
+     * As {@link #ButterflyViolationAggregator(int, int, BiFunction)}, with the time source that stamps each batch.
+     *
+     * @param clock the clock to use; must not be null
+     */
+    public ButterflyViolationAggregator(int myRank, int totalPartitions,
+                                       BiFunction<Integer, ViolationBatch<Key>, ViolationBatch<Key>> violationExchanger,
+                                       Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         if (totalPartitions <= 0) {
             throw new IllegalArgumentException("totalPartitions must be positive, got " + totalPartitions);
         }
@@ -81,6 +95,15 @@ public class ButterflyViolationAggregator<Key extends SpatialKey<Key>> {
 
         log.debug("ButterflyViolationAggregator initialized for rank {} of {} partitions",
                  myRank, totalPartitions);
+    }
+
+    /**
+     * Inject a clock for deterministic batch timestamps (Luciferase-mt7hi).
+     *
+     * @param clock the clock to use; must not be null
+     */
+    public void setClock(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
@@ -164,7 +187,7 @@ public class ButterflyViolationAggregator<Key extends SpatialKey<Key>> {
     private ViolationBatch<Key> exchangeWithPartner(int partner, int round,
                                                    Collection<TwoOneBalanceChecker.BalanceViolation<Key>> violations) {
         // Build batch to send (includes local + previously received)
-        var batch = new ViolationBatch<>(myRank, partner, round, new ArrayList<>(violations), System.currentTimeMillis());
+        var batch = new ViolationBatch<>(myRank, partner, round, new ArrayList<>(violations), clock.currentTimeMillis());
 
         log.debug("Sending {} violations to partner {} in round {}", violations.size(), partner, round);
 
@@ -177,7 +200,7 @@ public class ButterflyViolationAggregator<Key extends SpatialKey<Key>> {
         if (receivedBatch == null) {
             log.warn("Violation exchanger returned null for partner {} in round {}; treating as empty batch",
                      partner, round);
-            return new ViolationBatch<>(myRank, partner, round, List.of(), System.currentTimeMillis());
+            return new ViolationBatch<>(myRank, partner, round, List.of(), clock.currentTimeMillis());
         }
 
         log.debug("Received {} violations from partner {} in round {}",

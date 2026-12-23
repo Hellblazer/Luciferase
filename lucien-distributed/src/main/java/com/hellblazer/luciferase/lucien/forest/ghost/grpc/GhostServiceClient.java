@@ -17,6 +17,8 @@
 
 package com.hellblazer.luciferase.lucien.forest.ghost.grpc;
 
+import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.distributed.RankBounds;
 import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
@@ -84,13 +86,16 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
 
     // the time source of the channels' peer rechecks (injectable for testing); read when a channel is first built
     private volatile Clock clock = Clock.system();
+    // what a channel is built with, so that setClock reaches the channels already cached
+    private final Clock channelClock = new DelegatingClock(() -> clock);
 
     /**
-     * Sets the clock the channels' re-verification of a server runs on; call it before the first request, because a
-     * channel takes the clock when it is built.
+     * Sets the clock the channels' re-verification of a server runs on, for the channels already built too.
+     *
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}; nothing changes
      */
     public void setClock(Clock clock) {
-        this.clock = java.util.Objects.requireNonNull(clock, "clock");
+        this.clock = TimingClocks.requireTiming(clock);
     }
 
     // Virtual thread executor for concurrent operations
@@ -507,7 +512,7 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
             // Luciferase-onzvy: bound the inbound (response) size on the client. Without this the receiving side has
             // no cap on a SyncResponse, leaving it exposed to a response-amplification DoS from a compromised/buggy
             // peer. Mirrors the server inbound bound (GrpcServerHardening.DEFAULT_MAX_INBOUND_MESSAGE_BYTES).
-            return TlsTransport.channelBuilder(endpoint, channelCredentials, clock)
+            return TlsTransport.channelBuilder(endpoint, channelCredentials, channelClock)
                 .keepAliveTime(30, TimeUnit.SECONDS)
                 .keepAliveTimeout(5, TimeUnit.SECONDS)
                 .keepAliveWithoutCalls(true)

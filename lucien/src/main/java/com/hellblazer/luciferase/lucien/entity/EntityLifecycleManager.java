@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.lucien.entity;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.BulkOperationProcessor;
 import com.hellblazer.luciferase.lucien.LevelSelector;
 import com.hellblazer.luciferase.lucien.ParallelBulkOperations;
@@ -83,6 +85,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     private final SpatialIndexCore<Key, ID, Content>          core;
     private final EntityLifecycleGeometry<Key, ID, Content>   callback;
     private final EntityLifecycleHost<Key, ID, Content>       host;
+    private final Clock                                       clock;
 
     /**
      * Construct the entity-lifecycle manager. References are stored only — the constructor does not invoke any
@@ -93,6 +96,17 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     public EntityLifecycleManager(SpatialIndexCore<Key, ID, Content> core,
                                   EntityLifecycleGeometry<Key, ID, Content> callback,
                                   EntityLifecycleHost<Key, ID, Content> host) {
+        this(core, callback, host, Clock.system());
+    }
+
+    /**
+     * As {@link #EntityLifecycleManager(SpatialIndexCore, EntityLifecycleGeometry, EntityLifecycleHost)}, with the time
+     * source for the bulk-insert rates the manager logs.
+     */
+    public EntityLifecycleManager(SpatialIndexCore<Key, ID, Content> core,
+                                  EntityLifecycleGeometry<Key, ID, Content> callback,
+                                  EntityLifecycleHost<Key, ID, Content> host, Clock clock) {
+        this.clock = TimingClocks.requireTiming(clock);
         this.core = core;
         this.callback = callback;
         this.host = host;
@@ -346,7 +360,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         }
 
         var effectiveLevel = determineBatchInsertionLevel(positions, level);
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
         var insertedIds = ObjectPools.<ID>borrowArrayList(positions.size());
         try {
 
@@ -416,7 +430,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             return Collections.emptyList();
         }
 
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
         List<ID> insertedIds = new ArrayList<>(bounds.size());
 
         core.lock().writeLock().lock();
@@ -464,7 +478,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             core.lock().writeLock().unlock();
         }
 
-        var elapsedTime = System.nanoTime() - startTime;
+        var elapsedTime = clock.nanoTime() - startTime;
 
         // Log performance if significant batch
         if (bounds.size() > 1000) {
@@ -922,7 +936,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
     private void logBatchPerformance(int batchSize, long startTime) {
         if (batchSize > 1000) {
-            var elapsedTime = System.nanoTime() - startTime;
+            var elapsedTime = clock.nanoTime() - startTime;
             var rate = batchSize * 1_000_000_000.0 / elapsedTime;
             log.debug("Bulk inserted {} entities in {}ms ({} entities/sec)", batchSize,
                       String.format("%.2f", elapsedTime / 1_000_000.0), String.format("%.0f", rate));

@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.lucien.distributed;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.common.grpc.ServerReverifyingInterceptor;
 import com.hellblazer.luciferase.common.time.Clock;
@@ -178,7 +179,7 @@ public final class TlsTransport {
      */
     public static ManagedChannelBuilder<?> channelBuilder(String target, ChannelCredentials credentials, Clock clock) {
         Objects.requireNonNull(credentials, "credentials");
-        Objects.requireNonNull(clock, "clock");
+        TimingClocks.requireTiming(clock);
         if (credentials instanceof TlsChannelCredentials tls && tls.getKeyManagers().size() == 1
             && tls.getTrustManagers().size() == 1) {
             // No endpoint-identification algorithm: the dialed host is not a trust principal (a member certificate

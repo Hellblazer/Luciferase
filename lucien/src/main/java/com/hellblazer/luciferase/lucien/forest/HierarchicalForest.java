@@ -286,6 +286,7 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         // Create metadata
         var metadata = TreeMetadata.builder()
             .name(name != null ? name : "Level" + level + "_Tree")
+            .clock(clock())
             .treeType(tree instanceof Octree ? TreeMetadata.TreeType.OCTREE : TreeMetadata.TreeType.TETREE)
             .property("hierarchyLevel", level)
             .property("levelBounds", bounds)

@@ -108,7 +108,7 @@ public class HierarchicalZBuffer {
      * @param clock the clock to use; must not be null
      */
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**

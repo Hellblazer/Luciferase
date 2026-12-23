@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 
 import javax.vecmath.Point3f;
@@ -47,6 +48,9 @@ public class TreeLocation<Key extends SpatialKey<Key>> {
     
     /** The timestamp when this location was recorded (milliseconds since epoch) */
     private final long timestamp;
+
+    /** Time source for {@link #getAge()}; not part of the location's identity */
+    private final Clock clock;
     
     /**
      * Creates a new TreeLocation with the current timestamp.
@@ -57,7 +61,21 @@ public class TreeLocation<Key extends SpatialKey<Key>> {
      * @throws NullPointerException if any parameter is null
      */
     public TreeLocation(String treeId, Key nodeKey, Point3f position) {
-        this(treeId, nodeKey, position, System.currentTimeMillis());
+        this(treeId, nodeKey, position, Clock.system());
+    }
+
+    /**
+     * Creates a new TreeLocation stamped with the clock's current time.
+     *
+     * @param treeId   the ID of the tree containing the entity
+     * @param nodeKey  the spatial key of the node containing the entity
+     * @param position the exact position of the entity (defensive copy made)
+     * @param clock    time source for the timestamp and for {@link #getAge()}
+     * @throws NullPointerException if any parameter is null
+     */
+    public TreeLocation(String treeId, Key nodeKey, Point3f position, Clock clock) {
+        this(treeId, nodeKey, position, Objects.requireNonNull(clock, "Clock cannot be null").currentTimeMillis(),
+             clock);
     }
     
     /**
@@ -71,6 +89,22 @@ public class TreeLocation<Key extends SpatialKey<Key>> {
      * @throws IllegalArgumentException if timestamp is negative
      */
     public TreeLocation(String treeId, Key nodeKey, Point3f position, long timestamp) {
+        this(treeId, nodeKey, position, timestamp, Clock.system());
+    }
+
+    /**
+     * Creates a new TreeLocation with a specific timestamp, aged against the given clock.
+     *
+     * @param treeId    the ID of the tree containing the entity
+     * @param nodeKey   the spatial key of the node containing the entity
+     * @param position  the exact position of the entity (defensive copy made)
+     * @param timestamp the timestamp when this location was recorded
+     * @param clock     time source for {@link #getAge()}
+     * @throws NullPointerException if treeId, nodeKey, position or clock is null
+     * @throws IllegalArgumentException if timestamp is negative
+     */
+    public TreeLocation(String treeId, Key nodeKey, Point3f position, long timestamp, Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "Clock cannot be null");
         this.treeId = Objects.requireNonNull(treeId, "Tree ID cannot be null");
         this.nodeKey = Objects.requireNonNull(nodeKey, "Node key cannot be null");
         Objects.requireNonNull(position, "Position cannot be null");
@@ -124,7 +158,7 @@ public class TreeLocation<Key extends SpatialKey<Key>> {
      * @return age in milliseconds (current time - timestamp)
      */
     public long getAge() {
-        return System.currentTimeMillis() - timestamp;
+        return clock.currentTimeMillis() - timestamp;
     }
     
     /**
@@ -154,7 +188,7 @@ public class TreeLocation<Key extends SpatialKey<Key>> {
      * @return a new TreeLocation with updated position and current timestamp
      */
     public TreeLocation<Key> withPosition(Point3f newPosition) {
-        return new TreeLocation<>(treeId, nodeKey, newPosition);
+        return new TreeLocation<>(treeId, nodeKey, newPosition, clock);
     }
     
     /**
@@ -164,7 +198,7 @@ public class TreeLocation<Key extends SpatialKey<Key>> {
      * @return a new TreeLocation with updated node and current timestamp
      */
     public TreeLocation<Key> withNode(Key newNodeKey) {
-        return new TreeLocation<>(treeId, newNodeKey, position);
+        return new TreeLocation<>(treeId, newNodeKey, position, clock);
     }
     
     /**
@@ -175,7 +209,7 @@ public class TreeLocation<Key extends SpatialKey<Key>> {
      * @return a new TreeLocation with updated tree and node, keeping same position
      */
     public TreeLocation<Key> withTree(String newTreeId, Key newNodeKey) {
-        return new TreeLocation<>(newTreeId, newNodeKey, position);
+        return new TreeLocation<>(newTreeId, newNodeKey, position, clock);
     }
     
     @Override

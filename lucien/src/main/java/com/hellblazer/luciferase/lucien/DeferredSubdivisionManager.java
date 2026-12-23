@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 
 import java.util.*;
@@ -43,12 +45,27 @@ public class DeferredSubdivisionManager<Key extends SpatialKey<Key>, ID extends 
     private final AtomicInteger                                 totalDeferred  = new AtomicInteger(0);
     private final AtomicInteger                                 totalProcessed = new AtomicInteger(0);
 
+    private final Clock clock;
+
     public DeferredSubdivisionManager() {
-        this(10000, true, 0.8);
+        this(Clock.system());
+    }
+
+    /**
+     * @param clock time source for processing durations and candidate timestamps
+     */
+    public DeferredSubdivisionManager(Clock clock) {
+        this(10000, true, 0.8, clock);
     }
 
     public DeferredSubdivisionManager(int maxDeferredNodes, boolean priorityBasedProcessing,
                                       double subdivisionThreshold) {
+        this(maxDeferredNodes, priorityBasedProcessing, subdivisionThreshold, Clock.system());
+    }
+
+    public DeferredSubdivisionManager(int maxDeferredNodes, boolean priorityBasedProcessing,
+                                      double subdivisionThreshold, Clock clock) {
+        this.clock = TimingClocks.requireTiming(clock);
         this.candidates = new ConcurrentHashMap<>();
         this.maxDeferredNodes = maxDeferredNodes;
         this.priorityBasedProcessing = priorityBasedProcessing;
@@ -73,7 +90,7 @@ public class DeferredSubdivisionManager<Key extends SpatialKey<Key>, ID extends 
             }
         }
 
-        var candidate = new SubdivisionCandidate<>(nodeIndex, node, entityCount, level);
+        var candidate = new SubdivisionCandidate<>(nodeIndex, node, entityCount, level, clock.nanoTime());
 
         candidates.put(nodeIndex, candidate);
         totalDeferred.incrementAndGet();
@@ -101,7 +118,7 @@ public class DeferredSubdivisionManager<Key extends SpatialKey<Key>, ID extends 
             return new SubdivisionResult(0, 0, 0, 0, Collections.emptyMap());
         }
 
-        var startTime = System.nanoTime();
+        var startTime = clock.nanoTime();
 
         // Get candidates in processing order
         var toProcess = getProcessingOrder();
@@ -131,7 +148,7 @@ public class DeferredSubdivisionManager<Key extends SpatialKey<Key>, ID extends 
         }
 
         totalProcessed.addAndGet(nodesProcessed);
-        var processingTime = System.nanoTime() - startTime;
+        var processingTime = clock.nanoTime() - startTime;
 
         return new SubdivisionResult(nodesProcessed, nodesSubdivided, newNodesCreated, processingTime,
                                      redistributionCounts);
@@ -151,7 +168,7 @@ public class DeferredSubdivisionManager<Key extends SpatialKey<Key>, ID extends 
             }
 
             // Process batch
-            var startTime = System.nanoTime();
+            var startTime = clock.nanoTime();
             var nodesProcessed = 0;
             var nodesSubdivided = 0;
             var newNodesCreated = 0;
@@ -175,7 +192,7 @@ public class DeferredSubdivisionManager<Key extends SpatialKey<Key>, ID extends 
             }
 
             totalProcessed.addAndGet(nodesProcessed);
-            var processingTime = System.nanoTime() - startTime;
+            var processingTime = clock.nanoTime() - startTime;
 
             results.add(new SubdivisionResult(nodesProcessed, nodesSubdivided, newNodesCreated, processingTime,
                                               redistributionCounts));
@@ -280,11 +297,15 @@ public class DeferredSubdivisionManager<Key extends SpatialKey<Key>, ID extends 
         public final long     timestamp;
 
         public SubdivisionCandidate(Key nodeIndex, NodeType node, int entityCount, byte level) {
+            this(nodeIndex, node, entityCount, level, Clock.system().nanoTime());
+        }
+
+        public SubdivisionCandidate(Key nodeIndex, NodeType node, int entityCount, byte level, long timestamp) {
             this.nodeIndex = nodeIndex;
             this.node = node;
             this.entityCount = entityCount;
             this.level = level;
-            this.timestamp = System.nanoTime();
+            this.timestamp = timestamp;
         }
 
         /**

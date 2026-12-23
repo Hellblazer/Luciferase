@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.collision;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
@@ -113,10 +114,11 @@ public class CollisionSystem<ID extends EntityID, Content> {
     /**
      * Inject a clock for deterministic testing. Production code should use the default {@link Clock#system()}.
      *
-     * @param clock the clock to use for elapsed-time measurements; must not be null
+     * @param clock the clock to use for elapsed-time measurements
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}; nothing changes
      */
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = TimingClocks.requireTiming(clock);
     }
 
     /**
