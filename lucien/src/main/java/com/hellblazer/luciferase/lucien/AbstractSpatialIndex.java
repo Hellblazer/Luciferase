@@ -2182,6 +2182,11 @@ implements SpatialIndex<Key, ID, Content>,
         }
 
         @Override
+        public Stream<SpatialNodeImpl<ID>> getFrustumAdmittedNodes(Frustum3D frustum, Point3f cameraPosition) {
+            return AbstractSpatialIndex.this.getFrustumAdmittedNodes(frustum, cameraPosition);
+        }
+
+        @Override
         public boolean doesFrustumIntersectNode(Key nodeIndex, Frustum3D frustum) {
             return AbstractSpatialIndex.this.doesFrustumIntersectNode(nodeIndex, frustum);
         }
@@ -2955,6 +2960,19 @@ implements SpatialIndex<Key, ID, Content>,
      * @return stream of node indices ordered by distance from camera
      */
     protected abstract Stream<Key> getFrustumTraversalOrder(Frustum3D frustum, Point3f cameraPosition);
+
+    /**
+     * The occupied nodes of {@link #getFrustumTraversalOrder} the frustum can reach. An index that has tested them while
+     * ordering them overrides this, so that the cull neither looks each one up nor tests it again.
+     */
+    protected Stream<SpatialNodeImpl<ID>> getFrustumAdmittedNodes(Frustum3D frustum, Point3f cameraPosition) {
+        return getFrustumTraversalOrder(frustum, cameraPosition).<SpatialNodeImpl<ID>>mapMulti((key, found) -> {
+            var node = spatialIndex.get(key);
+            if (node != null && !node.isEmpty() && culler.frustumAdmitsNode(key, node, frustum)) {
+                found.accept(node);
+            }
+        });
+    }
 
     /** The box k-NN may prune the node by, {@code null} for none: see {@code KnnGeometry#getKnnCellBounds}. */
     protected Spatial getKnnCellBounds(Key nodeIndex) {

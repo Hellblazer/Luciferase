@@ -23,6 +23,7 @@ import com.hellblazer.luciferase.lucien.Frustum3D;
 import com.hellblazer.luciferase.lucien.Plane3D;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
+import com.hellblazer.luciferase.lucien.SpatialNodeImpl;
 import com.hellblazer.luciferase.lucien.SubdivisionStrategy;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -540,45 +541,67 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     
     @Override
     protected Stream<PrismKey> getFrustumTraversalOrder(Frustum3D frustum, Point3f cameraPosition) {
-        // Simple implementation - return all nodes that might intersect frustum
-        // If no nodes yet, return empty stream
+        return reachedNearestFirst(frustum, cameraPosition).stream().map(Map.Entry::getKey);
+    }
+
+    @Override
+    protected Stream<SpatialNodeImpl<ID>> getFrustumAdmittedNodes(Frustum3D frustum, Point3f cameraPosition) {
+        return reachedNearestFirst(frustum, cameraPosition).stream().map(Map.Entry::getValue);
+    }
+
+    /**
+     * The nodes the frustum can reach, nearest first (cell centroid to the camera, as the other index types order
+     * theirs). The occlusion cull renders the occluders it meets into its Z-buffer as it walks, so an entity is tested
+     * only against the occluders already walked: a walk in key order tests many entities before their occluders are in.
+     * "Can reach" is the cull's node test, which looks at the boxes filed in the cell and not only at the cell: a prism
+     * cell is far smaller than the boxes filed in it, so a cell test alone would drop entities that are in view.
+     */
+    private List<Map.Entry<PrismKey, SpatialNodeImpl<ID>>> reachedNearestFirst(Frustum3D frustum,
+                                                                              Point3f cameraPosition) {
         if (spatialIndex.isEmpty()) {
-            return Stream.empty();
+            return List.of();
         }
-        
-        // The nodes the frustum can reach, nearest first (cell centroid to the camera, as the other index types order
-        // theirs). The occlusion cull renders the occluders it meets into its Z-buffer as it walks, so an entity is
-        // tested only against the occluders already walked: a walk in key order tests many entities before their
-        // occluders are in. "Can reach" is the cull's node test, which looks at the boxes filed in the cell and not
-        // only at the cell: a prism cell is far smaller than the boxes filed in it, so a cell test alone would drop
-        // entities that are in view. The sort is on a primitive key (the distance's bits above the node's position in
-        // the walk; a distance is not negative, so its bits order as its value does, and ties keep key order).
-        var keys = new ArrayList<PrismKey>(Math.max(16, spatialIndex.size()));
+        // The sort is on a primitive key (the distance's bits above the node's position in the walk; a distance is not
+        // negative, so its bits order as its value does, and ties keep key order). Only the nodes the frustum can reach
+        // are sorted: a narrow frustum leaves few.
+        var reached = new ArrayList<Map.Entry<PrismKey, SpatialNodeImpl<ID>>>(Math.max(16, spatialIndex.size()));
         var order = new long[Math.max(16, spatialIndex.size())];
         for (var entry : spatialIndex.entrySet()) {
             var node = entry.getValue();
-            if (node == null || node.isEmpty()) {
+            if (node == null || node.isEmpty() || !culler.frustumAdmitsNode(entry.getKey(), node, frustum)) {
                 continue;
             }
-            // Only nodes the frustum can reach: a narrow frustum leaves few to sort. The cull tests the node again.
-            if (!culler.frustumAdmitsNode(entry.getKey(), node.getEntityIds(), frustum)) {
-                continue;
-            }
-            int n = keys.size();
+            int n = reached.size();
             if (n == order.length) {
                 order = java.util.Arrays.copyOf(order, n * 2);
             }
             order[n] = ((long) Float.floatToIntBits(estimateNodeDistance(entry.getKey(), cameraPosition)) << 32) | n;
-            keys.add(entry.getKey());
+            reached.add(entry);
         }
-        java.util.Arrays.sort(order, 0, keys.size());
-        var walk = new ArrayList<PrismKey>(keys.size());
-        for (int i = 0; i < keys.size(); i++) {
-            walk.add(keys.get((int) order[i])); // the low 32 bits, a position below 2^31
+        java.util.Arrays.sort(order, 0, reached.size());
+        var walk = new ArrayList<Map.Entry<PrismKey, SpatialNodeImpl<ID>>>(reached.size());
+        for (int i = 0; i < reached.size(); i++) {
+            walk.add(reached.get((int) order[i])); // the low 32 bits, a position below 2^31
         }
-        return walk.stream();
+        return walk;
     }
-    
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * A prism key has no ranges, so every node is looked at: along the map, not by looking each key up again.
+     */
+    @Override
+    protected Stream<Map.Entry<PrismKey, SpatialNodeImpl<ID>>> spatialRangeQuery(VolumeBounds bounds,
+                                                                                 boolean includeIntersecting) {
+        var volume = createSpatialFromBounds(bounds);
+        return spatialIndex.entrySet()
+                           .stream()
+                           .filter(entry -> !entry.getValue().isEmpty())
+                           .filter(entry -> includeIntersecting ? doesNodeIntersectVolume(entry.getKey(), volume)
+                                                                : isNodeContainedInVolume(entry.getKey(), volume));
+    }
+
     @Override
     protected Spatial getNodeBounds(PrismKey index) {
         var bounds = getBounds(index);

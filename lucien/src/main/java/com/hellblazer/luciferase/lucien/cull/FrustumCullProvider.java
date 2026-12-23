@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.lucien.cull;
 import com.hellblazer.luciferase.lucien.Frustum3D;
 import com.hellblazer.luciferase.lucien.FrustumIntersection;
 import com.hellblazer.luciferase.lucien.SpatialKey;
+import com.hellblazer.luciferase.lucien.SpatialNodeImpl;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 
 import javax.vecmath.Point3f;
@@ -53,7 +54,7 @@ public interface FrustumCullProvider<Key extends SpatialKey<Key>, ID extends Ent
      * each entity gets its own exact test. {@link Culler} overrides it. This interface is internal to the index
      * (the cull seam between {@code Culler} and {@code DsocController}) and is not meant to be implemented outside it.
      */
-    default boolean frustumAdmitsNode(Key nodeIndex, java.util.Collection<ID> entityIds, Frustum3D frustum) {
+    default boolean frustumAdmitsNode(Key nodeIndex, SpatialNodeImpl<ID> node, Frustum3D frustum) {
         return true;
     }
 
