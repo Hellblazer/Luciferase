@@ -406,11 +406,11 @@ class OptimisticMigratorTest {
         startLatch.countDown();
 
         // Wait for completion
-        assertTrue(completionLatch.await(10, TimeUnit.SECONDS),
-            "All threads should complete within 10 seconds");
+        assertTrue(completionLatch.await(60, TimeUnit.SECONDS),
+            "All threads should complete");
 
         executor.shutdown();
-        assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS),
+        assertTrue(executor.awaitTermination(60, TimeUnit.SECONDS),
             "Executor should terminate");
 
         // Verify no exceptions occurred

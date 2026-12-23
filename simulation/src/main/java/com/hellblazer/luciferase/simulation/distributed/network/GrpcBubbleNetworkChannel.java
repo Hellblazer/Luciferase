@@ -37,6 +37,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -63,8 +65,13 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     static final int UNREACHABLE_FAILURE_THRESHOLD = 3;
     /** An unreachable node is sent one departure per interval, so that it can show it is back. */
     static final long PROBE_INTERVAL_NS = TimeUnit.SECONDS.toNanos(1);
-    /** A node that departures do not get through to is reported once per interval. */
+    /**
+     * Departures that do not get through are reported at most once per peer per interval at ERROR, and once at WARN.
+     * Lines about the retry itself failing are not held back.
+     */
     static final long COMPLAINT_INTERVAL_NS = TimeUnit.SECONDS.toNanos(5);
+    /** How long a departure that was taken is remembered: past the arrival of its last retry. */
+    static final long REDELIVERY_WINDOW_NS = TimeUnit.SECONDS.toNanos(30);
 
     private UUID localNodeId;
     private String localAddress;
@@ -86,6 +93,10 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     // Confirmed departures nobody has answered yet: close() answers them
     private final Set<CompletableFuture<Boolean>> pending = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
+    // Incoming departures taken or being taken, by source, entity and timestamp, which a retry repeats exactly
+    private final Map<String, CompletableFuture<Boolean>> arrivals = new ConcurrentHashMap<>();
+    // The ones taken, oldest first, with when they may be forgotten
+    private final Deque<Taken> takenArrivals = new ArrayDeque<>();
     // Luciferase-zwyf2: bounded pool. newCachedThreadPool() is unbounded — under a migration/RPC
     // storm it spawns one thread per queued callback with no cap, risking thread/stack OOM. Cap at
     // 2x CPU cores; excess callbacks queue rather than spawning unbounded threads.
@@ -295,8 +306,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
         var delivered = new CompletableFuture<Boolean>();
         pending.add(delivered);
         delivered.whenComplete((answer, error) -> pending.remove(delivered));
-        // Read after the add: a close() that this misses finds the future in pending
-        if (closed || !dispatchDeparture(targetNodeId, event, delivered)) {
+        // The dispatch reads closed after the add: a close() that it misses finds the future in pending
+        if (!dispatchDeparture(targetNodeId, event, delivered)) {
             delivered.complete(false);
         }
         return delivered;
@@ -310,7 +321,11 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
      */
     private boolean dispatchDeparture(UUID targetNodeId, EntityDepartureEvent event,
                                       CompletableFuture<Boolean> delivered) {
-        if (closed || !isNodeReachable(targetNodeId) && !probeDue(targetNodeId)) {
+        if (closed) {
+            warnThrottled(targetNodeId, "Channel closed: departure to node {} not sent", targetNodeId);
+            return false;
+        }
+        if (!isNodeReachable(targetNodeId) && !probeDue(targetNodeId)) {
             warnThrottled(targetNodeId, "Target node {} unreachable", targetNodeId);
             return false;
         }
@@ -364,6 +379,35 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
         }
     }
 
+    /** Say how much was held back since the last report of each peer: nothing else will. */
+    private void reportHeld() {
+        errors.forEach((peerId, throttle) -> {
+            var held = throttle.drain();
+            if (held > 0) {
+                log.error("Sending to {}: {} more errors since the last report", peerId, held);
+            }
+        });
+        warnings.forEach((peerId, throttle) -> {
+            var held = throttle.drain();
+            if (held > 0) {
+                log.warn("Sending to {}: {} more warnings since the last report", peerId, held);
+            }
+        });
+    }
+
+    /** Forget the arrivals that no retry can repeat any more. */
+    private void forgetOldArrivals() {
+        var now = clock.nanoTime();
+        synchronized (takenArrivals) {
+            while (!takenArrivals.isEmpty() && now - takenArrivals.peekFirst().forgetAt() >= 0) {
+                arrivals.remove(takenArrivals.removeFirst().departure());
+            }
+        }
+    }
+
+    private record Taken(String departure, long forgetAt) {
+    }
+
     /** Lets one call through per interval and counts the ones it held. */
     private static final class Throttle {
         private boolean passed;
@@ -378,6 +422,11 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             }
             passed = true;
             last = now;
+            return drain();
+        }
+
+        /** @return the number held, which is then no longer held */
+        synchronized int drain() {
             var count = held;
             held = 0;
             return count;
@@ -639,6 +688,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
 
         // A retry dropped with the scheduler, or an answer arriving after the executor stopped, reaches nobody
         pending.forEach(delivered -> delivered.complete(false));
+        reportHeld();
 
         log.info("gRPC channel shutdown complete: {}", localNodeId);
     }
@@ -819,6 +869,20 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                 // Extract source node ID from request
                 var sourceNodeId = UUID.fromString(request.getSourceBubbleId());
 
+                // A retry comes while the first call may still be in the listener, or after it: either way the listener
+                // has had this departure, and the answer is the first call's
+                forgetOldArrivals();
+                var departure = request.getSourceBubbleId() + "|" + request.getEntityId() + "|"
+                                + request.getTimestampNanos();
+                var outcome = new CompletableFuture<Boolean>();
+                var earlier = arrivals.putIfAbsent(departure, outcome);
+                if (earlier != null) {
+                    log.info("Departure of {} from {} repeated: answering from the first call", request.getEntityId(),
+                             sourceNodeId);
+                    earlier.thenAccept(taken -> answer(request, taken, responseObserver));
+                    return;
+                }
+
                 // The answer follows the listener: the sender gives the entity up on a yes, so it is yes only once a
                 // listener has taken it
                 var listener = departureListener;
@@ -832,6 +896,14 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     } catch (Exception e) {
                         log.error("Error dispatching EntityDepartureEvent", e);
                     } finally {
+                        if (taken) {
+                            synchronized (takenArrivals) {
+                                takenArrivals.add(new Taken(departure, clock.nanoTime() + REDELIVERY_WINDOW_NS));
+                            }
+                        } else {
+                            arrivals.remove(departure, outcome); // the next one may be taken
+                        }
+                        outcome.complete(taken);
                         answer(request, taken, responseObserver);
                     }
                 });

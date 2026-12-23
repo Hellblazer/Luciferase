@@ -268,6 +268,7 @@ class MigrationCommitAndTimeoutTest {
         assertTrue(fsm.transition(id, EntityMigrationState.DEPARTED).success);
 
         assertEquals(0, migrator.getDeferredQueueSize(id));
+        assertEquals(0, migrator.getTotalDeferredEventsFlushed(), "They were dropped, not applied");
     }
 
     @Test

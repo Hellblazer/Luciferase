@@ -88,7 +88,12 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
             () -> {
                 var channel = NETWORK.get(targetNodeId);
                 if (channel != null && channel.departureListener != null) {
-                    channel.departureListener.onEntityDeparture(nodeId, event);
+                    try {
+                        channel.departureListener.onEntityDeparture(nodeId, event);
+                    } catch (RuntimeException e) {
+                        // As over gRPC: a listener that refuses does not throw into the sender
+                        log.debug("Departure of {} refused by {}: {}", event.getEntityId(), targetNodeId, e.getMessage());
+                    }
                 }
             },
             clock.currentTimeMillis() + networkLatencyMs

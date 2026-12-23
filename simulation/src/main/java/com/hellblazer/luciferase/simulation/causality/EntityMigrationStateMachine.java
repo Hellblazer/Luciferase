@@ -500,6 +500,7 @@ public class EntityMigrationStateMachine {
         Objects.requireNonNull(entityId, "entityId must not be null");
         if (state == null) {
             entityStates.remove(entityId);
+            reportedRecovered.remove(entityId); // if it is recovered again, that is a new thing to report
         } else {
             entityStates.put(entityId, state);
         }

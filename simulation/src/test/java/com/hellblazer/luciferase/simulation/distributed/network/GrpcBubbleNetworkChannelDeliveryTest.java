@@ -4,6 +4,7 @@ package com.hellblazer.luciferase.simulation.distributed.network;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
@@ -19,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -52,7 +54,59 @@ class GrpcBubbleNetworkChannelDeliveryTest {
             throw new IllegalStateException("cannot take it");
         });
 
-        assertFalse(answer(sender.sendEntityDepartureConfirmed(peer, departure())));
+        var departure = departure();
+
+        assertFalse(answer(sender.sendEntityDepartureConfirmed(peer, departure)));
+
+        // A refused departure is not remembered: sent again, it may be taken
+        receiver.setEntityDepartureListener((source, arrived) -> {
+        });
+        assertTrue(answer(sender.sendEntityDepartureConfirmed(peer, departure)));
+    }
+
+    /** The sender's deadline runs out while the listener has the entity: the retry must not hand it over again. */
+    @Test
+    void aRetryOfADepartureStillInTheListenerIsAnsweredFromTheFirstCall() throws Exception {
+        var sender = channel();
+        var receiver = peerChannel(sender);
+        var held = new CopyOnWriteArrayList<UUID>();
+        var repeated = new CountDownLatch(1);
+        receiver.setEntityDepartureListener((source, arrived) -> {
+            held.add(arrived.getEntityId());
+            if (held.size() > 1) {
+                repeated.countDown();
+            }
+            await(release);
+        });
+
+        try (var watch = onLog("repeated: answering from the first call", repeated)) {
+            var sent = sender.sendEntityDepartureConfirmed(peer, departure());
+            assertTrue(repeated.await(30, TimeUnit.SECONDS), "The retry reaches the peer");
+            release.countDown();
+
+            assertTrue(answer(sent));
+            assertEquals(1, held.size(), "One call, one copy");
+        }
+    }
+
+    @Test
+    void aDepartureTakenIsRememberedForTheRedeliveryWindowAndThenForgotten() throws Exception {
+        var clock = new TestClock(1_000L);
+        var sender = channel();
+        var receiver = peerChannel(sender);
+        receiver.setClock(clock);
+        var calls = new AtomicInteger();
+        receiver.setEntityDepartureListener((source, arrived) -> calls.incrementAndGet());
+        var departure = departure();
+        assertTrue(answer(sender.sendEntityDepartureConfirmed(peer, departure)));
+
+        clock.advance(29_999);
+        assertTrue(answer(sender.sendEntityDepartureConfirmed(peer, departure)));
+        assertEquals(1, calls.get(), "Still remembered");
+
+        clock.advance(1);
+        assertTrue(answer(sender.sendEntityDepartureConfirmed(peer, departure)));
+        assertEquals(2, calls.get(), "Forgotten");
     }
 
     @Test
@@ -71,11 +125,17 @@ class GrpcBubbleNetworkChannelDeliveryTest {
     void closeAnswersASendThatIsStillBeingRetried() throws Exception {
         var sender = channel();
         sender.registerNode(peer, "localhost:" + closedPort());
-        var sent = sender.sendEntityDepartureConfirmed(peer, departure());
+        // The retry queues behind this and never runs
+        sender.retryScheduler.execute(() -> await(release));
+        var failed = new CountDownLatch(1);
 
-        sender.close();
+        try (var watch = onLog("Transient failure sending", failed)) {
+            var sent = sender.sendEntityDepartureConfirmed(peer, departure());
+            assertTrue(failed.await(30, TimeUnit.SECONDS), "The first attempt fails");
+            sender.close();
 
-        assertFalse(answer(sent));
+            assertFalse(answer(sent));
+        }
     }
 
     @Test
@@ -85,10 +145,14 @@ class GrpcBubbleNetworkChannelDeliveryTest {
         var taken = new AtomicInteger();
         receiver.setEntityDepartureListener((source, departure) -> taken.incrementAndGet());
         sender.close();
+        var said = new CountDownLatch(1);
 
-        assertFalse(answer(sender.sendEntityDepartureConfirmed(peer, departure())));
-        assertFalse(sender.sendEntityDeparture(peer, departure()));
+        try (var watch = onLog("Channel closed: departure to node " + peer, said)) {
+            assertFalse(answer(sender.sendEntityDepartureConfirmed(peer, departure())));
+            assertFalse(sender.sendEntityDeparture(peer, departure()));
+        }
         assertEquals(0, taken.get());
+        assertEquals(0, said.getCount(), "It says the channel is closed, not that the node is unreachable");
     }
 
     @Test
@@ -156,16 +220,50 @@ class GrpcBubbleNetworkChannelDeliveryTest {
         assertTrue(sender.sendEntityDeparture(peer, departure()), "One more after it");
     }
 
+    /** The scaling drivers look for this line. A warning before it, in the same instant, must not hold it back. */
+    @Test
+    void aSendThatIsGivenUpIsReportedAsAFailureToSend() throws Exception {
+        var sender = channel();
+        sender.setClock(new TestClock(1_000L));
+        sender.registerNode(peer, "localhost:" + closedPort());
+        var logged = capture();
+        try {
+            assertFalse(answer(sender.sendEntityDepartureConfirmed(peer, departure())));
+
+            assertEquals(1, errors(logged).size(), "" + errors(logged));
+            assertTrue(errors(logged).getFirst().startsWith("Failed to send"), errors(logged).getFirst());
+            assertTrue(errors(logged).getFirst().contains("after 4 attempt(s)"), errors(logged).getFirst());
+        } finally {
+            release(logged);
+        }
+    }
+
+    @Test
+    void closingSaysWhatWasStillHeldBack() throws Exception {
+        var sender = channel();
+        sender.setClock(new TestClock(1_000L));
+        peerChannel(sender); // nothing listens there
+        var logged = capture();
+        try {
+            for (int i = 0; i < 3; i++) {
+                assertFalse(answer(sender.sendEntityDepartureConfirmed(peer, departure())));
+            }
+
+            sender.close();
+
+            assertEquals("Sending to " + peer + ": 2 more errors since the last report", errors(logged).getLast());
+        } finally {
+            release(logged);
+        }
+    }
+
     @Test
     void refusalsByOnePeerAreReportedOncePerInterval() throws Exception {
         var clock = new TestClock(1_000L);
         var sender = channel();
         sender.setClock(clock);
         peerChannel(sender); // nothing listens there
-        var logger = (Logger) LoggerFactory.getLogger(GrpcBubbleNetworkChannel.class);
-        var logged = new ListAppender<ILoggingEvent>();
-        logged.start();
-        logger.addAppender(logged);
+        var logged = capture();
         try {
             for (int i = 0; i < 3; i++) {
                 assertFalse(answer(sender.sendEntityDepartureConfirmed(peer, departure())));
@@ -179,7 +277,47 @@ class GrpcBubbleNetworkChannelDeliveryTest {
             assertTrue(errors(logged).get(1).startsWith("Failed to send"), errors(logged).get(1));
             assertTrue(errors(logged).get(1).endsWith("(2 more since the last report)"), errors(logged).get(1));
         } finally {
-            logger.detachAppender(logged);
+            release(logged);
+        }
+    }
+
+    private static ListAppender<ILoggingEvent> capture() {
+        var logged = new ListAppender<ILoggingEvent>();
+        logged.start();
+        channelLogger().addAppender(logged);
+        return logged;
+    }
+
+    private static void release(ListAppender<ILoggingEvent> logged) {
+        channelLogger().detachAppender(logged);
+    }
+
+    private static Logger channelLogger() {
+        return (Logger) LoggerFactory.getLogger(GrpcBubbleNetworkChannel.class);
+    }
+
+    /** Counts {@code seen} down when the channel logs a line that holds {@code text}, until closed. */
+    private static AutoCloseable onLog(String text, CountDownLatch seen) {
+        var logger = channelLogger();
+        var appender = new AppenderBase<ILoggingEvent>() {
+            @Override
+            protected void append(ILoggingEvent line) {
+                if (line.getFormattedMessage().contains(text)) {
+                    seen.countDown();
+                }
+            }
+        };
+        appender.setContext(logger.getLoggerContext());
+        appender.start();
+        logger.addAppender(appender);
+        return () -> logger.detachAppender(appender);
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -206,13 +344,7 @@ class GrpcBubbleNetworkChannelDeliveryTest {
 
     /** A peer that takes a departure and does not answer until the test ends. */
     private void hanging(GrpcBubbleNetworkChannel sender) {
-        peerChannel(sender).setEntityDepartureListener((source, departure) -> {
-            try {
-                release.await(30, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        });
+        peerChannel(sender).setEntityDepartureListener((source, departure) -> await(release));
     }
 
     private void unreachable(GrpcBubbleNetworkChannel sender) {

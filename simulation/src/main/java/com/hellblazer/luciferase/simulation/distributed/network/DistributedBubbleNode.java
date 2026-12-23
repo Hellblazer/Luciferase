@@ -253,12 +253,17 @@ public class DistributedBubbleNode implements BubbleNetworkChannel.EntityDepartu
      *
      * @param sourceNodeId UUID of source node
      * @param event        EntityDepartureEvent from source
+     * @throws IllegalStateException if the state machine refuses the entity: the sender must not be told it was taken
      */
     @Override
     public void onEntityDeparture(UUID sourceNodeId, EntityDepartureEvent event) {
         log.debug("Received EntityDepartureEvent from {}: entity {}", sourceNodeId, event.getEntityId());
         // Transition to GHOST state and queue deferred updates
-        fsm.transition(event.getEntityId(), EntityMigrationState.GHOST);
+        var transition = fsm.transition(event.getEntityId(), EntityMigrationState.GHOST);
+        if (!transition.success) {
+            throw new IllegalStateException("Departure of " + event.getEntityId() + " from " + sourceNodeId
+                                            + " not taken: " + transition.reason);
+        }
     }
 
     /**

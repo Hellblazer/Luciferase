@@ -52,7 +52,8 @@ public interface BubbleNetworkChannel extends AutoCloseable {
      * wording was false: there was no retry and no completion signal). The gRPC implementation retries
      * transient failures (UNAVAILABLE / DEADLINE_EXCEEDED) with bounded backoff, but a partition that
      * outlasts the retry budget still drops the event; callers requiring end-to-end confirmation must
-     * use an application-level ack (e.g. ViewSynchronyAck).
+     * use an application-level ack (e.g. ViewSynchronyAck). What the peer's listener may see of this send and its
+     * retries is what {@link EntityDepartureListener} says.
      *
      * @param targetNodeId UUID of target node
      * @param event        EntityDepartureEvent to send
@@ -71,7 +72,7 @@ public interface BubbleNetworkChannel extends AutoCloseable {
      *         second case it may still have taken it, so a caller that takes the entity back can leave two copies.
      *         Never completes exceptionally. Over gRPC the peer answers after its departure listener has returned, so
      *         a listener that throws has not taken the event, and {@code close()} completes what is still unanswered
-     *         with false. A listener that outlasts the call's deadline is called again by the retry.
+     *         with false. See {@link EntityDepartureListener} for retries.
      */
     default CompletableFuture<Boolean> sendEntityDepartureConfirmed(UUID targetNodeId, EntityDepartureEvent event) {
         return CompletableFuture.completedFuture(sendEntityDeparture(targetNodeId, event));
@@ -104,7 +105,8 @@ public interface BubbleNetworkChannel extends AutoCloseable {
     boolean sendEntityRollback(UUID targetNodeId, EntityRollbackEvent event);
 
     /**
-     * Register listener for incoming entity departure events.
+     * Register listener for incoming entity departure events. See {@link EntityDepartureListener} for how often and
+     * on which threads it is called.
      *
      * @param listener Callback for EntityDepartureEvent reception
      */
@@ -165,7 +167,15 @@ public interface BubbleNetworkChannel extends AutoCloseable {
     }
 
     /**
-     * Listener interface for incoming entity departure events.
+     * Listener interface for incoming entity departure events. Returning takes the entity; throwing refuses it.
+     * <p>
+     * Calls for different departures may run concurrently. Over gRPC a departure is identified by its source, entity
+     * and timestamp, so a sender must not give two departures all three alike. A retry of a departure that is in the
+     * listener, or that the listener took within the last 30 seconds, is answered from that first call and does not
+     * call the listener again. One the listener threw on is delivered again if it is sent again.
+     * <p>
+     * One case is left that only a protocol can close: a listener that stalls past all four attempts (some 20
+     * seconds) may still take the entity after the sender has been told no and has kept it.
      */
     interface EntityDepartureListener {
         /**

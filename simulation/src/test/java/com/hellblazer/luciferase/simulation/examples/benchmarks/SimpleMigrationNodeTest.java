@@ -240,23 +240,21 @@ class SimpleMigrationNodeTest {
 
     @Test
     void anEntityThatHasComeBackIsNotPutBackOverItself() {
-        var half = half(true);
-        half.spawn(1);
-        var sent = new ArrayList<EntityDepartureEvent>();
-        var outcome = new CompletableFuture<Boolean>();
-        for (int tick = 0; tick < 30 && sent.isEmpty(); tick++) {
-            half.step(event -> {
-                sent.add(event);
-                return outcome;
-            });
-        }
-        half.arrive(sent.getFirst());
+        var bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 10, 10L);
+        bubbles.add(bubble);
+        var entityId = UUID.randomUUID().toString();
+        var departedFrom = new Point3f(50f, 5f, 5f);
+        var arrivedAt = new Point3f(45f, 60f, 70f);
+        bubble.addEntity(entityId, departedFrom, EntityType.PREY);
+        var departures = new Departures(bubble);
+        var sent = new CompletableFuture<Boolean>();
+        departures.depart(entityId, departedFrom, sent);
+        bubble.addEntity(entityId, arrivedAt, EntityType.PREY); // the other node sends it back before it answers
 
-        outcome.complete(false);
-        half.step(event -> SENT);
+        sent.complete(false);
+        departures.settle();
 
-        assertEquals(1, half.positions().size());
-        assertTrue(half.positions().getFirst().x < 46f, "It is where it arrived: " + half.positions());
+        assertEquals(1, bubble.queryRange(arrivedAt, 1f).size(), "It is still found where it arrived");
     }
 
     @Test

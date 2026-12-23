@@ -433,7 +433,7 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
             forgetMigration(uuid, "rolled_back");
         } else if (toState == EntityMigrationState.DEPARTED) {
             // The target has it: the updates queued while it left will not be applied here
-            optimisticMigrator.flushDeferredUpdates(uuid);
+            optimisticMigrator.discardDeferredUpdates(uuid);
         } else if (toState == EntityMigrationState.GHOST && fromState == EntityMigrationState.MIGRATING_IN) {
             // Target abandoned migration - forget this entity
             forgetMigration(uuid, "abandoned");

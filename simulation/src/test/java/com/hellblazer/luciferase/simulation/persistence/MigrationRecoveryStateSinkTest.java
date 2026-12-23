@@ -17,12 +17,16 @@
 
 package com.hellblazer.luciferase.simulation.persistence;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationStateMachine;
 import com.hellblazer.luciferase.simulation.causality.FirefliesViewMonitor;
 import com.hellblazer.luciferase.simulation.delos.mock.MockFirefliesView;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -239,5 +243,29 @@ class MigrationRecoveryStateSinkTest {
         assertEquals(2, state.totalEventsReplayed());
         assertNull(fsm.getState(entityId),
                 "VIEW_SYNC_ACK and DEFERRED_UPDATE must not create FSM entries");
+    }
+
+    @Test
+    void anEntityRemovedByRecoveryAndRecoveredAgainIsReportedAgain() {
+        var fsm = freshFsm();
+        var sink = new MigrationRecoveryStateSink(fsm);
+        var id = UUID.randomUUID().toString();
+        var logger = (Logger) LoggerFactory.getLogger(EntityMigrationStateMachine.class);
+        var logged = new ListAppender<ILoggingEvent>();
+        logged.start();
+        logger.addAppender(logged);
+        try {
+            sink.onEntityDeparture(id, "source", "target");
+            fsm.onViewChange();
+            sink.recoverViaLambdaForTest(id, null);
+            sink.onEntityDeparture(id, "source", "target");
+            fsm.onViewChange();
+        } finally {
+            logger.detachAppender(logged);
+        }
+
+        assertEquals(2, logged.list.stream()
+                                   .filter(line -> line.getFormattedMessage().startsWith("View change: " + id))
+                                   .count(), "" + logged.list);
     }
 }
