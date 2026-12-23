@@ -98,7 +98,7 @@ public class SimpleMigrationNode {
                     departures.depart(entityId, position,
                                       networkChannel.sendEntityDepartureConfirmed(peerNodeId, departureEvent));
                 } else {
-                    bubble.updateEntityPosition(entityId, newPosition);
+                    bubble.updateEntityPosition(entityId, newPosition, velocity);
                 }
             }
 

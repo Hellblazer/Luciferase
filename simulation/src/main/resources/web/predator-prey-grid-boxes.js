@@ -188,18 +188,19 @@ export function placeBox(object, placement) {
  * one of the two (a split or a collapse) is drawn as it was there, until the other end is reached. A leaf in neither
  * loses its outline; null for both clears all.
  * <p>
- * `cover(matrices, count, present, fullSize)` is for after a draw: an entity on its way from one leaf to the next is
- * between their boxes, which do not meet, so each entity no outline holds stretches the nearest one, box and reach, until
- * the next draw. `matrices` and `count` are what the motion module's write() filled and returned (column-major 4x4
- * each), `present` is how many of them are of the newest frame (they come first), and `fullSize` is the scale given to
- * write(). An entity not visible is passed over, and so is one that has left the stream and is shrinking away. With the
+ * `cover(matrices, count)` is for after a draw: an entity on its way from one leaf to the next is between their boxes,
+ * which do not meet, so each entity no outline holds stretches the nearest one, box and reach, until the next draw.
+ * `matrices` is what the motion module's write() filled (column-major 4x4 each) and `count` is its alive(type): the rows
+ * that are not shrinking away, which come first. An entity not visible yet is passed over. Which entities are held, and
+ * which outline is nearest, is decided on the outlines as drawn, before any was stretched, so the result does not depend
+ * on the order of the entities, and no side moves further than its entity was from the outline it stretches. With the
  * boxes switched off it does nothing.
  * <p>
  * `update(entityBoxes)` draws one frame's boxes as they are, and `clear()` removes them; the page calls it when the
  * entity socket closes, so the boxes do not stay on screen frozen.
  */
 export function createEntityBoxes({ toggle, showToggle, worldSize, createLines, show, hide }) {
-    const drawn = new Map();   // leaf id -> { box, reach, seen, lo, hi, grow }
+    const drawn = new Map();   // leaf id -> { box, reach, seen, lo, hi, low, high, grow }
     const outlines = [];       // the values of `drawn`, for cover()
     let reachVisible = toggle.checked === true;
     let boxesVisible = !showToggle || showToggle.checked === true;
@@ -242,7 +243,7 @@ export function createEntityBoxes({ toggle, showToggle, worldSize, createLines, 
         let objects = drawn.get(id);
         if (!objects) {
             objects = { box: outline(ENTITY_BOX_COLOR, ENTITY_BOX_OPACITY), reach: outline(REACH_COLOR, REACH_OPACITY),
-                        seen: 0, lo: [0, 0, 0], hi: [0, 0, 0], grow: 0 };
+                        seen: 0, lo: [0, 0, 0], hi: [0, 0, 0], low: [0, 0, 0], high: [0, 0, 0], grow: 0 };
             show(objects.box);
             show(objects.reach);
             drawn.set(id, objects);
@@ -253,10 +254,14 @@ export function createEntityBoxes({ toggle, showToggle, worldSize, createLines, 
         const low = reachGrowth(lo, size);
         const grow = low + (reachGrowth(hi, size) - low) * fraction;
         placeBox(objects.box, boxPlacement(min, max, 0, minEdge, placement));
-        // The outline as drawn, padding included: what cover() tests and stretches.
+        // The outline as drawn, padding included: cover() tests `lo` and `hi`, which stay, and stretches `low` and `high`.
         objects.lo[0] = placement.cx - placement.sx / 2; objects.hi[0] = placement.cx + placement.sx / 2;
         objects.lo[1] = placement.cy - placement.sy / 2; objects.hi[1] = placement.cy + placement.sy / 2;
         objects.lo[2] = placement.cz - placement.sz / 2; objects.hi[2] = placement.cz + placement.sz / 2;
+        for (let axis = 0; axis < 3; axis++) {
+            objects.low[axis] = objects.lo[axis];
+            objects.high[axis] = objects.hi[axis];
+        }
         objects.grow = grow;
         placeBox(objects.reach, boxPlacement(min, max, grow, minEdge, placement));
         setVisibility(objects);
@@ -323,12 +328,12 @@ export function createEntityBoxes({ toggle, showToggle, worldSize, createLines, 
         if (nearest === null) {
             return;
         }
-        const { lo, hi } = nearest;
-        lo[0] = Math.min(lo[0], x); hi[0] = Math.max(hi[0], x);
-        lo[1] = Math.min(lo[1], y); hi[1] = Math.max(hi[1], y);
-        lo[2] = Math.min(lo[2], z); hi[2] = Math.max(hi[2], z);
-        min.x = lo[0]; min.y = lo[1]; min.z = lo[2];
-        max.x = hi[0]; max.y = hi[1]; max.z = hi[2];
+        const { low, high } = nearest;
+        low[0] = Math.min(low[0], x); high[0] = Math.max(high[0], x);
+        low[1] = Math.min(low[1], y); high[1] = Math.max(high[1], y);
+        low[2] = Math.min(low[2], z); high[2] = Math.max(high[2], z);
+        min.x = low[0]; min.y = low[1]; min.z = low[2];
+        max.x = high[0]; max.y = high[1]; max.z = high[2];
         placeBox(nearest.box, boxPlacement(min, max, 0, 0, placement));
         placeBox(nearest.reach, boxPlacement(min, max, nearest.grow, 0, placement));
     }
@@ -338,16 +343,15 @@ export function createEntityBoxes({ toggle, showToggle, worldSize, createLines, 
         draw(boxes, boxes, 0);
     }
 
-    function cover(matrices, count, present, fullSize) {
+    function cover(matrices, count) {
         if (!boxesVisible) {
             return;
         }
-        const whole = fullSize * fullSize * (1 - 1e-3);
         for (let i = 0; i < count; i++) {
             const m = 16 * i;
             const size = matrices[m + 8] * matrices[m + 8] + matrices[m + 9] * matrices[m + 9]
                          + matrices[m + 10] * matrices[m + 10];
-            if (size > 0 && (i < present || size >= whole)) {
+            if (size > 0) {
                 reachTo(matrices[m + 12], matrices[m + 13], matrices[m + 14]);
             }
         }

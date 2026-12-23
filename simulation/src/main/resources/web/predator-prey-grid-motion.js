@@ -14,9 +14,10 @@
  * <b>Clock.</b> The playhead follows a recovered clock, not the arrivals: each frame is due one frame interval after the
  * last, and an arrival only nudges that due time a little. The interval is the slope of arrival against tick over about
  * the last second, so frames that are batched, queued behind a busy page or jittered leave both almost unmoved. A stream
- * that has really paused or changed pace is taken up after a few frames (one that is now faster, after half a second).
- * What arrives closer together than the stream's pace right after a long gap is read as what queued up behind a blocked
- * page, and is not measured. When frames are running late against the clock, the display runs further behind, by
+ * that has really paused or changed pace is taken up after a few frames (one that is now faster, after half a second,
+ * or a second when it follows late frames). What arrives closer together than the stream's pace right after a long gap is
+ * read as what queued up behind a blocked page, and is not measured until the gaps are the stream's own again, or for a
+ * minute at most. When frames are running late against the clock, the display runs further behind, by
  * however much more than half a frame they are late.
  * <p>
  * Whatever else a frame carries that is drawn (the entity boxes) is queued with the frame and read back for the same
@@ -98,9 +99,11 @@ const QUEUED_MS = 25;
 // has sped up. Either way the run's own pace is taken up.
 const PACE_STEP = 1.3, SLOW_FRAMES = 6;
 // After a gap of over PAUSE_FRAMES intervals, frames closer together than PACED of an interval are a backlog being
-// worked off: they are not measured. Two gaps of the stream's own in a row end that, and so does DRAIN_SPANS times
-// the gap, which is long enough to work off a backlog at four fifths of an interval a frame.
-const PACED = 0.9, DRAIN_SPANS = 6;
+// worked off: they are not measured. That ends with two gaps of the stream's own in a row, or when the last SLOW_FRAMES
+// gaps average that much (a jittered stream has no two in a row). It ends at the latest DRAIN_SPANS times the gap
+// later, which is long enough to work off a backlog at four fifths of an interval a frame, and no later than
+// DRAIN_MAX_MS, so that a stream that stayed faster after a long pause is taken up.
+const PACED = 0.9, DRAIN_SPANS = 6, DRAIN_MAX_MS = 60000;
 // The time constant the playhead closes on its delay with, ordinarily and while a backlog is worked off.
 const FOLLOW_MS = 400, DRAIN_FOLLOW_MS = 100;
 // The playhead takes this long to change its speed by the stream's own, so that what it closes on may move at once.
@@ -176,6 +179,7 @@ export function createEntityMotion(options = {}) {
     const tracks = new Map();       // id -> track
     let groups = new Map();         // type -> tracks in the newest frame, in its order
     let leaving = new Map();        // type -> tracks the newest frame has not, still to be drawn
+    const swimming = new Map();     // type -> rows of the last write() that are not shrinking away
     let skipped = 0;
 
     // The frames: their place on the timeline (ticks, or frame counts when a frame has no tick), newest at `seq`.
@@ -199,6 +203,12 @@ export function createEntityMotion(options = {}) {
     let marks = 0;
     // A backlog being worked off: until when at the latest, and the gaps of the stream's own seen in a row.
     let drainUntil = 0, paced = 0;
+    // The last gaps of a backlog being worked off, their number and their sum.
+    const recent = new Float64Array(SLOW_FRAMES);
+    let drained = 0, recentSum = 0;
+    // Whether the frame before this one came long after its own predecessor, and how long the current run of fast frames
+    // has to last to be taken for a faster stream.
+    let afterLong = false, closeSpan = 0;
     // The run of close frames and the run of far-apart ones: how many, and the arrival and place they are counted from.
     let close = 0, closeAt = 0, closeTime = 0;
     let far = 0, farAt = 0, farTime = 0;
@@ -233,6 +243,7 @@ export function createEntityMotion(options = {}) {
         drainUntil = 0;
         close = 0;
         far = 0;
+        afterLong = false;
         msPerUnit = startInterval;
     }
 
@@ -290,13 +301,35 @@ export function createEntityMotion(options = {}) {
             }
             closeAt = now - gap;
             closeTime = time - gapUnits;
+            // Frames that follow hard on a late one may be its queue: they have to go on for longer.
+            closeSpan = afterLong ? SPAN_MS : MIN_SPAN_MS;
         }
         close++;
         if (now - closeAt >= (time - closeTime) * under) {
             close = 0;      // on average they are no faster than the pace
             return false;
         }
-        return close >= OFF_FRAMES && now - closeAt >= MIN_SPAN_MS && time > closeTime;
+        return close >= OFF_FRAMES && now - closeAt >= closeSpan && time > closeTime;
+    }
+
+    // A gap of `gap` ms has just ended: what follows it may be what queued up behind it.
+    function startDrain(now, gap) {
+        drainUntil = now + Math.min(DRAIN_SPANS * gap, DRAIN_MAX_MS);
+        paced = 0;
+        drained = 0;
+        recentSum = 0;
+    }
+
+    // Takes the gap of a frame that came during a backlog; true when the stream is back at its own pace.
+    function drainedBy(gap, frameMs) {
+        if (drained >= SLOW_FRAMES) {
+            recentSum -= recent[drained % SLOW_FRAMES];
+        }
+        recent[drained % SLOW_FRAMES] = gap;
+        recentSum += gap;
+        drained++;
+        paced = gap < PACED * frameMs ? 0 : paced + 1;
+        return paced >= 2 || (drained >= SLOW_FRAMES && recentSum >= PACED * frameMs * SLOW_FRAMES);
     }
 
     // Keeps the clock for a frame that follows another: `gapUnits` further along the timeline, `gap` ms later.
@@ -328,12 +361,21 @@ export function createEntityMotion(options = {}) {
         const frameMs = msPerUnit * unitsPerFrame;
         due += gapUnits * msPerUnit;
         if (measured > 0 && gap > PAUSE_FRAMES * frameMs) {
-            drainUntil = now + DRAIN_SPANS * gap;
-            paced = 0;
+            startDrain(now, gap);
         } else if (now < drainUntil) {
-            paced = gap < PACED * frameMs ? 0 : paced + 1;
-            if (paced >= 2) {
+            if (drainedBy(gap, frameMs)) {
+                // Back to the stream's own pace, from this frame: the clock is as far behind as the pause was long.
                 drainUntil = 0;
+                due = now;
+                marks = 0;
+                mark(now, time);
+                lateness = 0;
+                offClock = 0;
+                lastLate = 0;
+                close = 0;
+                far = 0;
+                afterLong = false;
+                return;
             } else if (paced === 0) {
                 // Part of a backlog: the clock runs on without it, a queued frame is never early, and the interval is
                 // measured again from the end of the backlog, not across it.
@@ -348,6 +390,7 @@ export function createEntityMotion(options = {}) {
                 return;
             }
         }
+        afterLong = far > 0;
         if (!queued && gap > PACE_STEP * gapUnits * msPerUnit) {
             if (far === 0) {
                 farAt = now - gap;
@@ -440,8 +483,7 @@ export function createEntityMotion(options = {}) {
             if (pace !== null) {
                 [msPerUnit, unitsPerFrame, measured] = pace;
                 gaps = 2;
-                drainUntil = now + DRAIN_SPANS * gap;
-                paced = 0;
+                startDrain(now, gap);
             }
         } else if (!repeat) {
             tickClock(now, time, gap, time - newest, interval);
@@ -555,7 +597,11 @@ export function createEntityMotion(options = {}) {
         // While a backlog is worked off the newest frame is not the present, and the clock says nothing: the playhead
         // follows the delay behind the newest frame, and closely, or a queue that drains fast leaves it behind.
         const draining = now < drainUntil;
-        const target = draining ? newest - delay
+        // The newest frame steps on by a whole frame at each arrival; in between it is taken to move at the backlog's
+        // own rate, so that a backlog worked off evenly, or a faster stream taken for one, is played evenly.
+        const pace = draining && drained >= SLOW_FRAMES ? recentSum / SLOW_FRAMES : 0;
+        const between = pace > 0 ? (Math.min(now - arrivedAt, pace) / pace - 0.5) * unitsPerFrame : 0;
+        const target = draining ? newest + between - delay
             : newest + (now - (gaps < 2 ? arrivedAt : due + lateness)) / msPerUnit - delay;
         const elapsed = advancedAt === null ? 0 : Math.max(0, now - advancedAt);
         advancedAt = now;
@@ -770,7 +816,7 @@ export function createEntityMotion(options = {}) {
      * it and have not yet shrunk away: for each, a column-major 4x4
      * matrix into `matrices` (16 numbers: the body's +Z along its heading, +Y up, scaled by `scale`) and its body motion
      * into `swim` (3 numbers: tail-beat phase in radians, amplitude and bend as fractions of body length). An entity
-     * that is not visible yet has scale 0. At most `max` are written. Returns how many.
+     * that is not visible yet has scale 0. Those shrinking away come last. At most `max` are written. Returns how many.
      */
     function write(type, now, matrices, swim, scale, max = Infinity) {
         advance(now);
@@ -779,51 +825,61 @@ export function createEntityMotion(options = {}) {
         const kind = species[type] ?? species.DEFAULT;
         const bodyLength = kind.length * scale;
         let n = 0;
-        for (let k = 0; k < all && n < max; k++) {
-            const track = k < present ? group[k] : gone[k - present];
-            const s = track.state;
-            // The playhead has reached the frame that does not hold it: it stays as it last was and shrinks away.
-            const reached = k >= present && playhead !== null && playhead >= track.goneTime - 1e-9;
-            if (track.step !== step) {
-                if (!reached) {
-                    update(track, kind, bodyLength);
-                } else if (s[SHRINKING] < 0) {
-                    update(track, kind, bodyLength);        // once more, to bring it to its last place
-                    s[SHRINKING] = Math.max(0, playhead - track.goneTime) * msPerUnit;
-                } else {
-                    track.step = step;
-                    s[SHRINKING] += playedMs;
+        // Two passes: what is shrinking away is written after everything that is still swimming, so the swimming ones are
+        // the first alive(type) rows.
+        for (let pass = 0; pass < 2; pass++) {
+            for (let k = 0; k < all && n < max; k++) {
+                const track = k < present ? group[k] : gone[k - present];
+                const s = track.state;
+                // The playhead has reached the frame that does not hold it: it stays as it last was and shrinks away.
+                const reached = k >= present && playhead !== null && playhead >= track.goneTime - 1e-9;
+                if (reached !== (pass === 1)) {
+                    continue;
                 }
+                if (track.step !== step) {
+                    if (!reached) {
+                        update(track, kind, bodyLength);
+                    } else if (s[SHRINKING] < 0) {
+                        update(track, kind, bodyLength);        // once more, to bring it to its last place
+                        s[SHRINKING] = Math.max(0, playhead - track.goneTime) * msPerUnit;
+                    } else {
+                        track.step = step;
+                        s[SHRINKING] += playedMs;
+                    }
+                }
+                if (s[SHRINKING] >= scaleInMs) {
+                    continue;
+                }
+                const i = n++;
+                // Growing in and shrinking away follow the same curve.
+                const grown = Math.min(1, s[AGE] / scaleInMs);
+                const left = 1 - Math.max(0, s[SHRINKING]) / scaleInMs;
+                const size = scale * grown * grown * (3 - 2 * grown) * left * left * (3 - 2 * left);
+                const m = 16 * i;
+                // Columns: right-handed side (up x heading), up, heading, position.
+                matrices[m] = (s[UY] * s[FZ] - s[UZ] * s[FY]) * size;
+                matrices[m + 1] = (s[UZ] * s[FX] - s[UX] * s[FZ]) * size;
+                matrices[m + 2] = (s[UX] * s[FY] - s[UY] * s[FX]) * size;
+                matrices[m + 3] = 0;
+                matrices[m + 4] = s[UX] * size;
+                matrices[m + 5] = s[UY] * size;
+                matrices[m + 6] = s[UZ] * size;
+                matrices[m + 7] = 0;
+                matrices[m + 8] = s[FX] * size;
+                matrices[m + 9] = s[FY] * size;
+                matrices[m + 10] = s[FZ] * size;
+                matrices[m + 11] = 0;
+                matrices[m + 12] = s[PX];
+                matrices[m + 13] = s[PY];
+                matrices[m + 14] = s[PZ];
+                matrices[m + 15] = 1;
+                swim[3 * i] = s[PHASE];
+                swim[3 * i + 1] = s[AMPLITUDE];
+                swim[3 * i + 2] = s[BEND];
             }
-            if (s[SHRINKING] >= scaleInMs) {
-                continue;
+            if (pass === 0) {
+                swimming.set(type, n);
             }
-            const i = n++;
-            // Growing in and shrinking away follow the same curve.
-            const grown = Math.min(1, s[AGE] / scaleInMs);
-            const left = 1 - Math.max(0, s[SHRINKING]) / scaleInMs;
-            const size = scale * grown * grown * (3 - 2 * grown) * left * left * (3 - 2 * left);
-            const m = 16 * i;
-            // Columns: right-handed side (up x heading), up, heading, position.
-            matrices[m] = (s[UY] * s[FZ] - s[UZ] * s[FY]) * size;
-            matrices[m + 1] = (s[UZ] * s[FX] - s[UX] * s[FZ]) * size;
-            matrices[m + 2] = (s[UX] * s[FY] - s[UY] * s[FX]) * size;
-            matrices[m + 3] = 0;
-            matrices[m + 4] = s[UX] * size;
-            matrices[m + 5] = s[UY] * size;
-            matrices[m + 6] = s[UZ] * size;
-            matrices[m + 7] = 0;
-            matrices[m + 8] = s[FX] * size;
-            matrices[m + 9] = s[FY] * size;
-            matrices[m + 10] = s[FZ] * size;
-            matrices[m + 11] = 0;
-            matrices[m + 12] = s[PX];
-            matrices[m + 13] = s[PY];
-            matrices[m + 14] = s[PZ];
-            matrices[m + 15] = 1;
-            swim[3 * i] = s[PHASE];
-            swim[3 * i + 1] = s[AMPLITUDE];
-            swim[3 * i + 2] = s[BEND];
         }
         return n;
     }
@@ -833,6 +889,8 @@ export function createEntityMotion(options = {}) {
         write,
         /** Entities of `type` in the newest frame. */
         count: (type) => groups.get(type)?.length ?? 0,
+        /** How many rows of the last write() of `type` are not shrinking away: they come first. */
+        alive: (type) => swimming.get(type) ?? 0,
         /** The most write() can draw of `type`: those in the newest frame and those still on their way out. */
         drawable: (type) => (groups.get(type)?.length ?? 0) + (leaving.get(type)?.length ?? 0),
         /**

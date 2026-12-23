@@ -990,7 +990,7 @@ function drawEntities(now) {
         // An entity on its way from one leaf to the next is between their boxes: the nearest one reaches to it.
         for (let i = 0; i < entitySpecies.length; i++) {
             const species = entitySpecies[i];
-            entityBoxes.cover(species.mesh.instanceMatrix.array, species.mesh.count, entityMotion.count(species.type), scale);
+            entityBoxes.cover(species.mesh.instanceMatrix.array, entityMotion.alive(species.type));
         }
     }
 

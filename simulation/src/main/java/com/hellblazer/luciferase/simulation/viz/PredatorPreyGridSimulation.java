@@ -157,9 +157,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private static final float      MAX_WORLD_SIZE   = 1 << 20;
     /**
      * The simulated time of one tick, in milliseconds. A constant: playback speed changes how often a tick runs, not what
-     * it covers. It is also the longest step the demo's behaviours hold to their design at: at 100 ms the share of prey
-     * bursting is about a quarter lower than at 50 ms and below (Luciferase-rfxk9), so do not raise it past
-     * {@code PreyBehavior}'s nominal tick. {@code DemoBehaviourPropertiesTest} asserts that.
+     * it covers. It is {@code PreyBehavior}'s nominal tick, the longest step the demo's behaviours are tested at
+     * (Luciferase-rfxk9); {@code DemoBehaviourPropertiesTest} asserts it is not raised past that.
      */
     public static final long        TICK_MS          = 50L;
     public static final int         PROBE_INTERVAL   = 100;

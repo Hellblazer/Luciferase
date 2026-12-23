@@ -726,7 +726,7 @@ class DemoBehaviourPropertiesTest {
         assertEquals(coarse, fine, 0.35 * coarse, "at 10 ms as at 50 ms");
     }
 
-    /** Above the nominal tick the share above does depend on the step (about a quarter lower at 100 ms). */
+    /** The behaviour is tested at steps up to the nominal tick and not above it, so the demo does not step further. */
     @Test
     void theDemosStepIsNoLongerThanTheBehaviourHoldsAt() {
         assertTrue(PredatorPreyGridSimulation.TICK_MS / 1000.0f <= PreyBehavior.NOMINAL_TICK,

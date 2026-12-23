@@ -826,8 +826,107 @@ class PredatorPreyGridPageMotionTest {
         }
     }
 
+    /** 100 frames 50 ms apart, then {@code first} (JS statements that push arrivals and move {@code t}). */
+    private static String after(String first) {
+        return "const a = []; for (let k = 0; k < 100; k++) a.push(1000 + 50 * k); let t = a[99]; " + first;
+    }
+
     @Test
-    void aPermanentSlowDownIsTakenUpWithinASecond() {
+    void aJitteredStreamAfterAPauseIsPlayedEvenly() {
+        // A pause opens a backlog window. These gaps average 50 ms and never give two of the stream's own in a row, so
+        // the mean of the last few is what closes it.
+        for (var pattern : new String[] { "[30, 70]", "[30, 30, 90]" }) {
+            for (int pause : new int[] { 1900, 5000 }) {
+                motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
+                var arrival = "(() => { " + after("const p = " + pattern + "; t += " + pause + "; "
+                              + "for (let k = 100; k < 400; k++) { a.push(t); t += p[(k - 100) % p.length]; }")
+                              + " return (k) => a[k]; })()";
+                assertEvenAfter(play("{ frames: 400, arrival: " + arrival + ", entities: one((k) => [2 * k, 0, 0]) }"),
+                                1000 + 50 * 99 + pause + 1500, 0.95, 1.05, pattern + " after " + pause);
+            }
+        }
+    }
+
+    @Test
+    void aStreamThatStaysFasterAfterAPauseIsPlayedEvenlyAtItsRate() {
+        // 40 ms a frame after a 5 s pause: the backlog window runs its 30 s, and the display moves at 50/40 throughout.
+        var arrival = "(() => { " + after("t += 5000; for (let k = 100; k < 700; k++) { a.push(t); t += 40; }")
+                      + " return (k) => a[k]; })()";
+        assertEvenAfter(play("{ frames: 700, arrival: " + arrival + ", entities: one((k) => [2 * k, 0, 0]) }"),
+                        1000 + 50 * 99 + 5000 + 1500, 1.22, 1.28, "40 ms");
+    }
+
+    @Test
+    void theBacklogWindowAfterALongPauseEndsWithinAMinute() {
+        // Six times a 15 s pause is 90 s. The stream that stays at 30 ms a frame is taken up after 60 s at the latest.
+        var arrival = "(() => { " + after("t += 15000; for (let k = 100; k < 2500; k++) { a.push(t); t += 30; }")
+                      + " return (k) => a[k]; })()";
+        var renders = play("{ frames: 2500, hz: 30, arrival: " + arrival + ", entities: one((k) => [2 * k, 0, 0]) }");
+        double resumed = 1000 + 50 * 99 + 15000;
+        int checked = 0;
+        for (var r : renders) {
+            if (r.now() < resumed + 62000) {
+                continue;
+            }
+            assertEquals(30, r.interval(), 1.5, "interval at " + r.now());
+            checked++;
+        }
+        assertTrue(checked > 200, "renders checked: " + checked);
+    }
+
+    @Test
+    void framesRightBehindLateOnesAreNotTakenForAFasterStream() {
+        // Three frames 180 ms apart, then what the server owes, 30 ms apart.
+        var arrival = "(() => { " + after("for (let k = 0; k < 3; k++) a.push(t += 180); "
+                      + "for (let k = 103; k < 300; k++) a.push(t = Math.max(t + 30, 1000 + 50 * k));")
+                      + " return (k) => a[k]; })()";
+        assertNotTakenUp(play("{ frames: 300, arrival: " + arrival + ", entities: one((k) => [2 * k, 0, 0]) }"),
+                         1000 + 50 * 99 + 540);
+    }
+
+    @Test
+    void theQueueOfASlowSpellIsNotTakenForAFasterStream() {
+        // Thirty frames 64 ms apart put the display behind; the catch-up at 28 ms a frame arrives behind the clock, not
+        // ahead of it, so it is a queue and not a faster stream.
+        var arrival = "(() => { " + after("for (let k = 0; k < 30; k++) a.push(t += 64); "
+                      + "for (let k = 130; k < 400; k++) a.push(t = Math.max(t + 28, 1000 + 50 * k));")
+                      + " return (k) => a[k]; })()";
+        assertNotTakenUp(play("{ frames: 400, arrival: " + arrival + ", entities: one((k) => [2 * k, 0, 0]) }"),
+                         1000 + 50 * 99 + 30 * 64);
+    }
+
+    private static void assertEvenAfter(Render[] renders, double from, double slowest, double fastest, String what) {
+        double nominal = RENDER_MS / 25;
+        int checked = 0;
+        for (int i = 1; i < renders.length; i++) {
+            if (renders[i].now() < from) {
+                continue;
+            }
+            double speed = (renders[i].head() - renders[i - 1].head()) / nominal;
+            assertTrue(speed > slowest && speed < fastest, what + " at " + renders[i].now() + ": speed " + speed);
+            checked++;
+        }
+        assertTrue(checked > 300, what + ": renders checked " + checked);
+    }
+
+    /** The running interval stays near 50 ms and the display never runs at much over half as fast again. */
+    private static void assertNotTakenUp(Render[] renders, double from) {
+        double nominal = RENDER_MS / 25;
+        int checked = 0;
+        for (int i = 1; i < renders.length; i++) {
+            if (renders[i].now() < from) {
+                continue;
+            }
+            assertTrue(renders[i].interval() > 45, "interval at " + renders[i].now() + ": " + renders[i].interval());
+            double speed = (renders[i].head() - renders[i - 1].head()) / nominal;
+            assertTrue(speed < 1.75, "speed at " + renders[i].now() + ": " + speed);
+            checked++;
+        }
+        assertTrue(checked > 300, "renders checked: " + checked);
+    }
+
+    @Test
+    void aPermanentSlowDownIsTakenUpWithin1300Ms() {
         // The server falls behind for good at frame 60: the same two ticks a frame, but further apart.
         for (int gap : new int[] { 70, 100, 150, 200 }) {
             motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
