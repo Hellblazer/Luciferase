@@ -601,6 +601,17 @@ class BucketSchedulerEventDrivenTest {
         }
     }
 
+    /** shutdown() stops the controller, and one started again at once would lose the restarted run's first poll. */
+    @Test
+    void aShutDownSchedulerDoesNotStartAgain() {
+        scheduler.start();
+        awaitMorePolls();
+        scheduler.shutdown();
+
+        assertThatThrownBy(scheduler::start).isInstanceOf(IllegalStateException.class);
+        assertThat(scheduler.isRunning()).isFalse();
+    }
+
     /** A callback that stops the scheduler is not waited for by its own stop(), and the scheduler restarts. */
     @Test
     void aPollMayStopItsOwnScheduler() throws Exception {

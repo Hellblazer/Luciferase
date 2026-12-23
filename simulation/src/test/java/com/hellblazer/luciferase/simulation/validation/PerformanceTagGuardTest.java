@@ -64,14 +64,6 @@ class PerformanceTagGuardTest {
         "BubbleEntityStorePerformanceTest",
         "Split: the wall-clock bounds are separate @Tag(\"performance\") methods and the other methods check the ids "
         + "returned, so they stay in the default run and the class cannot carry the tag.",
-        "OctreeBuilderBenchmark",
-        "Split: the latency gates are a @Tag(\"performance\") method; the other method checks voxel coordinates and "
-        + "stays in the default run.",
-        "RegionStreamerBatchingBenchmark",
-        "It asserts frame counts and buffer state and no time bound; simulation runs it in the default build.",
-        "RegionStreamerPoolingBenchmark",
-        "It asserts pool borrow, return and allocation counts and no time bound; simulation runs it in the default "
-        + "build.",
         "GhostPhysicsPerformanceTest",
         "Split: the latency bound is the @Tag(\"performance\") testPerformanceTarget; the other methods check metric "
         + "counts and stay in the default run.");

@@ -105,6 +105,7 @@ public class BucketScheduler<ID extends EntityID, Content> {
     private final com.hellblazer.primeMover.controllers.RealTimeController controller;
     private final BucketSchedulerEntity entity;
     private volatile boolean    running  = false;
+    private boolean             shutDown;    // shutdown() was called: the controller is not started again
     private volatile EventChain chain;       // the polls of the last start()
     private volatile Duration   stopWait = Duration.ofSeconds(2);
     private volatile LongSupplier wallNanos = () -> Clock.system().nanoTime(); // the time the controller runs on
@@ -164,8 +165,14 @@ public class BucketScheduler<ID extends EntityID, Content> {
      * <p>
      * A start after a {@link #stop()} takes up the bucket the scheduler was on. A wait for neighbors that the stop
      * cut short begins again in full.
+     *
+     * @throws IllegalStateException after {@link #shutdown()}, which stops the controller: one started again right
+     * after a stop can lose the first event it takes ({@link EventChain})
      */
     public synchronized void start() {
+        if (shutDown) {
+            throw new IllegalStateException("BucketScheduler has been shut down");
+        }
         if (running) {
             return;
         }
@@ -239,10 +246,13 @@ public class BucketScheduler<ID extends EntityID, Content> {
     }
 
     /**
-     * Stop the scheduler and its controller. The controller is stopped once no poll is queued on it or in flight; one
+     * Stop the scheduler and its controller, for good. The controller is stopped once no poll is queued on it or in flight; one
      * that takes over two seconds, or a call made from within a poll, leaves it running with nothing to do.
      */
     public void shutdown() {
+        synchronized (this) {
+            shutDown = true;
+        }
         stop();
         var ending = chain;
         if (ending != null && ending.awaitEnd(stopWait)) {
