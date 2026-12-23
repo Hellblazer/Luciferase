@@ -628,54 +628,39 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     }
     
     /**
-     * Find K nearest neighbors using hierarchical optimization
+     * Find the K nearest neighbors over all the levels. The search is position-based, as an index's
+     * k-nearest-neighbour search is: an entity with bounds is measured to its position, not to its box.
+     *
+     * @return up to k entity IDs, nearest first; empty when k is 0
+     * @throws IllegalArgumentException if k is negative
      */
     public List<ID> hierarchicalKNN(Point3f queryPoint, int k) {
-        // Start with coarse level for initial candidates
+        if (k < 0) {
+            throw new IllegalArgumentException("k must not be negative: " + k);
+        }
+        if (k == 0) {
+            return new ArrayList<>();
+        }
         // a list, not a map by distance: entities at one distance are all candidates
         var candidates = new ArrayList<Map.Entry<Float, ID>>();
         var seen = new HashSet<ID>();
-        
-        // Query progressively finer levels
-        for (int level = 0; level < hierarchyConfig.maxLevels; level++) {
-            var levelData = levels.get(level);
-            
-            // Query this level
+
+        for (var levelData : levels) {
             for (var treeId : levelData.treeIds) {
                 var tree = getTree(treeId);
                 if (tree != null) {
-                    var results = tree.getSpatialIndex().kNearestNeighbors(queryPoint, k * 2, Float.MAX_VALUE);
-                    
-                    // Add to candidates with distance
-                    for (var id : results) {
+                    for (var id : tree.getSpatialIndex().kNearestNeighbors(queryPoint, k, Float.MAX_VALUE)) {
                         if (seen.add(id)) {
                             var position = tree.getSpatialIndex().getEntityPosition(id);
                             if (position != null) {
-                                float distance = queryPoint.distance(position);
-                                candidates.add(Map.entry(distance, id));
+                                candidates.add(Map.entry(queryPoint.distance(position), id));
                             }
                         }
                     }
                 }
             }
-            
-            // Check if we have enough good candidates
-            if (candidates.size() >= k * 2) {
-                // Check if remaining levels could have closer entities
-                candidates.sort(Map.Entry.comparingByKey());
-                var kthDistance = candidates.get(Math.min(k, candidates.size() - 1)).getKey();
-                
-                // If next level's minimum distance is greater than kth distance, we can stop
-                if (level + 1 < hierarchyConfig.maxLevels) {
-                    float nextLevelMinDist = levels.get(level + 1).minDistance;
-                    if (nextLevelMinDist > kthDistance) {
-                        break;
-                    }
-                }
-            }
         }
-        
-        // Return top K
+
         candidates.sort(Map.Entry.comparingByKey());
         return candidates.stream()
             .limit(k)

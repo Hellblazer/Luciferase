@@ -95,7 +95,9 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     /**
-     * Find the K nearest neighbors to a point across the entire forest.
+     * Find the K nearest neighbors to a point across the entire forest. The search is position-based, as an index's
+     * k-nearest-neighbour search is: an entity with bounds is measured to its position, not to its box, and
+     * {@code maxDistance} limits that distance.
      *
      * @param queryPoint the query point
      * @param k the number of neighbors to find

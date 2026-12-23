@@ -8,12 +8,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * Entities at one distance from the query point are all neighbours of it.
+ * The hierarchical k-nearest-neighbour search: entities at one distance are all neighbours, the nearest entity is found
+ * whatever level it is on, and the edges of k.
  *
  * @author hal.hildebrand
  */
@@ -37,5 +40,27 @@ class HierarchicalForestTiedDistanceTest {
         assertEquals(Set.of(new LongEntityID(2), new LongEntityID(3)), Set.copyOf(nearest.subList(2, 4)));
         assertEquals(new LongEntityID(4), nearest.get(1));
         assertEquals(3, forest.hierarchicalKNN(query, 3).size());
+    }
+
+    @Test
+    void theNearestIsFoundOnAFinerLevelThanTheFirstCandidates() {
+        var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(new SequentialLongIDGenerator());
+        forest.insertAtLevel(new LongEntityID(1), "ten", new Point3f(1010, 1000, 1000), 0, null);
+        forest.insertAtLevel(new LongEntityID(2), "twenty", new Point3f(1020, 1000, 1000), 0, null);
+        forest.insertAtLevel(new LongEntityID(3), "one", new Point3f(1001, 1000, 1000), 1, null);
+
+        var query = new Point3f(1000, 1000, 1000);
+        assertEquals(List.of(new LongEntityID(3)), forest.hierarchicalKNN(query, 1));
+        assertEquals(List.of(new LongEntityID(3), new LongEntityID(1)), forest.hierarchicalKNN(query, 2));
+    }
+
+    @Test
+    void noNeighboursAreAskedForAndFewerThanNoneIsRefused() {
+        var forest = new HierarchicalForest<MortonKey, LongEntityID, String>(new SequentialLongIDGenerator());
+        var query = new Point3f(1000, 1000, 1000);
+        assertEquals(List.of(), forest.hierarchicalKNN(query, 0), "an empty forest");
+        forest.insertAtLevel(new LongEntityID(1), "a", new Point3f(1010, 1000, 1000), 0, null);
+        assertEquals(List.of(), forest.hierarchicalKNN(query, 0));
+        assertThrows(IllegalArgumentException.class, () -> forest.hierarchicalKNN(query, -1));
     }
 }
