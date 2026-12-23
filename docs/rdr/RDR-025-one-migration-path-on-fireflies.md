@@ -565,13 +565,13 @@ Applying a batch follows fixed rules:
    a run, close the node's current run, make this one current and record its
    padding mark. Any other batch counts only if its run is the current one. Then
    apply its placement entries, by the rules under "The placement map".
-2. For each move, compare the version with the map. An entity that is not in
-   the map has version 0 and belongs to the node that created it. That is the
-   source of its first move, and the new entry records it as the creator. If the
+2. For each move, compare the version with the map. An entity that is not in the
+   map has version 0 and belongs to the node that created it. That is the source
+   of its first move, and the new entry records it as the creator. If the
    version matches, the source is the owner, the target node hosts the target
-   bubble in the placement map, and a `source_run` in the move is still the
-   source's current run, set the new owner and bubble, store the snapshot and
-   add one to the version. If not, skip the move.
+   bubble in the placement map and has no padding mark, and a `source_run` in
+   the move is still the source's current run, set the new owner and bubble,
+   store the snapshot and add one to the version. If not, skip the move.
 3. For each removal, check that the version matches and that the batch comes
    from the owner, then replace the entry by a tombstone with the version one
    higher. A tombstone has no owner, so rule 2 skips every later move of the
@@ -668,10 +668,10 @@ it counts padding members like any other.
   `TetreeBubbleGrid` gives each new bubble a random one (`:178`, `:421`).
 - *Check.* The seed leaves out padding members by the deployment's list, and the
   mark in the map shows what each node says of itself. The two are compared when
-  a seed is applied and when a batch 0 is, since either can come first. If a
-  bubble is placed on a node with the mark, every node reports it and no node
-  runs the bubble. The deployment corrects its list, or that node's setting, and
-  starts again.
+  a seed is applied and when a batch 0 is, since either can come first, and
+  after a checkpoint is restored. If a bubble is placed on a node with the mark,
+  every node reports it and no node runs the bubble. The deployment corrects its
+  list, or that node's setting, and starts again.
 - *Change.* A view change does nothing to the map. The only change that this
   RDR makes is the one in an operator's reassignment, where the entry also holds
   the lost node and its `source_run`. It is skipped if that run has changed, if
@@ -701,7 +701,7 @@ local, and it gives the guarantee that matters:
   is not in the map and this node created it and has not rejected it; only if
   none of its own undecided batches holds a move or a removal of the entity at
   its current version; and only if the placement map gives the entity's bubble
-  to this node.**
+  to this node, which has no padding mark there.**
 
 The second and third conditions apply in a world with a log. In one without,
 nothing is transferred, and a node runs the entities of the bubbles that its
@@ -965,12 +965,19 @@ memory as well, and a new log for a new world is consistent. Restarting from
 stored blocks waits for the fix in Delos. Until then a node deletes its block
 store when it starts.
 
-Whether a start forms a new world or joins one is an input of the deployment. A
-node does not work it out from what it finds. For a new world, every genesis
-member is started with that input and the list of genesis members with the
-padding members marked, and CHOAM's `generateGenesis` is set from it. Every
-other start is a join, a restart included. After a full stop the deployment
-starts the nodes as a new world.
+Whether a start forms a new world or joins one is an input of the deployment,
+and so are whether the world has a log and whether this node is a padding
+member. A node does not work any of it out from what it finds. For a new world,
+every genesis member is started with that input and the list of genesis members
+with the padding members marked, and CHOAM's `generateGenesis` is set from it.
+Every other start is a join, a restart included. After a full stop the
+deployment starts the nodes as a new world.
+
+A world of fewer than four genesis members has no log. In such a world CHOAM is
+not started and `generateGenesis` is set on no node, and a node that joins it is
+given the same input. Otherwise a log could begin when a fourth member joins:
+with the flag set, a started CHOAM forms a genesis once its context has as many
+members as rings (Delos `support/CombinerFSM.java:147-167`; read, not run).
 
 #### Reassigning a lost node's entities
 
@@ -1074,20 +1081,22 @@ shrinks below four as well. It stops new moves to another node. A node still
 submits an undecided batch again, and still submits a withdrawal or a removal,
 in case the log decides them.
 
-A world is started with a log or without one, and stays that way. When a fourth
-member joins a cluster that runs without a log, transfers stay refused. A log
-begun there would need a seed that places every bubble on the node that already
-hosts it, and no node can write one: each knows only the bubbles of its own
-configuration. The entities of such a world also have identifiers that can
-repeat (see "Entity identifiers"). To get transfers, the cluster is stopped and
-started as a new world with four members or more.
+A world is started with a log or without one, by the deployment's input (see
+"Restart"), and stays that way. When a fourth member joins a cluster that runs
+without a log, transfers stay refused. A log begun there would need a seed that
+places every bubble on the node that already hosts it, and no node can write
+one: each knows only the bubbles of its own configuration. The entities of such
+a world also have identifiers that can repeat (see "Entity identifiers"). To get
+transfers, the cluster is stopped and started as a new world with four members
+or more.
 
 A deployment that needs transfers on fewer than four machines can add padding
 members, which host no bubbles, on any of the machines. That is a choice at
 deployment. A padding member says that it is one in its batch 0, and the seed
-places no bubble on it. Its failure mode: with two of four members on one
-machine, losing that machine leaves two, and transfers stop until members are
-back. The entities on the other machines keep running.
+places no bubble on a padding member that the deployment's list marks. Its
+failure mode: with two of four members on one machine, losing that machine
+leaves two, and transfers stop until members are back. The entities on the other
+machines keep running.
 
 #### Where transfers meet RDR-024
 
@@ -1480,11 +1489,12 @@ checkpoint form and the scripted log. With them, as pure logic, two functions
 that phase 3 calls and does not write again:
 
 - *May the node run this entity, and if not, why?* An undecided move or removal,
-  a bubble placed elsewhere, another owner, a rejected identifier, or a first
-  batch that is not applied yet. Inputs: whether the world has a log, the node's
-  identifier and whether its first batch is applied, the two maps, the node's
-  undecided batches, whether the node created the entity since it started, the
-  identifiers it has rejected, and the cell of the bubble that holds the entity.
+  a bubble placed elsewhere, another owner, a rejected identifier, the node's
+  padding mark, or a first batch that is not applied yet. Inputs: whether the
+  world has a log, the node's identifier and whether its first batch is applied,
+  the two maps, the node's undecided batches, whether the node created the
+  entity since it started, the identifiers it has rejected, and the cell of the
+  bubble that holds the entity.
 - *What does the node submit now?* A new batch; an undecided one again, each
   time its submission ends, until the map records it as applied or its run as
   closed; a withdrawal; or an empty batch for a tombstone. Inputs: the same,
@@ -1526,10 +1536,12 @@ code, next to the CHOAM implementation of `OwnershipLog`, because
 `TwoNodeExample` and `SimpleMigrationNode` are in `src/main` and cannot use one
 from the integration tests. It gives a process an identity on disk, which it
 locks while it runs and reuses at a restart, the choice between a new world and
-joining one, the addresses of the other members, and the list of genesis members
-with the padding members marked, and starts its Fireflies view and CHOAM over
-gRPC. The integration tests choose loopback ports at run time and pass them in.
-`NodeBootstrap` does not change before phase 4, which calls this class.
+joining one and between a world with a log and without, whether the node is a
+padding member, the addresses of the other members, and the list of genesis
+members with the padding members marked, and starts its Fireflies view over
+gRPC, and CHOAM if the world has a log. The integration tests choose loopback
+ports at run time and pass them in. `NodeBootstrap` does not change before phase
+4, which calls this class.
 
 When all of that passes, R1 to R9 and R11 leave the tree (R1 as described under
 "Path 2"), and R10 if the owner has approved it by then. Their tests go with
@@ -1544,13 +1556,14 @@ In `NodeBootstrap`, through the bootstrap of phase 3: the Fireflies view and
 CHOAM on one router and one identity (CHOAM's genesis casts its member to
 `ControlledIdentifierMember`, `support/GenesisFormation.java:56`); that identity
 made at the first start and read from disk at every later one, with its keys,
-KERL and identifier in the node's directory; four or more members; the input
-that says whether a start forms a new world or joins one; view changes to CHOAM
-in the order that E6 finds; the address of each member; and the list of genesis
-members with the padding members marked, which the seed needs. A deployment on
-fewer than four machines adds padding members (D9). `NodeBootstrap` then starts
-the node of phase 3, its tick and the operator's entry point on a port from the
-deployment; none of the three is built in phase 4.
+KERL and identifier in the node's directory; four or more members; the inputs
+that say whether a start forms a new world or joins one, whether the world has a
+log and whether the node is a padding member; view changes to CHOAM in the order
+that E6 finds; the address of each member; and the list of genesis members with
+the padding members marked, which the seed needs. A deployment on fewer than
+four machines adds padding members (D9). `NodeBootstrap` then starts the node of
+phase 3, its tick and the operator's entry point on a port from the deployment;
+none of the three is built in phase 4.
 
 ### After this plan
 
@@ -1589,10 +1602,12 @@ Invariants, stated so that a test can check them after every step:
   while the lost node still runs (D10).
 - **I2**: an entity that is in the map and was not removed is run by one node,
   or frozen at the owner by an undecided batch, or frozen for placement at the
-  owner without one, or owned in the map by a node that has not caught up or is
-  absent, with its snapshot in the map. An entity that is not in the map is run
-  or frozen by its creator until that node stops, and is then lost (D6) unless a
-  queued batch still moves it. A duplicate is rejected and reported.
+  owner without one, or owned in the map by a node that has not caught up, is
+  absent or has the padding mark, with its snapshot in the map. An entity that
+  is not in the map is run or frozen by its creator, or held there and not run
+  if the creator has the padding mark, until that node stops, and is then lost
+  (D6) unless a queued batch still moves it. A duplicate is rejected and
+  reported.
 - **I3**: once the nodes run and the log accepts submissions, and while four
   members remain and the target of each move is in the view, every batch is
   applied or belongs to a closed run, and no entity stays frozen, by a batch or
@@ -1800,11 +1815,12 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   criticals".
   - *Proposed realisation.* Which node hosts a bubble is a fact in the log,
     apart from the resolver. The resolver seeds it once, at genesis, over the
-    members that are not padding, and the first seed in the log wins. Neither
-    the seed nor a reassignment places a bubble on a padding member. A view
-    change does not alter it. No bubble moves in this RDR (D12) with one
-    exception: an operator's reassignment gives the lost node's bubbles, along
-    with its entities (D10), to the receiving node.
+    members that are not padding, and the first seed in the log wins. The seed
+    places no bubble on a padding member that the deployment's list marks, and a
+    reassignment none on a node with the padding mark. A view change does not
+    alter it. No bubble moves in this RDR (D12) with one exception: an
+    operator's reassignment gives the lost node's bubbles, along with its
+    entities (D10), to the receiving node.
 - **D16. Removal.** "design in the three significants too".
   - *Proposed realisation.* Removing an entity that is in the ownership map
     leaves a tombstone there, and an undecided removal freezes the entity at its
