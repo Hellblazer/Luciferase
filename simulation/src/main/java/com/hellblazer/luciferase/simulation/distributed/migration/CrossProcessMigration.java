@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
@@ -42,6 +43,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.stream.Stream;
 
 /**
  * Cross-process entity migration orchestrator using 2PC protocol.
@@ -125,6 +127,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     private final        Map<UUID, Attempt>    attempts              = new ConcurrentHashMap<>();
     // Ended attempts whose callers are still being told
     private final        java.util.Set<Attempt> concluding           = ConcurrentHashMap.newKeySet();
+    // Threads in a stop() that a caller's callback made: what they are telling is not told until that stop() returns
+    private final        java.util.Set<Thread>  stoppingFromCallback = ConcurrentHashMap.newKeySet();
     // Set by stop(): no migration is accepted after it
     private volatile     boolean               stopped;
     private volatile     Thread                cleanupThread;
@@ -250,11 +254,26 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      * <p>
      * It also waits, within the same bound, for the futures of an ended migration to have been completed. It does not
      * wait for that when a callback of one of those futures is what called it: the migration's other futures complete
-     * when the callback returns.
+     * when the callback returns. Nor does such a call wait for a migration whose own callback is in stop() too.
      */
     public void stop() {
+        var thread = Thread.currentThread();
+        var fromCallback = Stream.concat(attempts.values().stream(), concluding.stream())
+                                 .anyMatch(attempt -> attempt.tellers.contains(thread));
+        // Said before anything is waited for, so of two such calls at least one sees the other
+        var entered = fromCallback && stoppingFromCallback.add(thread);
+        try {
+            end(fromCallback);
+        } finally {
+            if (entered) {
+                stoppingFromCallback.remove(thread);
+            }
+        }
+    }
+
+    private void end(boolean fromCallback) {
         stopped = true;
-        endAttempts();
+        endAttempts(fromCallback);
         if (controller != null) {
             controller.stop();
         }
@@ -335,7 +354,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         }
     }
 
-    private void endAttempts() {
+    private void endAttempts(boolean fromCallback) {
         for (var attempt : attempts.values()) {
             if (!attempt.outcome.isDone()) {
                 abandon(attempt, GiveUp.STOPPED);  // if it has not started
@@ -344,8 +363,11 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         // What is left is running, or has ended and is being recorded or told
         var unfinished = new java.util.HashSet<>(attempts.values());
         unfinished.addAll(concluding);
-        // If a callback of one of these futures called us, it is told when that callback returns, not before
-        unfinished.removeIf(attempt -> attempt.tellers.contains(Thread.currentThread()));
+        // If a callback of one of these futures called us, it is told when that callback returns, not before. The same
+        // goes for one whose own callback is in stop(), and two such calls must not wait for each other
+        var thread = Thread.currentThread();
+        unfinished.removeIf(attempt -> attempt.tellers.contains(thread)
+                                       || fromCallback && !Collections.disjoint(attempt.tellers, stoppingFromCallback));
         try {
             CompletableFuture.allOf(unfinished.stream().map(a -> a.told).toArray(CompletableFuture[]::new))
                              .get(stopWaitMs, TimeUnit.MILLISECONDS);

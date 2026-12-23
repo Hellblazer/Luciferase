@@ -60,6 +60,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class CrossProcessMigrationEndingTest {
 
     private static final String ENTITY     = "ending-entity";
+    private static final String OTHER_ENTITY = "other-entity";
     private static final String STOPPED    = "COORDINATOR_STOPPED";
     private static final String ORPHANED   = "ORPHANED_CLEANUP";
     private static final long   ORPHAN_AGE = 5 * 60_000L;
@@ -263,6 +264,89 @@ class CrossProcessMigrationEndingTest {
                 telling.get().interrupt(); // ends the wait, so that a failure here does not stall the class
             }
         }
+    }
+
+    /**
+     * Two migrations' callbacks, on two threads, each call stop(). Neither migration is told of until its own callback
+     * returns, so the two calls must not wait for each other.
+     */
+    @Test
+    void stopsFromCallbacksOnTwoThreadsDoNotWaitForEachOther() throws Exception {
+        migration.setStopWaitForTesting(600_000L);
+        a.put(OTHER_ENTITY);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.onAdd = () -> block(inAdd, release);
+        var running = migration.migrate(ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var queued = migration.migrate(OTHER_ENTITY, a, b);
+        var onController = new StopInCallback(running);
+        var onOrphanPass = new StopInCallback(queued);
+        release.countDown();
+        assertTrue(onController.entered.await(60, TimeUnit.SECONDS));
+        clock.advance(ORPHAN_AGE + 1);
+        new Thread(migration::triggerOrphanCleanupForTesting, "orphan-pass").start();
+        try {
+            assertTrue(onOrphanPass.entered.await(60, TimeUnit.SECONDS));
+            onController.go.countDown();
+            poll(() -> onController.parked() || onController.done());
+            assertTrue(onController.parked(), "it waits for the other migration, which nothing is holding yet");
+
+            onOrphanPass.go.countDown();
+
+            poll(() -> onController.done() && onOrphanPass.done() || onController.parked() && onOrphanPass.parked());
+            assertTrue(onController.done() && onOrphanPass.done(), "each stop() waited for the other's migration");
+        } finally {
+            onController.abandon();
+            onOrphanPass.abandon();
+        }
+    }
+
+    /** Only a stop() made from a callback passes over another's: one made from outside waits for both. */
+    @Test
+    void stopFromOutsideWaitsForAMigrationWhoseCallbackIsInStop() throws Exception {
+        migration.setStopWaitForTesting(600_000L);
+        a.put(OTHER_ENTITY);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.onAdd = () -> block(inAdd, release);
+        var running = migration.migrate(ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var id = UUID.randomUUID();
+        var queued = migration.migrate(id, OTHER_ENTITY, a, b);
+        var holding = new CountDownLatch(1);
+        var letRunningGo = new CountDownLatch(1);
+        running.whenComplete((result, exception) -> block(holding, letRunningGo));
+        var telling = new AtomicReference<Thread>();
+        var stopReturned = new CountDownLatch(1);
+        var letQueuedGo = new CountDownLatch(1);
+        // registered after the first caller of this id, so it runs before that caller is told
+        migration.migrate(id, OTHER_ENTITY, a, b).whenComplete((result, exception) -> {
+            telling.set(Thread.currentThread());
+            migration.stop();
+            block(stopReturned, letQueuedGo);
+        });
+        release.countDown();
+        assertTrue(holding.await(60, TimeUnit.SECONDS));
+        clock.advance(ORPHAN_AGE + 1);
+        new Thread(migration::triggerOrphanCleanupForTesting, "orphan-pass").start();
+        var outside = new Thread(migration::stop, "stopper");
+        try {
+            poll(() -> telling.get() != null && blockedInGet(telling.get()));
+            outside.start();
+            poll(() -> blockedInGet(outside));
+
+            letRunningGo.countDown();
+            assertTrue(stopReturned.await(60, TimeUnit.SECONDS));
+            outside.join(TimeUnit.SECONDS.toMillis(2)); // a stop() that does not wait is over long before this
+
+            assertTrue(outside.isAlive() || queued.isDone(), "stop returned with a caller still to be told");
+        } finally {
+            letRunningGo.countDown();
+            letQueuedGo.countDown();
+        }
+        outside.join(TimeUnit.SECONDS.toMillis(60));
+        assertTrue(queued.isDone());
     }
 
     /**
@@ -939,6 +1023,39 @@ class CrossProcessMigrationEndingTest {
             release.await(60, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /** A future's callback that waits to be let go, and then calls stop(). */
+    private final class StopInCallback {
+        final         CountDownLatch entered  = new CountDownLatch(1);
+        final         CountDownLatch go       = new CountDownLatch(1);
+        private final CountDownLatch returned = new CountDownLatch(1);
+        private volatile Thread      thread;
+
+        StopInCallback(CompletableFuture<MigrationResult> future) {
+            future.whenComplete((result, exception) -> {
+                thread = Thread.currentThread();
+                block(entered, go);
+                migration.stop();
+                returned.countDown();
+            });
+        }
+
+        boolean done() {
+            return returned.getCount() == 0;
+        }
+
+        boolean parked() {
+            return thread != null && blockedInGet(thread);
+        }
+
+        /** End a wait that would otherwise stall the class after a failure. */
+        void abandon() {
+            go.countDown();
+            if (!done() && thread != null) {
+                thread.interrupt();
+            }
         }
     }
 
