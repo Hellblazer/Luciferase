@@ -96,6 +96,9 @@ if (index.removeEntity(enemyId)) {
 `Spatial` is an interface with the records `Spatial.Cube(float originX, float originY, float originZ, float extent)` and
 `Spatial.Sphere(float centerX, float centerY, float centerZ, float radius)`.
 
+On `Octree` and `SFCArrayIndex`, `bounding` tests a cube (which a node must overlap) and a sphere exactly. Any other
+volume is tested by its bounding box, and a node that only touches the box is included.
+
 ```java
 List<ID> room = index.entitiesInRegion(new Spatial.Cube(0, 0, 0, 10));
 

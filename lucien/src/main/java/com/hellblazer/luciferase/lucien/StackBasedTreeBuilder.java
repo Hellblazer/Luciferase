@@ -24,6 +24,7 @@ import org.slf4j.LoggerFactory;
 import javax.vecmath.Point3f;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
  * Stack-based tree builder for efficient bulk construction of spatial indices. Uses iterative depth-first construction
@@ -49,6 +50,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
     private final        List<ID>         insertedIds       = Collections.synchronizedList(new ArrayList<>());
     private              ProgressListener progressListener;
     private              int              maxDepthReached   = 0;
+    private              Consumer<ID>     onNewId;
 
     public StackBasedTreeBuilder(BuildConfig config) {
         this(config, Clock.system());
@@ -87,6 +89,18 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
      */
     public BuildResult buildTree(StackBuilderHost<Key, ID, Content> index, List<Point3f> positions,
                                  List<Content> contents, byte startLevel) {
+        return buildTree(index, positions, contents, startLevel, id -> {
+        });
+    }
+
+    /**
+     * As {@link #buildTree(StackBuilderHost, List, List, byte)}; {@code onNewId} is given each entity id before
+     * anything is stored under it, whether or not the ids are tracked, so that the caller of a build that throws knows
+     * what it may have stored.
+     */
+    public BuildResult buildTree(StackBuilderHost<Key, ID, Content> index, List<Point3f> positions,
+                                 List<Content> contents, byte startLevel, Consumer<ID> onNewId) {
+        this.onNewId = Objects.requireNonNull(onNewId, "onNewId cannot be null");
         var startTime = clock.currentTimeMillis();
         var phaseTimes = new HashMap<String, Long>();
 
@@ -138,6 +152,12 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
         this.progressListener = listener;
     }
 
+    private ID newId(StackBuilderHost<Key, ID, Content> index) {
+        var id = index.getEntityManager().generateEntityId();
+        onNewId.accept(id);
+        return id;
+    }
+
     /**
      * Build tree bottom-up: create all leaf nodes first, then merge upwards
      */
@@ -174,7 +194,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
 
             // Add entities to the node
             for (var entity : nodeEntities) {
-                var id = index.getEntityManager().generateEntityId();
+                var id = newId(index);
                 if (config.isTrackInsertedIds()) {
                     insertedIds.set(entity.originalIndex, id); // ids in input order
                 }
@@ -378,7 +398,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
         });
 
         for (var entity : entities) {
-            var id = index.getEntityManager().generateEntityId();
+            var id = newId(index);
             if (config.isTrackInsertedIds()) {
                 insertedIds.set(entity.originalIndex, id); // ids in input order
             }
@@ -494,7 +514,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
             var entity = frame.entities.get(i);
 
             // Generate ID for entity
-            var id = index.getEntityManager().generateEntityId();
+            var id = newId(index);
 
             // Track inserted ID (only if configured to do so)
             if (config.isTrackInsertedIds()) {

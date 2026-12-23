@@ -19,9 +19,10 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Random;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -154,27 +155,25 @@ class BatchIdTest {
         }
     }
 
+    /** No region can store while another thread holds the lock: each is given up when its time runs out. */
     @Test
-    void aParallelRegionThatTimesOutIsReported() throws InterruptedException {
-        var release = new CountDownLatch(1);
+    void aParallelRegionThatTimesOutIsReported() throws Exception {
         var calls = new AtomicInteger();
-        var index = parallel(() -> {
-            try {
-                release.await(30, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            return new Id(calls.incrementAndGet());
-        }, 100);
+        var index = parallel(() -> new Id(calls.incrementAndGet()), 100);
+        var lockField = AbstractSpatialIndex.class.getDeclaredField("lock");
+        lockField.setAccessible(true);
+        var lock = (ReadWriteLock) lockField.get(index);
+        lock.readLock().lock();
         try {
             var result = index.insertBatchParallel(positions(200), contents(200), (byte) 12);
 
             assertEquals(Collections.nCopies(200, null), result.getInsertedIds());
             assertTrue(result.hasErrors());
-            assertTrue(result.getErrors().getFirst().getMessage().contains("did not finish"),
+            assertTrue(result.getErrors().getFirst().getMessage().contains("did not begin"),
                        result.getErrors().getFirst().getMessage());
+            assertEquals(IntStream.range(0, 200).boxed().toList(), result.getFailedInputs());
         } finally {
-            release.countDown();
+            lock.readLock().unlock();
         }
     }
 

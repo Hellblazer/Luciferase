@@ -41,6 +41,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Tuple3f;
 import javax.vecmath.Vector3f;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
@@ -301,7 +302,7 @@ implements SpatialIndex<Key, ID, Content>,
         lock.readLock().lock();
         try {
             // Must collect results inside lock to avoid concurrent modification
-            var results = spatialRangeQuery(bounds, true).filter(
+            var results = boundingCandidates(bounds).filter(
             entry -> doesNodeIntersectVolume(entry.getKey(), volume)).map(
             entry -> new SpatialIndex.SpatialNode<Key, ID>(entry.getKey(),
                                                            new HashSet<>(entry.getValue().getEntityIds()))).toList();
@@ -975,7 +976,15 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * Parallel bulk insert. RDR-008 P6: delegates to {@code EntityLifecycleManager}. The result's ids are in the order
-     * of the input, with {@code null} for an input that was not inserted.
+     * of the input, with {@code null} for an input that was not inserted; none of those is in the index.
+     *
+     * <p>A batch of fewer than {@code threadCount * taskThreshold} inputs is stored by one {@link #insertBatch} call,
+     * and the lock timeout does not apply to it. In a larger batch a region that has not begun is given up when the
+     * call has made no progress for the lock timeout, and one that has begun is waited for. An interrupt gives up the
+     * regions not yet begun, waits for the rest and leaves the interrupt status set; {@link InterruptedException} is
+     * declared but not thrown. A caller that holds a monitor which a change listener also takes will hang on a batch
+     * large enough to be split. See
+     * {@link ParallelBulkOperations#insertBatchParallel}.
      */
     public ParallelBulkOperations.ParallelOperationResult<ID> insertBatchParallel(List<Point3f> positions,
                                                                                   List<Content> contents, byte level)
@@ -2120,6 +2129,66 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
+     * Whether every point of {@code cube} is in {@code volume}: the containment test of the indices whose cells are
+     * cubes. Each kind of volume is convex, so a cube is in one when its eight corners are.
+     */
+    protected static boolean isCubeContainedIn(Spatial.Cube cube, Spatial volume) {
+        for (var i = 0; i < 8; i++) {
+            var x = cube.originX() + ((i & 1) != 0 ? cube.extent() : 0);
+            var y = cube.originY() + ((i & 2) != 0 ? cube.extent() : 0);
+            var z = cube.originZ() + ((i & 4) != 0 ? cube.extent() : 0);
+            var inside = switch (volume) {
+                case Spatial.Cube other -> x >= other.originX() && y >= other.originY() && z >= other.originZ()
+                                           && x <= other.originX() + other.extent()
+                                           && y <= other.originY() + other.extent()
+                                           && z <= other.originZ() + other.extent();
+                case Spatial.Sphere sphere -> {
+                    var dx = x - sphere.centerX();
+                    var dy = y - sphere.centerY();
+                    var dz = z - sphere.centerZ();
+                    yield dx * dx + dy * dy + dz * dz <= sphere.radius() * sphere.radius();
+                }
+                // the "extent" components of an aabb are its far corner
+                case Spatial.aabb box -> x >= box.originX() && y >= box.originY() && z >= box.originZ()
+                                         && x <= box.extentX() && y <= box.extentY() && z <= box.extentZ();
+                // and those of a parallelepiped are its edge lengths, as VolumeBounds reads them
+                case Spatial.Parallelepiped box -> x >= box.originX() && y >= box.originY() && z >= box.originZ()
+                                                   && x <= box.originX() + box.extentX()
+                                                   && y <= box.originY() + box.extentY()
+                                                   && z <= box.originZ() + box.extentZ();
+                case Spatial.aabt bounds -> bounds.contains(x, y, z);
+                case Spatial.Tetrahedron tet -> isInTetrahedron(tet, x, y, z);
+                default -> false; // a volume of an unknown kind contains nothing
+            };
+            if (!inside) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether the point is on the inner side of each face of the tetrahedron, or on it. */
+    private static boolean isInTetrahedron(Spatial.Tetrahedron tet, float x, float y, float z) {
+        var point = new Point3f(x, y, z);
+        var whole = signedVolume(tet.a(), tet.b(), tet.c(), tet.d());
+        if (whole == 0) {
+            return false; // flat: it contains no cube
+        }
+        return whole * signedVolume(point, tet.b(), tet.c(), tet.d()) >= 0
+        && whole * signedVolume(tet.a(), point, tet.c(), tet.d()) >= 0
+        && whole * signedVolume(tet.a(), tet.b(), point, tet.d()) >= 0
+        && whole * signedVolume(tet.a(), tet.b(), tet.c(), point) >= 0;
+    }
+
+    /** Six times the volume of the tetrahedron, negative when its vertices turn the other way. */
+    private static double signedVolume(Tuple3f a, Tuple3f b, Tuple3f c, Tuple3f d) {
+        double abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+        double acx = c.x - a.x, acy = c.y - a.y, acz = c.z - a.z;
+        double adx = d.x - a.x, ady = d.y - a.y, adz = d.z - a.z;
+        return abx * (acy * adz - acz * ady) - aby * (acx * adz - acz * adx) + abz * (acx * ady - acy * adx);
+    }
+
+    /**
      * Check if a frustum intersects with the given node
      *
      * @param nodeIndex the node's spatial index
@@ -2667,6 +2736,21 @@ implements SpatialIndex<Key, ID, Content>,
                     return isNodeContainedInVolume(entry.getKey(), createSpatialFromBounds(bounds));
                 }
             });
+    }
+
+    /**
+     * The nodes {@link #bounding} tests against its volume, given the volume's bounding box. The default is the range
+     * query's answer, which may hold nodes well away from the box.
+     */
+    protected Stream<Map.Entry<Key, SpatialNodeImpl<ID>>> boundingCandidates(VolumeBounds box) {
+        return spatialRangeQuery(box, true);
+    }
+
+    /** Whether the cell meets or touches the box. */
+    protected static boolean isCubeMeeting(Spatial.Cube cube, VolumeBounds box) {
+        return cube.originX() <= box.maxX() && cube.originX() + cube.extent() >= box.minX()
+        && cube.originY() <= box.maxY() && cube.originY() + cube.extent() >= box.minY()
+        && cube.originZ() <= box.maxZ() && cube.originZ() + cube.extent() >= box.minZ();
     }
 
     /**

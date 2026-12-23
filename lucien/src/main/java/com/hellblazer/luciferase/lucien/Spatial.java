@@ -97,36 +97,45 @@ public interface Spatial {
     }
 
     /**
-     * A volume formed by six parallelograms
+     * A volume formed by six parallelograms; here an axis aligned box.
      *
-     * @param originX
-     * @param originY
-     * @param originZ
-     * @param extentX
-     * @param extentY
-     * @param extentZ
+     * <p>The extents are the lengths of its edges, so it runs from {@code origin} to {@code origin + extent} on each
+     * axis. This changed: {@link #containedBy} and {@link #intersects} used to read the extents as the far corner, while
+     * {@link VolumeBounds#from} and the queries built on it read them as lengths. It differs from {@link aabb}, whose
+     * extents are the far corner.
+     *
+     * @param originX the lowest x
+     * @param originY the lowest y
+     * @param originZ the lowest z
+     * @param extentX the length along x
+     * @param extentY the length along y
+     * @param extentZ the length along z
      */
     record Parallelepiped(float originX, float originY, float originZ, float extentX, float extentY, float extentZ)
     implements Spatial {
         @Override
         public boolean containedBy(aabt bounds) {
             // Check all 8 corners of this axis-aligned parallelepiped
+            var maxX = originX + extentX;
+            var maxY = originY + extentY;
+            var maxZ = originZ + extentZ;
             return bounds.contains(originX, originY, originZ)
-                   && bounds.contains(extentX, originY, originZ)
-                   && bounds.contains(originX, extentY, originZ)
-                   && bounds.contains(extentX, extentY, originZ)
-                   && bounds.contains(originX, originY, extentZ)
-                   && bounds.contains(extentX, originY, extentZ)
-                   && bounds.contains(originX, extentY, extentZ)
-                   && bounds.contains(extentX, extentY, extentZ);
+                   && bounds.contains(maxX, originY, originZ)
+                   && bounds.contains(originX, maxY, originZ)
+                   && bounds.contains(maxX, maxY, originZ)
+                   && bounds.contains(originX, originY, maxZ)
+                   && bounds.contains(maxX, originY, maxZ)
+                   && bounds.contains(originX, maxY, maxZ)
+                   && bounds.contains(maxX, maxY, maxZ);
         }
 
         @Override
         public boolean intersects(float originX, float originY, float originZ, float extentX, float extentY,
                                   float extentZ) {
-            // AABB intersection test
-            return !(this.extentX < originX || this.originX > extentX || this.extentY < originY
-                     || this.originY > extentY || this.extentZ < originZ || this.originZ > extentZ);
+            // AABB intersection test; the query is given by its corners
+            return !(this.originX + this.extentX < originX || this.originX > extentX
+                     || this.originY + this.extentY < originY || this.originY > extentY
+                     || this.originZ + this.extentZ < originZ || this.originZ > extentZ);
         }
     }
 
