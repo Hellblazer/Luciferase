@@ -2783,10 +2783,10 @@ implements SpatialIndex<Key, ID, Content>,
      * An entity so moved stays marked until the index files it again ({@code updateEntity} or an insert under its id)
      * or it is removed; writing it where it was does not unmark it. Every marked id is paid for on each query: k-NN
      * measures its distance (once per computed answer), the range, ray, frustum and plane queries each test it,
-     * {@code findCollisions} of one entity checks it against it (and against every entity if the one asked for is a
-     * marked point), {@code findCollisionsInRegion} tests whether it is in the region and pairs those that are, and
-     * {@code findAllCollisions} checks each marked point against every entity, so its cost is the marked points times
-     * the entities. Move through the index. Writes to an {@code Entity} object are not seen at all, and a direct
+     * {@code findCollisions} of one entity checks it against it, and {@code findCollisionsInRegion} tests whether it is
+     * in the region and pairs those that are; {@code findAllCollisions} goes by positions alone, so a moved entity costs
+     * it nothing extra. Move through the index. Writes to an {@code Entity} object are not seen by the queries that go
+     * by cells, and a direct
      * {@code removeEntity} leaves the id in its nodes.
      */
     public EntityManager<Key, ID, Content> getEntityManager() {
