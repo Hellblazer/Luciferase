@@ -91,8 +91,8 @@ public class BubbleMigratorAdapter extends AbstractLifecycleAdapter {
     @Override
     protected void doStop() throws Exception {
         // shutdownGracefully logs a warning itself when the grace elapses and falls back to
-        // interrupting; an interrupted migration aborts pre-commit (recoverable MIGRATING_OUT
-        // half-bracket), never half-commits.
+        // interrupting; an interrupted migration rolls back before the commit and records that
+        // in the WAL, never half-commits.
         migrator.shutdownGracefully(drainGrace);
         // shutdownGracefully re-asserts the interrupt flag if awaitTermination was interrupted;
         // doStop runs on a shared pool worker (ForkJoinPool does not clear the flag between

@@ -36,6 +36,8 @@ import java.util.Objects;
  *       {@link EntityMigrationState#DEPARTED} (see below).</li>
  *   <li>{@code MIGRATION_COMMIT} — migration completed; force state to
  *       {@link EntityMigrationState#DEPARTED}.</li>
+ *   <li>{@code MIGRATION_ABORT} — the migration was rolled back; the entity's state is removed, as if it had not
+ *       departed.</li>
  *   <li>{@code DEFERRED_UPDATE} — positional update replayed; no FSM state change (the
  *       entity store is updated when the live consumer is wired in).</li>
  *   <li>{@code VIEW_SYNC_ACK} — ack replayed; no FSM state change (view membership is
@@ -95,6 +97,13 @@ public class MigrationRecoveryStateSink implements RecoveryStateSink {
     public void onMigrationCommit(String entityId) {
         log.debug("Recovery: MIGRATION_COMMIT for {}", entityId);
         fsm.recoverEntityState(entityId, EntityMigrationState.DEPARTED);
+    }
+
+    /** {@inheritDoc} <p>Removes the entity's state: it is on this node and in no migration. */
+    @Override
+    public void onMigrationAbort(String entityId) {
+        log.debug("Recovery: MIGRATION_ABORT for {}", entityId);
+        fsm.recoverEntityState(entityId, null);
     }
 
     /**

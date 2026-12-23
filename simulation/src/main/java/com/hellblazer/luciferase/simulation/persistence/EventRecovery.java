@@ -169,15 +169,13 @@ public class EventRecovery {
                     seenMigrations.add(migrationKey);
                 }
 
-                // Cycle reset: a commit completes the migration cycle. Clear both this entity's
-                // departure and commit keys so a later re-migration (DEPARTURE→COMMIT for the same
-                // entity) is treated as a fresh cycle and fully replayed. The append-only write path
-                // guarantees DEPARTURE precedes COMMIT within a cycle (RDR-019 §Research Findings).
-                if ("MIGRATION_COMMIT".equals(event.get("type"))) {
-                    var entityId = event.get("entityId");
-                    if (entityId != null) {
+                // Cycle reset: a commit or an abort closes the migration cycle. Clear the departure keys of its entities
+                // so a later re-migration (the same entity departs again in the same retained log) is a fresh cycle and
+                // is replayed. The append-only write path guarantees DEPARTURE precedes its COMMIT or ABORT
+                // (RDR-019 §Research Findings).
+                if ("MIGRATION_COMMIT".equals(event.get("type")) || "MIGRATION_ABORT".equals(event.get("type"))) {
+                    for (var entityId : WriteAheadLog.entityIds(event)) {
                         seenMigrations.remove("ENTITY_DEPARTURE:" + entityId);
-                        seenMigrations.remove("MIGRATION_COMMIT:" + entityId);
                     }
                 }
             } else {
@@ -239,6 +237,7 @@ public class EventRecovery {
                     case "VIEW_SYNC_ACK" -> replayViewSynchronyAck(event);
                     case "DEFERRED_UPDATE" -> replayDeferredUpdate(event);
                     case "MIGRATION_COMMIT" -> replayMigrationCommit(event);
+                    case "MIGRATION_ABORT" -> replayMigrationAbort(event);
                     // RDR-017 P3 (§Approach.5a): the four consensus event types are WRITTEN by
                     // PersistenceManager but no FSM consumes them on recovery — consensus-event RECOVERY
                     // is explicitly out of scope (not a data-loss risk; no state depends on it). These
@@ -386,8 +385,8 @@ public class EventRecovery {
         // Type-specific validation
         var type = (String) event.get("type");
         return switch (type) {
-            case "ENTITY_DEPARTURE", "VIEW_SYNC_ACK", "MIGRATION_COMMIT" ->
-                event.containsKey("entityId");
+            case "ENTITY_DEPARTURE", "VIEW_SYNC_ACK" -> event.containsKey("entityId");
+            case "MIGRATION_COMMIT", "MIGRATION_ABORT" -> !WriteAheadLog.entityIds(event).isEmpty();
             case "DEFERRED_UPDATE" ->
                 event.containsKey("entityId") && event.containsKey("position");
             default -> true; // Unknown types are valid but logged
@@ -395,12 +394,9 @@ public class EventRecovery {
     }
 
     private String extractMigrationKey(Map<String, Object> event) {
-        var type = (String) event.get("type");
-        if ("ENTITY_DEPARTURE".equals(type) || "MIGRATION_COMMIT".equals(type)) {
-            var entityId = event.get("entityId");
-            return entityId != null ? type + ":" + entityId : null;
-        }
-        return null;
+        // Only departures are deduplicated: a commit or abort that is replayed twice says the same thing twice.
+        var entityId = event.get("entityId");
+        return "ENTITY_DEPARTURE".equals(event.get("type")) && entityId != null ? "ENTITY_DEPARTURE:" + entityId : null;
     }
 
     private void replayEntityDeparture(Map<String, Object> event) {
@@ -433,10 +429,17 @@ public class EventRecovery {
     }
 
     private void replayMigrationCommit(Map<String, Object> event) {
-        var entityId = (String) event.get("entityId");
+        for (var entityId : WriteAheadLog.entityIds(event)) {
+            log.debug("Replaying MIGRATION_COMMIT: entity={}", entityId);
+            stateSink.onMigrationCommit(entityId);
+        }
+    }
 
-        log.debug("Replaying MIGRATION_COMMIT: entity={}", entityId);
-        stateSink.onMigrationCommit(entityId);
+    private void replayMigrationAbort(Map<String, Object> event) {
+        for (var entityId : WriteAheadLog.entityIds(event)) {
+            log.debug("Replaying MIGRATION_ABORT: entity={}", entityId);
+            stateSink.onMigrationAbort(entityId);
+        }
     }
 
     /**

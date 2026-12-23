@@ -106,11 +106,10 @@ public class PersistenceManagerAdapter extends AbstractLifecycleAdapter {
     @Override
     protected void doStop() throws Exception {
         // RDR-017 P3 (gate O1): a lifecycle stop is a CLEAN shutdown — checkpoint + truncate the WAL
-        // (compaction) so the next start recovers nothing. The crash path (abort in doStart) calls
-        // close() directly, retaining the WAL for recovery.
+        // (compaction), keeping only departures that no commit or abort closed; with none, the next start
+        // recovers nothing. The crash path (abort in doStart) calls close() directly, retaining the WAL.
         // Luciferase-n6jrh.2: clean shutdown additionally requires the migration executor to have
-        // fully terminated — otherwise an in-flight migration's ENTITY_DEPARTURE half-bracket
-        // would be truncated away (silent entity loss) or a late commit would hit a closed WAL.
+        // fully terminated — otherwise a late commit or abort would hit a closed WAL.
         // When the gate fails, degrade to the crash-safe close, retaining the WAL for recovery.
         var gate = cleanShutdownGate;
         if (gate == null || gate.getAsBoolean()) {

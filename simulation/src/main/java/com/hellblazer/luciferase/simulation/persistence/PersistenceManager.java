@@ -24,6 +24,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -259,7 +260,7 @@ public class PersistenceManager implements AutoCloseable {
      * Log migration commit (critical event - fsync immediately).
      *
      * @param entityId Entity being committed
-     * @throws IOException if log write fails
+     * @throws IOException if log write fails; the record is then not in the log
      */
     public void logMigrationCommit(UUID entityId) throws IOException {
         Objects.requireNonNull(entityId, "entityId must not be null");
@@ -267,12 +268,57 @@ public class PersistenceManager implements AutoCloseable {
         var event = createEvent("MIGRATION_COMMIT");
         event.put("entityId", entityId.toString());
 
-        writeAheadLog.append(event);
-
-        // Critical event - fsync immediately
-        writeAheadLog.flush();
+        writeAheadLog.appendDurably(event);
 
         log.debug("Logged MIGRATION_COMMIT: entity={} (fsynced)", entityId);
+    }
+
+    /**
+     * Log the commit of one migration of several entities, as ONE record, forced to disk: the log holds the commit of
+     * all of them or of none.
+     *
+     * @param entityIds entities being committed, at least one
+     * @throws IOException if log write fails; the record is then not in the log
+     */
+    public void logMigrationCommit(Collection<UUID> entityIds) throws IOException {
+        // Durably or not at all: the caller rolls back when this throws, so the record must not stay.
+        writeAheadLog.appendDurably(migrationOutcome("MIGRATION_COMMIT", entityIds));
+        log.debug("Logged MIGRATION_COMMIT: {} entities (fsynced)", entityIds.size());
+    }
+
+    /**
+     * Log the rollback of a migration, as one record, forced to disk: the departures it names are not moves, neither
+     * completed nor open, and a commit record before it is cancelled.
+     *
+     * @param entityIds entities whose departure is cancelled, at least one
+     * @throws IOException if the write or the force fails; after a failed force alone the record is still written
+     */
+    public void logMigrationAbort(Collection<UUID> entityIds) throws IOException {
+        // Written, then forced, not appendDurably: the rollback happens whatever this throws, so a record that could not
+        // be forced is still better left in the file.
+        writeAheadLog.append(migrationOutcome("MIGRATION_ABORT", entityIds));
+        writeAheadLog.flush();
+        log.debug("Logged MIGRATION_ABORT: {} entities (fsynced)", entityIds.size());
+    }
+
+    private Map<String, Object> migrationOutcome(String type, Collection<UUID> entityIds) {
+        Objects.requireNonNull(entityIds, "entityIds must not be null");
+        if (entityIds.isEmpty()) {
+            throw new IllegalArgumentException("entityIds must not be empty");
+        }
+
+        var event = createEvent(type);
+        event.put("entityIds", entityIds.stream().map(UUID::toString).toList());
+        return event;
+    }
+
+    /**
+     * Force everything logged so far to disk.
+     *
+     * @throws IOException if the force fails
+     */
+    public void force() throws IOException {
+        writeAheadLog.flush();
     }
 
     /**
@@ -319,17 +365,16 @@ public class PersistenceManager implements AutoCloseable {
 
     /**
      * Compact the write-ahead log: bound replay cost by pruning whole, completed migration cycles
-     * (a {@code ENTITY_DEPARTURE}+{@code MIGRATION_COMMIT} pair) from the retained log, while
-     * guaranteeing no in-flight (uncommitted) migration is ever dropped.
+     * (a {@code ENTITY_DEPARTURE} and the {@code MIGRATION_COMMIT} or {@code MIGRATION_ABORT} that closes it) from the
+     * retained log, while guaranteeing no open migration is ever dropped.
      * <p>
      * <b>RDR-019 Phase 2 (gate S2) crash-safety contract</b> — the implementation (Luciferase-0ejd2) MUST:
      * <ul>
      *   <li><b>Seal the active segment first</b> (roll to a fresh segment) and then compact ONLY sealed
      *       segments — never rewrite the live segment the batch-flush scheduler is appending to
      *       (concurrent-write data loss).</li>
-     *   <li>Prune only WHOLE completed migration cycles per entity ({@code DEPARTURE}+{@code COMMIT}) —
-     *       never a partial pair, and never a trailing in-flight {@code DEPARTURE} with no matching
-     *       {@code COMMIT} (cycle-aware: an entity that re-migrates keeps its in-flight cycle).</li>
+     *   <li>Prune only closed migration cycles per entity — never an open {@code DEPARTURE}, one with no later
+     *       {@code COMMIT} or {@code ABORT} (an entity that re-migrates keeps its open cycle).</li>
      *   <li>Retain non-migration event types ({@code DEFERRED_UPDATE}, {@code VIEW_SYNC_ACK}, consensus)
      *       conservatively (gate O3).</li>
      *   <li><b>Gate S1 (Luciferase-gg28h) — ACCEPTED GAP, no recency watermark.</b> Completed pairs are
@@ -438,9 +483,10 @@ public class PersistenceManager implements AutoCloseable {
      * (see {@link WriteAheadLog#truncate()} / {@code restoreSequenceCounter}). This is the only
      * truncation-backed checkpoint in the system (gate O1).
      * <p>
-     * <b>Retention semantics.</b> A clean shutdown leaves a pristine WAL: the next start recovers nothing
-     * (a cleanly-stopped node has no in-flight migrations — the caller is expected to have drained the
-     * migrator first, RDR-017 P2). This is distinct from {@link #close()} (the crash-safe path), which
+     * <b>Retention semantics.</b> A clean shutdown drops every closed migration and everything else, and keeps only
+     * departures that no commit or abort record closed: with the migrator drained first (RDR-017 P2) those come from an
+     * earlier run that died in the middle of a move, or from a rollback whose abort could not be written. With none, the
+     * log is left empty and the next start recovers nothing. This is distinct from {@link #close()} (the crash-safe path), which
      * flushes and closes WITHOUT checkpoint/truncate so a crash retains the full WAL tail for recovery.
      * Use this from the lifecycle stop path; use {@link #close()} on abort/error paths.
      * <p>
@@ -453,7 +499,7 @@ public class PersistenceManager implements AutoCloseable {
             return;
         }
         checkpoint();
-        writeAheadLog.truncate();
+        writeAheadLog.truncateKeepingOpenDepartures();
         close();
     }
 
@@ -488,6 +534,11 @@ public class PersistenceManager implements AutoCloseable {
         writeAheadLog.close();
 
         log.info("PersistenceManager closed for node {}", nodeId);
+    }
+
+    /** The log this manager writes, for tests that inject faults into it. */
+    WriteAheadLog writeAheadLog() {
+        return writeAheadLog;
     }
 
     // ========== Private Helper Methods ==========

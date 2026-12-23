@@ -24,7 +24,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.*;
-import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -45,9 +45,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * {"version":1,"timestamp":"2026-01-10T05:47:01Z","type":"VIEW_SYNC_ACK",...}
  *
  * DURABILITY:
- * - Critical events (migration commit) fsync immediately
+ * - Every record is written through to the file as it is appended; a write that fails is cut back out of the file
+ * - Critical events (migration commit and abort) fsync immediately; the migrator forces its departures
  * - Non-critical events batch fsync every 100ms
- * - Log rotation at 10MB file size
+ * - Log rotation at 10MB file size; a segment is forced before it is left
  * - Metadata file tracks recovery checkpoints
  *
  * THREAD SAFETY:
@@ -71,9 +72,27 @@ public class WriteAheadLog implements AutoCloseable {
     private volatile Clock clock = Clock.system();
 
     private Path currentLogFile;
-    private BufferedWriter writer;
-    private FileChannel fileChannel;
+    // The active segment. A RandomAccessFile, not a channel: an interrupted thread (a migration cancelled by
+    // shutdownNow) must still be able to write its abort record, and a channel closes itself under interrupt.
+    private RandomAccessFile segment;
     private int rotationCount;
+    private volatile Io io = new Io() {
+    };
+
+    /** How records reach the disk. A seam for tests that inject a fault at a write or a force. */
+    interface Io {
+        default void write(DataOutput out, byte[] line) throws IOException {
+            out.write(line);
+        }
+
+        default void sync(FileDescriptor fd) throws IOException {
+            fd.sync();
+        }
+    }
+
+    void setIo(Io io) {
+        this.io = Objects.requireNonNull(io, "io must not be null");
+    }
 
     /**
      * Create WriteAheadLog with default rotation size.
@@ -127,12 +146,28 @@ public class WriteAheadLog implements AutoCloseable {
     /**
      * Append event to log (thread-safe).
      * Automatically adds "sequence" field to event for ordering and filtering.
+     * <p>
+     * The record is written to the file, not forced to disk. It is in the file whole, or, when this throws, not at all.
      *
      * @param event Event data as map
      * @throws IOException if write fails
      * @throws IllegalStateException if log is closed
      */
     public synchronized void append(Map<String, Object> event) throws IOException {
+        write(event, false);
+    }
+
+    /**
+     * {@link #append(Map)}, forced to disk before it returns. When this throws, the record is not in the file.
+     *
+     * @param event Event data as map
+     * @throws IOException if the write or the force fails
+     */
+    public synchronized void appendDurably(Map<String, Object> event) throws IOException {
+        write(event, true);
+    }
+
+    private void write(Map<String, Object> event, boolean durably) throws IOException {
         Objects.requireNonNull(event, "event must not be null");
         checkNotClosed();
 
@@ -141,19 +176,35 @@ public class WriteAheadLog implements AutoCloseable {
         event.put("sequence", sequence);
 
         // Serialize event to JSON line
-        var json = MAPPER.writeValueAsString(event);
-        var line = json + System.lineSeparator();
+        var line = (MAPPER.writeValueAsString(event) + System.lineSeparator()).getBytes(StandardCharsets.UTF_8);
 
-        // Write to log
-        writer.write(line);
+        var before = segment.length();
+        try {
+            segment.seek(before);
+            io.write(segment, line);
+            if (durably) {
+                sync();
+            }
+        } catch (IOException e) {
+            // Half a line would be glued to the next record, and a record the caller was told had failed would be
+            // replayed as done.
+            try {
+                segment.setLength(before);
+            } catch (IOException truncation) {
+                e.addSuppressed(truncation);
+                log.error("A failed record could not be cut back out of {}", currentLogFile, truncation);
+            }
+            throw e;
+        }
+        currentSize.addAndGet(line.length);
 
-        // Update size counter
-        var written = line.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-        currentSize.addAndGet(written);
-
-        // Check if rotation needed
+        // Check if rotation needed. The record is written: a rotation that fails must not report it as failed.
         if (currentSize.get() >= rotationSize) {
-            rotate();
+            try {
+                rotate();
+            } catch (IOException e) {
+                log.warn("Log rotation failed for node {}; still writing to {}", nodeId, currentLogFile, e);
+            }
         }
     }
 
@@ -164,16 +215,14 @@ public class WriteAheadLog implements AutoCloseable {
      */
     public synchronized void flush() throws IOException {
         checkNotClosed();
-        writer.flush();
+        sync();
+    }
 
-        // Force fsync via FileChannel.force(true)
-        // true = sync both data and metadata (required for WAL)
-        if (fileChannel != null && fileChannel.isOpen()) {
-            var startTime = clock.nanoTime();
-            fileChannel.force(true);
-            var elapsed = clock.nanoTime() - startTime;
-            log.trace("fsync completed in {}ns", elapsed);
-        }
+    private void sync() throws IOException {
+        var startTime = clock.nanoTime();
+        io.sync(segment.getFD());
+        var elapsed = clock.nanoTime() - startTime;
+        log.trace("fsync completed in {}ns", elapsed);
     }
 
     /**
@@ -233,31 +282,23 @@ public class WriteAheadLog implements AutoCloseable {
     }
 
     /**
-     * Rotate to new log file (thread-safe).
+     * Rotate to new log file (thread-safe). The segment being left is forced to disk first: nothing forces it later.
+     * When this throws, the log keeps writing to the segment it was on.
      *
      * @throws IOException if rotation fails
      */
     public synchronized void rotate() throws IOException {
         checkNotClosed();
 
-        // Close current writer and channel
-        if (writer != null) {
-            writer.flush();
-            writer.close();
-        }
-        if (fileChannel != null) {
-            fileChannel.close();
-        }
-
-        // Increment rotation counter
+        sync();
+        var next = logDirectory.resolve("node-" + nodeId + "-" + (rotationCount + 1) + ".log");
+        var opened = new RandomAccessFile(next.toFile(), "rw");
+        var left = segment;
+        segment = opened;
         rotationCount++;
-
-        // Create new log file
-        currentLogFile = logDirectory.resolve("node-" + nodeId + "-" + rotationCount + ".log");
-        var fos = new FileOutputStream(currentLogFile.toFile(), true);
-        this.fileChannel = fos.getChannel();
-        this.writer = new BufferedWriter(new OutputStreamWriter(fos, java.nio.charset.StandardCharsets.UTF_8));
+        currentLogFile = next;
         currentSize.set(0);
+        left.close();
 
         log.debug("Log rotated to {}", currentLogFile);
     }
@@ -315,14 +356,9 @@ public class WriteAheadLog implements AutoCloseable {
     @Override
     public synchronized void close() throws IOException {
         if (isClosed.compareAndSet(false, true)) {
-            if (writer != null) {
-                writer.flush();
-                writer.close();
-                writer = null;
-            }
-            if (fileChannel != null) {
-                fileChannel.close();
-                fileChannel = null;
+            if (segment != null) {
+                segment.close();
+                segment = null;
             }
             log.debug("WriteAheadLog closed for node {}", nodeId);
         }
@@ -337,18 +373,14 @@ public class WriteAheadLog implements AutoCloseable {
         if (logFiles.isEmpty()) {
             // No existing logs, create new one
             currentLogFile = logDirectory.resolve("node-" + nodeId + ".log");
-            var fos = new FileOutputStream(currentLogFile.toFile(), true);
-            this.fileChannel = fos.getChannel();
-            this.writer = new BufferedWriter(new OutputStreamWriter(fos, java.nio.charset.StandardCharsets.UTF_8));
+            segment = new RandomAccessFile(currentLogFile.toFile(), "rw");
             currentSize.set(0);
         } else {
             // Use most recent log file
             currentLogFile = logFiles.get(logFiles.size() - 1);
-            var existingSize = Files.size(currentLogFile);
-            currentSize.set(existingSize);
-            var fos = new FileOutputStream(currentLogFile.toFile(), true);
-            this.fileChannel = fos.getChannel();
-            this.writer = new BufferedWriter(new OutputStreamWriter(fos, java.nio.charset.StandardCharsets.UTF_8));
+            segment = new RandomAccessFile(currentLogFile.toFile(), "rw");
+            repairTornTail();
+            currentSize.set(segment.length());
 
             // Set rotation count from file name (robust against UUID hyphens)
             rotationCount = rotationSuffix(currentLogFile);
@@ -358,6 +390,36 @@ public class WriteAheadLog implements AutoCloseable {
         // globally monotonic across process restarts (otherwise they restart at 1,2,3...
         // and collide with prior runs, breaking readEventsSince filtering).
         restoreSequenceCounter();
+    }
+
+    /**
+     * A process that died while writing leaves a last line with no end. The next record would be appended to it, and
+     * the two together are mid-file corruption that stops every later recovery. A complete record gets its end of line;
+     * anything else is cut off, as recovery ignores it anyway.
+     */
+    private void repairTornTail() throws IOException {
+        var length = segment.length();
+        if (length == 0) {
+            return;
+        }
+        segment.seek(length - 1);
+        if (segment.read() == '\n') {
+            return;
+        }
+        var bytes = Files.readAllBytes(currentLogFile);
+        var start = bytes.length;
+        while (start > 0 && bytes[start - 1] != '\n') {
+            start--;
+        }
+        try {
+            MAPPER.readValue(bytes, start, bytes.length - start, new TypeReference<Map<String, Object>>() {});
+            segment.seek(length);
+            segment.write(System.lineSeparator().getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            log.warn("Cutting a torn last record off {} ({} bytes)", currentLogFile, bytes.length - start);
+            segment.setLength(start);
+        }
+        segment.getFD().sync();
     }
 
     /**
@@ -423,15 +485,7 @@ public class WriteAheadLog implements AutoCloseable {
     public synchronized void truncate() throws IOException {
         checkNotClosed();
 
-        if (writer != null) {
-            writer.flush();
-            writer.close();
-            writer = null;
-        }
-        if (fileChannel != null) {
-            fileChannel.close();
-            fileChannel = null;
-        }
+        segment.close();
 
         for (var logFile : findLogFiles()) {
             Files.deleteIfExists(logFile);
@@ -439,12 +493,113 @@ public class WriteAheadLog implements AutoCloseable {
 
         rotationCount = 0;
         currentLogFile = logDirectory.resolve("node-" + nodeId + ".log");
-        var fos = new FileOutputStream(currentLogFile.toFile(), true);
-        this.fileChannel = fos.getChannel();
-        this.writer = new BufferedWriter(new OutputStreamWriter(fos, java.nio.charset.StandardCharsets.UTF_8));
+        segment = new RandomAccessFile(currentLogFile.toFile(), "rw");
         currentSize.set(0);
 
         log.info("WriteAheadLog truncated for node {} (clean-shutdown compaction)", nodeId);
+    }
+
+    /**
+     * {@link #truncate()} that keeps the departures no commit or abort record has closed: a move that nobody finished,
+     * from a run that died in the middle of it or could not write its abort, is still open after a clean stop. With none
+     * open this is {@code truncate()}. A log with a corrupt line is left as it is, for recovery to refuse.
+     *
+     * @throws IOException if the log cannot be read or rewritten
+     */
+    public synchronized void truncateKeepingOpenDepartures() throws IOException {
+        checkNotClosed();
+
+        var logFiles = findLogFiles();
+        var lastClose = new HashMap<String, Integer>();
+        var open = new ArrayList<Map<String, Object>>();
+        try {
+            forEachEvent(logFiles, (position, event) -> noteClose(lastClose, position, event));
+            forEachEvent(logFiles, (position, event) -> {
+                if ("ENTITY_DEPARTURE".equals(event.get("type")) && !closedDeparture(lastClose, position, event)) {
+                    open.add(event);
+                }
+            });
+        } catch (CompactionAbortException e) {
+            log.warn("WriteAheadLog for node {} not truncated: {}", nodeId, e.getMessage());
+            return;
+        }
+        if (open.isEmpty()) {
+            truncate();
+            return;
+        }
+
+        // Over the newest segment, so that a crash before the older ones are deleted replays them first.
+        var tempFile = logDirectory.resolve("node-" + nodeId + ".compact.tmp");
+        try (var out = new RandomAccessFile(tempFile.toFile(), "rw")) {
+            out.setLength(0);
+            for (var event : open) {
+                out.write((MAPPER.writeValueAsString(event) + System.lineSeparator()).getBytes(StandardCharsets.UTF_8));
+            }
+            out.getFD().sync();
+        }
+        segment.close();
+        publish(tempFile, currentLogFile);
+        for (var logFile : logFiles) {
+            if (!logFile.equals(currentLogFile)) {
+                Files.deleteIfExists(logFile);
+            }
+        }
+        segment = new RandomAccessFile(currentLogFile.toFile(), "rw");
+        currentSize.set(segment.length());
+
+        log.warn("WriteAheadLog truncated for node {}, keeping {} open departure(s)", nodeId, open.size());
+    }
+
+    private static void publish(Path tempFile, Path target) throws IOException {
+        try {
+            Files.move(tempFile, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+            Files.move(tempFile, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /** The entities a record is about: {@code entityId}, or {@code entityIds} for a whole migration's record. */
+    static List<String> entityIds(Map<String, Object> event) {
+        if (event.get("entityIds") instanceof List<?> list) {
+            return list.stream().map(String::valueOf).toList();
+        }
+        var single = event.get("entityId");
+        return single == null ? List.of() : List.of(single.toString());
+    }
+
+    private static boolean closesMoves(Map<String, Object> event) {
+        var type = event.get("type");
+        return "MIGRATION_COMMIT".equals(type) || "MIGRATION_ABORT".equals(type);
+    }
+
+    /** Keep, for each entity, the position of its last commit or abort record: it closes every departure before it. */
+    private static void noteClose(Map<String, Integer> lastClose, int position, Map<String, Object> event) {
+        if (closesMoves(event)) {
+            entityIds(event).forEach(id -> lastClose.put(id, position));
+        }
+    }
+
+    private static boolean closedDeparture(Map<String, Integer> lastClose, int position, Map<String, Object> event) {
+        if (!"ENTITY_DEPARTURE".equals(event.get("type"))) {
+            return false;
+        }
+        var ids = entityIds(event);
+        return !ids.isEmpty() && lastClose.getOrDefault(ids.getFirst(), -1) > position;
+    }
+
+    private interface EventVisitor {
+        void visit(int position, Map<String, Object> event) throws IOException;
+    }
+
+    /** Visit the events of the segments in log order, one segment in memory at a time. Returns how many there were. */
+    private int forEachEvent(List<Path> segments, EventVisitor visitor) throws IOException, CompactionAbortException {
+        int position = 0;
+        for (int i = 0; i < segments.size(); i++) {
+            for (var event : parseSegmentForCompaction(segments.get(i), i == segments.size() - 1)) {
+                visitor.visit(position++, event);
+            }
+        }
+        return position;
     }
 
     /**
@@ -461,9 +616,9 @@ public class WriteAheadLog implements AutoCloseable {
                                   long watermark, boolean aborted) {}
 
     /**
-     * Mid-run compaction (RDR-019 Phase 2, gate S2): bound the retained log by pruning WHOLE completed
-     * migration cycles — an {@code ENTITY_DEPARTURE} together with its matching {@code MIGRATION_COMMIT} —
-     * while never dropping an in-flight (uncommitted) departure or a non-migration event.
+     * Mid-run compaction (RDR-019 Phase 2, gate S2): bound the retained log by pruning WHOLE closed
+     * migration cycles — an {@code ENTITY_DEPARTURE} together with the {@code MIGRATION_COMMIT} or
+     * {@code MIGRATION_ABORT} that closes it — while never dropping an open departure or a non-migration event.
      *
      * <p><b>Gate S2 — concurrent-write safety.</b> The active segment is SEALED first (roll to a fresh
      * segment via {@link #rotate()}); compaction then scans and rewrites ONLY the now-sealed segments.
@@ -471,12 +626,11 @@ public class WriteAheadLog implements AutoCloseable {
      * method is also {@code synchronized} on the WAL monitor, so no append interleaves — belt and
      * suspenders; the seal-then-compact-sealed design is the load-bearing guarantee.)
      *
-     * <p><b>Pruning rule (Q2 order constraint).</b> An entity's events are prunable only if BOTH an
-     * {@code ENTITY_DEPARTURE} and a {@code MIGRATION_COMMIT} for it appear among the sealed events. Only
-     * those two event types, for such completed entities, are dropped — never a partial pair, never an
-     * in-flight departure, and never a non-migration event ({@code DEFERRED_UPDATE}, {@code VIEW_SYNC_ACK},
-     * consensus types are retained conservatively — gate O3; no recovery consumer, so never assumed
-     * prunable). Relative order of retained events is preserved.
+     * <p><b>Pruning rule (Q2 order constraint).</b> A commit or abort record closes every departure of its entities
+     * that precedes it. Among the sealed events, the closed departures and every commit and abort record are dropped;
+     * a departure with no later commit or abort is kept. Non-migration events ({@code DEFERRED_UPDATE},
+     * {@code VIEW_SYNC_ACK}, consensus types) are kept (gate O3; no recovery consumer, so never assumed prunable).
+     * Relative order of retained events is preserved.
      *
      * <p><b>Bounded replay without logical filtering.</b> Pruned events are physically removed from disk,
      * so the next recovery's FULL replay (RDR-019 Phase 1 contract) is naturally bounded — there is no
@@ -514,122 +668,58 @@ public class WriteAheadLog implements AutoCloseable {
             return new CompactionStats(0, 0, 0, 0, false);
         }
 
-        // Pass 1: per-entity CYCLE accounting. An entity may migrate more than once within the retained
-        // log (DEPARTURE→COMMIT, then DEPARTURE again, ...). We must prune only events of COMPLETED
-        // cycles and NEVER an in-flight (uncommitted) departure — otherwise a re-migration's trailing
-        // DEPARTURE is dropped and recovery reconstructs null instead of MIGRATING_OUT (the RDR-004-class
-        // data loss this RDR closes; substantive-critic RDR-019 P2.4).
-        //
-        // By the Q2 append-order guarantee, an entity's events are DEPARTURE,COMMIT,DEPARTURE,COMMIT,...
-        // optionally ending in a trailing in-flight DEPARTURE. With d departures and c commits in sealed,
-        // the number of completed cycles is min(d, c); the trailing max(0, d - c) departures are in-flight.
-        // So: prune every COMMIT (each closes a cycle whose DEPARTURE is also pruned, or is an orphan whose
-        // DEPARTURE was pruned by an earlier compaction), and prune the FIRST min(d, c) departures (by
-        // order), retaining the trailing in-flight ones. (A COMMIT can never appear in sealed with its
-        // DEPARTURE in the still-active segment: DEPARTURE precedes COMMIT in time, and the seal is a
-        // single point in time.)
-        var departureCounts = new HashMap<String, Integer>();
-        var commitCounts = new HashMap<String, Integer>();
-        for (int i = 0; i < sealed.size(); i++) {
-            List<Map<String, Object>> events;
-            try {
-                events = parseSegmentForCompaction(sealed.get(i), i == sealed.size() - 1);
-            } catch (CompactionAbortException e) {
-                log.warn("Compaction aborted for node {}: {} — leaving log intact for fail-loud recovery",
-                         nodeId, e.getMessage());
-                return new CompactionStats(sealed.size(), 0, 0, 0, true);
-            }
-            for (var event : events) {
-                var type = (String) event.get("type");
-                var entityId = event.get("entityId");
-                if (entityId == null) {
-                    continue;
-                }
-                if ("ENTITY_DEPARTURE".equals(type)) {
-                    departureCounts.merge(entityId.toString(), 1, Integer::sum);
-                } else if ("MIGRATION_COMMIT".equals(type)) {
-                    commitCounts.merge(entityId.toString(), 1, Integer::sum);
-                }
-            }
+        // Pass 1: where each entity's last commit or abort is. Departures are closed by position, not by count: an
+        // abort, or a departure left open by a crash, would make a count of departures and commits keep the wrong one.
+        // A close cannot be sealed while its departure is still in the active segment: the departure precedes it.
+        var lastClose = new HashMap<String, Integer>();
+        int total;
+        try {
+            total = forEachEvent(sealed, (position, event) -> noteClose(lastClose, position, event));
+        } catch (CompactionAbortException e) {
+            log.warn("Compaction aborted for node {}: {} — leaving log intact for fail-loud recovery",
+                     nodeId, e.getMessage());
+            return new CompactionStats(sealed.size(), 0, 0, 0, true);
         }
-
-        long totalCommits = commitCounts.values().stream().mapToLong(Integer::longValue).sum();
-        if (totalCommits == 0) {
-            // No completed cycle anywhere in sealed → nothing prunable (every departure is in-flight).
+        if (lastClose.isEmpty()) {
+            // Nothing closed anywhere in sealed → nothing prunable (every departure is open).
             // The seal already happened (harmless empty active segment).
-            return new CompactionStats(sealed.size(), 0, countSealed(sealed), 0, false);
+            return new CompactionStats(sealed.size(), 0, total, 0, false);
         }
 
-        // Per entity, the number of departures (oldest-first) that belong to completed cycles and are
-        // therefore prunable; the remaining trailing departures are in-flight and retained.
-        var prunableDepartures = new HashMap<String, Integer>();
-        for (var e : departureCounts.entrySet()) {
-            prunableDepartures.put(e.getKey(), Math.min(e.getValue(), commitCounts.getOrDefault(e.getKey(), 0)));
-        }
-
-        // Pass 2: stream retained events to a temp file (no full in-memory rewrite), preserving order.
-        // Prune every COMMIT, and the first min(d,c) DEPARTUREs per entity (the completed-cycle ones),
-        // retaining trailing in-flight departures and all non-migration events.
+        // Pass 2: stream the retained events to a temp file (no full in-memory rewrite), preserving order.
         var tempFile = logDirectory.resolve("node-" + nodeId + ".compact.tmp");
-        var departuresPrunedSoFar = new HashMap<String, Integer>();
-        long pruned = 0;
-        long retained = 0;
-        long watermark = 0;
+        var counts = new long[3]; // pruned, retained, watermark
         try (var fos = new FileOutputStream(tempFile.toFile(), false);
              var ch = fos.getChannel();
-             var out = new BufferedWriter(new OutputStreamWriter(fos, java.nio.charset.StandardCharsets.UTF_8))) {
-            for (int i = 0; i < sealed.size(); i++) {
-                List<Map<String, Object>> events;
-                try {
-                    events = parseSegmentForCompaction(sealed.get(i), i == sealed.size() - 1);
-                } catch (CompactionAbortException e) {
-                    log.warn("Compaction aborted (pass 2) for node {}: {} — leaving log intact", nodeId, e.getMessage());
-                    Files.deleteIfExists(tempFile);
-                    return new CompactionStats(sealed.size(), 0, 0, 0, true);
-                }
-                for (var event : events) {
-                    var type = (String) event.get("type");
-                    var entityId = event.get("entityId");
-                    boolean prune = false;
-                    if (entityId != null) {
-                        var id = entityId.toString();
-                        if ("MIGRATION_COMMIT".equals(type)) {
-                            prune = true;
-                        } else if ("ENTITY_DEPARTURE".equals(type)) {
-                            int budget = prunableDepartures.getOrDefault(id, 0);
-                            int done = departuresPrunedSoFar.getOrDefault(id, 0);
-                            if (done < budget) {
-                                prune = true;
-                                departuresPrunedSoFar.put(id, done + 1);
-                            }
-                        }
+             var out = new BufferedWriter(new OutputStreamWriter(fos, StandardCharsets.UTF_8))) {
+            forEachEvent(sealed, (position, event) -> {
+                if (closesMoves(event) || closedDeparture(lastClose, position, event)) {
+                    counts[0]++;
+                    if (event.get("sequence") instanceof Number n) {
+                        counts[2] = Math.max(counts[2], n.longValue());
                     }
-                    if (prune) {
-                        pruned++;
-                        var seqRaw = event.get("sequence");
-                        if (seqRaw instanceof Number n) {
-                            watermark = Math.max(watermark, n.longValue());
-                        }
-                        continue;
-                    }
-                    out.write(MAPPER.writeValueAsString(event));
-                    out.write(System.lineSeparator());
-                    retained++;
+                    return;
                 }
-            }
+                out.write(MAPPER.writeValueAsString(event));
+                out.write(System.lineSeparator());
+                counts[1]++;
+            });
             out.flush();
             ch.force(true);
+        } catch (CompactionAbortException e) {
+            log.warn("Compaction aborted (pass 2) for node {}: {} — leaving log intact", nodeId, e.getMessage());
+            Files.deleteIfExists(tempFile);
+            return new CompactionStats(sealed.size(), 0, 0, 0, true);
         }
+        long pruned = counts[0];
+        long retained = counts[1];
+        long watermark = counts[2];
 
         // Atomic publish: rename temp over the base segment, then delete the other (now superseded)
         // sealed segments. Order matters for crash-safety: the rename happens BEFORE deletion so a crash
         // between the two leaves duplicate (but never missing) events, which recovery dedupes.
         var baseSegment = logDirectory.resolve("node-" + nodeId + ".log");
-        try {
-            Files.move(tempFile, baseSegment, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
-            Files.move(tempFile, baseSegment, StandardCopyOption.REPLACE_EXISTING);
-        }
+        publish(tempFile, baseSegment);
         for (var seg : sealed) {
             if (!seg.equals(baseSegment)) {
                 Files.deleteIfExists(seg);
@@ -640,19 +730,6 @@ public class WriteAheadLog implements AutoCloseable {
         log.info("WriteAheadLog compacted for node {}: {} sealed segment(s), {} pruned, {} retained, watermark={}",
                  nodeId, sealed.size(), pruned, retained, watermark);
         return new CompactionStats(sealed.size(), pruned, retained, watermark, false);
-    }
-
-    /** Count events across sealed segments (used only when nothing is pruned, for stats). */
-    private long countSealed(List<Path> sealed) throws IOException {
-        long n = 0;
-        for (int i = 0; i < sealed.size(); i++) {
-            try {
-                n += parseSegmentForCompaction(sealed.get(i), i == sealed.size() - 1).size();
-            } catch (CompactionAbortException e) {
-                return n;
-            }
-        }
-        return n;
     }
 
     /** Signals that compaction must abort and leave the log intact (mid-file corruption). */

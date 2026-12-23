@@ -65,7 +65,7 @@ class BubbleMigratorTest {
         var walDir = Files.createTempDirectory("rdr016-r2-wal");
         try (var pm = new PersistenceManager(UUID.randomUUID(), walDir) {
             @Override
-            public void logMigrationCommit(UUID entityId) throws IOException {
+            public void logMigrationCommit(Collection<UUID> entityIds) throws IOException {
                 throw new IOException("simulated WAL commit-log failure");
             }
         }) {
