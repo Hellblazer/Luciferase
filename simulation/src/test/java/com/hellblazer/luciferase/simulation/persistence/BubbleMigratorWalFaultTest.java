@@ -48,6 +48,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -770,6 +771,73 @@ class BubbleMigratorWalFaultTest {
         void accept(Node node) throws IOException;
     }
 
+    /** Runs {@code action} inside the next clean stop, between its check for a failed record and its compaction. */
+    private void duringTheNextStop(PersistenceManager pm, Runnable action) {
+        var done = new AtomicBoolean();
+        pm.setClock(new Clock() {
+            @Override
+            public long currentTimeMillis() {
+                if (done.compareAndSet(false, true)) {
+                    action.run();
+                }
+                return clock.currentTimeMillis();
+            }
+
+            @Override
+            public long nanoTime() {
+                return clock.nanoTime();
+            }
+        });
+    }
+
+    @Test
+    void aStopWhoseCompactionIsRefusedClosesTheManagerAndTheLog() throws Exception {
+        var node = new Node(directory());
+        var ids = entityIds().stream().map(UUID::fromString).toList();
+        node.pm.logEntityDeparture(ids.get(0), nextUuid(), nextUuid());
+        node.pm.logMigrationCommit(ids.get(0));         // closed: compaction would drop it
+        node.pm.logEntityDeparture(ids.get(1), nextUuid(), nextUuid());
+        var logged = new HashMap<String, byte[]>();
+        duringTheNextStop(node.pm, () -> {
+            node.disk.fault = Fault.SYNC_FAILS;
+            node.disk.faultAt = node.disk.syncs + 1;
+            node.disk.failingTruncates = Integer.MAX_VALUE;
+            node.disk.failedForceStillReaches = true;
+            assertThrows(IOException.class, () -> node.pm.logMigrationCommit(ids.get(1)));
+            try {
+                logged.putAll(segmentBytes(node.dir));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+
+        assertThrows(IOException.class, node.pm::closeClean);
+
+        var closed = assertThrows(IllegalStateException.class,
+                                  () -> node.pm.logViewSynchronyAck(ids.get(2), nextUuid(), true));
+        assertTrue(closed.getMessage().contains("closed"), closed.getMessage());
+        node.disk.failingTruncates = 0;
+        node.pm.closeClean();                           // the manager is closed: nothing to do
+        var after = segmentBytes(node.dir);
+        assertEquals(logged.keySet(), after.keySet());
+        logged.forEach((name, bytes) -> assertArrayEquals(bytes, after.get(name), name));
+    }
+
+    @Test
+    void aStopThatFailsAndThenCannotCloseReportsTheStopAndSuppressesTheClose() throws Exception {
+        var node = new Node(directory());
+        node.pm.logEntityDeparture(nextUuid(), nextUuid(), nextUuid());     // open: the stop rewrites the log
+        node.disk.failingPublishes = 1;                                     // the compaction
+        node.disk.segmentForcesFailFrom = node.disk.syncs + 1;              // and the close's flush
+
+        var stop = assertThrows(IOException.class, node.pm::closeClean);
+
+        assertTrue(stop.getMessage().contains("rename"), stop.getMessage());
+        assertEquals(1, stop.getSuppressed().length, stop.getMessage());
+        assertTrue(stop.getSuppressed()[0].getMessage().contains("segment force"),
+                   stop.getSuppressed()[0].getMessage());
+    }
+
     @Test
     void everyWayOfTouchingTheLogCutsAFailedCommitFirst() throws Exception {
         var ways = new LinkedHashMap<String, Touch>();
@@ -1218,14 +1286,14 @@ class BubbleMigratorWalFaultTest {
     }
 
     @Test
-    void aCleanStopWhoseRenameFailsLeavesTheLogWritable() throws Exception {
+    void aCompactionWhoseRenameFailsLeavesTheLogWritable() throws Exception {
         var node = new Node(directory());
         var moved = entityIds();
         var open = entityIds();
         departedThenCommittedInALaterSegment(node, moved, open);
         node.disk.failingPublishes = 1;
 
-        assertThrows(IOException.class, node.pm::closeClean);
+        assertThrows(IOException.class, node.pm.writeAheadLog()::truncateKeepingOpenDepartures);
         var later = UUID.fromString(entityIds().get(0));
         node.pm.logEntityDeparture(later, nextUuid(), nextUuid());
         node.pm.close();

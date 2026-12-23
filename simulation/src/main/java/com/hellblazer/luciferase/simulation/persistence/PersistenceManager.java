@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.common.time.Clock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -501,23 +502,26 @@ public class PersistenceManager implements AutoCloseable {
      * If a failed record is still in the log and cannot be cut out, nothing is checkpointed or compacted: this closes
      * as {@link #close()} does, after an ERROR.
      * <p>
+     * A stop whose checkpoint or compaction fails closes the manager all the same, and then throws.
+     * <p>
      * Idempotent: a no-op if the manager is already closed.
      *
-     * @throws IOException if checkpoint, truncate, or close fails
+     * @throws IOException if checkpoint, truncate, or close fails; a failure to close after one of the others is
+     *                     suppressed in it
      */
     public void closeClean() throws IOException {
         if (closed.get()) {
             return;
         }
-        if (!writeAheadLog.cutBackFailedRecord()) {
-            // Nothing further is written, so that the failed record stays the last one in the log.
-            log.error("Node {} is stopping with a failed record in its log; not compacting", nodeId);
-            close();
-            return;
+        try (Closeable closing = this::close) {
+            if (!writeAheadLog.cutBackFailedRecord()) {
+                // Nothing further is written, so that the failed record stays the last one in the log.
+                log.error("Node {} is stopping with a failed record in its log; not compacting", nodeId);
+                return;
+            }
+            checkpoint();
+            writeAheadLog.truncateKeepingOpenDepartures();
         }
-        checkpoint();
-        writeAheadLog.truncateKeepingOpenDepartures();
-        close();
     }
 
     /**

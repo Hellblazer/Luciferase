@@ -82,12 +82,14 @@ import java.util.concurrent.atomic.AtomicLong;
  * - Metadata file tracks recovery checkpoints
  *
  * THE LOSS CASE:
- * A commit record in the file is terminal. If a commit's write or force fails, leaving the whole record in the file, and
- * it cannot be cut out (and the cut forced) before the process stops, or the process dies after the record is written
- * and before it is cut, the source held the entities but a restart reads them as departed. No abort can be written
- * behind such a record: every append cuts it first and fails if it cannot. So a disk that will not shorten the file ends
- * here, even one that would still take appends. Nothing recovers this. A commit that cannot be cut, and a stop that
- * still cannot cut it, log an ERROR naming the entity ids for an operator; a process that dies before that logs none.
+ * A commit record in the file is terminal. If a commit's write or force fails and the record cannot be cut out (and the
+ * cut forced) before the process stops, or the process dies after the record is written and before it is cut, the source
+ * held the entities but a restart may read them as departed. It reads them at the source where only a torn half of the
+ * line was written, or where the cut was made but not forced and the process stopped without the machine losing power.
+ * No abort can be written behind such a record: every append cuts it first and fails if it cannot. So a disk that will
+ * not shorten the file ends here, even one that would still take appends. Nothing recovers this. A commit that cannot be
+ * cut, and a stop that still cannot cut it, log an ERROR naming the entity ids for an operator; a process that dies
+ * before that logs none.
  *
  * THREAD SAFETY:
  * All operations are thread-safe via synchronized methods on the writer.
@@ -383,7 +385,7 @@ public class WriteAheadLog implements AutoCloseable {
 
     /** What an operator needs to hear about a commit record that is still in the log. */
     private String inDoubt() {
-        return heldCommit == null ? "" : ": IN DOUBT, a restart will read these entities as departed: " + heldCommit;
+        return heldCommit == null ? "" : ": IN DOUBT, a restart may read these entities as departed: " + heldCommit;
     }
 
 

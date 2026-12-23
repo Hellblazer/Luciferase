@@ -199,16 +199,17 @@ public class BubbleMigrator {
 
     /**
      * @return whether a commit of this bubble failed and its record could not be cut back out of the WAL, so that no
-     * abort could be written behind it. Its entities are still the source's, and {@link #migrate} refuses the bubble for
-     * as long as this process runs, also once a later cut succeeds.
+     * abort could be written behind it. Its entities are still the source's, and this migrator instance refuses a bubble
+     * with this id in {@link #migrate} for as long as the instance lives, also once a later cut succeeds.
      * <p>
-     * <b>The loss case.</b> A commit record in the log is terminal. If a commit's write or force fails, leaving the whole
-     * record in the file, and it cannot be cut out (and the cut forced) before the process stops, or the process dies
-     * after the record is written and before it is cut, the source held the entities but a restart reads them as
-     * departed. No abort can be written behind such a record: every append cuts it first and fails if it cannot. So a
-     * disk that will not shorten the file ends here, even one that would still take appends. Nothing recovers this. A
-     * commit that cannot be cut, and a stop that still cannot cut it, log an ERROR naming the entity ids for an
-     * operator; a process that dies before that logs none.
+     * <b>The loss case.</b> A commit record in the log is terminal. If a commit's write or force fails and the record
+     * cannot be cut out (and the cut forced) before the process stops, or the process dies after the record is written
+     * and before it is cut, the source held the entities but a restart may read them as departed. It reads them at the
+     * source where only a torn half of the line was written, or where the cut was made but not forced and the process
+     * stopped without the machine losing power. No abort can be written behind such a record: every append cuts it first
+     * and fails if it cannot. So a disk that will not shorten the file ends here, even one that would still take
+     * appends. Nothing recovers this. A commit that cannot be cut, and a stop that still cannot cut it, log an ERROR
+     * naming the entity ids for an operator; a process that dies before that logs none.
      * <p>
      * Open departures do not stop a bubble from being migrated again. An open departure is a move with no commit on
      * record, and the commit is forced before the source closes, so the source never closed. Nothing acts on an open
