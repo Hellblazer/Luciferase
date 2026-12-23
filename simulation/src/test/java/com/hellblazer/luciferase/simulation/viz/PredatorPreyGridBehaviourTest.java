@@ -218,14 +218,14 @@ class PredatorPreyGridBehaviourTest {
         var defaults = PredatorPreyGridSimulation.Config.defaults();
         int prey = defaults.groupCount() * defaults.preyPerGroup() + defaults.scatteredPrey();
         var runs = demoRuns();
-        // Hunters are born seldom enough that a seed may see none this early.
+        // Hunters are born and starve seldom enough that a seed may see few or none this early.
         assertTrue(runs.stream().mapToLong(DemoRun::hunterBirths).sum() > 0, "no hunter born: " + runs);
+        assertTrue(runs.stream().mapToLong(DemoRun::starved).sum() > 0, "no hunter starved: " + runs);
         for (var run : runs) {
             assertEquals(prey + run.preyBirths() - run.catches(), run.prey(), run.toString());
             assertEquals(defaults.predators() + run.hunterBirths() - run.starved(), run.hunters(), run.toString());
             assertTrue(run.consistent(), run.toString());
             assertTrue(run.preyBirths() > 0 && run.catches() > 0, run.toString());
-            assertTrue(run.starved() > 0, run.toString());
             assertTrue(run.prey() > 1_700 && run.prey() < 2_300, run.toString());
             assertTrue(run.hunters() > 15 && run.hunters() < 60, run.toString());
         }

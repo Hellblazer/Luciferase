@@ -447,10 +447,19 @@ class PredatorPreyGridPopulationTest {
         return out;
     }
 
+    /** {@link #LIVELY} with fewer prey and hunters that starve sooner, so that a short run sees every rule. */
+    private static final PredatorPreyGridSimulation.Config BRISK = new PredatorPreyGridSimulation.Config(
+        5L, 256f, 2, 60, 0.05f, 60, 24, 60, 24, 10, 20, 1,
+        new Ecology(20f, 0.5f, 800_000, 1_000_000, 2_000_000, 1_000_000, 2, 0.004f, 30));
+
+    /**
+     * Kept short for the class's guard on a slow runner: 2.6 s on a laptop when run with its class, and a GitHub runner
+     * is about six times slower. The run at full length is {@link PredatorPreyGridOracleLongTest}'s.
+     */
     @Test
     void theGridBearsAndStarvesAsOneStoreDoes() {
-        var result = OracleHarness.compare("births and starvation, 900 ticks", LIVELY, 900);
+        var result = OracleHarness.compare("births and starvation, 400 ticks", BRISK, 400);
         assertTrue(result.preyBirths() >= 50 && result.hunterBirths() >= 5 && result.starved() >= 5
-                   && result.catches() >= 20 && result.splits() > 0, result.toString());
+                   && result.catches() >= 10 && result.splits() > 0, result.toString());
     }
 }

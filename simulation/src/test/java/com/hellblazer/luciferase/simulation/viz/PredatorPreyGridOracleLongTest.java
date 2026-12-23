@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * -Dsurefire.failIfNoSpecifiedTests=false -Dsurefire.rerunFailingTestsCount=0} (naming the class overrides the group exclusion),
  * or {@code mvn test -pl simulation -Pperformance-long}. It takes some minutes on a laptop.
  * <b>CI runs it once a week:</b> {@code .github/workflows/weekly-integration.yml} names this class and fails when fewer
- * than eight runs execute (Luciferase-pc7wn); there are eleven here. The PR build does not run it.
+ * than nine runs execute (Luciferase-pc7wn); there are eleven here. The PR build does not run it.
  * The oracle comparison is the same as the default one: bit for bit, every tick, sensed set then velocity then position,
  * no tolerance.
  */
