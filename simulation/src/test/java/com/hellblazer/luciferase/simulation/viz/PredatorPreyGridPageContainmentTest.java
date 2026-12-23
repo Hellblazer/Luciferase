@@ -25,14 +25,21 @@ import static org.junit.jupiter.api.Assertions.*;
  * {@code predator-prey-grid-boxes.js} puts up are measured against the positions {@code predator-prey-grid-motion.js}
  * writes, render by render, under GraalJS ({@link PageScript}).
  * <p>
- * The server takes a frame's boxes one tick before the frame's positions, grouped by the leaves of that tick, and an
- * entity moves at most 25 units a second, 1.25 units a tick. The bounds here:
+ * The server takes a frame's boxes one tick before the frame's positions, grouped by the leaves of that tick. The
+ * fixtures here move at most 1.25 units a tick, and on them the page holds these bounds:
  * <ul>
  * <li>an entity that stays in its leaf is inside that leaf's drawn box, exactly when there is a frame every tick, and
- *     within one tick's travel (1.25) with more ticks to a frame;
+ *     within one tick's travel with more ticks to a frame;
  * <li>an entity changing leaf is within one frame's travel (1.25 per tick of the frame) of the drawn box of a leaf it
  *     is in around that instant, so another leaf's box lying over it does not stand for its own.
  * </ul>
+ * The second is a property of these fixtures and not of every stream. A box is the box of the records a leaf held, not
+ * the leaf's region, so no travel bounds how far a newcomer is from it. The recording is of 48 entities at 25 units a
+ * second, and the demo's bursting hunter now covers about 6 units a tick. Over 1,000 ticks of all 2,000 entities of the
+ * demo (2026-12-23), a settled entity was inside its box with a frame every tick and at most 6.6 outside it with two
+ * ticks to a frame. An entity changing leaf was up to 35 (one tick a frame), 29 (two) and 244 (five) outside every box
+ * of its own. It was more than a frame's travel out in 20 of 487,000 such samples, and in each the leaf it had left was
+ * gone by then or it had crossed a leaf between two frames.
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
 class PredatorPreyGridPageContainmentTest {

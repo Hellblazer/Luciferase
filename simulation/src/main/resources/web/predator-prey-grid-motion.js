@@ -14,8 +14,10 @@
  * <b>Clock.</b> The playhead follows a recovered clock, not the arrivals: each frame is due one frame interval after the
  * last, and an arrival only nudges that due time a little. The interval is the slope of arrival against tick over about
  * the last second, so frames that are batched, queued behind a busy page or jittered leave both almost unmoved. A stream
- * that has really paused or changed pace is taken up after a few frames. When frames are running late against the clock,
- * the display runs further behind, by however much more than half a frame they are late.
+ * that has really paused or changed pace is taken up after a few frames (one that is now faster, after half a second).
+ * What arrives closer together than the stream's pace right after a long gap is read as what queued up behind a blocked
+ * page, and is not measured. When frames are running late against the clock, the display runs further behind, by
+ * however much more than half a frame they are late.
  * <p>
  * Whatever else a frame carries that is drawn (the entity boxes) is queued with the frame and read back for the same
  * playhead: {@code attached()}. It may describe the simulation some ticks before its frame does, as the server's boxes
@@ -90,6 +92,19 @@ const OFF_FRAMES = 4;
 // A frame that arrives sooner than this after the last one, and sooner than 0.6 of the running interval, had queued up
 // behind a busy page: its gap says nothing about the stream. The demo does not send frames closer than 33 ms apart.
 const QUEUED_MS = 25;
+// Gaps that give each tick PACE_STEP times the running time, or one PACE_STEP'th of it, are a change of pace if they
+// go on: SLOW_FRAMES of the long ones in a row are a stream that has slowed down. A run of short ones (queued or not)
+// that keeps that average for MIN_SPAN_MS and runs ahead of the clock, which no queue or delay can do, is a stream that
+// has sped up. Either way the run's own pace is taken up.
+const PACE_STEP = 1.3, SLOW_FRAMES = 6;
+// After a gap of over PAUSE_FRAMES intervals, frames closer together than PACED of an interval are a backlog being
+// worked off: they are not measured. Two gaps of the stream's own in a row end that, and so does DRAIN_SPANS times
+// the gap, which is long enough to work off a backlog at four fifths of an interval a frame.
+const PACED = 0.9, DRAIN_SPANS = 6;
+// The time constant the playhead closes on its delay with, ordinarily and while a backlog is worked off.
+const FOLLOW_MS = 400, DRAIN_FOLLOW_MS = 100;
+// The playhead takes this long to change its speed by the stream's own, so that what it closes on may move at once.
+const SPEED_UP_MS = 120;
 // A gap of this many intervals is a pause, if it is also over maxIntervalMs; so a slow stream, whose ordinary gap is
 // seconds long, is not read as one pause after another. Until the interval is known (three measurements) the last gap
 // stands for it, and the first gap after a start is never a pause.
@@ -182,11 +197,17 @@ export function createEntityMotion(options = {}) {
     let offClock = 0, lastLate = 0, measuredAt = 0;
     const markAt = new Float64Array(MARKS), markTime = new Float64Array(MARKS);
     let marks = 0;
+    // A backlog being worked off: until when at the latest, and the gaps of the stream's own seen in a row.
+    let drainUntil = 0, paced = 0;
+    // The run of close frames and the run of far-apart ones: how many, and the arrival and place they are counted from.
+    let close = 0, closeAt = 0, closeTime = 0;
+    let far = 0, farAt = 0, farTime = 0;
     const extras = new Array(HISTORY).fill(null);   // what was attached to each frame
     const sample = { from: null, to: null, a: 0 };
     let still = false;              // the stream is silent
 
     let playhead = null;
+    let bend = 0;                   // how much faster than the stream the playhead last ran, as a part of it
     let advancedAt = null;
     let step = 0;                   // one per advance; a track is integrated once per step
     let simDt = 0;                  // simulation seconds the last advance moved
@@ -202,12 +223,16 @@ export function createEntityMotion(options = {}) {
     function reset() {
         firstSeq = seq + 1;
         playhead = null;
+        bend = 0;
         gaps = 0;
         measured = 0;
         marks = 0;
         lateness = 0;
         offClock = 0;
         lastLate = 0;
+        drainUntil = 0;
+        close = 0;
+        far = 0;
         msPerUnit = startInterval;
     }
 
@@ -239,6 +264,41 @@ export function createEntityMotion(options = {}) {
             : msPerUnit + weight * (clamp(rate, 0.5 * msPerUnit, 2 * msPerUnit) - msPerUnit);
     }
 
+    // Takes `rate` ms a unit as the stream's pace from this frame on: it has changed for good.
+    function takeUp(now, time, rate) {
+        msPerUnit = rate;
+        gaps = Math.max(gaps, 2);
+        due = now;
+        marks = 0;
+        mark(now, time);
+        lateness = 0;
+        offClock = 0;
+        lastLate = 0;
+        measured = Math.min(measured, 2);
+        close = 0;
+        far = 0;
+        bend = 0;
+    }
+
+    // Counts the frames that come faster than the running pace; true when they have gone on so long, that fast, that
+    // they are a stream and not jitter or a queue.
+    function closeRun(now, time, gap, gapUnits) {
+        const under = msPerUnit / PACE_STEP;
+        if (close === 0) {
+            if (gap >= gapUnits * under) {
+                return false;
+            }
+            closeAt = now - gap;
+            closeTime = time - gapUnits;
+        }
+        close++;
+        if (now - closeAt >= (time - closeTime) * under) {
+            close = 0;      // on average they are no faster than the pace
+            return false;
+        }
+        return close >= OFF_FRAMES && now - closeAt >= MIN_SPAN_MS && time > closeTime;
+    }
+
     // Keeps the clock for a frame that follows another: `gapUnits` further along the timeline, `gap` ms later.
     function tickClock(now, time, gap, gapUnits, interval) {
         const queued = gap < Math.min(QUEUED_MS, 0.6 * interval);
@@ -249,6 +309,9 @@ export function createEntityMotion(options = {}) {
             due = now;
             marks = 0;
             mark(now, time);
+            if (closeRun(now, time, gap, gapUnits)) {
+                takeUp(now, time, (now - closeAt) / (time - closeTime));
+            }
             return;
         }
         gaps++;
@@ -264,7 +327,45 @@ export function createEntityMotion(options = {}) {
         unitsPerFrame += 0.2 * (Math.min(gapUnits, 4 * unitsPerFrame) - unitsPerFrame);
         const frameMs = msPerUnit * unitsPerFrame;
         due += gapUnits * msPerUnit;
+        if (measured > 0 && gap > PAUSE_FRAMES * frameMs) {
+            drainUntil = now + DRAIN_SPANS * gap;
+            paced = 0;
+        } else if (now < drainUntil) {
+            paced = gap < PACED * frameMs ? 0 : paced + 1;
+            if (paced >= 2) {
+                drainUntil = 0;
+            } else if (paced === 0) {
+                // Part of a backlog: the clock runs on without it, a queued frame is never early, and the interval is
+                // measured again from the end of the backlog, not across it.
+                due = Math.min(due, now);
+                lastLate = now - due;
+                marks = 0;
+                mark(now, time);
+                offClock = 0;
+                close = 0;
+                far = 0;
+                lateness *= LATE_DECAY;
+                return;
+            }
+        }
+        if (!queued && gap > PACE_STEP * gapUnits * msPerUnit) {
+            if (far === 0) {
+                farAt = now - gap;
+                farTime = time - gapUnits;
+            }
+            if (++far >= SLOW_FRAMES && time > farTime) {
+                takeUp(now, time, (now - farAt) / (time - farTime));
+                return;
+            }
+        } else {
+            far = 0;
+        }
         const late = now - due;
+        // (Ahead by the frames' own spacing: frameMs is by the old pace.)
+        if (closeRun(now, time, gap, gapUnits) && late < -Math.max(2 * gap, 150)) {
+            takeUp(now, time, (now - closeAt) / (time - closeTime));
+            return;
+        }
         const near = Math.abs(late) <= Math.max(4 * frameMs, 300);
         // Batching and jitter move a frame by less than this. One frame further out is a stall, which the clock and the
         // margin are not to follow; a second in a row is the stream changing.
@@ -327,11 +428,21 @@ export function createEntityMotion(options = {}) {
         // The same tick again (a server sends its current frame to a client that connects) replaces the newest frame.
         const repeat = !restart && time === newest;
         if (restart) {
+            // A pause leaves the stream's pace as it was; what comes after it may be a backlog, which would measure as
+            // a faster stream.
+            const pace = paused && hasTick === ticked && time >= newest && measured >= 3
+                ? [msPerUnit, unitsPerFrame, measured] : null;
             reset();
             ticked = hasTick;
             unitsPerFrame = 1;
             due = now;
             mark(now, time);
+            if (pace !== null) {
+                [msPerUnit, unitsPerFrame, measured] = pace;
+                gaps = 2;
+                drainUntil = now + DRAIN_SPANS * gap;
+                paced = 0;
+            }
         } else if (!repeat) {
             tickClock(now, time, gap, time - newest, interval);
         }
@@ -441,7 +552,11 @@ export function createEntityMotion(options = {}) {
         const newest = times[seq % HISTORY];
         const delay = delayIntervals * unitsPerFrame;
         // The recovered clock, once there is one; until then the newest arrival stands for it.
-        const target = newest + (now - (gaps < 2 ? arrivedAt : due + lateness)) / msPerUnit - delay;
+        // While a backlog is worked off the newest frame is not the present, and the clock says nothing: the playhead
+        // follows the delay behind the newest frame, and closely, or a queue that drains fast leaves it behind.
+        const draining = now < drainUntil;
+        const target = draining ? newest - delay
+            : newest + (now - (gaps < 2 ? arrivedAt : due + lateness)) / msPerUnit - delay;
         const elapsed = advancedAt === null ? 0 : Math.max(0, now - advancedAt);
         advancedAt = now;
         step++;
@@ -455,10 +570,15 @@ export function createEntityMotion(options = {}) {
             const error = target - (playhead + nominal);
             if (newest - playhead > MAX_BEHIND * unitsPerFrame) {
                 playhead = Math.min(target, newest);    // too far to play through: a hidden tab
+                bend = 0;
             } else {
                 // A little fast or slow to stay on the delay; up to twice the speed after a burst left it well behind.
-                const most = error > 2 * unitsPerFrame ? nominal : 0.15 * nominal;
-                const correction = clamp(error * (1 - Math.exp(-elapsed / 400)), -0.15 * nominal, most);
+                const most = draining || error > 2 * unitsPerFrame ? nominal : 0.15 * nominal;
+                const follow = 1 - Math.exp(-elapsed / (draining ? DRAIN_FOLLOW_MS : FOLLOW_MS));
+                const wanted = nominal > 0 ? clamp(error * follow, -0.15 * nominal, most) / nominal : bend;
+                const slew = elapsed / SPEED_UP_MS;
+                bend = clamp(wanted, bend - slew, bend + slew);
+                const correction = bend * nominal;
                 const next = Math.max(playhead, Math.min(newest, playhead + nominal + correction));
                 moved = next - playhead;
                 playhead = next;

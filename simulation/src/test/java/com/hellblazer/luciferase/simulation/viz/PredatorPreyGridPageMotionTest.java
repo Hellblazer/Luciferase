@@ -754,6 +754,163 @@ class PredatorPreyGridPageMotionTest {
         }
     }
 
+    /** The newest tick that has arrived by {@code now}, for frames {@code gap} ms apart from frame {@code from} on. */
+    private static double newestTick(double now, int from, double gap) {
+        double switched = 1000 + 50 * (from - 1);
+        return now <= switched ? 2 * Math.floor((now - 1000) / 50) : 2 * (from - 1 + Math.floor((now - switched) / gap));
+    }
+
+    @Test
+    void aStreamFasterThanTheQueuedSpacingIsTakenUpAndNotPlayedSlow() {
+        // Frames closer than 25 ms read as queued behind a busy page; a stream that goes on like that is the stream.
+        // The pace changes at frame 40, or is like that from the first frame.
+        for (int gap : new int[] { 16, 20, 24 }) {
+            for (int from : new int[] { 1, 40 }) {
+                motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
+                double switched = 1000 + 50 * (from - 1);
+                var renders = play("{ frames: " + (from + 8000 / gap) + ", arrival: (k) => k < " + from
+                                   + " ? 1000 + 50 * k : " + switched + " + " + gap + " * (k - " + (from - 1) + "), "
+                                   + "entities: one((k) => [2 * k, 0, 0]) }");
+                var what = gap + " ms a frame from frame " + from + ", at ";
+                double nominal = 2 * RENDER_MS / gap;
+                int measured = 0;
+                for (int i = 1; i < renders.length; i++) {
+                    var r = renders[i];
+                    if (r.now() < switched + 2000) {
+                        continue;
+                    }
+                    assertEquals(gap, r.interval(), 0.1 * gap, what + r.now() + ": interval");
+                    double behind = newestTick(r.now(), from, gap) - r.head();
+                    assertTrue(behind < 10, what + r.now() + ": " + behind + " ticks behind the newest frame");
+                    double moved = r.prey()[0][X] - renders[i - 1].prey()[0][X];
+                    assertEquals(nominal, moved, 0.3 * nominal, what + r.now() + ": step");
+                    measured++;
+                }
+                assertTrue(measured > 200, what + "renders measured: " + measured);
+            }
+        }
+    }
+
+    @Test
+    void aQueueThatDrainsNearTheStreamsOwnPaceIsNotTakenForAFasterStream() {
+        // The page is blocked, then works off what queued up 26 to 40 ms a frame while more arrive 50 ms apart. A block of
+        // 10 s is long enough to be read as a pause (the display jumps); one of 1.9 s is not.
+        for (int stall : new int[] { 1900, 10000 }) {
+            for (int perFrame : new int[] { 26, 30, 35, 40 }) {
+                motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
+                int frames = 1400;
+                var arrival = "(() => { const a = []; for (let k = 0; k < " + frames + "; k++) a.push(1000 + 50 * k); "
+                              + "let t = a[99] + " + stall + "; "
+                              + "for (let k = 100; k < " + frames + " && t > a[k]; k++) { a[k] = t; t += " + perFrame
+                              + " + k % 3 - 1; } return (k) => a[k]; })()";
+                var renders = play("{ frames: " + frames + ", arrival: " + arrival
+                                   + ", entities: one((k) => [2 * k, 0, 0]) }");
+                double nominal = RENDER_MS / 25, resumed = 1000 + 50 * 99 + stall;
+                int checked = 0;
+                for (int i = 1; i < renders.length; i++) {
+                    var r = renders[i];
+                    if (r.now() < resumed + 300) {
+                        continue;
+                    }
+                    var what = stall + " ms block, " + perFrame + " ms a frame, at " + r.now() + ": ";
+                    assertEquals(FRAME_MS, r.interval(), 2, what + "interval");
+                    double speed = (r.head() - renders[i - 1].head()) / nominal;
+                    assertTrue(speed > 0.8 && speed < 2.05, what + "speed " + speed);
+                    checked++;
+                }
+                assertTrue(checked > 100, stall + " ms block, " + perFrame + " ms a frame: renders " + checked);
+                var last = renders[renders.length - 1];
+                assertEquals((last.now() - 1000) / 25 - 4, last.head(), 2.0,
+                             stall + " ms block, " + perFrame + " ms a frame: back on the delay");
+            }
+        }
+    }
+
+    @Test
+    void aPermanentSlowDownIsTakenUpWithinASecond() {
+        // The server falls behind for good at frame 60: the same two ticks a frame, but further apart.
+        for (int gap : new int[] { 70, 100, 150, 200 }) {
+            motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
+            double changed = 1000 + 50 * 59;
+            var renders = play("{ frames: " + (60 + 6000 / gap) + ", arrival: (k) => k < 60 ? 1000 + 50 * k : "
+                               + changed + " + " + gap + " * (k - 59), entities: one((k) => [2 * k, 0, 0]) }");
+            double nominal = 2 * RENDER_MS / gap;
+            int checked = 0;
+            for (int i = 1; i < renders.length; i++) {
+                var r = renders[i];
+                if (r.now() < changed + 1300) {
+                    continue;
+                }
+                var what = "slowed to " + gap + " ms, at " + r.now() + ": ";
+                assertEquals(gap, r.interval(), 0.05 * gap, what + "interval");
+                double moved = r.prey()[0][X] - renders[i - 1].prey()[0][X];
+                assertEquals(nominal, moved, 0.3 * nominal, what + "step");
+                checked++;
+            }
+            assertTrue(checked > 100, "slowed to " + gap + " ms: renders " + checked);
+        }
+    }
+
+    @Test
+    void aServerThatSpeedsUpAgainIsTakenUpWithinASecond() {
+        // 200 ms a frame, then 50 ms from frame 30 on: no frame is close enough to read as queued, but each gives a tick a
+        // quarter of the running time and arrives ahead of the clock.
+        double changed = 1000 + 200 * 29;
+        var renders = play("{ frames: 120, arrival: (k) => k < 30 ? 1000 + 200 * k : " + changed
+                           + " + 50 * (k - 29), entities: one((k) => [2 * k, 0, 0]) }");
+        int checked = 0;
+        for (var r : renders) {
+            if (r.now() < changed + 1000) {
+                continue;
+            }
+            double newest = 2 * (29 + Math.floor((r.now() - changed) / 50));
+            assertEquals(FRAME_MS, r.interval(), 0.05 * FRAME_MS, "at " + r.now() + ": interval");
+            assertTrue(newest - r.head() < 10, "at " + r.now() + ": " + (newest - r.head()) + " ticks behind");
+            checked++;
+        }
+        assertTrue(checked > 150, "renders checked: " + checked);
+    }
+
+    @Test
+    void aStreamThatStartsCarryingMoreTicksAFrameIsTakenUp() {
+        // Still 50 ms a frame, but sixteen ticks in each from frame 40 on: the frames come no closer, the ticks do.
+        var renders = play("{ frames: 120, tick: (k) => k < 40 ? 2 * k : 78 + 16 * (k - 39), "
+                           + "entities: one((k) => [k < 40 ? 2 * k : 78 + 16 * (k - 39), 0, 0]) }");
+        double changed = 1000 + 50 * 39;
+        int checked = 0;
+        for (var r : renders) {
+            if (r.now() < changed + 2000) {
+                continue;
+            }
+            double newest = 78 + 16 * (Math.floor((r.now() - 1000) / 50) - 39);
+            assertEquals(FRAME_MS, r.interval(), 0.05 * FRAME_MS, "at " + r.now() + ": interval");
+            assertTrue(newest - r.head() < 3 * 16, "at " + r.now() + ": " + (newest - r.head()) + " ticks behind");
+            checked++;
+        }
+        assertTrue(checked > 100, "renders checked: " + checked);
+    }
+
+    @Test
+    void aTickNumberThatJumpsAheadDoesNotTakeTheDisplayBack() {
+        // The server skips forty ticks at frame 40. That frame is a second ahead of the clock, which no delay can make it,
+        // so the clock is moved up to it at once; left where it was, the playhead would be drawn back to it.
+        var renders = play("{ frames: 80, tick: (k) => k < 40 ? 2 * k : 2 * k + 40, "
+                           + "entities: one((k) => [k < 40 ? 2 * k : 2 * k + 40, 0, 0]) }");
+        int checked = 0;
+        for (int i = 1; i < renders.length; i++) {
+            var r = renders[i];
+            if (r.now() < 1500) {
+                continue;
+            }
+            int k = (int) Math.floor((r.now() - 1000) / 50);
+            double newest = k < 40 ? 2 * k : 2 * k + 40;
+            assertTrue(r.head() >= renders[i - 1].head(), "back at " + r.now());
+            assertTrue(newest - r.head() < 10, "at " + r.now() + ": " + (newest - r.head()) + " ticks behind");
+            checked++;
+        }
+        assertTrue(checked > 150, "renders checked: " + checked);
+    }
+
     @Test
     void aSlowStreamIsNotReadAsOnePauseAfterAnother() {
         // Speed 0.02: a tick a frame and 2.5 s between frames, so every gap is over maxIntervalMs.
