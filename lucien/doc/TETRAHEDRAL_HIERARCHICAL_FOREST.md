@@ -40,6 +40,8 @@ Each entity goes to the child that holds its position. An entity whose position 
 
 A tree with no `TreeBounds` is split into octants.
 
+The box a split divides is the tree's `TreeBounds`, read when the forest splits it, so bounds set after `addTree` count. A tree added without bounds has the box of what it holds: the cube at the low corner of its tracked entities' positions that contains them all. A tree made by a merge has the union of its sources' boxes if either was given one, and otherwise the box of what it holds. `trackEntityInsertion` and `trackEntityMovement` grow a tree's global bounds to the position they are given. A tree added without bounds also starts with global bounds of [0, 100] on each axis, which routing and merge adjacency read until it holds entities and after; it is not the box a split divides.
+
 A tree is split at most once. `TreeNode.tryMarkSubdivided()` is a compare-and-set on an `AtomicBoolean`, and a split that loses the race returns without doing anything.
 
 Starting from a box, the first split is box-to-tetrahedra. Every later split of a child is tetrahedral-to-Bey.
@@ -110,7 +112,6 @@ Split guards use `AtomicBoolean`. Fields that are read across threads are `volat
 ## Known limitations
 
 - Vertices are exact while the midpoints fit a double. A midpoint that had to be rounded is still shared bit for bit by the tetrahedra around it.
-- `DensityRegion.bounds` is a `final` field captured when the tree is added. If the bounds change after `addTree`, the density region keeps the old volume, which skews `considerSubdivision`. Set the bounds before calling `addTree`.
 - `TetrahedralForestE2ETest` covers the end-to-end path. This document does not record its current pass state.
 - Benchmarks: `SubdivisionPerformanceBenchmark` is in lucien/src/test/java/com/hellblazer/luciferase/lucien/forest/. Figures are not kept in this file; see `PERFORMANCE_METRICS_MASTER.md`.
 
@@ -133,7 +134,6 @@ All are in lucien/src/test/java/com/hellblazer/luciferase/lucien/forest/. The Te
 
 ## Open work
 
-- End-to-end tests for the `DensityRegion.bounds` case.
 - Benchmarks for split time, redistribution and traversal. The original design set targets of under 10 ms per split, under 5 ms per 1000 entities for redistribution, and under 1 ms per root-to-leaf traversal. No measurement against them is recorded.
 - Checking `TreeBounds.toAABB()` against the ghost layer.
 - Tree merging, which would undo a split.

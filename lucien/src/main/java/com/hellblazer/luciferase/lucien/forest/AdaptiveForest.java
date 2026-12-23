@@ -18,7 +18,6 @@ package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.geometry.MortonCurve;
-import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -39,7 +38,6 @@ import javax.vecmath.Vector3f;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 /**
@@ -175,9 +173,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     // Density tracking data structure
     private static class DensityRegion<ID extends EntityID> {
         final String treeId;
+        /** The box the region was given, or null: a tree added without one has the box of what it holds. */
         final EntityBounds bounds;
         final AtomicInteger entityCount = new AtomicInteger(0);
-        final AtomicReference<Float> density = new AtomicReference<>(0.0f);
         final ConcurrentHashMap<ID, Point3f> entityPositions = new ConcurrentHashMap<>();
         volatile long lastUpdateTime;
 
@@ -187,22 +185,44 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             this.lastUpdateTime = clock.currentTimeMillis();
         }
 
-        void updateDensity() {
-            float volume = calculateVolume(bounds);
-            if (volume > 0) {
-                density.set(entityCount.get() / volume);
+        /**
+         * The box to split: the tree's own bounds, else the box the region was given, else the cube at the low corner
+         * of its entities that holds them all, else, for a tree that holds nothing, its global bounds.
+         */
+        EntityBounds box(TreeNode<?, ?, ?> tree) {
+            var treeBounds = tree.getTreeBounds();
+            if (treeBounds != null) {
+                return treeBounds.toAABB();
             }
+            if (bounds != null) {
+                return bounds;
+            }
+            var positions = entityPositions.values().iterator();
+            if (!positions.hasNext()) {
+                return tree.getGlobalBounds();
+            }
+            var min = new Point3f(positions.next());
+            var max = new Point3f(min);
+            while (positions.hasNext()) {
+                var position = positions.next();
+                min.set(Math.min(min.x, position.x), Math.min(min.y, position.y), Math.min(min.z, position.z));
+                max.set(Math.max(max.x, position.x), Math.max(max.y, position.y), Math.max(max.z, position.z));
+            }
+            // a cube: entities in a plane or on a line have a box of no volume, which would never split
+            var side = Math.max(max.x - min.x, Math.max(max.y - min.y, max.z - min.z));
+            return new EntityBounds(min, new Point3f(Math.max(max.x, min.x + side), Math.max(max.y, min.y + side),
+                                                     Math.max(max.z, min.z + side)));
         }
 
-        float getDensity() {
-            return density.get();
-        }
-
-        private float calculateVolume(EntityBounds bounds) {
-            float width = bounds.getMaxX() - bounds.getMinX();
-            float height = bounds.getMaxY() - bounds.getMinY();
-            float depth = bounds.getMaxZ() - bounds.getMinZ();
-            return width * height * depth;
+        /** Entities per unit volume of the box; zero when there is no box, or it has no volume. */
+        float density(TreeNode<?, ?, ?> tree) {
+            var box = box(tree);
+            if (box == null) {
+                return 0;
+            }
+            var volume = (box.getMaxX() - box.getMinX()) * (box.getMaxY() - box.getMinY())
+            * (box.getMaxZ() - box.getMinZ());
+            return volume > 0 ? entityCount.get() / volume : 0;
         }
     }
     
@@ -360,18 +380,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 }
             }
 
-            // Fall back to getting existing bounds or creating default
-            if (bounds == null) {
-                bounds = treeNode.getGlobalBounds();
-                if (bounds == null) {
-                    // Initialize with a default bounds
-                    bounds = new EntityBounds(
-                        new Point3f(0, 0, 0),
-                        new Point3f(100, 100, 100)
-                    );
-                    // Initialize bounds by expanding from empty
-                    treeNode.expandGlobalBounds(bounds);
-                }
+            if (bounds == null && treeNode.getGlobalBounds() == null) {
+                // a placeholder, so that routing and merging have a box for a tree that holds nothing yet
+                treeNode.expandGlobalBounds(new EntityBounds(new Point3f(0, 0, 0), new Point3f(100, 100, 100)));
             }
 
             var region = new DensityRegion<ID>(treeId, bounds, clock());
@@ -421,7 +432,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         if (region != null) {
             region.entityPositions.put(entityId, position);
             region.entityCount.incrementAndGet();
-            region.updateDensity();
+            coverPosition(treeId, position);
             
             // Check if adaptation is needed
             if (operationCounter.incrementAndGet() % adaptationConfig.densityCheckInterval == 0) {
@@ -438,7 +449,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         if (region != null) {
             region.entityPositions.remove(entityId);
             region.entityCount.decrementAndGet();
-            region.updateDensity();
         }
     }
     
@@ -453,8 +463,22 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             var region = densityRegions.get(oldTreeId);
             if (region != null) {
                 region.entityPositions.put(entityId, newPosition);
+                coverPosition(oldTreeId, newPosition);
             }
         }
+    }
+
+    /** Grow the tree's global bounds to the position, so that queries over the forest reach the tree for it. */
+    private void coverPosition(String treeId, Point3f position) {
+        var tree = getTree(treeId);
+        if (tree != null) {
+            tree.expandGlobalBounds(new EntityBounds(position, position));
+        }
+    }
+
+    private float densityOf(DensityRegion<ID> region) {
+        var tree = getTree(region.treeId);
+        return tree == null ? 0 : region.density(tree);
     }
     
     /**
@@ -475,7 +499,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             for (var entry : densityRegions.entrySet()) {
                 var treeId = entry.getKey();
                 var region = entry.getValue();
-                var density = region.getDensity();
+                var density = densityOf(region);
                 var entityCount = region.entityCount.get();
                 
                 // Check for high density requiring subdivision
@@ -563,7 +587,10 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             return;
         }
         
-        var bounds = region.bounds;
+        var bounds = region.box(treeNode);
+        if (bounds == null) {
+            return;
+        }
         var volume = calculateVolume(bounds);
         
         // Check if tree is too small to subdivide
@@ -573,7 +600,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         }
         
         log.info("Subdividing tree {} with {} entities (density: {})", 
-                treeId, region.entityCount.get(), region.getDensity());
+                treeId, region.entityCount.get(), densityOf(region));
         
         // Determine subdivision strategy
         var strategy = adaptationConfig.subdivisionStrategy;
@@ -768,8 +795,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * The octant split itself, for a caller that already holds the tree's subdivision mark.
      */
     private void splitIntoOctants(TreeNode<Key, ID, Content> parentTree, DensityRegion region) {
-        // A child tree's density region does not record its box; its TreeBounds do.
-        var bounds = parentTree.getTreeBounds() instanceof CubicBounds cubic ? cubic.bounds() : region.bounds;
+        var bounds = region.box(parentTree);
 
         // Create 8 child trees
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>(8);
@@ -818,8 +844,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             return; // Another thread is already subdividing this tree
         }
 
-        var bounds = region.bounds;
-        var center = bounds.getCenter();
+        var bounds = region.box(parentTree);
 
         // Create two child trees split along the specified axis
         var bounds1 = createBinarySplitBounds(bounds, axis, false);
@@ -1493,10 +1518,15 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             .property("mergeTime", clock().currentTimeMillis())
             .build();
         
+        // Boxes the sources were given make the merged tree's box; without any, it has the box of what it holds
+        var givenBox = givenBox(tree1, tree2);
+
         var mergedId = addTreeInternal(mergedIndex, mergedMetadata);
         var mergedTree = getTree(mergedId);
         mergedTree.expandGlobalBounds(mergedBounds);
-        setDensityRegion(mergedId, mergedBounds);
+        if (givenBox != null) {
+            setDensityRegion(mergedId, givenBox);
+        }
         
         // Transfer entities from both trees
         transferEntities(tree1, mergedTree);
@@ -1520,6 +1550,27 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         triggerGhostUpdatesAfterRepartitioning(mergedTree.getSpatialIndex());
     }
     
+    /** The union of the two trees' boxes if either was given one, else null. */
+    private EntityBounds givenBox(TreeNode<Key, ID, Content> tree1, TreeNode<Key, ID, Content> tree2) {
+        var region1 = densityRegions.get(tree1.getTreeId());
+        var region2 = densityRegions.get(tree2.getTreeId());
+        if (region1 == null || region2 == null) {
+            return null;
+        }
+        if (tree1.getTreeBounds() == null && region1.bounds == null && tree2.getTreeBounds() == null
+        && region2.bounds == null) {
+            return null;
+        }
+        var box1 = region1.box(tree1);
+        var box2 = region2.box(tree2);
+        return new EntityBounds(new Point3f(Math.min(box1.getMinX(), box2.getMinX()),
+                                            Math.min(box1.getMinY(), box2.getMinY()),
+                                            Math.min(box1.getMinZ(), box2.getMinZ())),
+                                new Point3f(Math.max(box1.getMaxX(), box2.getMaxX()),
+                                            Math.max(box1.getMaxY(), box2.getMaxY()),
+                                            Math.max(box1.getMaxZ(), box2.getMaxZ())));
+    }
+
     /**
      * Transfer all entities from source to target tree
      */
@@ -1559,7 +1610,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         double totalDensity = 0;
         int regionCount = 0;
         for (var region : densityRegions.values()) {
-            totalDensity += region.getDensity();
+            totalDensity += densityOf(region);
             regionCount++;
         }
         stats.put("averageDensity", regionCount > 0 ? totalDensity / regionCount : 0);
