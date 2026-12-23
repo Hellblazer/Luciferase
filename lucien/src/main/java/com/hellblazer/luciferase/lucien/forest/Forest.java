@@ -32,6 +32,8 @@ import javax.vecmath.Point3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -72,6 +74,13 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     /** Tree ID generator */
     private final AtomicInteger treeIdGenerator;
     
+    /**
+     * A query of the forest holds this to read, and a move of an entity from one tree to another holds it to write, so
+     * that the query finds the entity in one of the two. It is held for one entity at a time: queries run between the
+     * moves of a split.
+     */
+    final ReentrantReadWriteLock moves = new ReentrantReadWriteLock();
+
     /** Forest configuration */
     private final ForestConfig config;
     
@@ -295,6 +304,10 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * @return distinct entity IDs in {@code region}
      */
     public List<ID> findEntitiesInRegion(Spatial region) {
+        return betweenMoves(() -> findEntitiesInRegionBetweenMoves(region));
+    }
+
+    private List<ID> findEntitiesInRegionBetweenMoves(Spatial region) {
         var results = new ArrayList<ID>();
         var seen = new HashSet<ID>();
 
@@ -376,6 +389,16 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         };
     }
     
+    /** Run a query with no entity between two trees. */
+    <T> T betweenMoves(Supplier<T> query) {
+        moves.readLock().lock();
+        try {
+            return query.get();
+        } finally {
+            moves.readLock().unlock();
+        }
+    }
+
     /**
      * Find K nearest neighbors to a point across all trees. The search is position-based, as an index's
      * k-nearest-neighbour search is: an entity with bounds is measured to its position, not to its box.
@@ -385,6 +408,10 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * @return list of K nearest entity IDs
      */
     public List<ID> findKNearestNeighbors(Point3f point, int k) {
+        return betweenMoves(() -> findKNearestNeighborsBetweenMoves(point, k));
+    }
+
+    private List<ID> findKNearestNeighborsBetweenMoves(Point3f point, int k) {
         // Collect candidates from all trees
         var candidates = new ArrayList<EntityDistance<ID>>();
         

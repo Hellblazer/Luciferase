@@ -38,6 +38,7 @@ import javax.vecmath.Vector3f;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -235,6 +236,10 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     private final AtomicInteger subdivisionCount;
     private final AtomicInteger mergeCount;
     private volatile boolean adaptationEnabled = true;
+
+    /** For tests: told of an entity a move has taken out of its tree and not yet put in another. */
+    Consumer<ID> betweenTakingAndPlacing = id -> {
+    };
 
     // Phase 3: Event system
     private final String forestId;
@@ -1167,11 +1172,22 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     /**
      * Move an entity from one tree's index to another's with all that it carries: its content, box, collision shape and
      * movement history. A move that DSOC has put off is applied first, so that it is not lost. The entity goes where the
-     * source index holds it, and the target's global bounds grow to cover its box.
+     * source index holds it, and the target's global bounds grow to cover its box. Queries of the forest wait while the
+     * entity is in neither tree.
      *
      * @return false, having done nothing, when the source does not hold the entity
      */
     private boolean moveEntity(TreeNode<Key, ID, Content> source, ID entityId, TreeNode<Key, ID, Content> target) {
+        moves.writeLock().lock();
+        try {
+            return moveEntityAlone(source, entityId, target);
+        } finally {
+            moves.writeLock().unlock();
+        }
+    }
+
+    private boolean moveEntityAlone(TreeNode<Key, ID, Content> source, ID entityId,
+                                    TreeNode<Key, ID, Content> target) {
         var from = source.getSpatialIndex();
         from.applyDeferredMoves();
         if (!from.containsEntity(entityId)) {
@@ -1183,6 +1199,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         var shape = from.getCollisionShape(entityId);
         var dynamics = from.getEntityManager().getDynamics(entityId);
         from.removeEntity(entityId);
+        betweenTakingAndPlacing.accept(entityId);
 
         var to = target.getSpatialIndex();
         if (box == null) {

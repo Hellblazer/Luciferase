@@ -105,6 +105,10 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      * @return list of K nearest entity IDs sorted by distance
      */
     public List<ID> findKNearestNeighbors(Point3f queryPoint, int k, float maxDistance) {
+        return forest.betweenMoves(() -> findKNearestNeighborsBetweenMoves(queryPoint, k, maxDistance));
+    }
+
+    private List<ID> findKNearestNeighborsBetweenMoves(Point3f queryPoint, int k, float maxDistance) {
         if (k <= 0) {
             return Collections.emptyList();
         }
@@ -132,6 +136,10 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      * @return list of entities within the radius
      */
     public List<ID> findEntitiesWithinDistance(Point3f center, float radius) {
+        return forest.betweenMoves(() -> findEntitiesWithinDistanceBetweenMoves(center, radius));
+    }
+
+    private List<ID> findEntitiesWithinDistanceBetweenMoves(Point3f center, float radius) {
         var bounds = new EntityBounds(
             new Point3f(center.x - radius, center.y - radius, center.z - radius),
             new Point3f(center.x + radius, center.y + radius, center.z + radius)
@@ -159,6 +167,10 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      * @return list of ray intersections sorted by distance along the ray
      */
     public List<SpatialIndex.RayIntersection<ID, Content>> rayIntersectAll(Ray3D ray) {
+        return forest.betweenMoves(() -> rayIntersectAllBetweenMoves(ray));
+    }
+
+    private List<SpatialIndex.RayIntersection<ID, Content>> rayIntersectAllBetweenMoves(Ray3D ray) {
         var trees = forest.getAllTrees();
         if (trees.isEmpty()) {
             return Collections.emptyList();
@@ -179,6 +191,10 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      * @return the first intersection, or empty if no intersection
      */
     public Optional<SpatialIndex.RayIntersection<ID, Content>> rayIntersectFirst(Ray3D ray) {
+        return forest.betweenMoves(() -> rayIntersectFirstBetweenMoves(ray));
+    }
+
+    private Optional<SpatialIndex.RayIntersection<ID, Content>> rayIntersectFirstBetweenMoves(Ray3D ray) {
         var trees = forest.getAllTrees();
         if (trees.isEmpty()) {
             return Optional.empty();
@@ -209,6 +225,10 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      * @return list of entity IDs that are potentially visible
      */
     public List<ID> frustumCullVisible(Frustum3D frustum) {
+        return forest.betweenMoves(() -> frustumCullVisibleBetweenMoves(frustum));
+    }
+
+    private List<ID> frustumCullVisibleBetweenMoves(Frustum3D frustum) {
         var trees = forest.getAllTrees();
         if (trees.isEmpty()) {
             return Collections.emptyList();
@@ -230,6 +250,10 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      * @return list of visible entities sorted by distance
      */
     public List<ID> frustumCullVisibleSorted(Frustum3D frustum, Point3f cameraPosition) {
+        return forest.betweenMoves(() -> frustumCullVisibleSortedBetweenMoves(frustum, cameraPosition));
+    }
+
+    private List<ID> frustumCullVisibleSortedBetweenMoves(Frustum3D frustum, Point3f cameraPosition) {
         var trees = forest.getAllTrees();
         if (trees.isEmpty()) {
             return Collections.emptyList();
