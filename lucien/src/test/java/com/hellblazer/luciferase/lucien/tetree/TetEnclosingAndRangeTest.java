@@ -7,19 +7,19 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Random;
 import java.util.TreeSet;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * {@code Tet.enclosing(Spatial)} and the range query behind {@code Tet.bounding} for a small volume, against a scan of
- * the tetrahedra around the volume. Both start from the finest level whose cells are as wide as the volume.
+ * {@code Tet.enclosing(Spatial)} and the range query behind {@code Tet.bounding}, {@code boundedBy} and
+ * {@code intersecting}, against a scan of the tetrahedra around the volume.
  *
  * @author hal.hildebrand
  */
@@ -64,81 +64,180 @@ class TetEnclosingAndRangeTest {
     }
 
     /**
-     * A box no wider than 10, or thin enough to hold no more than 1000, takes the basic range computation: levels L - 2
-     * to L + 3 about the finest level L whose cells are as wide as the box, and at each of them every point of the box is
-     * in one of the returned tetrahedra.
+     * {@code bounding}, {@code boundedBy} and {@code intersecting} of a small volume, at every level: the tetrahedra a
+     * scan of the cells about the volume finds, no more and no fewer.
      */
     @Test
-    void theRangeOfASmallVolumeCoversItAtTheLevelsAboutItsSize() {
+    void theRangeOfASmallVolumeIsEveryTetrahedronThatMeetsIt() {
         var random = new Random(0x4a9);
         var root = new Tet(0, 0, 0, (byte) 0, (byte) 0);
-        var missed = new ArrayList<String>();
-        for (int i = 0; i < 300; i++) {
+        for (int i = 0; i < 24; i++) {
             var box = switch (i % 3) {
-                // small cubes anywhere
-                case 0 -> box(random, 0.05f + random.nextFloat() * 8);
+                // small cubes anywhere, on half units: the box test subtracts in float, and there it subtracts exactly
+                case 0 -> halves(box(random, 0.05f + random.nextFloat() * 4));
                 // a long thin box
                 case 1 -> {
-                    var x = random.nextFloat() * SPAN;
-                    var y = random.nextFloat() * SPAN;
-                    var z = random.nextFloat() * SPAN;
-                    yield new Spatial.aabb(x, y, z, x + 400 + random.nextFloat() * 100, y + 1, z + 1);
+                    var x = random.nextInt((int) SPAN);
+                    var y = random.nextInt((int) SPAN);
+                    var z = random.nextInt((int) SPAN);
+                    yield new Spatial.aabb(x, y, z, x + 30 + random.nextInt(20), y + 0.5f, z + 0.5f);
                 }
                 // on the faces of cells
                 default -> {
                     var x = 8 * (1 + random.nextInt(1000));
                     var y = 8 * (1 + random.nextInt(1000));
                     var z = 8 * (1 + random.nextInt(1000));
-                    yield new Spatial.aabb(x, y, z, x + 8, y + 8, z + 8);
+                    yield new Spatial.aabb(x, y, z, x + 4, y + 4, z + 4);
                 }
             };
-            var finest = finestAsWideAs(Math.max(box.extentX() - box.originX(), Math.max(
-            box.extentY() - box.originY(), box.extentZ() - box.originZ())));
+            compareRanges(root, box, Constants.getMaxRefinementLevel());
+        }
+    }
 
-            var cells = new HashMap<String, List<Tet>>();
-            var levels = new TreeSet<Integer>();
-            root.bounding(box).forEach(key -> {
-                var tet = Tet.tetrahedron(key);
-                levels.add((int) tet.l());
-                cells.computeIfAbsent(tet.l() + "," + tet.x() + "," + tet.y() + "," + tet.z(), k -> new ArrayList<>())
-                     .add(tet);
-            });
+    /**
+     * The same for wide volumes, down to the level at which the scan is still small: the range is a lazy stream in order
+     * of level, so a caller can take its coarse levels from one of any size.
+     */
+    @Test
+    void theRangeOfAWideVolumeHasEveryLevelFromTheRoot() {
+        var root = new Tet(0, 0, 0, (byte) 0, (byte) 0);
+        compareRanges(root, new Spatial.aabb(1000, 1000, 1000, 1003, 1003, 1003), 21);
+        compareRanges(root, new Spatial.aabb(1000, 1000, 1000, 1040, 1040, 1040), 18);
+        compareRanges(root, new Spatial.aabb(1000, 2000, 3000, 1100, 2100, 3100), 17);
+        compareRanges(root, new Spatial.aabb(1000, 1000, 1000, 6000, 6000, 6000), 12);
+        var domain = 1 << 21;
+        compareRanges(root, new Spatial.aabb(0, 0, 0, domain, domain, domain), 3);
+        assertNull(root.intersecting(new Spatial.aabb(-30, 5, 5, -20, 9, 9)), "outside the domain");
+        assertEquals(0, root.bounding(new Spatial.aabb(-30, 5, 5, -20, 9, 9)).count(), "outside the domain");
+    }
 
-            var expectedLevels = new TreeSet<Integer>();
-            for (var level = Math.max(0, finest - 2); level <= Math.min(21, finest + 3); level++) {
-                expectedLevels.add(level);
-            }
-            assertEquals(expectedLevels, levels, "levels of the range of " + box);
-            assertTrue(levels.first() > 0, "tighter than level 0: " + levels);
+    /** The box grown to half units. */
+    private static Spatial.aabb halves(Spatial.aabb box) {
+        return new Spatial.aabb(down(box.originX()), down(box.originY()), down(box.originZ()), up(box.extentX()),
+                                up(box.extentY()), up(box.extentZ()));
+    }
 
-            var points = new ArrayList<float[]>();
-            for (var corner : corners(box)) {
-                points.add(corner);
+    private static float down(float value) {
+        return (float) Math.floor(value * 2) / 2;
+    }
+
+    private static float up(float value) {
+        return (float) Math.ceil(value * 2) / 2;
+    }
+
+    private static void compareRanges(Tet root, Spatial.aabb box, int deepest) {
+        var meeting = new TreeSet<String>();
+        var contained = new TreeSet<String>();
+        var domain = 1 << 21;
+        var low = new float[] { box.originX(), box.originY(), box.originZ() };
+        var high = new float[] { box.extentX(), box.extentY(), box.extentZ() };
+        // the root node is the whole cube
+        meeting.add(name(new Tet(0, 0, 0, (byte) 0, (byte) 0)));
+        if (low[0] <= 0 && low[1] <= 0 && low[2] <= 0 && high[0] >= domain && high[1] >= domain && high[2] >= domain) {
+            contained.add(name(new Tet(0, 0, 0, (byte) 0, (byte) 0)));
+        }
+        for (byte level = 1; level <= deepest; level++) {
+            var size = Constants.lengthAtLevel(level);
+            var from = new int[3];
+            var to = new int[3];
+            for (var axis = 0; axis < 3; axis++) {
+                from[axis] = Math.max(0, (int) Math.floor(low[axis] / size) - 1) * size;
+                to[axis] = Math.min(domain - size, (int) Math.floor(high[axis] / size) * size);
             }
-            for (int p = 0; p < 24; p++) {
-                points.add(new float[] { between(random, box.originX(), box.extentX()),
-                                         between(random, box.originY(), box.extentY()),
-                                         between(random, box.originZ(), box.extentZ()) });
-            }
-            for (var level : levels) {
-                for (var point : points) {
-                    if (!covered(cells, level.byteValue(), point)) {
-                        missed.add(box + " level " + level + " point " + point[0] + "," + point[1] + "," + point[2]);
+            for (var x = from[0]; x <= to[0]; x += size) {
+                for (var y = from[1]; y <= to[1]; y += size) {
+                    for (var z = from[2]; z <= to[2]; z += size) {
+                        for (byte type = 0; type < 6; type++) {
+                            var tet = new Tet(x, y, z, level, type);
+                            if (meets(tet, box)) {
+                                meeting.add(name(tet));
+                                if (within(tet, box)) {
+                                    contained.add(name(tet));
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        assertEquals(List.of(), missed.stream().limit(5).toList(), missed.size() + " points outside the range");
+        assertEquals(meeting, names(root.bounding(box), deepest), "bounding " + describe(box));
+        assertEquals(contained, names(root.boundedBy(box), deepest), "boundedBy " + describe(box));
+        var first = root.intersecting(box);
+        assertTrue(first != null && meeting.contains(name(Tet.tetrahedron(first))), "intersecting " + describe(box));
     }
 
-    private static boolean covered(Map<String, List<Tet>> cells, byte level, float[] point) {
-        for (var tet : tetsAt(point, level)) {
-            var returned = cells.get(level + "," + tet.x() + "," + tet.y() + "," + tet.z());
-            if (returned != null && returned.stream().anyMatch(t -> t.type() == tet.type()) && holds(tet, point)) {
-                return true;
+    private static TreeSet<String> names(Stream<TetreeKey<?>> keys, int deepest) {
+        var names = new TreeSet<String>();
+        keys.takeWhile(key -> key.getLevel() <= deepest).forEach(key -> names.add(name(Tet.tetrahedron(key))));
+        return names;
+    }
+
+    private static String name(Tet tet) {
+        return tet.l() + ":" + tet.x() + "," + tet.y() + "," + tet.z() + "/" + tet.type();
+    }
+
+    private static String describe(Spatial.aabb box) {
+        return box.originX() + "," + box.originY() + "," + box.originZ() + " to " + box.extentX() + "," + box.extentY()
+        + "," + box.extentZ();
+    }
+
+    /**
+     * Whether the closed tetrahedron and box meet: no axis separates them among the box's axes, the faces' normals and
+     * the cross products of the edges with the box's axes. The axes are taken from the edges in units of the cell, so
+     * that they are small integers and every projection is exact.
+     */
+    private static boolean meets(Tet tet, Spatial.aabb box) {
+        var v = tet.coordinates();
+        var size = (double) Constants.lengthAtLevel(tet.l());
+        var edges = new ArrayList<double[]>();
+        for (var i = 0; i < 4; i++) {
+            for (var j = i + 1; j < 4; j++) {
+                edges.add(new double[] { (v[j].x - v[i].x) / size, (v[j].y - v[i].y) / size, (v[j].z - v[i].z) / size });
             }
         }
-        return false;
+        var units = List.of(new double[] { 1, 0, 0 }, new double[] { 0, 1, 0 }, new double[] { 0, 0, 1 });
+        var axes = new ArrayList<>(units);
+        for (var edge : edges) {
+            for (var unit : units) {
+                axes.add(cross(edge, unit));
+            }
+            for (var other : edges) {
+                axes.add(cross(edge, other)); // the face normals are among these
+            }
+        }
+        var corners = corners(box);
+        for (var n : axes) {
+            double tetLow = Double.MAX_VALUE, tetHigh = -Double.MAX_VALUE;
+            for (var p : v) {
+                var along = n[0] * p.x + n[1] * p.y + n[2] * p.z;
+                tetLow = Math.min(tetLow, along);
+                tetHigh = Math.max(tetHigh, along);
+            }
+            double boxLow = Double.MAX_VALUE, boxHigh = -Double.MAX_VALUE;
+            for (var p : corners) {
+                var along = n[0] * p[0] + n[1] * p[1] + n[2] * p[2];
+                boxLow = Math.min(boxLow, along);
+                boxHigh = Math.max(boxHigh, along);
+            }
+            if (tetHigh < boxLow || boxHigh < tetLow) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static double[] cross(double[] a, double[] b) {
+        return new double[] { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+    }
+
+    private static boolean within(Tet tet, Spatial.aabb box) {
+        for (var p : tet.coordinates()) {
+            if (p.x < box.originX() || p.x > box.extentX() || p.y < box.originY() || p.y > box.extentY()
+            || p.z < box.originZ() || p.z > box.extentZ()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** The tetrahedra of the level that hold the point: those of its cell, and of the one below a face it is on. */
@@ -166,15 +265,6 @@ class TetEnclosingAndRangeTest {
         return tets;
     }
 
-    private static int finestAsWideAs(float extent) {
-        for (byte level = Constants.getMaxRefinementLevel(); level > 0; level--) {
-            if (Constants.lengthAtLevel(level) >= extent) {
-                return level;
-            }
-        }
-        return 0;
-    }
-
     private static Spatial.aabb box(Random random, float size) {
         var low = new float[3];
         var high = new float[3];
@@ -185,10 +275,6 @@ class TetEnclosingAndRangeTest {
             high[axis] = low[axis] + extent;
         }
         return new Spatial.aabb(low[0], low[1], low[2], high[0], high[1], high[2]);
-    }
-
-    private static float between(Random random, float low, float high) {
-        return Math.min(high, low + random.nextFloat() * (high - low));
     }
 
     private static float[] centre(Spatial.aabb box) {

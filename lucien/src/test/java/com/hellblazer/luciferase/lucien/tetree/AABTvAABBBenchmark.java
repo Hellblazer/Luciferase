@@ -24,8 +24,7 @@ import org.junit.jupiter.api.Test;
  * </ul>
  *
  * <p>For tet-shaped queries the AABT path uses per-tet SAT ({@link Tet#intersectingBound}),
- * while the AABB path enumerates all 6 types per qualifying cell (same semantics as
- * {@code computeOptimizedSFCRangesAtLevel}).
+ * while the AABB path enumerates all 6 types per qualifying cell.
  *
  * <p>Run with assertions disabled for accurate timing:
  * {@code mvn test -pl lucien -Dtest=AABTvAABBBenchmark -Dsurefire.rerunFailingTestsCount=0}
@@ -176,7 +175,7 @@ class AABTvAABBBenchmark {
 
     /**
      * AABB path: count all 6 tet types for every grid cell whose AABB overlaps the query.
-     * Mirrors what {@code computeOptimizedSFCRangesAtLevel} emits.
+     * What a range query that filters by grid cell emits.
      */
     private int aabbCount(Tet root, VolumeBounds bounds) {
         byte level  = root.l;

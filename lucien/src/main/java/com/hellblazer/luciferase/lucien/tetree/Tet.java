@@ -8,6 +8,7 @@ import com.hellblazer.luciferase.lucien.HybridFaceNeighbor;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.pyramid.Pyramid;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Point3i;
@@ -808,10 +809,12 @@ public class Tet implements Spatial.aabt, HybridElement {
             return Stream.empty();
         }
 
-        return spatialRangeQueryKeys(bounds, false).filter(key -> {
-            var tet = Tet.tetrahedron(key);
-            return tetrahedronContainedInVolume(tet, volume);
-        });
+        var cube = Constants.lengthAtLevel((byte) 0);
+        var domain = new EntityBounds(new Point3f(0, 0, 0), new Point3f(cube, cube, cube));
+        // the root's key stands for the whole cube, not for the one tetrahedron it decodes to
+        return keysMeeting(bounds).filter(key -> key.getLevel() == 0 ? Spatial.containsBox(volume, domain)
+                                                                    : tetrahedronContainedInVolume(
+                                                                    Tet.tetrahedron(key), volume));
     }
 
     /**
@@ -824,11 +827,7 @@ public class Tet implements Spatial.aabt, HybridElement {
             return Stream.empty();
         }
 
-        return spatialRangeQueryKeys(bounds, true).filter(key -> {
-            var tet = Tet.tetrahedron(key);
-            return tet.intersects12DOP(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(),
-                                       bounds.maxZ());
-        });
+        return keysMeeting(bounds);
     }
 
     /**
@@ -1641,11 +1640,7 @@ public class Tet implements Spatial.aabt, HybridElement {
             return null;
         }
 
-        return spatialRangeQueryKeys(bounds, true).filter(key -> {
-            var tet = Tet.tetrahedron(key);
-            return tet.intersects12DOP(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(),
-                                       bounds.maxZ());
-        }).findFirst().orElse(null);
+        return keysMeeting(bounds).findFirst().orElse(null);
     }
 
     /**
@@ -2166,186 +2161,6 @@ public class Tet implements Spatial.aabt, HybridElement {
         }
     }
 
-    // Calculate touched dimensions for optimized spatial range queries
-    private TouchedDimensions calculateTouchedDimensions(VolumeBounds bounds, byte level) {
-        int length = Constants.lengthAtLevel(level);
-
-        // Calculate grid bounds at this level
-        int minX = (int) Math.floor(bounds.minX() / length);
-        int maxX = (int) Math.ceil(bounds.maxX() / length);
-        int minY = (int) Math.floor(bounds.minY() / length);
-        int maxY = (int) Math.ceil(bounds.maxY() / length);
-        int minZ = (int) Math.floor(bounds.minZ() / length);
-        int maxZ = (int) Math.ceil(bounds.maxZ() / length);
-
-        // Determine which dimensions are actually split by the volume
-        byte mask = 0;
-        if (minX != maxX) {
-            mask |= 0x01; // X dimension touched
-        }
-        if (minY != maxY) {
-            mask |= 0x02; // Y dimension touched
-        }
-        if (minZ != maxZ) {
-            mask |= 0x04; // Z dimension touched
-        }
-
-        // Calculate lower segment ID for SFC traversal optimization
-        byte lowerSegment = (byte) ((minX & 1) | ((minY & 1) << 1) | ((minZ & 1) << 2));
-
-        return new TouchedDimensions(mask, lowerSegment, level);
-    }
-
-    // Basic SFC range computation without optimization
-    private Stream<SFCRange> computeBasicSFCRanges(VolumeBounds bounds, boolean includeIntersecting) {
-        // Find appropriate refinement levels for the query volume
-        byte minLevel = (byte) Math.max(0, findMinimumContainingLevel(bounds) - 2);
-        byte maxLevel = (byte) Math.min(Constants.getMaxRefinementLevel(), findMinimumContainingLevel(bounds) + 3);
-
-        return IntStream.rangeClosed(minLevel, maxLevel).boxed().flatMap(
-        level -> computeOptimizedSFCRangesAtLevel(bounds, (byte) level.intValue(), includeIntersecting));
-    }
-
-    // Compute SFC ranges for all tetrahedra in a grid cell - streaming version
-    private Stream<SFCRange> computeCellSFCRanges(Point3f cellOrigin, byte level) {
-        if (level == 0) {
-            // one node, the whole root cube; only the type 0 tetrahedron is constructed at level 0
-            var root = TetreeKey.getRoot();
-            return Stream.of(new SFCRange(root, root));
-        }
-        // For a grid cell, there can be multiple tetrahedra (6 types)
-        // Find the SFC indices for all tetrahedron types at this location
-        return IntStream.range(0, 6).mapToObj(type -> {
-            var tet = new Tet((int) cellOrigin.x, (int) cellOrigin.y, (int) cellOrigin.z, level, (byte) type);
-            var index = tet.tmIndex();
-            return new SFCRange(index, index);
-        });
-    }
-
-    // Depth-aware spatial range computation with adaptive level selection
-    private Stream<SFCRange> computeDepthAwareSFCRanges(VolumeBounds bounds, boolean includeIntersecting) {
-        // Calculate optimal level range based on volume characteristics
-        byte optimalLevel = findOptimalLevel(bounds);
-        byte minLevel = (byte) Math.max(0, optimalLevel - 1);
-        byte maxLevel = (byte) Math.min(Constants.getMaxRefinementLevel(), optimalLevel + 2);
-
-        // Use depth-dependent importance weighting
-        return IntStream.rangeClosed(minLevel, maxLevel).boxed().flatMap(level -> {
-            byte levelByte = level.byteValue();
-            var touchedDims = calculateTouchedDimensions(bounds, levelByte);
-
-            // Skip levels that don't contribute meaningfully
-            if (shouldSkipLevel(bounds, levelByte, touchedDims)) {
-                return Stream.empty();
-            }
-
-            return computeOptimizedSFCRangesAtLevel(bounds, levelByte, includeIntersecting);
-        });
-    }
-
-    // Hierarchical range splitting optimization for large volumes
-    private Stream<SFCRange> computeHierarchicalSFCRanges(VolumeBounds bounds, boolean includeIntersecting) {
-        float volumeSize = (bounds.maxX() - bounds.minX()) * (bounds.maxY() - bounds.minY()) * (bounds.maxZ()
-                                                                                                - bounds.minZ());
-
-        // For large volumes, split hierarchically to reduce computation
-        if (volumeSize > 10000.0f) {
-            return splitVolumeHierarchically(bounds, includeIntersecting, 0);
-        } else {
-            return computeDepthAwareSFCRanges(bounds, includeIntersecting);
-        }
-    }
-
-    // Optimized linear SFC range computation (1 dimension varies)
-    private Stream<SFCRange> computeLinearSFCRanges(VolumeBounds bounds, byte level, int minX, int maxX, int minY,
-                                                    int maxY, int minZ, int maxZ, TouchedDimensions touchedDims,
-                                                    boolean includeIntersecting) {
-        int length = Constants.lengthAtLevel(level);
-
-        if (touchedDims.isDimensionTouched(0)) {
-            // X dimension varies
-            return IntStream.rangeClosed(minX, maxX).filter(x -> {
-                Point3f cellPoint = new Point3f(x * length, minY * length, minZ * length);
-                return hybridCellIntersectsBounds(cellPoint, length, level, bounds, includeIntersecting);
-            }).mapToObj(x -> {
-                Point3f cellPoint = new Point3f(x * length, minY * length, minZ * length);
-                return computeCellSFCRanges(cellPoint, level);
-            }).flatMap(stream -> stream);
-        } else if (touchedDims.isDimensionTouched(1)) {
-            // Y dimension varies
-            return IntStream.rangeClosed(minY, maxY).filter(y -> {
-                Point3f cellPoint = new Point3f(minX * length, y * length, minZ * length);
-                return hybridCellIntersectsBounds(cellPoint, length, level, bounds, includeIntersecting);
-            }).mapToObj(y -> {
-                Point3f cellPoint = new Point3f(minX * length, y * length, minZ * length);
-                return computeCellSFCRanges(cellPoint, level);
-            }).flatMap(stream -> stream);
-        } else {
-            // Z dimension varies
-            return IntStream.rangeClosed(minZ, maxZ).filter(z -> {
-                Point3f cellPoint = new Point3f(minX * length, minY * length, z * length);
-                return hybridCellIntersectsBounds(cellPoint, length, level, bounds, includeIntersecting);
-            }).mapToObj(z -> {
-                Point3f cellPoint = new Point3f(minX * length, minY * length, z * length);
-                return computeCellSFCRanges(cellPoint, level);
-            }).flatMap(stream -> stream);
-        }
-    }
-
-    // Optimized SFC range computation using touched dimensions analysis
-    private Stream<SFCRange> computeOptimizedSFCRangesAtLevel(VolumeBounds bounds, byte level,
-                                                              boolean includeIntersecting) {
-        var touchedDims = calculateTouchedDimensions(bounds, level);
-        int length = Constants.lengthAtLevel(level);
-
-        // Early termination if volume is too small for this level
-        if (touchedDims.getTouchedDimensionCount() == 0) {
-            // Volume fits in single grid cell
-            int centerX = (int) ((bounds.minX() + bounds.maxX()) / 2 / length) * length;
-            int centerY = (int) ((bounds.minY() + bounds.maxY()) / 2 / length) * length;
-            int centerZ = (int) ((bounds.minZ() + bounds.maxZ()) / 2 / length) * length;
-            return computeCellSFCRanges(new Point3f(centerX, centerY, centerZ), level);
-        }
-
-        // Use touched dimensions to optimize traversal
-        int minX = (int) Math.floor(bounds.minX() / length);
-        int maxX = (int) Math.ceil(bounds.maxX() / length);
-        int minY = (int) Math.floor(bounds.minY() / length);
-        int maxY = (int) Math.ceil(bounds.maxY() / length);
-        int minZ = (int) Math.floor(bounds.minZ() / length);
-        int maxZ = (int) Math.ceil(bounds.maxZ() / length);
-
-        // Optimize iteration based on touched dimensions
-        if (touchedDims.getTouchedDimensionCount() == 1) {
-            // Only one dimension varies - linear traversal
-            return computeLinearSFCRanges(bounds, level, minX, maxX, minY, maxY, minZ, maxZ, touchedDims,
-                                          includeIntersecting);
-        } else if (touchedDims.getTouchedDimensionCount() == 2) {
-            // Two dimensions vary - planar traversal
-            return computePlanarSFCRanges(bounds, level, minX, maxX, minY, maxY, minZ, maxZ, touchedDims,
-                                          includeIntersecting);
-        } else {
-            // All dimensions vary - full 3D traversal (fallback to original method)
-            return IntStream.rangeClosed(minX, maxX).boxed().flatMap(x -> IntStream.rangeClosed(minY, maxY)
-                                                                                   .boxed()
-                                                                                   .flatMap(y -> IntStream.rangeClosed(
-                                                                                   minZ, maxZ).filter(z -> {
-                                                                                       Point3f cellPoint = new Point3f(
-                                                                                       x * length, y * length,
-                                                                                       z * length);
-                                                                                       return hybridCellIntersectsBounds(
-                                                                                       cellPoint, length, level, bounds,
-                                                                                       includeIntersecting);
-                                                                                   }).mapToObj(z -> {
-                                                                                       Point3f cellPoint = new Point3f(
-                                                                                       x * length, y * length,
-                                                                                       z * length);
-                                                                                       return computeCellSFCRanges(
-                                                                                       cellPoint, level);
-                                                                                   }).flatMap(stream -> stream)));
-        }
-    }
-
     /**
      * Compute the parent's type via t8code's canonical O(1) parent-type lookup (RDR-010 Luciferase-4pd,
      * {@code t8_dtet_parent}).
@@ -2366,51 +2181,6 @@ public class Tet implements Spatial.aabt, HybridElement {
         int h = length();
         int cubeId = ((x & h) != 0 ? 1 : 0) | ((y & h) != 0 ? 2 : 0) | ((z & h) != 0 ? 4 : 0);
         return TetreeConnectivity.CID_TYPE_TO_PARENTTYPE[cubeId][type];
-    }
-
-    // Optimized planar SFC range computation (2 dimensions vary)
-    private Stream<SFCRange> computePlanarSFCRanges(VolumeBounds bounds, byte level, int minX, int maxX, int minY,
-                                                    int maxY, int minZ, int maxZ, TouchedDimensions touchedDims,
-                                                    boolean includeIntersecting) {
-        int length = Constants.lengthAtLevel(level);
-
-        if (!touchedDims.isDimensionTouched(0)) {
-            // X fixed, Y and Z vary
-            return IntStream.rangeClosed(minY, maxY).boxed().flatMap(y -> IntStream.rangeClosed(minZ, maxZ).filter(
-            z -> {
-                Point3f cellPoint = new Point3f(minX * length, y * length, z * length);
-                return hybridCellIntersectsBounds(cellPoint, length, level, bounds, includeIntersecting);
-            }).mapToObj(z -> {
-                Point3f cellPoint = new Point3f(minX * length, y * length, z * length);
-                return computeCellSFCRanges(cellPoint, level);
-            }).flatMap(stream -> stream));
-        } else if (!touchedDims.isDimensionTouched(1)) {
-            // Y fixed, X and Z vary
-            return IntStream.rangeClosed(minX, maxX).boxed().flatMap(x -> IntStream.rangeClosed(minZ, maxZ).filter(
-            z -> {
-                Point3f cellPoint = new Point3f(x * length, minY * length, z * length);
-                return hybridCellIntersectsBounds(cellPoint, length, level, bounds, includeIntersecting);
-            }).mapToObj(z -> {
-                Point3f cellPoint = new Point3f(x * length, minY * length, z * length);
-                return computeCellSFCRanges(cellPoint, level);
-            }).flatMap(stream -> stream));
-        } else {
-            // Z fixed, X and Y vary
-            return IntStream.rangeClosed(minX, maxX).boxed().flatMap(x -> IntStream.rangeClosed(minY, maxY).filter(
-            y -> {
-                Point3f cellPoint = new Point3f(x * length, y * length, minZ * length);
-                return hybridCellIntersectsBounds(cellPoint, length, level, bounds, includeIntersecting);
-            }).mapToObj(y -> {
-                Point3f cellPoint = new Point3f(x * length, y * length, minZ * length);
-                return computeCellSFCRanges(cellPoint, level);
-            }).flatMap(stream -> stream));
-        }
-    }
-
-    // Compute SFC ranges that could contain tetrahedra intersecting the volume - optimized version
-    private Stream<SFCRange> computeSFCRanges(VolumeBounds bounds, boolean includeIntersecting) {
-        // Use the optimal strategy selector instead of direct computation
-        return selectOptimalRangeStrategy(bounds, includeIntersecting);
     }
 
     /**
@@ -2475,59 +2245,6 @@ public class Tet implements Spatial.aabt, HybridElement {
             }
         }
         return 0;
-    }
-
-    // Find optimal level based on volume size and spatial characteristics
-    private byte findOptimalLevel(VolumeBounds bounds) {
-        float volumeSize = (bounds.maxX() - bounds.minX()) * (bounds.maxY() - bounds.minY()) * (bounds.maxZ()
-                                                                                                - bounds.minZ());
-        float maxExtent = Math.max(Math.max(bounds.maxX() - bounds.minX(), bounds.maxY() - bounds.minY()),
-                                   bounds.maxZ() - bounds.minZ());
-
-        // Find level where tetrahedron size is roughly 1/4 to 1/2 of max extent
-        for (byte level = 0; level <= Constants.getMaxRefinementLevel(); level++) {
-            int tetLength = Constants.lengthAtLevel(level);
-            if (tetLength <= maxExtent * 2 && tetLength >= maxExtent / 4) {
-                return level;
-            }
-        }
-
-        return findMinimumContainingLevel(bounds);
-    }
-
-    // Hybrid cube/tetrahedral intersection test - preserves SFC cube navigation with tetrahedral geometry
-    private boolean hybridCellIntersectsBounds(Point3f cellOrigin, int cellSize, byte level, VolumeBounds bounds,
-                                               boolean includeIntersecting) {
-        // First: Fast cube-based intersection test for early rejection (preserves SFC navigation)
-        float cellMaxX = cellOrigin.x + cellSize;
-        float cellMaxY = cellOrigin.y + cellSize;
-        float cellMaxZ = cellOrigin.z + cellSize;
-
-        // Quick cube-based bounding box test - if cube doesn't intersect, no tetrahedra will
-        if (cellMaxX < bounds.minX() || cellOrigin.x > bounds.maxX() || cellMaxY < bounds.minY()
-        || cellOrigin.y > bounds.maxY() || cellMaxZ < bounds.minZ() || cellOrigin.z > bounds.maxZ()) {
-            return false;
-        }
-
-        // Second: Test individual tetrahedra within the cube for precise tetrahedral geometry
-        for (byte type = 0; type < 6; type++) {
-            var tet = level == 0 ? rootTetrahedron(type) : new Tet((int) cellOrigin.x, (int) cellOrigin.y,
-                                                                   (int) cellOrigin.z, level, type);
-
-            if (includeIntersecting) {
-                // Check if tetrahedron intersects the volume bounds
-                if (tet.intersects12DOP(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(),
-                                        bounds.maxZ())) {
-                    return true;
-                }
-            } else {
-                // Check if tetrahedron is completely contained within bounds
-                if (tetrahedronContainedInVolumeBounds(tet, bounds)) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     /**
@@ -2601,200 +2318,42 @@ public class Tet implements Spatial.aabt, HybridElement {
         return true;
     }
 
-    // Merge overlapping SFC ranges for efficiency
-    private List<SFCRange> mergeRanges(List<SFCRange> ranges) {
-        if (ranges.isEmpty()) {
-            return ranges;
+    /**
+     * The keys of the tetrahedra of every level that meet the box, the root's first and then level by level, found by
+     * descent from the six tetrahedra of the root cube: a child lies in its parent, so nothing under a tetrahedron that
+     * misses the box meets it. The stream is lazy. A wide box meets very many tetrahedra at the deep levels, so take
+     * from it what is needed.
+     */
+    private static Stream<TetreeKey<?>> keysMeeting(VolumeBounds bounds) {
+        var cube = Constants.lengthAtLevel((byte) 0);
+        if (bounds.maxX() < 0 || bounds.maxY() < 0 || bounds.maxZ() < 0 || bounds.minX() > cube || bounds.minY() > cube
+        || bounds.minZ() > cube) {
+            return Stream.empty();
         }
-
-        // Sort ranges by start key
-        ranges.sort((a, b) -> a.start.compareTo(b.start));
-        List<SFCRange> merged = new ArrayList<>();
-        var current = ranges.get(0);
-
-        for (int i = 1; i < ranges.size(); i++) {
-            var next = ranges.get(i);
-            if (current.canMergeWith(next)) {
-                // Merge overlapping or adjacent ranges
-                current = current.mergeWith(next);
-            } else {
-                merged.add(current);
-                current = next;
-            }
-        }
-        merged.add(current);
-
-        return merged;
+        return Stream.concat(Stream.of(ROOT_TET), IntStream.rangeClosed(1, Constants.getMaxRefinementLevel())
+                                                           .boxed()
+                                                           .flatMap(level -> IntStream.range(0, 6)
+                                                                                      .mapToObj(type -> rootTetrahedron(
+                                                                                      (byte) type))
+                                                                                      .flatMap(root -> descend(root,
+                                                                                                               level,
+                                                                                                               bounds))));
     }
 
-    // Enhanced range merging with hierarchical consideration
-    private List<SFCRange> mergeRangesOptimized(List<SFCRange> ranges) {
-        if (ranges.isEmpty()) {
-            return ranges;
+    private static Stream<TetreeKey<?>> descend(Tet tet, int level, VolumeBounds bounds) {
+        if (!tet.intersects12DOP(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(),
+                                 bounds.maxZ())) {
+            return Stream.empty();
         }
-
-        // Sort ranges by start key
-        ranges.sort((a, b) -> a.start.compareTo(b.start));
-
-        // Use more aggressive merging for better performance
-        List<SFCRange> merged = new ArrayList<>();
-        var current = ranges.get(0);
-
-        for (int i = 1; i < ranges.size(); i++) {
-            var next = ranges.get(i);
-
-            // For optimized merging, we can be more aggressive and merge ranges
-            // that are close but not necessarily adjacent. However, without
-            // arithmetic operations on TetreeKey, we can only merge truly
-            // adjacent or overlapping ranges.
-            if (current.canMergeWith(next)) {
-                current = current.mergeWith(next);
-            } else {
-                merged.add(current);
-                current = next;
-            }
+        if (tet.l == level) {
+            return Stream.of(tet.tmIndex());
         }
-        merged.add(current);
-
-        return merged;
-    }
-
-    // Select optimal range computation strategy based on volume characteristics
-    private Stream<SFCRange> selectOptimalRangeStrategy(VolumeBounds bounds, boolean includeIntersecting) {
-        float volumeSize = (bounds.maxX() - bounds.minX()) * (bounds.maxY() - bounds.minY()) * (bounds.maxZ()
-                                                                                                - bounds.minZ());
-        float maxExtent = Math.max(Math.max(bounds.maxX() - bounds.minX(), bounds.maxY() - bounds.minY()),
-                                   bounds.maxZ() - bounds.minZ());
-
-        // Strategy selection based on volume characteristics
-        if (volumeSize > 10000.0f) {
-            // Large volumes: use hierarchical splitting
-            return computeHierarchicalSFCRanges(bounds, includeIntersecting);
-        } else if (shouldUseDepthAwareOptimization(bounds)) {
-            // Medium volumes: use depth-aware optimization
-            return computeDepthAwareSFCRanges(bounds, includeIntersecting);
-        } else {
-            // Small volumes: use basic computation
-            return computeBasicSFCRanges(bounds, includeIntersecting);
-        }
-    }
-
-    // Determine if a level should be skipped based on spatial characteristics
-    private boolean shouldSkipLevel(VolumeBounds bounds, byte level, TouchedDimensions touchedDims) {
-        int tetLength = Constants.lengthAtLevel(level);
-        float maxExtent = Math.max(Math.max(bounds.maxX() - bounds.minX(), bounds.maxY() - bounds.minY()),
-                                   bounds.maxZ() - bounds.minZ());
-
-        // Skip if tetrahedra are much larger than the volume
-        if (tetLength > maxExtent * 8) {
-            return true;
-        }
-
-        // Skip if tetrahedra are much smaller and no dimensions are touched
-        return tetLength < maxExtent / 16 && touchedDims.getTouchedDimensionCount() == 0;
-    }
-
-    // Determine whether to use depth-aware optimization based on volume characteristics
-    private boolean shouldUseDepthAwareOptimization(VolumeBounds bounds) {
-        float volumeSize = (bounds.maxX() - bounds.minX()) * (bounds.maxY() - bounds.minY()) * (bounds.maxZ()
-                                                                                                - bounds.minZ());
-        float maxExtent = Math.max(Math.max(bounds.maxX() - bounds.minX(), bounds.maxY() - bounds.minY()),
-                                   bounds.maxZ() - bounds.minZ());
-
-        // Use depth-aware optimization for medium to large volumes
-        // Small volumes benefit from simpler computation
-        return volumeSize > 1000.0f && maxExtent > 10.0f;
-    }
-
-    // Determine if we should use lazy enumeration based on bounds size
-    private boolean shouldUseLazyEnumeration(VolumeBounds bounds) {
-        float volumeSize = (bounds.maxX() - bounds.minX()) * (bounds.maxY() - bounds.minY()) * (bounds.maxZ()
-                                                                                                - bounds.minZ());
-
-        // Use lazy enumeration for large volumes
-        // Also consider the level - deeper levels benefit more from lazy evaluation
-        return volumeSize > 5000.0f || this.l > 15;
-    }
-
-    // Efficient spatial range query using tetrahedral space-filling curve properties - optimized version
-    private Stream<TetreeKey<?>> spatialRangeQueryKeys(VolumeBounds bounds, boolean includeIntersecting) {
-        // Use RangeHandle for lazy evaluation
-        var handle = new RangeHandle(this, bounds, includeIntersecting, this.l);
-
-        // Option 1: For large volumes, use lazy streaming
-        if (shouldUseLazyEnumeration(bounds)) {
-            return handle.stream();
-        }
-
-        // Option 2: For smaller ranges, use the existing range-based approach
-        // but with lazy enumeration via LazySFCRangeStream
-        return computeSFCRanges(bounds, includeIntersecting).flatMap(range -> {
-            if (range.start().equals(range.end())) {
-                // Single key range
-                return Stream.of(range.start());
-            } else {
-                // Use lazy stream for multi-key ranges
-                return LazySFCRangeStream.stream(range);
-            }
-        });
-    }
-
-    // Recursively split large volumes into smaller manageable pieces
-    private Stream<SFCRange> splitVolumeHierarchically(VolumeBounds bounds, boolean includeIntersecting, int depth) {
-        final int MAX_SPLIT_DEPTH = 3;
-        float volumeSize = (bounds.maxX() - bounds.minX()) * (bounds.maxY() - bounds.minY()) * (bounds.maxZ()
-                                                                                                - bounds.minZ());
-
-        // Base case: volume is small enough or max depth reached
-        if (volumeSize <= 5000.0f || depth >= MAX_SPLIT_DEPTH) {
-            return computeDepthAwareSFCRanges(bounds, includeIntersecting);
-        }
-
-        // Find the largest dimension to split
-        float xExtent = bounds.maxX() - bounds.minX();
-        float yExtent = bounds.maxY() - bounds.minY();
-        float zExtent = bounds.maxZ() - bounds.minZ();
-
-        if (xExtent >= yExtent && xExtent >= zExtent) {
-            // Split along X dimension
-            float midX = (bounds.minX() + bounds.maxX()) / 2;
-            return Stream.of(
-            new VolumeBounds(bounds.minX(), bounds.minY(), bounds.minZ(), midX, bounds.maxY(), bounds.maxZ()),
-            new VolumeBounds(midX, bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ())).flatMap(
-            subBounds -> splitVolumeHierarchically(subBounds, includeIntersecting, depth + 1));
-        } else if (yExtent >= zExtent) {
-            // Split along Y dimension
-            float midY = (bounds.minY() + bounds.maxY()) / 2;
-            return Stream.of(
-            new VolumeBounds(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), midY, bounds.maxZ()),
-            new VolumeBounds(bounds.minX(), midY, bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ())).flatMap(
-            subBounds -> splitVolumeHierarchically(subBounds, includeIntersecting, depth + 1));
-        } else {
-            // Split along Z dimension
-            float midZ = (bounds.minZ() + bounds.maxZ()) / 2;
-            return Stream.of(
-            new VolumeBounds(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), midZ),
-            new VolumeBounds(bounds.minX(), bounds.minY(), midZ, bounds.maxX(), bounds.maxY(), bounds.maxZ())).flatMap(
-            subBounds -> splitVolumeHierarchically(subBounds, includeIntersecting, depth + 1));
-        }
+        return IntStream.range(0, TetreeConnectivity.CHILDREN_PER_TET)
+                        .mapToObj(tet::child)
+                        .flatMap(child -> descend(child, level, bounds));
     }
 
     public record FaceNeighbor(byte face, Tet tet) {
-    }
-
-    // Record to represent touched dimensions for optimized range queries
-    private record TouchedDimensions(byte mask, byte lowerSegment, byte depthID) {
-        int getTouchedDimensionCount() {
-            return Integer.bitCount(mask & 0xFF);
-        }
-
-        boolean isAllDimensionsTouched() {
-            return (mask & 0x07) == 0x07; // All 3 dimensions touched
-        }
-
-        boolean isDimensionTouched(int dimension) {
-            return (mask & (1 << dimension)) != 0;
-        }
     }
 
     // Record to represent SFC index ranges
