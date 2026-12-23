@@ -4,9 +4,14 @@
  * <p>
  * <b>Timeline.</b> Frames are placed on the server's tick, not on their arrival times, so a frame that arrives late or
  * early does not change the speed anything is drawn at. The page draws a little in the past (two frame intervals) and
- * interpolates between two received positions; it never extrapolates. The playhead follows the arrivals slowly, holds at
- * the newest frame when frames stop, and jumps only after a gap too long to play through. The wall time of a tick is the
- * median of the last few arrival gaps, so neither a stall nor the burst of queued frames after it moves it.
+ * interpolates between two received positions; it never extrapolates. The playhead holds at the newest frame when frames
+ * stop, and jumps only after a gap too long to play through.
+ * <p>
+ * <b>Clock.</b> The playhead follows a recovered clock, not the arrivals: each frame is due one frame interval after the
+ * last, and an arrival only nudges that due time a little. The interval is the slope of arrival against tick over about
+ * the last second, so frames that are batched, queued behind a busy page or jittered leave both almost unmoved. A stream
+ * that has really paused or changed pace is taken up after a few frames. When frames are running late against the clock,
+ * the display runs further behind, by however much more than half a frame they are late.
  * <p>
  * Whatever else a frame carries that is drawn (the entity boxes) is queued with the frame and read back for the same
  * playhead: {@code attached()}. It may describe the simulation some ticks before its frame does, as the server's boxes
@@ -61,17 +66,29 @@ export const SPECIES = {
 const HISTORY = 16;
 // Behind the newest frame by more than this many intervals, the playhead jumps instead of playing through.
 const MAX_BEHIND = 10;
-// The running frame interval is the median of this many arrival gaps, so one stall, or two, leaves it alone.
-const RATES = 5;
-// A frame that arrives sooner than this after the last one, and sooner than 0.4 of the running interval, had queued up
+// The frame interval is measured from the newest mark (a frame's arrival and tick) at least this old, so that jitter and
+// batching are spread over many frames; and over no less than the second figure, or the slope is mostly jitter.
+const SPAN_MS = 1000, MIN_SPAN_MS = 500;
+const MARKS = 64;
+// How fast a new measurement is taken up: the weight of one is the time it covers over that time plus this.
+const SETTLE_MS = 1200;
+// How far a frame's arrival moves the due time toward itself.
+const CLOCK_GAIN = 0.05;
+// The lateness the display makes room for fades by this each frame.
+const LATE_DECAY = 0.995;
+// This many frames in a row far from the clock, and not coming back to it, re-anchor it: the stream paused or changed.
+const OFF_FRAMES = 4;
+// A frame that arrives sooner than this after the last one, and sooner than 0.6 of the running interval, had queued up
 // behind a busy page: its gap says nothing about the stream. The demo does not send frames closer than 33 ms apart.
 const QUEUED_MS = 25;
 // Once the interval is known (three gaps), a gap of this many intervals is a pause, if it is also over maxIntervalMs;
 // so a slow stream, whose ordinary gap is seconds long, is not read as one pause after another.
 const PAUSE_FRAMES = 4;
-// The most a heading or a roll turns in one rendered frame, radians (5.7 degrees). The rates in SPECIES are per
-// simulation second, so at a high playback speed one rendered frame covers enough of it to snap a body round.
-const MAX_TURN_PER_DRAW = 0.1;
+// The most a heading or a roll turns in a second of wall time, radians (0.1 in a 60th of a second), at playback speeds
+// up to TURN_SPEED. The rates in SPECIES are per simulation second, so a fast playback would otherwise snap a body
+// round. Above TURN_SPEED it grows with the square root of the speed: the paths turn faster on screen too, and a limit
+// that stayed put would leave bodies sideways to them.
+const MAX_TURN_RATE = 6, TURN_SPEED = 2;
 
 // Offsets into a track's state array.
 const FX = 0, FY = 1, FZ = 2;            // unit heading
@@ -107,7 +124,8 @@ function hash(id) {
  *   silentMs         after this long with no frame (or four intervals, if longer) the stream is
  *                    silent: the bodies stop swimming (3000)
  *   attachedLagTicks how many ticks before its own frame the thing attached to a frame describes (1)
- *   maxTurnPerDraw   the most a heading or a roll turns in one call of write (0.1 rad)
+ *   maxTurnRate      the most a heading or a roll turns, radians per second of wall time, at playback speeds up to 2;
+ *                    above that, this times the square root of half the speed (6)
  *   delayIntervals   how many frame intervals behind the newest frame the display runs (2)
  *   secondsPerTick   simulation seconds in one tick of the frame's tick number (0.05)
  *   minSpeed         slower than this, in units per second, an entity keeps its heading (1.5)
@@ -122,7 +140,7 @@ export function createEntityMotion(options = {}) {
     const secondsPerTick = options.secondsPerTick ?? 0.05;
     const silentMs = options.silentMs ?? 3000;
     const attachedLag = options.attachedLagTicks ?? 1;
-    const maxTurnPerDraw = options.maxTurnPerDraw ?? MAX_TURN_PER_DRAW;
+    const maxTurnRate = options.maxTurnRate ?? MAX_TURN_RATE;
     const minSpeed = options.minSpeed ?? 1.5;
     const scaleInMs = options.scaleInMs ?? 400;
     const species = options.species ?? SPECIES;
@@ -142,10 +160,15 @@ export function createEntityMotion(options = {}) {
     let gaps = 0;
     let msPerUnit = startInterval;
     let unitsPerFrame = 1;
-    const rates = new Float64Array(RATES);      // ms per unit of the last gaps
-    const sorted = new Float64Array(RATES);
-    let measured = 0;               // gaps that went into rates since the last restart
+    let measured = 0;               // measurements of the interval since the last restart
     let lastGap = 0;                // ms between the last two frames
+    // The recovered clock: when the newest frame was due, how late frames have lately run against it, and the marks
+    // (arrival, place on the timeline) the interval is measured from.
+    let due = 0;
+    let lateness = 0;
+    let offClock = 0, lastLate = 0, measuredAt = 0;
+    const markAt = new Float64Array(MARKS), markTime = new Float64Array(MARKS);
+    let marks = 0;
     const extras = new Array(HISTORY).fill(null);   // what was attached to each frame
     const sample = { from: null, to: null, a: 0 };
     let still = false;              // the stream is silent
@@ -155,6 +178,7 @@ export function createEntityMotion(options = {}) {
     let step = 0;                   // one per advance; a track is integrated once per step
     let simDt = 0;                  // simulation seconds the last advance moved
     let wallDt = 0;                 // wall ms the last advance covered
+    let turnLimit = 0;              // the most a body turns in the last advance, whatever the simulation covered
 
     // The pair of frames the playhead is between, and the pairs either side of it that give the velocity.
     let atLo = 0, atHi = 0, atA = 0;
@@ -166,17 +190,102 @@ export function createEntityMotion(options = {}) {
         playhead = null;
         gaps = 0;
         measured = 0;
+        marks = 0;
+        lateness = 0;
+        offClock = 0;
+        lastLate = 0;
         msPerUnit = startInterval;
     }
 
-    // Moves the running ms per unit toward the median of the last gaps; a change of more than double is taken at once.
-    function measure(rate) {
-        rates[measured % RATES] = rate;
+    function mark(now, time) {
+        markAt[marks % MARKS] = now;
+        markTime[marks % MARKS] = time;
+        marks++;
+    }
+
+    // Takes the wall time of a tick from the newest mark at least SPAN_MS old, or the oldest one kept.
+    function measure(now, time) {
+        const oldest = Math.max(0, marks - MARKS);
+        let j = marks - 1;
+        while (j > oldest && now - markAt[j % MARKS] < SPAN_MS) {
+            j--;
+        }
+        const span = now - markAt[j % MARKS], units = time - markTime[j % MARKS];
+        if (units <= 0 || span < MIN_SPAN_MS) {
+            return;
+        }
+        const rate = span / units;
         measured++;
-        sorted.set(rates);
-        sorted.sort();
-        const median = sorted[RATES >> 1];
-        msPerUnit = median > 2 * msPerUnit || median < 0.5 * msPerUnit ? median : msPerUnit + 0.25 * (median - msPerUnit);
+        // A stall covers a long time and says little: what one measurement covers counts as two frames at most.
+        const covered = Math.min(now - measuredAt, 2 * msPerUnit * unitsPerFrame);
+        const weight = Math.max(1 / (measured + 1), covered / (covered + SETTLE_MS));
+        measuredAt = now;
+        // Early on the assumed interval can be far out (a very slow playback): then the measured one is taken as it is.
+        msPerUnit = measured <= 3 && (rate > 2 * msPerUnit || rate < 0.5 * msPerUnit) ? rate
+            : msPerUnit + weight * (clamp(rate, 0.5 * msPerUnit, 2 * msPerUnit) - msPerUnit);
+    }
+
+    // Keeps the clock for a frame that follows another: `gapUnits` further along the timeline, `gap` ms later.
+    function tickClock(now, time, gap, gapUnits, interval) {
+        const queued = gap < Math.min(QUEUED_MS, 0.6 * interval);
+        if (gaps === 0 && queued) {
+            // Queued before any ordinary gap (a burst that a restart landed in): the clock starts at its end.
+            unitsPerFrame = gapUnits;
+            msPerUnit = startInterval / gapUnits;
+            due = now;
+            marks = 0;
+            mark(now, time);
+            return;
+        }
+        gaps++;
+        if (gaps === 1) {
+            unitsPerFrame = gapUnits;
+            // The first gap may be a part of one (a client that joins gets the current frame at once).
+            msPerUnit = startInterval / gapUnits;
+            playhead = null;        // only now is it known how far behind to run
+            due = now;
+            mark(now, time);
+            return;
+        }
+        unitsPerFrame += 0.2 * (Math.min(gapUnits, 4 * unitsPerFrame) - unitsPerFrame);
+        const frameMs = msPerUnit * unitsPerFrame;
+        due += gapUnits * msPerUnit;
+        const late = now - due;
+        const near = Math.abs(late) <= Math.max(4 * frameMs, 300);
+        // Batching and jitter move a frame by less than this. One frame further out is a stall, which the clock and the
+        // margin are not to follow; a second in a row is the stream changing.
+        const usual = Math.abs(late) <= 1.5 * frameMs;
+        const trusted = !queued && (usual || measured === 0 || Math.abs(lastLate) > 1.5 * frameMs);
+        // No delay makes a frame early: one well ahead of the clock shows that the clock is behind.
+        if (!queued && late < -Math.max(2 * frameMs, 150)) {
+            due = now;
+        }
+        if (!queued) {
+            // Far off and not coming back, at an ordinary spacing: not a queue draining, which closes in on the clock.
+            offClock = !near && gap > 0.6 * frameMs && Math.abs(late) > Math.abs(lastLate) - 0.25 * frameMs
+                ? offClock + 1 : 0;
+            lastLate = late;
+        }
+        if (offClock >= OFF_FRAMES) {
+            due = now;
+            offClock = 0;
+            marks = 0;
+            lateness = 0;
+            measured = Math.min(measured, 2);
+            mark(now, time);
+            return;
+        }
+        if (trusted) {
+            measure(now, time);
+            // A frame far off the clock is no place to measure from later.
+            if (near) {
+                mark(now, time);
+            }
+            due += CLOCK_GAIN * clamp(now - due, -2 * frameMs, 2 * frameMs);
+        } else if (queued && usual) {
+            due += CLOCK_GAIN * (now - due);
+        }
+        lateness = Math.max(lateness * LATE_DECAY, trusted && near ? Math.min(now - due - 0.5 * frameMs, 1.5 * frameMs) : 0);
     }
 
     // How long with no frame before the stream counts as silent. Until the interval is known, the last gap stands for it.
@@ -205,21 +314,10 @@ export function createEntityMotion(options = {}) {
             reset();
             ticked = hasTick;
             unitsPerFrame = 1;
+            due = now;
+            mark(now, time);
         } else if (!repeat) {
-            const gapUnits = time - newest;
-            gaps++;
-            if (gaps === 1) {
-                unitsPerFrame = gapUnits;
-                // The first gap may be a part of one (a client that joins gets the current frame at once).
-                msPerUnit = startInterval / gapUnits;
-                rates.fill(msPerUnit);
-                playhead = null;        // only now is it known how far behind to run
-            } else {
-                unitsPerFrame += 0.2 * (Math.min(gapUnits, 4 * unitsPerFrame) - unitsPerFrame);
-                if (gap >= Math.min(QUEUED_MS, 0.4 * interval)) {
-                    measure(gap / gapUnits);
-                }
-            }
+            tickClock(now, time, gap, time - newest, interval);
         }
         if (!repeat) {
             seq++;
@@ -300,7 +398,8 @@ export function createEntityMotion(options = {}) {
         }
         const newest = times[seq % HISTORY];
         const delay = delayIntervals * unitsPerFrame;
-        const target = newest + (now - arrivedAt) / msPerUnit - delay;
+        // The recovered clock, once there is one; until then the newest arrival stands for it.
+        const target = newest + (now - (gaps < 2 ? arrivedAt : due + lateness)) / msPerUnit - delay;
         const elapsed = advancedAt === null ? 0 : Math.max(0, now - advancedAt);
         advancedAt = now;
         step++;
@@ -324,6 +423,9 @@ export function createEntityMotion(options = {}) {
             }
         }
         simDt = moved * (ticked ? secondsPerTick : msPerUnit / 1000);
+        // Simulation seconds per wall second, as the stream has it: 1 without ticks, where the two are the same.
+        const speed = ticked ? secondsPerTick * 1000 / msPerUnit : 1;
+        turnLimit = maxTurnRate * Math.sqrt(Math.max(1, speed / TURN_SPEED)) * wallDt / 1000;
 
         locate(playhead);
         atLo = found[0]; atHi = found[1]; atA = found[2];
@@ -400,7 +502,7 @@ export function createEntityMotion(options = {}) {
             const sine = Math.sqrt(ax * ax + ay * ay + az * az);
             const cosine = s[FX] * dx + s[FY] * dy + s[FZ] * dz;
             const angle = Math.atan2(sine, cosine);
-            const turn = Math.min(angle * (1 - Math.exp(-simDt / 0.15)), kind.maxTurn * simDt, maxTurnPerDraw);
+            const turn = Math.min(angle * (1 - Math.exp(-simDt / 0.15)), kind.maxTurn * simDt, turnLimit);
             if (sine > 1e-9) {
                 ax /= sine; ay /= sine; az /= sine;
             } else {
@@ -431,7 +533,7 @@ export function createEntityMotion(options = {}) {
             const cosine = s[UX] * tx + s[UY] * ty + s[UZ] * tz;
             const sine = (s[UY] * tz - s[UZ] * ty) * s[FX] + (s[UZ] * tx - s[UX] * tz) * s[FY]
                 + (s[UX] * ty - s[UY] * tx) * s[FZ];
-            const most = Math.min(kind.maxRoll * weight * simDt, maxTurnPerDraw);
+            const most = Math.min(kind.maxRoll * weight * simDt, turnLimit);
             const roll = clamp(Math.atan2(sine, cosine) * (1 - Math.exp(-simDt / 0.2)), -most, most);
             work[AXIS] = s[FX]; work[AXIS + 1] = s[FY]; work[AXIS + 2] = s[FZ]; work[ANGLE] = roll;
             rotate(s, UX);

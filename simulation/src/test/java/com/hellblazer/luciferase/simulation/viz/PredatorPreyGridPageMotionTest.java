@@ -44,6 +44,7 @@ class PredatorPreyGridPageMotionTest {
      *   until            the last render time, ms (default the last arrival)
      *   attach(k)        what frame k carries beside its entities (default nothing)
      *   hidden(now)      true when nothing renders at `now` (a hidden tab); frames still arrive
+     *   hz               renders a second (60)
      * A render's row per entity of a type: {id, x, y, z, fx, fy, fz, ux, uy, uz, size, phase, amp, bend}; size 0 means
      * not visible, and then the direction columns are 0.
      */
@@ -69,7 +70,7 @@ class PredatorPreyGridPageMotionTest {
             const renders = [];
             let next = 0;
             for (let r = 0; ; r++) {
-                const now = 1000 + r * 1000 / 60;
+                const now = 1000 + r * 1000 / (options.hz ?? 60);
                 if (now > until + 1e-6) {
                     return renders;
                 }
@@ -477,6 +478,94 @@ class PredatorPreyGridPageMotionTest {
     }
 
     @Test
+    void framesThatComeInBatchesKeepTheIntervalAndTheSteps() {
+        // A frame goes out every 50 ms and they arrive in twos, 2 ms apart; in threes; or held to a 102.4 ms Wi-Fi tick.
+        var batches = new java.util.LinkedHashMap<String, String>();
+        batches.put("pairs", "(k) => k % 2 ? 1000 + 50 * k : 1048 + 50 * k");
+        batches.put("triples", "(k) => 1000 + 50 * (k - k % 3 + 2) + 2 * (k % 3)");
+        batches.put("102.4 ms", "(() => { let prev = 0; const a = []; for (let k = 0; k < 400; k++) { "
+                                + "let t = Math.ceil((1000 + 50 * k) / 102.4) * 102.4; if (t <= prev) t = prev + 1; "
+                                + "a.push(prev = t); } return (k) => a[k]; })()");
+        for (var batch : batches.entrySet()) {
+            motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
+            var renders = play("{ frames: 400, arrival: " + batch.getValue() + ", entities: one((k) => [2 * k, 0, 0]) }");
+            double nominal = 2 * RENDER_MS / FRAME_MS;
+            int measured = 0;
+            for (int i = 1; i < renders.length; i++) {
+                if (renders[i].now() < 7000) {
+                    continue;
+                }
+                assertEquals(FRAME_MS, renders[i].interval(), 2, batch.getKey() + ": interval at " + renders[i].now());
+                double moved = renders[i].prey()[0][X] - renders[i - 1].prey()[0][X];
+                assertTrue(moved > 0.8 * nominal && moved < 1.2 * nominal,
+                           batch.getKey() + ": step at " + renders[i].now() + " is " + moved / nominal + " of normal");
+                measured++;
+            }
+            assertTrue(measured > 500, batch.getKey() + ": renders measured " + measured);
+        }
+    }
+
+    @Test
+    void jitteryArrivalsLeaveTheDrawnSpeedNearTheTrueOne() {
+        // Arrivals up to 40 or 60 ms early or late, never out of order. The ranges are those of the page before the
+        // clock was recovered (9c2d3a38), which averaged over very many frames.
+        double[][] cases = { { 40, 0.80, 1.12 }, { 60, 0.78, 1.23 } };
+        for (var bound : cases) {
+            for (int seed = 1; seed <= 4; seed++) {
+                motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
+                var arrival = "(() => { let s = " + seed + ", prev = 0; const a = []; for (let k = 0; k < 500; k++) { "
+                              + "s = (Math.imul(s, 1664525) + 1013904223) >>> 0; "
+                              + "prev = Math.max(prev, 1000 + 50 * k + " + bound[0] + " * (s / 2147483648 - 1)); "
+                              + "a.push(prev); } return (k) => a[k]; })()";
+                var renders = play("{ frames: 500, arrival: " + arrival + ", entities: one((k) => [2 * k, 0, 0]) }");
+                double nominal = RENDER_MS / 25, slowest = 1, fastest = 1;
+                for (int i = 1; i < renders.length; i++) {
+                    if (renders[i].now() < 7000) {
+                        continue;
+                    }
+                    double speed = (renders[i].head() - renders[i - 1].head()) / nominal;
+                    slowest = Math.min(slowest, speed);
+                    fastest = Math.max(fastest, speed);
+                }
+                assertTrue(slowest >= bound[1] && fastest <= bound[2],
+                           "+-" + bound[0] + " ms, seed " + seed + ": drawn speed " + slowest + " to " + fastest);
+            }
+        }
+    }
+
+    @Test
+    void aQueueThatDrainsSlowlyIsCaughtUpEvenly() {
+        // The page is busy for `stall` ms, then works off what queued up 22 to 24 ms a frame while more arrive.
+        for (int stall : new int[] { 300, 1900 }) {
+            motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
+            var arrival = "(() => { const a = []; for (let k = 0; k < 300; k++) a.push(1000 + 50 * k); "
+                          + "let t = a[99] + " + stall + "; "
+                          + "for (let k = 100; k < 300 && t > a[k]; k++) { a[k] = t; t += 22 + k % 3; } "
+                          + "return (k) => a[k]; })()";
+            var renders = play("{ frames: 300, arrival: " + arrival + ", entities: one((k) => [2 * k, 0, 0]) }");
+            double nominal = RENDER_MS / 25, resumed = 1000 + 50 * 99 + stall, before = Double.NaN;
+            int caughtUp = 0;
+            for (int i = 1; i < renders.length; i++) {
+                // The first renders of a drain have only a frame or two to run on.
+                if (renders[i].now() < resumed + 100) {
+                    continue;
+                }
+                double speed = (renders[i].head() - renders[i - 1].head()) / nominal;
+                var at = stall + " ms stall, at " + renders[i].now() + ": ";
+                assertEquals(FRAME_MS, renders[i].interval(), 2, at + "interval");
+                assertTrue(speed > 0.95 && speed < 2.05, at + "speed " + speed);
+                if (!Double.isNaN(before)) {
+                    assertEquals(before, speed, 0.2, at + "speed changed from " + before);
+                }
+                before = speed;
+                caughtUp++;
+            }
+            assertTrue(caughtUp > 100, stall + " ms stall: renders " + caughtUp);
+            assertEquals(1, before, 0.05, stall + " ms stall: back at the stream's own speed");
+        }
+    }
+
+    @Test
     void aSustainedChangeOfTheFrameIntervalIsTakenUp() {
         // The server falls behind: the same two ticks a frame, but 100 ms apart from frame 40 on.
         var renders = play("{ frames: 80, arrival: (k) => k < 40 ? 1000 + 50 * k : 3000 + 100 * (k - 40), "
@@ -573,17 +662,43 @@ class PredatorPreyGridPageMotionTest {
     }
 
     @Test
-    void atAHighPlaybackSpeedOneRenderStillTurnsABodyOnlySoFar() {
-        // Speed 5: five ticks a frame, a unit a tick, along +X and then straight back.
-        var renders = play("{ frames: 80, tick: (k) => 5 * k, entities: one((k) => [k < 30 ? 5 * k : 290 - 5 * k, 0, 0]) }");
-        double largest = 0;
-        for (int i = 20; i < renders.length; i++) {
-            double turned = angle(renders[i - 1].prey()[0], renders[i].prey()[0], FX);
-            assertTrue(turned <= 0.1 + 1e-4, "render " + i + " turned " + turned);
-            largest = Math.max(largest, turned);
+    void atAHighPlaybackSpeedABodyTurnsNoFasterAndTheSameAtAnyFrameRate() {
+        // Speed 8: eight ticks a frame, a unit a tick, along +X and then straight back. A prey's 3 rad per simulation
+        // second would be 24 a second on screen; the limit at this speed is 6 * sqrt(8 / 2) = 12.
+        double[] half = new double[2];
+        for (int f = 0; f < 2; f++) {
+            int hz = f == 0 ? 30 : 60;
+            motion = page.module("predator-prey-grid-motion.js").getMember("createEntityMotion").execute();
+            var renders = play("{ hz: " + hz + ", frames: 80, tick: (k) => 8 * k, "
+                               + "entities: one((k) => [k < 30 ? 8 * k : 464 - 8 * k, 0, 0]) }");
+            double largest = 0;
+            int began = -1, halfway = -1;
+            for (int i = hz / 3; i < renders.length; i++) {
+                double turned = angle(renders[i - 1].prey()[0], renders[i].prey()[0], FX);
+                assertTrue(turned <= 12.0 / hz + 1e-3, hz + " Hz, render " + i + " turned " + turned);
+                largest = Math.max(largest, turned);
+                if (began < 0 && turned > 1e-3) {
+                    began = i;
+                }
+                if (halfway < 0 && renders[i].prey()[0][FX] < 0) {
+                    halfway = i;
+                }
+            }
+            assertTrue(largest > 0.9 * 12 / hz, hz + " Hz: it turns as fast as it may: " + largest * hz + " rad/s");
+            half[f] = (halfway - began) / (double) hz;
         }
-        assertTrue(largest > 0.09, "it turned as fast as it may: " + largest);
-        assertEquals(-1, renders[renders.length - 1].prey()[0][FX], 1e-2);
+        assertEquals(half[0], half[1], 0.08, "seconds to come half way round at 30 and at 60 Hz");
+    }
+
+    @Test
+    void atPlaybackSpeedTwoTheSpeciesRateIsTheLimit() {
+        // A prey's 3 rad per simulation second is 6 a second on screen at speed 2; at 30 Hz that is 0.2 a render.
+        var renders = play("{ hz: 30, frames: 80, entities: one((k) => [k < 30 ? 2 * k : 116 - 2 * k, 0, 0]) }");
+        double largest = 0;
+        for (int i = 10; i < renders.length; i++) {
+            largest = Math.max(largest, angle(renders[i - 1].prey()[0], renders[i].prey()[0], FX));
+        }
+        assertEquals(0.2, largest, 0.01);
     }
 
     @Test
@@ -597,10 +712,10 @@ class PredatorPreyGridPageMotionTest {
         double largest = 0;
         for (int i = 20; i < renders.length; i++) {
             double rolled = roll(renders[i - 1].prey()[0], renders[i].prey()[0]);
-            assertTrue(rolled <= 0.1 + 1e-3, "render " + i + " rolled " + rolled);
+            assertTrue(rolled <= 0.2 + 1e-3, "render " + i + " rolled " + rolled);
             largest = Math.max(largest, rolled);
         }
-        assertTrue(largest > 0.09, "it rolled as fast as it may: " + largest);
+        assertTrue(largest > 0.18, "it rolled as fast as it may: " + largest);
         assertEquals(1, renders[renders.length - 1].prey()[0][UX + 1], 0.02, "and ends upright");
     }
 

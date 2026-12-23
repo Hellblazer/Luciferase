@@ -329,6 +329,8 @@ class PredatorPreyGridStatusTest {
      * <li>a frame's boxes queued with it in the entity socket's message handler and drawn from what the motion reads back;
      *     {@code entityMotion.dropAttached()} and {@code entityBoxes.clear()} in its close handler;
      * <li>each species drawn through {@code drawSpecies}, which may rebuild its mesh;
+     * <li>the bubble socket only keeping the newest list, which goes with the next frame and is put up from there;
+     * <li>the body size read from the address through {@code URLSearchParams}, which throws on no address;
      * <li>no {@code alert(} call, and an element in the HTML for every id the script asks for;
      * </ul>
      * and, in the HTML, the legend's CSS {@code max-width: 260px}. A mistake in the page script that these patterns do not
@@ -348,11 +350,15 @@ class PredatorPreyGridStatusTest {
             var wiring = new String[] {
                 "import { boxesById, createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';",
                 "import { createEntityMotion } from './predator-prey-grid-motion.js';",
-                "entityMotion.frame(entities, performance.now(), tick, boxesById(leafBoxes));",
+                "entityMotion.frame(entities, performance.now(), tick, { boxes: boxesById(leafBoxes), bubbles: newestBubbles });",
+                "newestBubbles = data.bubbles;",
+                "const bubbles = outlinesDue(carried, newestBubbles, silent);",
+                "showBubbles(bubbles);",
                 "updateEntities(data.entities, data.tick, data.entityBoxes);",
                 "drawSpecies(species, entityMotion, now, scale, buildMesh, view);",
-                "entityBoxes.draw(boxes.from, boxes.to, boxes.a);",
-                "const boxes = entityMotion.attached();",
+                "entityBoxes.draw(carried.from?.boxes ?? null, carried.to?.boxes ?? null, carried.a);",
+                "readBodySize(new URLSearchParams(window.location.search).get('bodySize'), storedBodySize);",
+                "const carried = entityMotion.attached();",
                 "const silent = entityMotion.silent(now);",
                 "import { BODIES, createBody, createSwimPatch } from './predator-prey-grid-bodies.js';",
                 "patchSwim(shader, {",
@@ -380,6 +386,10 @@ class PredatorPreyGridStatusTest {
             assertTrue(Pattern.compile("(?s)entityWs\\.onclose = \\(\\) => \\{[^}]*entityMotion\\.dropAttached\\(\\);[^}]*entityBoxes\\.clear\\(\\);").matcher(page).find(),
                        "TEXT CHECK: the entity socket's close forgets the queued boxes and clears the drawn ones");
             assertFalse(page.contains("entityBoxes.update("), "TEXT CHECK: no frame's boxes are drawn on arrival");
+            var bubbleHandler = Pattern.compile("(?s)bubbleWs\\.onmessage = \\(event\\) => \\{.*?\n    \\};").matcher(page);
+            assertTrue(bubbleHandler.find(), "the bubble socket's handler");
+            assertFalse(bubbleHandler.group().contains("applyBubbleUpdate") || bubbleHandler.group().contains("showBubbles"),
+                        "TEXT CHECK: no leaf outline is put up on arrival: " + bubbleHandler.group());
             assertFalse(Pattern.compile("\\balert\\(\\s*['\"`]").matcher(page).find(),
                         "TEXT CHECK: alert() blocks the page while the stream's frames queue up");
             var ids = Pattern.compile("getElementById\\('([^']+)'\\)").matcher(page);

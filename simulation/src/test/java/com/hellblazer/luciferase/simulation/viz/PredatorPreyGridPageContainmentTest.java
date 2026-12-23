@@ -30,8 +30,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * <ul>
  * <li>an entity that stays in its leaf is inside that leaf's drawn box, exactly when there is a frame every tick, and
  *     within one tick's travel (1.25) with more ticks to a frame;
- * <li>every entity, one changing leaf included, is within one frame's travel (1.25 per tick of the frame) of some drawn
- *     box.
+ * <li>an entity changing leaf is within one frame's travel (1.25 per tick of the frame) of the drawn box of a leaf it
+ *     is in around that instant, so another leaf's box lying over it does not stand for its own.
  * </ul>
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
@@ -71,7 +71,7 @@ class PredatorPreyGridPageContainmentTest {
             const count = Math.max(...frames.map((f) => f.entities.length));
             const matrices = new Float32Array(16 * count), swim = new Float32Array(3 * count);
             const leafOf = frames.map((f) => new Map(f.entities.map((e) => [e.id, e.bubbleId])));
-            const result = { renders: 0, settled: 0, settledMax: 0, changing: 0, nearMax: 0 };
+            const result = { renders: 0, settled: 0, settledMax: 0, changing: 0, ownMax: 0, nearMax: 0 };
             let next = 0;
             for (let now = frames[0].at; now <= frames[frames.length - 1].at; now += 1000 / 60) {
                 while (next < frames.length && frames[next].at <= now) {
@@ -97,6 +97,8 @@ class PredatorPreyGridPageContainmentTest {
                         result.settledMax = Math.max(result.settledMax, d);
                     } else {
                         result.changing++;
+                        // to the nearest box of a leaf it has been in: another leaf's box lying over it does not count
+                        result.ownMax = Math.max(result.ownMax, Math.min(...around.map((leaf) => outside(p, leaf))));
                     }
                     for (const leaf of leaves) {
                         if (d === 0) break;
@@ -202,10 +204,13 @@ class PredatorPreyGridPageContainmentTest {
         int changing = result.getMember("changing").asInt();
         double settledMax = result.getMember("settledMax").asDouble();
         double nearMax = result.getMember("nearMax").asDouble();
+        double ownMax = result.getMember("ownMax").asDouble();
         var seen = what + ": " + renders + " renders, " + settled + " settled (furthest out " + settledMax + "), "
-                   + changing + " changing leaf, furthest from any box " + nearMax;
+                   + changing + " changing leaf, furthest from the boxes of its own leaves " + ownMax
+                   + ", furthest from any box " + nearMax;
         assertTrue(renders > 100 && settled > settledAtLeast && changing > changingAtLeast, seen);
         assertTrue(settledMax <= (stride == 1 ? 1e-3 : TICK_TRAVEL), seen);
+        assertTrue(ownMax <= TICK_TRAVEL * stride + 1e-3, seen);
         assertTrue(nearMax <= TICK_TRAVEL * stride + 1e-3, seen);
     }
 

@@ -52,7 +52,11 @@ class PredatorPreyGridPageBodiesTest {
                         int bodyVertices) {}
 
     private Body body(String type) {
-        var out = module.getMember("createBody").execute(type);
+        return body(type, "high");
+    }
+
+    private Body body(String type, String detail) {
+        var out = module.getMember("createBody").execute(type, detail);
         var indices = doubles(out.getMember("indices"));
         var asInts = new int[indices.length];
         for (int i = 0; i < indices.length; i++) {
@@ -222,6 +226,30 @@ class PredatorPreyGridPageBodiesTest {
             }
             for (var edge : edges.keySet()) {
                 assertEquals(1, edges.getOrDefault((edge << 32) | (edge >>> 32), 0), type + " a hole in the body");
+            }
+        }
+    }
+
+    @Test
+    void thePectoralFinsAreNoPalerThanTheFlank() {
+        for (var type : new String[] { "PREY", "PREDATOR" }) {
+            for (var detail : new String[] { "high", "low" }) {
+                var b = body(type, detail);
+                var flank = doubles(module.getMember("linearRgb")
+                                          .execute(module.getMember("BODIES").getMember(type).getMember("colours")
+                                                         .getMember("flank")));
+                double limit = light(flank, 0) + 1e-6;
+                int checked = 0;
+                for (int v = b.bodyVertices(); v < b.positions().length / 3; v++) {
+                    // the pectorals stand out to the sides: every other fin is thin about the middle plane
+                    if (Math.abs(b.positions()[3 * v]) < 0.05 * b.length()) {
+                        continue;
+                    }
+                    assertTrue(light(b.colors(), v) <= limit, type + " " + detail + " pectoral vertex " + v + " is as light as "
+                                                              + light(b.colors(), v) + ", the flank " + (limit - 1e-6));
+                    checked++;
+                }
+                assertTrue(checked >= 6, type + " " + detail + " pectoral vertices: " + checked);
             }
         }
     }

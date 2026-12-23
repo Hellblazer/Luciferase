@@ -11,7 +11,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { boxesById, createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';
 import { createEntityMotion } from './predator-prey-grid-motion.js';
 import { BODIES, createBody, createSwimPatch } from './predator-prey-grid-bodies.js';
-import { BODY_SIZE, clampBodySize, drawSpecies, projectedPixels, readBodySize,
+import { BODY_SIZE, clampBodySize, drawSpecies, outlinesDue, projectedPixels, readBodySize,
          shortfallText } from './predator-prey-grid-view.js';
 
 // ============================================================================
@@ -645,12 +645,7 @@ function connectWebSockets() {
         const data = JSON.parse(event.data);
         applyWorldSize(data.worldSize);
         if (data.bubbles) {
-            if (topologyAnimations > 0) {
-                // Keep the old outlines on screen until the split/collapse animation has played.
-                pendingBubbleUpdate = data.bubbles;
-            } else {
-                applyBubbleUpdate(data.bubbles);
-            }
+            newestBubbles = data.bubbles;  // put up by drawEntities, when the display gets there
         }
     };
 
@@ -730,12 +725,23 @@ function scheduleDensityRefresh() {
 let splitCount = 0;
 let collapseCount = 0;
 let topologyAnimations = 0;      // split/collapse animations in flight
-let pendingBubbleUpdate = null;  // newest /ws/bubbles payload received while animating
+let pendingBubbleUpdate = null;  // outlines that came due while animating
+let newestBubbles = null;        // the last /ws/bubbles list received
+let shownBubbles = null;         // the one the outlines show
 
 function applyBubbleUpdate(bubbles) {
     updateBubbleBoundaries(bubbles);
     document.getElementById('stat-bubbles').textContent = bubbles.length;
     scheduleDensityRefresh();
+}
+
+function showBubbles(bubbles) {
+    if (topologyAnimations > 0) {
+        // Keep the old outlines on screen until the split/collapse animation has played.
+        pendingBubbleUpdate = bubbles;
+    } else {
+        applyBubbleUpdate(bubbles);
+    }
 }
 
 function handleTopologyEvent(event) {
@@ -931,7 +937,7 @@ try {
 } catch (error) {
     console.warn('The body size is not remembered here:', error);
 }
-let bodySize = readBodySize(window.location.search, storedBodySize);
+let bodySize = readBodySize(new URLSearchParams(window.location.search).get('bodySize'), storedBodySize);
 
 function showBodySize() {
     document.getElementById('body-size-value').textContent = `${bodySize.toFixed(2)}x`;
@@ -973,12 +979,17 @@ function drawEntities(now) {
         view.pixels = projectedPixels(species.length * scale, distance, camera.fov, window.innerHeight);
         drawSpecies(species, entityMotion, now, scale, buildMesh, view);
     }
-    const boxes = entityMotion.attached();
-    if (boxes) {
-        entityBoxes.draw(boxes.from, boxes.to, boxes.a);
+    const carried = entityMotion.attached();
+    if (carried) {
+        entityBoxes.draw(carried.from?.boxes ?? null, carried.to?.boxes ?? null, carried.a);
     }
 
     const silent = entityMotion.silent(now);
+    const bubbles = outlinesDue(carried, newestBubbles, silent);
+    if (bubbles && bubbles !== shownBubbles) {
+        shownBubbles = bubbles;
+        showBubbles(bubbles);
+    }
     if (silent !== streamSilent) {
         streamSilent = silent;
         updateStatus(!silent && entityWs !== null && entityWs.readyState === WebSocket.OPEN);
@@ -993,7 +1004,7 @@ function drawEntities(now) {
 }
 
 function updateEntities(entities, tick, leafBoxes) {
-    entityMotion.frame(entities, performance.now(), tick, boxesById(leafBoxes));
+    entityMotion.frame(entities, performance.now(), tick, { boxes: boxesById(leafBoxes), bubbles: newestBubbles });
 
     // Update stats
     const preyCount = entityMotion.count('PREY');

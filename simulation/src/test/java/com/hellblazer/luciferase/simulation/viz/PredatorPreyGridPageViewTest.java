@@ -90,15 +90,37 @@ class PredatorPreyGridPageViewTest {
 
     @Test
     void theBodySizeComesFromTheAddressThenFromWhatWasStoredAndStaysInRange() {
-        assertEquals(1, call("readBodySize", "", null).asDouble());
-        assertEquals(0.5, call("readBodySize", "", "0.5").asDouble());
-        assertEquals(0.33, call("readBodySize", "?bodySize=0.33", "0.5").asDouble(), "the address wins");
-        assertEquals(0.4, call("readBodySize", "?a=1&bodySize=0.4&b=2", null).asDouble());
-        assertEquals(0.25, call("readBodySize", "?bodySize=0.01", null).asDouble());
-        assertEquals(1.5, call("readBodySize", "", "9").asDouble());
-        for (var junk : new String[] { "?bodySize=", "?bodySize=big", "?bodySize=-1" }) {
-            assertEquals(1, call("readBodySize", junk, "0.5").asDouble(), junk);
+        assertEquals(1, call("readBodySize", null, null).asDouble());
+        assertEquals(0.5, call("readBodySize", null, "0.5").asDouble());
+        assertEquals(0.33, call("readBodySize", "0.33", "0.5").asDouble(), "the address wins");
+        assertEquals(0.25, call("readBodySize", "0.25", null).asDouble(), "the smallest the control allows");
+        assertEquals(1.5, call("readBodySize", null, "1.5").asDouble(), "the largest");
+        // What the address holds when it says ?bodySize=50% or ?bodySize=% and the rest: as if it were not there.
+        for (var junk : new String[] { "", "%", "50%", "%zz", "big", "-1", "0", "0.01", "9", "NaN", "Infinity" }) {
+            assertEquals(0.5, call("readBodySize", junk, "0.5").asDouble(), "address " + junk);
+            assertEquals(1, call("readBodySize", null, junk).asDouble(), "stored " + junk);
         }
+        assertEquals(1.5, call("clampBodySize", "9").asDouble(), "the slider stays in range");
+    }
+
+    @Test
+    void theLeafOutlinesAreThoseOfTheFrameDrawnUnlessNoneIsOrTheStreamIsSilent() {
+        var due = page.eval("""
+            (view) => {
+                const old = ['old'], newest = ['new'];
+                const names = (list) => list === null ? null : list[0];
+                return [
+                    { from: { bubbles: old }, to: { bubbles: newest }, a: 0.5 },   // drawn between an old and a new frame
+                    { from: { bubbles: newest }, to: { bubbles: newest }, a: 0 },  // the display has reached the new one
+                    null,                                                          // nothing drawn yet
+                    { from: null, to: null, a: 0 },                                // the frames' attachments dropped
+                    { from: { bubbles: null }, to: { bubbles: null }, a: 0 }       // frames from before the first list
+                ].map((carried) => names(view.outlinesDue(carried, newest, false))).concat(
+                    names(view.outlinesDue({ from: { bubbles: old } }, newest, true)),
+                    names(view.outlinesDue(null, null, false))).join();
+            }
+            """).execute(view);
+        assertEquals("old,new,new,new,new,new,", due.asString());
     }
 
     @Test
@@ -114,14 +136,26 @@ class PredatorPreyGridPageViewTest {
     void thePlainMeshIsUsedForManyOrSmallBodiesAndNotSwitchedToAndFro() {
         assertFalse(call("lowDetail", 2000, 100, false).asBoolean());
         assertTrue(call("lowDetail", 4001, 100, false).asBoolean(), "many");
-        assertTrue(call("lowDetail", 2000, 25, false).asBoolean(), "small on screen");
+        assertTrue(call("lowDetail", 2000, 6, false).asBoolean(), "small on screen");
         assertTrue(call("lowDetail", 3800, 100, true).asBoolean(), "still many");
         assertFalse(call("lowDetail", 3800, 100, false).asBoolean(), "the same count, coming from the other side");
-        assertTrue(call("lowDetail", 2000, 44, true).asBoolean(), "still small");
-        assertFalse(call("lowDetail", 2000, 44, false).asBoolean());
+        assertTrue(call("lowDetail", 2000, 8, true).asBoolean(), "still small");
+        assertFalse(call("lowDetail", 2000, 8, false).asBoolean());
         assertFalse(call("lowDetail", 3000, 60, true).asBoolean(), "back to the full mesh");
         // a body 61 units long seen from 1921 units on a 900 pixel view with a 60 degree field of view
         assertEquals(24.7, call("projectedPixels", 61, 1921, 60, 900).asDouble(), 0.1);
+    }
+
+    @Test
+    void theDefaultViewDrawsTheDetailedFish() {
+        // The reset camera: 1.876 world edges from the centre, 60 degrees; a prey is 6 model units at 0.02 / 2 of the
+        // edge each. The default run has 1,929 prey.
+        double pixels = call("projectedPixels", 6 * 0.02 * 1024 / 2, 1024 * Math.sqrt(3.52), 60, 1000).asDouble();
+        assertEquals(27.7, pixels, 0.1);
+        assertFalse(call("lowDetail", 1929, pixels, false).asBoolean());
+        assertFalse(call("lowDetail", 1929, pixels, true).asBoolean(), "also on the way back from the plain mesh");
+        assertFalse(call("lowDetail", 1929, 0.35 * pixels, false).asBoolean(), "and at body size 0.35");
+        assertFalse(call("lowDetail", 1929, 0.35 * pixels, true).asBoolean(), "at 0.35, on the way back too");
     }
 
     @Test
@@ -138,7 +172,7 @@ class PredatorPreyGridPageViewTest {
         assertEquals("0,120", some.getMember("swimRanges").asString(), "3 for each");
         assertEquals(2, some.getMember("uploads").asInt());
         assertEquals("high", some.getMember("geometry").asString());
-        assertEquals("low", run.execute(40, 10).getMember("geometry").asString());
+        assertEquals("low", run.execute(40, 5).getMember("geometry").asString());
     }
 
     @Test

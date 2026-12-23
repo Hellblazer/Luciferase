@@ -11,9 +11,12 @@ export const HARD_MAX_PER_TYPE = 20000;
 export const BODY_SIZE = { min: 0.25, max: 1.5, step: 0.05, initial: 1 };
 
 // A species is drawn with its plain mesh when it has many entities or they are a few pixels long. The second pair of
-// figures is where it goes back, so a camera or a count near the edge does not switch to and fro.
+// figures is where it goes back, so a camera or a count near the edge does not switch to and fro. The pixel figures are
+// under what the reset camera shows (a prey is about 28 pixels long in a window 1000 high, 10 at the smallest default
+// anyone has proposed for the body size), so the default view has the detailed fish, also after a first frame drawn before
+// the world size arrived; the count is what limits the load.
 const LOW_ABOVE_COUNT = 4000, HIGH_BELOW_COUNT = 3500;
-const LOW_BELOW_PIXELS = 40, HIGH_ABOVE_PIXELS = 48;
+const LOW_BELOW_PIXELS = 7, HIGH_ABOVE_PIXELS = 9;
 
 export function clampBodySize(value) {
     const size = Number(value);
@@ -21,12 +24,26 @@ export function clampBodySize(value) {
 }
 
 /**
- * The body size to start with: `?bodySize=` of the page's address when it has one, else what was stored last time (null
- * when nothing was), else 1.
+ * The leaf outlines to have up: the list that came with the frame now drawn, so that the outlines change when the fish and
+ * the boxes do; the newest one received when no frame that carries one is drawn, or when the stream is silent. `carried`
+ * is what the motion module's attached() gives.
  */
-export function readBodySize(search, stored) {
-    const given = /[?&]bodySize=([^&#]*)/.exec(search ?? '');
-    return clampBodySize(given ? decodeURIComponent(given[1]) : stored);
+export function outlinesDue(carried, newest, silent) {
+    return (!silent && carried?.from?.bubbles) || newest;
+}
+
+// A size from the address or from storage; null when it is not a number in the control's range.
+function givenSize(value) {
+    const size = Number(value);
+    return size >= BODY_SIZE.min && size <= BODY_SIZE.max ? size : null;
+}
+
+/**
+ * The body size to start with: the address's `?bodySize=` when it is a size the control allows, else what was stored last
+ * time when that is one, else 1. Either argument is the text as read, or null when there was none.
+ */
+export function readBodySize(fromAddress, stored) {
+    return givenSize(fromAddress) ?? givenSize(stored) ?? BODY_SIZE.initial;
 }
 
 /**

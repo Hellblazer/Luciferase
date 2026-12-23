@@ -190,7 +190,7 @@ export function createBody(type, detail = 'high') {
         const rooted = (place) => ({
             at: [side * 0.85 * section(place, body.width), -0.45 * section(place, body.height), z(place)],
             half: L * thickness,
-            colour: shade(-0.45)
+            colour: fin         // not the shade of the body there: that is most of the way to the belly's, and pale
         });
         const end = { at: [side * (section(root[1], body.width) + L * span),
                            -(section(root[1], body.height) * 0.6 + L * drop), z(tip)], half: 0, colour: fin };
