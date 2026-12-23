@@ -619,18 +619,10 @@ public class Tet implements Spatial.aabt, HybridElement {
         return new Tet(x, y, z, level, type);
     }
 
-    // Check if a tetrahedron is completely contained within a volume
+    /** Whether the whole tetrahedron is in the volume: the volume is convex, so its four vertices decide. */
     public static boolean tetrahedronContainedInVolume(Tet tet, Spatial volume) {
-        var vertices = tet.coordinates();
-        var bounds = VolumeBounds.from(volume);
-        if (bounds == null) {
-            return false;
-        }
-
-        // Simple AABB containment test - all vertices must be within bounds
-        for (var vertex : vertices) {
-            if (vertex.x < bounds.minX() || vertex.x > bounds.maxX() || vertex.y < bounds.minY()
-            || vertex.y > bounds.maxY() || vertex.z < bounds.minZ() || vertex.z > bounds.maxZ()) {
+        for (var vertex : tet.coordinates()) {
+            if (!Spatial.containsPoint(volume, vertex.x, vertex.y, vertex.z)) {
                 return false;
             }
         }

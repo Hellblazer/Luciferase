@@ -390,43 +390,14 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     
     @Override
     protected boolean isNodeContainedInVolume(PrismKey nodeIndex, Spatial volume) {
-        // True containment: every point of the node must be inside the volume.
-        // We use the node's AABB as a conservative superset of the triangular
-        // prism it actually represents; if the AABB is contained, the prism
-        // (a subset of the AABB) is necessarily contained too. The prior code
-        // returned intersection instead of containment, which produced false
-        // positives that caused range queries to over-include nodes whose
-        // entities sat outside the requested volume.
-        var bounds = getBounds(nodeIndex);
-        var minX = bounds[0];
-        var minY = bounds[1];
-        var minZ = bounds[2];
-        var maxX = bounds[3];
-        var maxY = bounds[4];
-        var maxZ = bounds[5];
-        return switch (volume) {
-            case Spatial.Cube cube ->
-                minX >= cube.originX() && minY >= cube.originY() && minZ >= cube.originZ()
-                && maxX <= cube.originX() + cube.extent()
-                && maxY <= cube.originY() + cube.extent()
-                && maxZ <= cube.originZ() + cube.extent();
-            case Spatial.aabb box ->
-                minX >= box.originX() && minY >= box.originY() && minZ >= box.originZ()
-                && maxX <= box.extentX() && maxY <= box.extentY() && maxZ <= box.extentZ();
-            case Spatial.Sphere sphere -> {
-                var r2 = sphere.radius() * sphere.radius();
-                for (int i = 0; i < 8; i++) {
-                    var cx = ((i & 1) != 0 ? maxX : minX) - sphere.centerX();
-                    var cy = ((i & 2) != 0 ? maxY : minY) - sphere.centerY();
-                    var cz = ((i & 4) != 0 ? maxZ : minZ) - sphere.centerZ();
-                    if (cx * cx + cy * cy + cz * cz > r2) {
-                        yield false;
-                    }
-                }
-                yield true;
+        // Every kind of volume is convex, so the six vertices of the prism decide
+        for (var vertex : PrismGeometry.getVertices(nodeIndex)) {
+            vertex.scale(worldSize);
+            if (!Spatial.containsPoint(volume, vertex.x, vertex.y, vertex.z)) {
+                return false;
             }
-            default -> false; // Conservative: exclude for volume types we don't recognise.
-        };
+        }
+        return true;
     }
     
     @Override

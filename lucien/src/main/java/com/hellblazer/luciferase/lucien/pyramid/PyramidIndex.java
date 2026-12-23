@@ -576,19 +576,8 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
     }
 
     /**
-     * True if the pyramid node is fully contained within {@code volume}.
-     *
-     * <p>For tet-typed leaf nodes (type 0–5), containment is tested by checking all 4 tet
-     * vertices against the volume's AABB (the tet is convex, so this is necessary and sufficient
-     * for AABB query volumes). This is strictly tighter than testing all 8 cube corners for
-     * non-AABB volumes (Sphere etc.) whose AABB proxy is smaller than the surrounding cube.
-     * For pure AABB volumes the two tests are equivalent because the 4 tet vertices span the full
-     * cube AABB (v0 = anchor, v3 = opposite cube corner). For Pyramid leaf nodes (type 6/7), the
-     * conservative 8-cube-corner test is retained (exact 14-DOP pyramid work is pending).
-     *
-     * <p><b>Proxy note</b>: for non-AABB volumes (e.g. {@link Spatial.Sphere}), containment is
-     * tested against the volume's AABB via {@link #getVolumeBounds(Spatial)}, consistent with
-     * the pre-existing conservative approximation for all shape types.
+     * Whether the node's cell is wholly in {@code volume}: the four vertices of a tet cell (types 0-5), the eight corners
+     * of the cube around a pyramid cell. Every kind of volume is convex.
      *
      * @param nodeIndex the PyramidKey identifying the node
      * @param volume    the query volume
@@ -596,47 +585,15 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
      */
     @Override
     protected boolean isNodeContainedInVolume(PyramidKey nodeIndex, Spatial volume) {
-        var nodeBounds = getNodeBounds(nodeIndex);
-        if (!(nodeBounds instanceof Spatial.Cube cube)) {
-            return false;
-        }
-        var vb = getVolumeBounds(volume);
-        if (vb == null) {
-            return false;
-        }
-        // Tighten for tet-typed leaves (type 0–5). Types 6/7 are Pyramids — use cube corners.
         // INVARIANT: must never call contains12DOP/intersects12DOP on a Tet of type 6 or 7.
         var el = elementFromKey(nodeIndex);
-        if (el == null) {
-            // Key did not round-trip through elementFromKey (non-SFC key or decode failure).
-            // Fall through to cube-corner containment (conservative — may return false negative for a
-            // valid tet whose key cannot be decoded, but avoids incorrect true for invalid keys).
-            log.debug("isNodeContainedInVolume: elementFromKey returned null for key {}; using cube-corner fallback",
-                      nodeIndex);
-        }
         if (el instanceof Tet t) {
-            // Tet leaf: all 4 tet vertices must be inside the volume's AABB (tet is convex).
-            for (var vertex : t.coordinates()) {
-                if (vertex.x < vb.minX() || vertex.x > vb.maxX()
-                    || vertex.y < vb.minY() || vertex.y > vb.maxY()
-                    || vertex.z < vb.minZ() || vertex.z > vb.maxZ()) {
-                    return false;
-                }
-            }
-            return true;
+            return Tet.tetrahedronContainedInVolume(t, volume);
         }
-        // Pyramid leaf (type 6/7): all 8 cube corners must be inside the volume's AABB. Conservative by
-        // necessity, not pending work (Luciferase-2lo3 / yye5): the type-6/7 root pyramids tile only 2/3 of
-        // the cube, so points in the uncovered third are filed into a pyramid leaf by cube, not exact shape;
-        // an exact containment test would drop them. See PyramidDomainCoverageTest.
-        float minX = cube.originX();
-        float minY = cube.originY();
-        float minZ = cube.originZ();
-        float maxX = minX + cube.extent();
-        float maxY = minY + cube.extent();
-        float maxZ = minZ + cube.extent();
-        return minX >= vb.minX() && minY >= vb.minY() && minZ >= vb.minZ()
-               && maxX <= vb.maxX() && maxY <= vb.maxY() && maxZ <= vb.maxZ();
+        // A pyramid cell (type 6/7), or a key that does not decode: judged by its cube. The type-6/7 root pyramids tile
+        // only 2/3 of the cube, so positions in the third they leave are filed into a pyramid cell by cube, not by shape
+        // (Luciferase-2lo3 / yye5); a cell of which only the pyramid is in the volume may hold such an entity outside it.
+        return getNodeBounds(nodeIndex) instanceof Spatial.Cube cube && isCubeContainedIn(cube, volume);
     }
 
     // ===== Abstract geometry methods — Phase-D ray/plane traversal cluster =====
