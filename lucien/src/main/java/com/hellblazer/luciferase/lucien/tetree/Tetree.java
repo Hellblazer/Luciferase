@@ -101,23 +101,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         return finestOccupiedHolding(bounds, Tetree::cellHolds);
     }
 
-    /**
-     * Whether the node's tetrahedron holds the whole of the box: it is convex, so when it holds every corner. The level 0
-     * node is the root cube, which holds any box inside the domain.
-     */
+    /** Whether the node's cell holds the whole of the box. The level 0 node is the root cube. */
     private static boolean cellHolds(TetreeKey<?> key, VolumeBounds box) {
-        if (isRootCube(key)) {
-            return true;
-        }
-        var tet = Tet.tetrahedron(key);
-        for (int corner = 0; corner < 8; corner++) {
-            if (!tet.contains12DOP((corner & 1) == 0 ? box.minX() : box.maxX(),
-                                   (corner & 2) == 0 ? box.minY() : box.maxY(),
-                                   (corner & 4) == 0 ? box.minZ() : box.maxZ())) {
-                return false;
-            }
-        }
-        return true;
+        return isRootCube(key) || Tet.tetrahedron(key).holds(box);
     }
 
     @Override

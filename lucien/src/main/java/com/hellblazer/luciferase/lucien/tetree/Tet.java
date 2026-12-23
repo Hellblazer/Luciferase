@@ -1441,6 +1441,9 @@ public class Tet implements Spatial.aabt, HybridElement {
     }
 
     /**
+     * The finest tetrahedron that holds the whole of the volume's bounding box, or the root key when none below the root
+     * does, as for a box that reaches outside the domain.
+     *
      * @param volume - the volume to enclose
      * @return - index in the SFC of the minimum Tet enclosing the volume
      */
@@ -1451,15 +1454,39 @@ public class Tet implements Spatial.aabt, HybridElement {
             return TetreeKey.getRoot();
         }
 
-        // Find the minimum level that can contain the volume
-        byte level = findMinimumContainingLevel(bounds);
+        var domain = Constants.lengthAtLevel((byte) 0);
+        if (bounds.minX() < 0 || bounds.minY() < 0 || bounds.minZ() < 0 || bounds.maxX() > domain
+        || bounds.maxY() > domain || bounds.maxZ() > domain) {
+            return TetreeKey.getRoot();
+        }
 
-        // Find a tetrahedron at that level that contains the volume
-        var centerPoint = new Point3f((bounds.minX() + bounds.maxX()) / 2, (bounds.minY() + bounds.maxY()) / 2,
-                                      (bounds.minZ() + bounds.maxZ()) / 2);
+        // Only the cube at the centre of the box can hold it, and only one of its six tetrahedra. A tetrahedron as wide
+        // as the box need not hold it: coarser ones are tried until one does
+        var centre = bounds.innerCentre();
+        for (var level = findMinimumContainingLevel(bounds); level > 0; level--) {
+            var size = Constants.lengthAtLevel(level);
+            var x = (int) Math.floor(Math.min(centre.x, domain - 1) / size) * size;
+            var y = (int) Math.floor(Math.min(centre.y, domain - 1) / size) * size;
+            var z = (int) Math.floor(Math.min(centre.z, domain - 1) / size) * size;
+            for (byte type = 0; type < 6; type++) {
+                var tet = new Tet(x, y, z, level, type);
+                if (tet.holds(bounds)) {
+                    return tet.tmIndex();
+                }
+            }
+        }
+        return TetreeKey.getRoot();
+    }
 
-        var tet = locatePointBeyRefinementFromRoot(centerPoint.x, centerPoint.y, centerPoint.z, level);
-        return tet.tmIndex();
+    /** Whether the tetrahedron holds the whole of the box: it is convex, so when it holds every corner. */
+    boolean holds(VolumeBounds box) {
+        for (int corner = 0; corner < 8; corner++) {
+            if (!contains12DOP((corner & 1) == 0 ? box.minX() : box.maxX(), (corner & 2) == 0 ? box.minY() : box.maxY(),
+                               (corner & 4) == 0 ? box.minZ() : box.maxZ())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -2181,6 +2208,11 @@ public class Tet implements Spatial.aabt, HybridElement {
 
     // Compute SFC ranges for all tetrahedra in a grid cell - streaming version
     private Stream<SFCRange> computeCellSFCRanges(Point3f cellOrigin, byte level) {
+        if (level == 0) {
+            // one node, the whole root cube; only the type 0 tetrahedron is constructed at level 0
+            var root = TetreeKey.getRoot();
+            return Stream.of(new SFCRange(root, root));
+        }
         // For a grid cell, there can be multiple tetrahedra (6 types)
         // Find the SFC indices for all tetrahedron types at this location
         return IntStream.range(0, 6).mapToObj(type -> {
@@ -2432,18 +2464,17 @@ public class Tet implements Spatial.aabt, HybridElement {
         return new Point3i(coords[0], coords[1], coords[2]);
     }
 
-    // Find minimum level that can contain the volume
+    // The finest level whose cells are at least as wide as the volume in every axis; 0 when none below the root is
     private byte findMinimumContainingLevel(VolumeBounds bounds) {
         float maxExtent = Math.max(Math.max(bounds.maxX() - bounds.minX(), bounds.maxY() - bounds.minY()),
                                    bounds.maxZ() - bounds.minZ());
 
-        // Find the level where tetrahedron length >= maxExtent
-        for (byte level = 0; level <= Constants.getMaxRefinementLevel(); level++) {
+        for (var level = Constants.getMaxRefinementLevel(); level > 0; level--) {
             if (Constants.lengthAtLevel(level) >= maxExtent) {
                 return level;
             }
         }
-        return Constants.getMaxRefinementLevel();
+        return 0;
     }
 
     // Find optimal level based on volume size and spatial characteristics
@@ -2480,7 +2511,8 @@ public class Tet implements Spatial.aabt, HybridElement {
 
         // Second: Test individual tetrahedra within the cube for precise tetrahedral geometry
         for (byte type = 0; type < 6; type++) {
-            var tet = new Tet((int) cellOrigin.x, (int) cellOrigin.y, (int) cellOrigin.z, level, type);
+            var tet = level == 0 ? rootTetrahedron(type) : new Tet((int) cellOrigin.x, (int) cellOrigin.y,
+                                                                   (int) cellOrigin.z, level, type);
 
             if (includeIntersecting) {
                 // Check if tetrahedron intersects the volume bounds

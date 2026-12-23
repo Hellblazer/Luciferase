@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import javax.vecmath.Point3f;
 import javax.vecmath.Tuple3f;
 
 /**
@@ -99,6 +100,27 @@ public record VolumeBounds(float minX, float minY, float minZ, float maxX, float
     /**
      * Get the maximum extent across all dimensions
      */
+    /**
+     * The centre of the box, moved inside it where {@code float} rounding put it on one of its faces: a face of the box
+     * may be a face between cells, and the cell beyond it does not hold the box. A flat side is where it is.
+     */
+    public Point3f innerCentre() {
+        return new Point3f(inner(minX, maxX), inner(minY, maxY), inner(minZ, maxZ));
+    }
+
+    private static float inner(float low, float high) {
+        var middle = (low + high) / 2;
+        if (high > low) {
+            if (middle >= high) {
+                return Math.nextDown(high);
+            }
+            if (middle <= low) {
+                return Math.nextUp(low);
+            }
+        }
+        return middle;
+    }
+
     public float maxExtent() {
         return Math.max(Math.max(width(), height()), depth());
     }

@@ -2235,7 +2235,7 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * The finest occupied node whose cell holds the box, for an index whose cells of one level do not overlap: from the
-     * finest level that can hold the box up to the root, only the cell at the box's centre can.
+     * finest level that can hold the box up to the root, only the cell at the box's inner centre can.
      *
      * @param box   the bounds to hold
      * @param holds whether the node's cell holds the whole of the box
@@ -2250,9 +2250,8 @@ implements SpatialIndex<Key, ID, Content>,
         }
         // a flat box on the far face of the domain has its centre there, which is in no cell
         var last = Math.nextDown(size);
-        var centre = new Point3f(Math.min((box.minX() + box.maxX()) / 2, last),
-                                 Math.min((box.minY() + box.maxY()) / 2, last),
-                                 Math.min((box.minZ() + box.maxZ()) / 2, last));
+        var centre = box.innerCentre();
+        centre.set(Math.min(centre.x, last), Math.min(centre.y, last), Math.min(centre.z, last));
         for (int level = findMinimumContainingLevel(box); level >= 0; level--) {
             var key = calculateSpatialIndex(centre, (byte) level);
             var node = spatialIndex.get(key);
