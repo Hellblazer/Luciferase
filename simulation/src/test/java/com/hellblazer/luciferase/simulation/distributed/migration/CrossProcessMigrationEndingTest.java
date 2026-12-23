@@ -38,6 +38,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -195,6 +196,92 @@ class CrossProcessMigrationEndingTest {
 
         assertTrue(future.isDone(), "and its future is complete when stop returns");
         assertTrue(await(future).success(), "with its real result");
+    }
+
+    /**
+     * The recorded answer wakes stop() before every caller's future has been completed from it. Here the thread
+     * completing them is held inside a later caller's callback, with the first caller still to be told.
+     */
+    @Test
+    void stopReturnsOnlyAfterEveryCallerHasBeenTold() throws Exception {
+        migration.setStopWaitForTesting(60_000L);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.onAdd = () -> block(inAdd, release);
+        var id = UUID.randomUUID();
+        var future = migration.migrate(id, ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var telling = new CountDownLatch(1);
+        var carryOn = new CountDownLatch(1);
+        migration.migrate(id, ENTITY, a, b).whenComplete((result, exception) -> block(telling, carryOn));
+
+        var stopper = new Thread(migration::stop, "stopper");
+        stopper.start();
+        try {
+            poll(() -> waitsOnAFuture(stopper));
+            release.countDown();
+            assertTrue(telling.await(60, TimeUnit.SECONDS));
+            stopper.join(TimeUnit.SECONDS.toMillis(2)); // a stop() that does not wait is over long before this
+            assertTrue(stopper.isAlive() || future.isDone(), "stop returned before the first caller was told");
+        } finally {
+            release.countDown();
+            carryOn.countDown();
+        }
+        stopper.join(TimeUnit.SECONDS.toMillis(60));
+        assertTrue(future.isDone());
+    }
+
+    /**
+     * A future's callback runs on the thread that is completing the callers' futures, before that thread has said it
+     * is done. A stop() made there must not wait for it to say so.
+     */
+    @Test
+    void stopFromAFuturesCallbackDoesNotWaitForItsOwnAttempt() throws Exception {
+        migration.setStopWaitForTesting(600_000L);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.onAdd = () -> block(inAdd, release);
+        var id = UUID.randomUUID();
+        var future = migration.migrate(id, ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var telling = new AtomicReference<Thread>();
+        var returned = new CountDownLatch(1);
+        migration.migrate(id, ENTITY, a, b).whenComplete((result, exception) -> {
+            telling.set(Thread.currentThread());
+            migration.stop();
+            returned.countDown();
+        });
+        try {
+            release.countDown();
+            // either stop() returns, or it is seen waiting on a future
+            poll(() -> returned.getCount() == 0 || telling.get() != null && blockedInGet(telling.get()));
+            assertEquals(0, returned.getCount(), "stop() waited for the attempt whose callback called it");
+            poll(future::isDone); // told when the callback returns
+            assertTrue(future.get().success());
+        } finally {
+            if (returned.getCount() != 0 && telling.get() != null) {
+                telling.get().interrupt(); // ends the wait, so that a failure here does not stall the class
+            }
+        }
+    }
+
+    /**
+     * The orphan pass gives up on migrations on the cleanup thread, so a callback there may call stop(), which must
+     * not wait for that thread to end.
+     */
+    @Test
+    void stopOnTheCleanupThreadDoesNotWaitForItself() throws Exception {
+        var field = CrossProcessMigration.class.getDeclaredField("cleanupScheduler");
+        field.setAccessible(true);
+        var cleanup = (ScheduledExecutorService) field.get(migration);
+
+        var interrupted = cleanup.submit(() -> {
+            migration.stop();
+            return Thread.currentThread().isInterrupted();
+        });
+
+        // a wait for itself times out, and the shutdownNow that follows interrupts the thread
+        assertFalse(interrupted.get(60, TimeUnit.SECONDS), "stop() waited for the thread it was running on");
     }
 
     @Test
@@ -832,6 +919,24 @@ class CrossProcessMigrationEndingTest {
         }
         for (var frame : thread.getStackTrace()) {
             if (frame.getClassName().equals(CompletableFuture.class.getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the thread is parked in a future's {@code get}. A callback's stack holds {@link CompletableFuture} frames
+     * whatever it is waiting for, so {@link #waitsOnAFuture} cannot tell there.
+     */
+    private static boolean blockedInGet(Thread thread) {
+        var state = thread.getState();
+        if (state != Thread.State.WAITING && state != Thread.State.TIMED_WAITING) {
+            return false;
+        }
+        for (var frame : thread.getStackTrace()) {
+            if (frame.getClassName().equals(CompletableFuture.class.getName())
+                && (frame.getMethodName().equals("timedGet") || frame.getMethodName().equals("waitingGet"))) {
                 return true;
             }
         }

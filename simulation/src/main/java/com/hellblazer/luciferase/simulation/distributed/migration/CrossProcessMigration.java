@@ -123,8 +123,11 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     // Migrations accepted and not ended, by request id (Luciferase-77tn, Luciferase-x42ck). Two migrations of one
     // entity are two entries. An entry is removed before its callers see the end
     private final        Map<UUID, Attempt>    attempts              = new ConcurrentHashMap<>();
+    // Ended attempts whose callers are still being told
+    private final        java.util.Set<Attempt> concluding           = ConcurrentHashMap.newKeySet();
     // Set by stop(): no migration is accepted after it
     private volatile     boolean               stopped;
+    private volatile     Thread                cleanupThread;
     // The pending futures handed to repeats of a running request: stop() ends those still pending, including repeats of
     // a request another coordinator is running
     private final        Map<CompletableFuture<MigrationResult>, Repeat> repeats = new ConcurrentHashMap<>();
@@ -229,6 +232,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         this.cleanupScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             var thread = new Thread(r, "CrossProcessMigration-Cleanup");
             thread.setDaemon(true);
+            cleanupThread = thread;
             return thread;
         });
         this.cleanupScheduler.scheduleAtFixedRate(this::periodicMaintenance, 60, 60, TimeUnit.SECONDS);
@@ -243,6 +247,10 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      * running then, its callers get an unknown outcome, {@link MigrationResult#OUTCOME_UNKNOWN_STOPPED}: it may still
      * move the entity. The id stays claimed, and the real outcome is recorded when it ends. Pending futures this
      * coordinator gave to repeats of another coordinator's running request get the same unknown outcome.
+     * <p>
+     * It also waits, within the same bound, for the futures of an ended migration to have been completed. It does not
+     * wait for that when a callback of one of those futures is what called it: the migration's other futures complete
+     * when the callback returns.
      */
     public void stop() {
         stopped = true;
@@ -253,6 +261,9 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         // Luciferase-77tn: Shutdown cleanup scheduler
         if (cleanupScheduler != null) {
             cleanupScheduler.shutdown();
+            if (Thread.currentThread() == cleanupThread) {
+                return;  // the scheduler ends when this task does
+            }
             try {
                 if (!cleanupScheduler.awaitTermination(5, TimeUnit.SECONDS)) {
                     cleanupScheduler.shutdownNow();
@@ -273,6 +284,23 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         stop();
     }
 
+    /** Complete the callers' futures, which completing the answer does on this thread, and then say so. */
+    private static void tell(Attempt attempt, MigrationResult result, Throwable exception) {
+        var thread = Thread.currentThread();
+        var entered = attempt.tellers.add(thread);
+        try {
+            var first = exception == null ? attempt.answer.complete(result)
+                                          : attempt.answer.completeExceptionally(exception);
+            if (first) {
+                attempt.told.complete(null);
+            }
+        } finally {
+            if (entered) {
+                attempt.tellers.remove(thread);
+            }
+        }
+    }
+
     /** A repeat of a running request: what it asked for, and the store's future for the request. */
     private record Repeat(UUID requestId, String entityId, CompletableFuture<MigrationResult> record) {
     }
@@ -287,6 +315,11 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         final CompletableFuture<MigrationResult> record;      // the store's future for the request; no caller holds it
         // What the callers' futures are taken from: the recorded outcome, or an earlier "unknown" from a give-up
         final CompletableFuture<MigrationResult> answer;
+        // Completed once the callers' futures have been completed from the answer. The answer itself wakes a waiter
+        // first and completes the callers' futures after, so stop() waits for this instead
+        final CompletableFuture<Void>            told = new CompletableFuture<>();
+        // The threads completing callers' futures of this attempt now: one of their callbacks may call stop()
+        final java.util.Set<Thread>              tellers = ConcurrentHashMap.newKeySet();
         volatile CrossProcessMigrationEntity     entity;
 
         Attempt(UUID requestId, String entityId, long acceptedAt, AtomicInteger gate,
@@ -308,10 +341,13 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 abandon(attempt, GiveUp.STOPPED);  // if it has not started
             }
         }
-        // What is left is running, or has ended and is being recorded
-        var unfinished = java.util.List.copyOf(attempts.values());
+        // What is left is running, or has ended and is being recorded or told
+        var unfinished = new java.util.HashSet<>(attempts.values());
+        unfinished.addAll(concluding);
+        // If a callback of one of these futures called us, it is told when that callback returns, not before
+        unfinished.removeIf(attempt -> attempt.tellers.contains(Thread.currentThread()));
         try {
-            CompletableFuture.allOf(unfinished.stream().map(a -> a.answer).toArray(CompletableFuture[]::new))
+            CompletableFuture.allOf(unfinished.stream().map(a -> a.told).toArray(CompletableFuture[]::new))
                              .get(stopWaitMs, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -325,7 +361,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 continue;
             }
             if (attempt.outcome.isDone()) {
-                relay(attempt.outcome, attempt.answer);  // it ended and is still being recorded: the outcome is known
+                // it ended and is still being recorded: the outcome is known
+                attempt.outcome.whenComplete((result, exception) -> tell(attempt, result, exception));
             } else {
                 giveUp(attempt, GiveUp.STOPPED);
             }
@@ -372,7 +409,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             // Before anyone is told: a failure recorded from here on is kept for the repeat that asks. If the store
             // has already forgotten the request, it has ended and its callers get that outcome
             if (!dedup.holdForRepeat(attempt.requestId, attempt.record) && attempt.outcome.isDone()) {
-                relay(attempt.outcome, attempt.answer);
+                attempt.outcome.whenComplete((result, exception) -> tell(attempt, result, exception));
                 return;
             }
             try {
@@ -380,7 +417,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             } catch (RuntimeException e) {
                 log.error("Could not count the unknown outcome of entity {}", attempt.entityId, e);
             }
-            attempt.answer.complete(unknown(attempt.entityId, why));
+            tell(attempt, unknown(attempt.entityId, why), null);
         }
     }
 
@@ -430,13 +467,20 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             log.error("Could not record the outcome of migration request {} for entity {} (result={}, error={})",
                       attempt.requestId, attempt.entityId, result, exception, e);
         }
+        concluding.add(attempt);  // before it leaves the map, so that stop() finds it in one or the other
         attempts.remove(attempt.requestId, attempt);
-        if (exception != null) {
-            attempt.record.completeExceptionally(exception);
-            attempt.answer.completeExceptionally(exception);
-        } else {
-            attempt.record.complete(result);
-            attempt.answer.complete(result);
+        var thread = Thread.currentThread();
+        attempt.tellers.add(thread);  // the record's dependents are callers' futures too
+        try {
+            if (exception != null) {
+                attempt.record.completeExceptionally(exception);
+            } else {
+                attempt.record.complete(result);
+            }
+            tell(attempt, result, exception);
+        } finally {
+            attempt.tellers.remove(thread);
+            concluding.remove(attempt);
         }
     }
 
