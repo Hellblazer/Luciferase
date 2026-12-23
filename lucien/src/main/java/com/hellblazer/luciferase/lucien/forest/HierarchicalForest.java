@@ -632,7 +632,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
      */
     public List<ID> hierarchicalKNN(Point3f queryPoint, int k) {
         // Start with coarse level for initial candidates
-        var candidates = new TreeMap<Float, ID>();
+        // a list, not a map by distance: entities at one distance are all candidates
+        var candidates = new ArrayList<Map.Entry<Float, ID>>();
         var seen = new HashSet<ID>();
         
         // Query progressively finer levels
@@ -651,7 +652,7 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
                             var position = tree.getSpatialIndex().getEntityPosition(id);
                             if (position != null) {
                                 float distance = queryPoint.distance(position);
-                                candidates.put(distance, id);
+                                candidates.add(Map.entry(distance, id));
                             }
                         }
                     }
@@ -661,7 +662,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
             // Check if we have enough good candidates
             if (candidates.size() >= k * 2) {
                 // Check if remaining levels could have closer entities
-                var kthDistance = new ArrayList<>(candidates.keySet()).get(Math.min(k, candidates.size() - 1));
+                candidates.sort(Map.Entry.comparingByKey());
+                var kthDistance = candidates.get(Math.min(k, candidates.size() - 1)).getKey();
                 
                 // If next level's minimum distance is greater than kth distance, we can stop
                 if (level + 1 < hierarchyConfig.maxLevels) {
@@ -674,8 +676,10 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         }
         
         // Return top K
-        return candidates.values().stream()
+        candidates.sort(Map.Entry.comparingByKey());
+        return candidates.stream()
             .limit(k)
+            .map(Map.Entry::getValue)
             .collect(Collectors.toList());
     }
     
