@@ -81,7 +81,7 @@ Node storage is a single navigable map. `AbstractSpatialIndex` holds it in the f
 `AbstractSpatialIndex` holds the shared behaviour: insert, remove, update, lookup, bounded queries,
 k-nearest-neighbour search, ray, plane and frustum queries, subdivision handling, and the DSOC and ghost hooks.
 
-Each concrete index supplies 17 `protected abstract` hooks. The hooks are:
+Each concrete index supplies 16 `protected abstract` hooks. The hooks are:
 
 - `addNeighboringNodes(Key, Queue<Key>, Set<Key>)`
 - `calculateSpatialIndex(Point3f, byte)`
@@ -90,11 +90,14 @@ Each concrete index supplies 17 `protected abstract` hooks. The hooks are:
 - `estimateNodeDistance(Key, Point3f)`
 - `findNodesIntersectingBounds(VolumeBounds)`
 - `getCellSizeAtLevel(byte)`
-- `getFrustumTraversalOrder(Frustum3D, Point3f)`, `getPlaneTraversalOrder(Plane3D)`, `getRayTraversalOrder(Ray3D)`
+- `getFrustumTraversalOrder(Frustum3D, Point3f)`, `getPlaneTraversalOrder(Plane3D)`
 - `getNodeBounds(Key)` (returns `Spatial`)
 - `getRayNodeIntersectionDistance(Key, Ray3D)`
 - `isNodeContainedInVolume(Key, Spatial)`
 - `shouldContinueKNNSearch(Key, Point3f, ...)`
+
+`getRayTraversalOrder(Ray3D)` is shared: one pass over the occupied nodes, by cell and by the bounds of their entities.
+`Octree` overrides it to search from the root cell down while it holds no bounded entity.
 
 Public insert signatures, checked in `AbstractSpatialIndex.java`:
 

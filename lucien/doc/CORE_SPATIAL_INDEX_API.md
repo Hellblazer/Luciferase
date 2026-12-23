@@ -89,7 +89,7 @@ if (index.removeEntity(enemyId)) {
 | `List<ID> entitiesInRegion(Spatial.Cube region)` | IDs of entities in an axis-aligned cube |
 | `Stream<SpatialNode<Key, ID>> bounding(Spatial volume)` | nodes that intersect the volume |
 | `Stream<SpatialNode<Key, ID>> boundedBy(Spatial volume)` | nodes wholly inside the volume |
-| `SpatialNode<Key, ID> enclosing(Spatial volume)` | smallest node containing the volume |
+| `SpatialNode<Key, ID> enclosing(Spatial volume)` | smallest occupied node whose cell holds the volume's bounding box, or `null` |
 | `SpatialNode<Key, ID> enclosing(Tuple3i point, byte level)` | node at a discrete position and level |
 | `List<ID> kNearestNeighbors(Point3f queryPoint, int k, float maxDistance)` | see [K_NEAREST_NEIGHBORS_API.md](K_NEAREST_NEIGHBORS_API.md) |
 

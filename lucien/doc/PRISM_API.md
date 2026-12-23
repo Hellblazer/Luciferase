@@ -159,6 +159,12 @@ An entity with bounds is filed in every prism its box reaches (spanning is on). 
 `getMaxSpanNodes()` prisms, 1000 by default: a box reaching more is filed in the prisms of a coarser level. The same
 limit holds on the other indices when spanning is on. `lookup` at a point inside the box reports it at any level.
 
+Filing a box in every prism it reaches makes a bounded insert 3.5 to 4.8 times as slow as filing it in one prism, which
+is what the index did before and which lost the box to queries of the other prisms. Measured on a lab host with box
+half-widths of 1 to 1001 in a world of 65,536 at level 5, about 5.8 prisms per box: with every entity boxed, 0.5 to
+2.4 µs per insert at 10,000 entities and 0.6 to 2.1 µs at 100,000; with one entity in ten boxed, 0.4 to 0.6 µs and 0.5
+to 0.7 µs.
+
 `enclosing(Spatial)` returns the smallest occupied prism that holds the whole of the volume's bounding box, or `null`. A
 box across the diagonal of the world cube is in neither root prism, so none holds it.
 

@@ -27,7 +27,7 @@ import java.util.stream.Stream;
  * {@link PyramidKey} as the SFC key type, mirroring the {@link com.hellblazer.luciferase.lucien.octree.Octree}
  * collaborator initialisation order.
  *
- * <p>All 17 abstract geometry hooks are implemented (phases B–E); none throw. Two query paths are
+ * <p>All 16 abstract geometry hooks are implemented (phases B–E); none throw. Two query paths are
  * intentionally conservative pending exact tet-geometry tests (Phase E; RDR-010, and Luciferase-2lo3, whose close
  * reason records that the exact pyramid query waits for a gap-free partition): {@link #findNodesIntersectingBounds}
  * is an O(n) scan, and ray/plane intersection on deep tet keys uses the enclosing pyramid's bounds as a
