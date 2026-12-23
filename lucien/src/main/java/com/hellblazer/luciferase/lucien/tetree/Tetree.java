@@ -2069,10 +2069,7 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     @Override
     protected boolean isNodeContainedInVolume(TetreeKey<? extends TetreeKey<?>> tetIndex, Spatial volume) {
         if (isRootCube(tetIndex)) {
-            var bounds = VolumeBounds.from(volume);
-            var edge = Constants.lengthAtLevel((byte) 0);
-            return bounds != null && bounds.minX() <= 0 && bounds.minY() <= 0 && bounds.minZ() <= 0
-            && bounds.maxX() >= edge && bounds.maxY() >= edge && bounds.maxZ() >= edge;
+            return isCubeContainedIn(new Spatial.Cube(0, 0, 0, Constants.lengthAtLevel((byte) 0)), volume);
         }
         return Tet.tetrahedronContainedInVolume(Tet.tetrahedron(tetIndex), volume);
     }

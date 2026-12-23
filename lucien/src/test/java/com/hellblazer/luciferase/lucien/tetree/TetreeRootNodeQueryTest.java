@@ -140,6 +140,8 @@ class TetreeRootNodeQueryTest {
 
         assertEquals(1, fixture.tree.boundedBy(new Spatial.Cube(0, 0, 0, cube)).count());
         assertEquals(0, fixture.tree.boundedBy(new Spatial.Cube(0, 0, 0, cube / 2)).count());
+        assertEquals(0, fixture.tree.boundedBy(new Spatial.Sphere(cube, cube, cube, cube)).count(),
+                     "a sphere whose box holds the root cube but which leaves out a corner of it");
         assertEquals(1, fixture.tree.bounding(new Spatial.Cube(0, cube / 2, 0, 10)).count(),
                      "a box outside the type 0 tetrahedron is still in the root cube");
     }
