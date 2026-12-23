@@ -59,8 +59,10 @@ The owner decided the following on 2026-12-23.
 
 Later the same day he answered the questions that the previous version of this
 document left open. Those answers are D5 to D14, under "Decisions by the owner,
-2026-12-23". D15 to D18 followed the first gate round. Everything that is not
-in D1 to D18 is a proposal.
+2026-12-23". D15 to D18 followed the first gate round. In those four only the
+quoted words are his; what stands under "Proposed realisation" is this
+document's, and so is everything outside D1 to D18. The Finalization Gate lists
+the choices among it that he has not ruled on.
 
 Luciferase line numbers are for
 `simulation/src/main/java/com/hellblazer/luciferase/simulation` at commit
@@ -1606,9 +1608,9 @@ target. All are tagged `performance`.
 ## Decisions by the owner, 2026-12-23
 
 The owner answered every open question of the previous version on this day. The
-quotes are his words. D1 to D4 are in the Problem Statement. No question is left
-open for him; "Established in phase 1" lists what has to be found out and
-reported to him.
+quotes are his words. D1 to D4 are in the Problem Statement. He has not ruled on
+the choices under "Choices for the owner at acceptance". "Established in phase
+1" lists what has to be found out and reported to him.
 
 - **D5. The log's durability.** "it's a real gap in CHOAM, accept the limit for
   now". The log lasts as long as enough members stay up. That a node cannot
@@ -1626,8 +1628,7 @@ reported to him.
   The six questions are the exit criteria E1 to E6 of phase 1. A4 is one more.
 - **D9. Small clusters.** "no transfers below four, padding as a deployment
   option". No entity is transferred between nodes with fewer than four CHOAM
-  members. Members that host no bubbles may fill a cluster up to four; they are
-  never in the placement map (D15).
+  members. Members that host no bubbles may fill a cluster up to four.
 - **D10. A lost node's entities.** "operator only for now, automatic with bubble
   placement". Only an operator reassigns them. Automatic reassignment, with a
   rule that makes a node cut off from the log stop by itself, is decided
@@ -1651,21 +1652,26 @@ reported to him.
   RDR". They move from the committee vote of RDR-020 to CHOAM in a separate RDR
   after phase 3.
 - **D15. Bubble placement.** "record placement in the CHOAM log, fix the
-  criticals". Which node hosts a bubble is a fact in the log, apart from the
-  resolver. The resolver seeds it once, at genesis, over the members that are
-  not padding. A view change does not alter it. D12 stands: no bubble moves in
-  this RDR. The one change of placement is an operator's reassignment, which
-  gives the lost node's bubbles and entities to the receiving node (D10).
-- **D16. Removal.** "design in the three significants too". A removed entity
-  leaves a tombstone in the ownership map, and an undecided removal freezes the
-  entity at its owner. Rule 5 says when a tombstone is dropped.
-- **D17. Member identity.** "design in the three significants too". A node's
-  keys, KERL and identifier persist across restarts. Its bubbles and entities
-  come back under the same member digest only. A node with a new identity is a
-  new member (D10).
-- **D18. Entity identifiers.** "design in the three significants too". A cluster
-  with a log names entities with random UUIDs. A second entity with an identifier
-  that the ownership map holds is rejected and reported.
+  criticals".
+  - *Proposed realisation.* Which node hosts a bubble is a fact in the log, apart
+    from the resolver. The resolver seeds it once, at genesis, over the members
+    that are not padding, and the first seed in the log wins. Padding members are
+    never in the placement map. A view change does not alter it. No bubble moves
+    in this RDR (D12) with one exception: an operator's reassignment gives the
+    lost node's bubbles, along with its entities (D10), to the receiving node.
+- **D16. Removal.** "design in the three significants too".
+  - *Proposed realisation.* Removing an entity that is in the ownership map
+    leaves a tombstone there, and an undecided removal freezes the entity at its
+    owner. Rule 5 says when a tombstone is dropped.
+- **D17. Member identity.** "design in the three significants too".
+  - *Proposed realisation.* A node's keys, KERL and identifier persist across
+    restarts. Its bubbles and entities come back under the same member digest
+    only. A node with a new identity is a new member and owns nothing (D10).
+- **D18. Entity identifiers.** "design in the three significants too".
+  - *Proposed realisation.* A cluster with a log names entities with random
+    UUIDs from lucien's `UUIDGenerator`. Creating an entity is not an entry in
+    the log. A second entity with an identifier that the ownership map holds is
+    rejected and reported.
 
 ### Established in phase 1
 
@@ -1743,6 +1749,28 @@ This RDR does not edit these files.
 
 ## Finalization Gate
 
+### Choices for the owner at acceptance
+
+The owner has not ruled on these. Accepting the RDR accepts them.
+
+1. The placement map is seeded once, by the resolver, without the padding
+   members, and the first seed in the log wins (D15).
+2. A view change does not alter placement (D15).
+3. An operator's reassignment moves the lost node's bubbles as well as its
+   entities. It is the one change of placement here (D10, D12, D15).
+4. A removed entity leaves a tombstone, an undecided removal freezes it, and
+   rule 5 drops the tombstone by the `seen` of the creator's batches (D16).
+5. A node that returns with a new identity is a new member and owns nothing
+   (D17).
+6. Entities get random UUIDs from lucien's `UUIDGenerator`, and a duplicate is
+   rejected (D18).
+7. Creating an entity is not an entry in the log (D18).
+8. The operator's entry point is an HTTP server on each node, on the loopback
+   address and without a credential; reports go to the log and to that server
+   (D3, D10).
+9. The node ticks all its bubbles in one tick, built in phase 3 in
+   `DistributedBubbleNode`.
+
 ### Contradiction Check
 
 - D4's "durable" and the restarts observed: settled by D5. The log lasts as long
@@ -1778,10 +1806,11 @@ and is not tested.
 
 The minimum viable validation is in scope and is the exit of phase 2, which
 holds all the logic that it needs. It is not deferred to node wiring. In scope:
-the placement map, its seed and its change by a reassignment (D15). Out of
-scope: every other change of placement, moving of whole bubbles,
-`BubbleMigrator` and its defects, ghost exchange between nodes, drift, durable
-entity stores, and splits and merges.
+the placement map, its seed and its change by a reassignment (proposed under
+D15), the node's tick, and the operator's entry point. Out of scope: every other
+change of placement, moving of whole bubbles, `BubbleMigrator` and its defects,
+ghost exchange between nodes, drift, durable entity stores, and splits and
+merges.
 
 ### Cross-Cutting Concerns
 
