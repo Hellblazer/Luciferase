@@ -253,6 +253,12 @@ public class OptimisticMigratorImpl implements OptimisticMigrator {
     }
 
     @Override
+    public void discardDeferredUpdates(UUID entityId) {
+        Objects.requireNonNull(entityId, "entityId must not be null");
+        deferredQueues.remove(entityId);
+    }
+
+    @Override
     public void rollbackMigration(UUID entityId, String reason) {
         Objects.requireNonNull(entityId, "entityId must not be null");
         Objects.requireNonNull(reason, "reason must not be null");

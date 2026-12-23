@@ -17,6 +17,10 @@
 
 package com.hellblazer.luciferase.simulation.distributed.network;
 
+import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
+import com.hellblazer.luciferase.simulation.causality.FirefliesViewMonitor;
+import com.hellblazer.luciferase.simulation.delos.MembershipView;
+import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubbleMigrationIntegration;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationStateMachine;
@@ -27,6 +31,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -70,5 +75,26 @@ class DistributedBubbleNodeMigrationTargetTest {
         assertTrue(initiated, "Migration should be initiated when target is reachable");
         assertEquals(targetNodeId, recordedTarget.get(),
                      "Optimistic migrator must record the intended remote target, not the node's own bubble");
+    }
+
+    /** The channel answers the sender from how this returns, and the sender gives the entity up on a yes. */
+    @Test
+    void aDepartureTheStateMachineRefusesIsNotTaken() {
+        var bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 5, 16);
+        var fsm = new EntityMigrationStateMachine(new FirefliesViewMonitor(mock(MembershipView.class), 3));
+        var node = new DistributedBubbleNode(UUID.randomUUID(), bubble, mock(BubbleNetworkChannel.class),
+                                             mock(EnhancedBubbleMigrationIntegration.class), fsm);
+        var entityId = UUID.randomUUID();
+        var source = UUID.randomUUID();
+        var event = new EntityDepartureEvent(entityId, source, bubble.id(), EntityMigrationState.MIGRATING_OUT, 1L);
+
+        assertThrows(IllegalStateException.class, () -> node.onEntityDeparture(source, event),
+                     "The state machine does not track it");
+
+        fsm.initializeOwned(entityId);
+        assertTrue(fsm.transition(entityId, EntityMigrationState.MIGRATING_OUT).success);
+        assertTrue(fsm.transition(entityId, EntityMigrationState.DEPARTED).success);
+        node.onEntityDeparture(source, event);
+        assertEquals(EntityMigrationState.GHOST, fsm.getState(entityId));
     }
 }
