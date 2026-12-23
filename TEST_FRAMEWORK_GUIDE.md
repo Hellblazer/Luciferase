@@ -219,7 +219,7 @@ Owner decision of 2026-12-23 (Luciferase-8znoq.71): three bounds set when the te
 
 **Rule**: the bound is twice the median of the samples on the host of the weekly run, rounded up to one significant figure, and above the worst sample seen. A sample is what one JVM asserts on. Take at least ten.
 
-**Samples**: hellmini, `lab-mac-m`, 2026-12-23, 12 JVM runs of the three test methods alone, one fork. Runs of the simulation module's tagged tests as the weekly job runs them (`-Pperformance -Dtest.forks=4`) stayed under the bounds: worst 28.8 ms and 12.0 ms in seven, and 0.20 MB in each of the three that used the present memory measure.
+**Samples**: hellmini, `lab-mac-m`, 2026-12-23, 12 JVM runs for each test, one fork: the two timing tests from runs of the three test methods together, the memory test from runs of it alone (it reads less, 0.27 MB, when it follows the timing tests in one JVM). Runs of the simulation module's tagged tests as the weekly job runs them (`-Pperformance -Dtest.forks=4`) stayed under the bounds: worst 28.8 ms and 12.0 ms in seven, and 0.20 MB in each of the three that used the present memory measure.
 
 | Test | Asserts on | Median | Worst | Bound (before) |
 |------|------------|--------|-------|----------------|
