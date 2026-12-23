@@ -228,6 +228,56 @@ class TetreeRootNodeQueryTest {
     }
 
     /**
+     * A split of the level 0 node on insertion is into the cells of all six root trees: its entities move to level 1
+     * cells or finer that hold their positions, and the walk from the root reaches every node. One entity may be on the
+     * level 0 node: the insert after the split finds it empty, and an empty node takes an entity whether or not it has
+     * children, on every index.
+     */
+    @Test
+    void anInsertThatSplitsTheRootNodeSpreadsItOverAllSixRootTrees() {
+        var tree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 10);
+        var random = new Random(37);
+        var entities = new LinkedHashMap<LongEntityID, Point3f>();
+        for (int i = 0; i < 400; i++) {
+            var p = new Point3f(1 + random.nextFloat() * Constants.MAX_COORD / 2,
+                                1 + random.nextFloat() * Constants.MAX_COORD / 2,
+                                1 + random.nextFloat() * Constants.MAX_COORD / 2);
+            entities.put(tree.insert(p, (byte) 0, "e"), p);
+        }
+
+        var misfiled = new ArrayList<Point3f>();
+        var rootTrees = new java.util.TreeSet<Byte>();
+        var onRoot = new ArrayList<Point3f>();
+        entities.forEach((id, p) -> {
+            for (var key : tree.getEntityLocations(id)) {
+                var cell = Tet.tetrahedron(key);
+                if (cell.l() == 0) {
+                    onRoot.add(p);
+                } else if (!cell.contains(p)) {
+                    misfiled.add(p);
+                } else {
+                    var ancestor = cell;
+                    while (ancestor.l() > 1) {
+                        ancestor = ancestor.parent();
+                    }
+                    rootTrees.add(ancestor.familyParent().type());
+                }
+            }
+        });
+        assertTrue(onRoot.size() <= 1, () -> onRoot.size() + " entities stayed on the level 0 node");
+        assertEquals(List.of(), misfiled, () -> misfiled.size() + " entities not in a cell that holds them");
+        assertEquals(6, rootTrees.size(), "root trees: " + rootTrees);
+
+        var walked = 0;
+        var walk = tree.parentChildIterator(Tet.tetrahedron(tree.getSortedSpatialIndices().first()).tmIndex());
+        while (walk.hasNext()) {
+            walk.next();
+            walked++;
+        }
+        assertEquals(tree.getSortedSpatialIndices().size(), walked, "the walk from the root reaches every node");
+    }
+
+    /**
      * Two entities of the level 0 node within the collision distance of one another, far from the type 0 tetrahedron.
      * The level 0 node has no other node in its cell to look in.
      */

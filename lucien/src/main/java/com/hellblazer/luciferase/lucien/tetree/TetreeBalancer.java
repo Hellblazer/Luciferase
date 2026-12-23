@@ -265,35 +265,13 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
         List<TetreeKey<? extends TetreeKey<?>>> children = new ArrayList<>();
         // The level < maxDepth guard above prevents IllegalStateException from max-depth refinement.
         // Any exception here is a genuine bug and must propagate, not be silently swallowed.
-        for (var childTet : childCells(Tet.tetrahedron(nodeIndex))) {
+        for (var childTet : Tetree.childCells(Tet.tetrahedron(nodeIndex))) {
             var childIndex = childTet.tmIndex();
             if (tetree.getSpatialIndex().containsKey(childIndex)) {
                 children.add(childIndex);
             }
         }
         return children;
-    }
-
-    /**
-     * The cells one level below the node of {@code tet}. The level 0 node stands for the whole root cube, so its
-     * children are those of all six root trees; any other node's are its eight Bey children.
-     */
-    private static List<Tet> childCells(Tet tet) {
-        var cells = new ArrayList<Tet>();
-        var parents = new ArrayList<Tet>();
-        if (tet.l() == 0) {
-            for (byte type = 0; type < TetreeConnectivity.TET_TYPES; type++) {
-                parents.add(Tet.rootTetrahedron(type));
-            }
-        } else {
-            parents.add(tet);
-        }
-        for (var parent : parents) {
-            for (int i = 0; i < TetreeConnectivity.CHILDREN_PER_TET; i++) {
-                cells.add(parent.child(i));
-            }
-        }
-        return cells;
     }
 
     @Override
@@ -326,7 +304,7 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
         // Get entities to redistribute
         Set<ID> entities = new HashSet<>(node.getEntityIds());
 
-        var childCells = childCells(Tet.tetrahedron(tetIndex));
+        var childCells = Tetree.childCells(Tet.tetrahedron(tetIndex));
 
         // Create child nodes
         List<TetreeKey<? extends TetreeKey<?>>> createdChildren = new ArrayList<>();

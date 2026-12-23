@@ -1185,16 +1185,11 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
                 if (hasChildren(nodeIndex)) {
                     Tet parent = Tet.tetrahedron(nodeIndex);
                     if (parent.l() < maxDepth) {
-                        for (int i = 0; i < 8; i++) {
-                            try {
-                                Tet child = parent.child(i);
-                                TetreeKey<? extends TetreeKey<?>> childIndex = child.tmIndex();
-                                if (spatialIndex.containsKey(childIndex)) {
-                                    path.add(childIndex);
-                                    addDescendants(childIndex);
-                                }
-                            } catch (Exception e) {
-                                // Skip invalid children
+                        for (var child : childCells(parent)) {
+                            TetreeKey<? extends TetreeKey<?>> childIndex = child.tmIndex();
+                            if (spatialIndex.containsKey(childIndex)) {
+                                path.add(childIndex);
+                                addDescendants(childIndex);
                             }
                         }
                     }
@@ -1317,15 +1312,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             // Add children to visit
             Tet currentTet = Tet.tetrahedron(current);
             if (currentTet.l() < maxDepth) {
-                for (int i = 0; i < 8; i++) {
-                    try {
-                        Tet child = currentTet.child(i);
-                        TetreeKey<? extends TetreeKey<?>> childIndex = child.tmIndex();
-                        if (spatialIndex.containsKey(childIndex)) {
-                            toVisit.add(childIndex);
-                        }
-                    } catch (Exception e) {
-                        // Skip invalid children
+                for (var child : childCells(currentTet)) {
+                    TetreeKey<? extends TetreeKey<?>> childIndex = child.tmIndex();
+                    if (spatialIndex.containsKey(childIndex)) {
+                        toVisit.add(childIndex);
                     }
                 }
             }
@@ -1425,16 +1415,11 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         
         // Check children (finer level) - useful when entities are at different levels
         if (level < maxDepth) {
-            try {
-                for (int i = 0; i < 8; i++) {
-                    Tet child = currentTet.child(i);
-                    TetreeKey<? extends TetreeKey<?>> childKey = child.tmIndex();
-                    if (!visitedNodes.contains(childKey) && spatialIndex.containsKey(childKey)) {
-                        toVisit.add(childKey);
-                    }
+            for (var child : childCells(currentTet)) {
+                TetreeKey<? extends TetreeKey<?>> childKey = child.tmIndex();
+                if (!visitedNodes.contains(childKey) && spatialIndex.containsKey(childKey)) {
+                    toVisit.add(childKey);
                 }
-            } catch (Exception e) {
-                // Some children might be invalid - that's ok
             }
         }
     }
@@ -1859,14 +1844,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         // This is the actual tetrahedron being subdivided
         Tet parentTet = Tet.tetrahedron(parentTetIndex);
 
-        // Generate all 8 children using Bey refinement
-        Tet[] children = new Tet[8];
-        for (int i = 0; i < 8; i++) {
-            children[i] = parentTet.child(i);
-        }
-
-        var childIndices = new TetreeKey[8];
-        for (int i = 0; i < 8; i++) {
+        // The cells below: 8 Bey children, or those of all six root trees below the level 0 node
+        var children = childCells(parentTet).toArray(Tet[]::new);
+        var childIndices = new TetreeKey[children.length];
+        for (int i = 0; i < children.length; i++) {
             childIndices[i] = children[i].tmIndex();
         }
 
@@ -1932,9 +1913,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
         // Also set the specific child bits for the children that were created
         for (int i = 0; i < children.length; i++) {
-            TetreeKey<? extends TetreeKey<?>> childTetIndex = children[i].tmIndex();
-            if (spatialIndex.containsKey(childTetIndex)) {
-                parentNode.setChildBit(i);
+            if (spatialIndex.containsKey(childIndices[i])) {
+                // the node's child mask has eight bits; under the level 0 node the six root trees share them
+                parentNode.setChildBit(i % TetreeConnectivity.CHILDREN_PER_TET);
             }
         }
     }
@@ -1957,14 +1938,34 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     @Override
     protected TetreeKey<? extends TetreeKey<?>> subdivisionChildOf(TetreeKey<? extends TetreeKey<?>> tetIndex,
                                                                     byte level, Point3f position) {
-        var parentTet = Tet.tetrahedron(tetIndex);
-        var children = new Tet[8];
-        var childIndices = new TetreeKey[8];
-        for (int i = 0; i < 8; i++) {
-            children[i] = parentTet.child(i);
+        var children = childCells(Tet.tetrahedron(tetIndex)).toArray(Tet[]::new);
+        var childIndices = new TetreeKey[children.length];
+        for (int i = 0; i < children.length; i++) {
             childIndices[i] = children[i].tmIndex();
         }
         return childContaining(children, childIndices, position, (byte) (level + 1));
+    }
+
+    /**
+     * The cells one level below the node of {@code tet}. The level 0 node stands for the whole root cube, so its
+     * children are those of all six root trees; any other node's are its eight Bey children.
+     */
+    static List<Tet> childCells(Tet tet) {
+        var cells = new ArrayList<Tet>();
+        var parents = new ArrayList<Tet>();
+        if (tet.l() == 0) {
+            for (byte type = 0; type < TetreeConnectivity.TET_TYPES; type++) {
+                parents.add(Tet.rootTetrahedron(type));
+            }
+        } else {
+            parents.add(tet);
+        }
+        for (var parent : parents) {
+            for (int i = 0; i < TetreeConnectivity.CHILDREN_PER_TET; i++) {
+                cells.add(parent.child(i));
+            }
+        }
+        return cells;
     }
 
     @Override
