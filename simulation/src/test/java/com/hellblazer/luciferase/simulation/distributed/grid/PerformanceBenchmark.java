@@ -21,6 +21,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import javax.management.JMException;
+import javax.management.ObjectName;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -45,6 +47,18 @@ import static org.junit.jupiter.api.Assertions.*;
 class PerformanceBenchmark {
 
     private static final Logger log = LoggerFactory.getLogger(PerformanceBenchmark.class);
+
+    private static final double BYTES_PER_MB = 1024.0 * 1024.0;
+    /** Ticks driven by the memory benchmark. */
+    private static final long   MEMORY_TICKS = 1000;
+    /**
+     * Bound on the retained heap growth of {@link #benchmarkMemoryUsage()} (Luciferase-8znoq.71). Rule: twice the
+     * median of the samples on the host of the weekly run, rounded up to one significant figure, and above the worst
+     * sample. hellmini, lab-mac-m, 2026-12-23, 12 samples (one a JVM): median 0.42 MB, worst 0.42 MB (3 more under
+     * the weekly run's -Pperformance and 4 forks: 0.20 MB each). The former figure, used heap read 100 ms after
+     * System.gc() with the simulation ticking, ran from 2 to 77 MB in weekly runs.
+     */
+    private static final double RETAINED_GROWTH_BOUND_MB = 0.9;
 
     private GridMultiBubbleSimulation simulation;
     private final MemoryMXBean memoryMxBean = ManagementFactory.getMemoryMXBean();
@@ -91,6 +105,34 @@ class PerformanceBenchmark {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /**
+     * Bytes held by reachable objects, from the JVM's class histogram, which collects before it counts. Used heap is
+     * not this figure: it also holds the dead space a collection leaves uncompacted, which HotSpot covers with filler
+     * objects. The histogram lists those too, so they are left out here. With them, the same 1000 ticks read 0.44 MB
+     * of growth in one JVM and 0.70 MB in the next.
+     */
+    private static long reachableBytes() {
+        final String histogram;
+        try {
+            histogram = (String) ManagementFactory.getPlatformMBeanServer()
+                                                  .invoke(new ObjectName("com.sun.management:type=DiagnosticCommand"),
+                                                          "gcClassHistogram", new Object[] { new String[0] },
+                                                          new String[] { String[].class.getName() });
+        } catch (JMException e) {
+            throw new IllegalStateException("the class histogram is not available", e);
+        }
+        long bytes = 0;
+        // Rows read "  1:  12345  678910  [B (java.base@25)": rank, instances, bytes, class
+        for (var line : histogram.split("\n")) {
+            var field = line.trim().split("\\s+");
+            if (field.length >= 4 && field[0].endsWith(":") && !field[3].contains("jdk.internal.vm.Filler")) {
+                bytes += Long.parseLong(field[2]);
+            }
+        }
+        assertTrue(bytes > 0, "the class histogram had no rows");
+        return bytes;
     }
 
     /**
@@ -300,41 +342,36 @@ class PerformanceBenchmark {
     // ========== Benchmark 5: Memory Usage Analysis ==========
 
     @Test
-    void benchmarkMemoryUsage() throws InterruptedException {
+    void benchmarkMemoryUsage() {
         log.info("Benchmark 5: Memory Usage Analysis");
 
         var config = GridConfiguration.DEFAULT_3X3;
         simulation = new GridMultiBubbleSimulation(config, 500, WorldBounds.DEFAULT);
 
-        forceGC();
-        long initialHeapMB = getHeapUsageMB();
+        // The first histogram loads the management classes, which must not count as growth
+        reachableBytes();
+        var initialBytes = reachableBytes();
 
+        // start() gives the entities their velocities and stop() ends the timer; the ticks are then driven here, so
+        // nothing allocates while the heap is read and every run does the same number of ticks.
         simulation.start();
-
-        var heapSamples = new ArrayList<Long>();
-        heapSamples.add(initialHeapMB);
-
-        // Sample every 200 ticks for 1000 ticks
-        for (int i = 1; i <= 5; i++) {
-            waitForTicks(i * 200, 10000);
-            forceGC();
-            heapSamples.add(getHeapUsageMB());
-        }
-
         simulation.stop();
+        for (long tick = simulation.getTickCount(); tick < MEMORY_TICKS; tick++) {
+            simulation.tick();
+        }
+        assertEquals(MEMORY_TICKS, simulation.getTickCount(), "every tick ran");
+        assertEquals(0, simulation.getTickFailureCount(), "no tick failed");
 
-        long finalHeapMB = heapSamples.get(heapSamples.size() - 1);
-        long maxHeapMB = Collections.max(heapSamples);
-        long heapGrowth = finalHeapMB - initialHeapMB;
+        var finalBytes = reachableBytes();
+        var growthMB = (finalBytes - initialBytes) / BYTES_PER_MB;
+        // Also keeps the simulation reachable across the second reading
+        assertEquals(500, simulation.getRealEntities().size(), "the simulation still holds its entities");
 
-        log.info("Memory Usage Report:");
-        log.info("  Initial heap: {}MB", initialHeapMB);
-        log.info("  Final heap:   {}MB", finalHeapMB);
-        log.info("  Max heap:     {}MB", maxHeapMB);
-        log.info("  Growth:       {}MB", heapGrowth);
-        log.info("  Heap samples: {}", heapSamples);
+        log.info("Retained heap: {} MB before, {} MB after {} ticks, growth {} MB", initialBytes / BYTES_PER_MB,
+                 finalBytes / BYTES_PER_MB, MEMORY_TICKS, growthMB);
 
-        assertTrue(heapGrowth < 50, "Heap growth should be <50MB");
+        assertTrue(growthMB < RETAINED_GROWTH_BOUND_MB,
+                   "Retained heap growth should be <" + RETAINED_GROWTH_BOUND_MB + "MB, was " + growthMB + " MB");
     }
 
     // ========== Benchmark 6: Scaling Characteristics ==========

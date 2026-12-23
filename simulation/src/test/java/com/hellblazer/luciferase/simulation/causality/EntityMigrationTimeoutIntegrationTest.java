@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -54,6 +55,19 @@ import static org.junit.jupiter.api.Assertions.*;
 class EntityMigrationTimeoutIntegrationTest {
 
     private static final Logger log = LoggerFactory.getLogger(EntityMigrationTimeoutIntegrationTest.class);
+
+    /** Untimed passes before the timed ones, so the timed ones run compiled code. */
+    private static final int TIMEOUT_WARMUP_PASSES = 5;
+    /** Odd, so the median is one of the samples. */
+    private static final int TIMEOUT_TIMED_PASSES  = 11;
+    /**
+     * Bound on the median processTimeouts() pass of {@link #testTimeoutPerformanceScalingCheck()}
+     * (Luciferase-8znoq.71). Rule: twice the median of the samples on the host of the weekly run, rounded up to one
+     * significant figure, and above the worst sample. A sample is one JVM's median pass. hellmini, lab-mac-m,
+     * 2026-12-23, 12 samples: median 8.9 ms, worst 9.3 ms (7 more under the weekly run's -Pperformance and 4
+     * forks: worst 12.0 ms). Most of the time is the console appender: each rollback logs one line.
+     */
+    private static final double PROCESS_MEDIAN_BOUND_MS = 20;
 
     private MockFirefliesView<String> view;
     private FirefliesViewMonitor viewMonitor;
@@ -472,8 +486,9 @@ class EntityMigrationTimeoutIntegrationTest {
     }
 
     /**
-     * Wall-clock bounds for the same workload (checkMs &lt; 10, processMs &lt; 50). Tagged performance and kept
-     * behind the CI gate; the functional half is {@link #testTimeoutScalingFunctional()}, which runs in the
+     * Wall-clock bounds for the same workload, on the median of the timed passes: checkTimeouts() under 10 ms,
+     * processTimeouts() under {@link #PROCESS_MEDIAN_BOUND_MS}. Tagged performance; the functional half is
+     * {@link #testTimeoutScalingFunctional()}, which runs in the
      * default cycle and in CI (Luciferase-8znoq.56, Luciferase-38uf3). Before the split this test failed on every
      * host, not only loaded ones: the FSM stamped migrations with the system clock while the deadlines were fixed
      * near 1,000,000, so no entity timed out. Both halves now build the FSM with a TestClock at that base.
@@ -482,31 +497,52 @@ class EntityMigrationTimeoutIntegrationTest {
     @DisplayName("Timeout performance scaling: O(n) acceptable with 1000 entities")
     @Tag("performance")
     void testTimeoutPerformanceScalingCheck() {
+        for (int pass = 0; pass < TIMEOUT_WARMUP_PASSES; pass++) {
+            timeTimeoutPass();
+        }
+        var checkMs = new double[TIMEOUT_TIMED_PASSES];
+        var processMs = new double[TIMEOUT_TIMED_PASSES];
+        for (int pass = 0; pass < TIMEOUT_TIMED_PASSES; pass++) {
+            var timing = timeTimeoutPass();
+            checkMs[pass] = timing.checkMs();
+            processMs[pass] = timing.processMs();
+        }
+
+        var checkMedianMs = median(checkMs);
+        var processMedianMs = median(processMs);
+        log.info("checkTimeouts() median {} ms; passes {}", checkMedianMs, Arrays.toString(checkMs));
+        log.info("processTimeouts() median {} ms; passes {}", processMedianMs, Arrays.toString(processMs));
+
+        assertTrue(checkMedianMs < 10.0,
+                   String.format("checkTimeouts() should complete in <10ms, median %.3fms", checkMedianMs));
+        assertTrue(processMedianMs < PROCESS_MEDIAN_BOUND_MS,
+                   String.format("processTimeouts() should complete in <%.0fms, median %.3fms", PROCESS_MEDIAN_BOUND_MS,
+                                 processMedianMs));
+    }
+
+    private record TimeoutPass(double checkMs, double processMs) {}
+
+    /** One pass on a fresh FSM of 1000 entities; building it and the checks are outside the clock. */
+    private TimeoutPass timeTimeoutPass() {
         var migrating = createThousandEntitiesFortyPercentMigrating();
 
-        // When: Measure checkTimeouts() execution time
         long checkStart = System.nanoTime();
         var timedOut = fsm.checkTimeouts(TIMEOUT_SCALING_BASE_MS + 6000L);  // All should timeout
         long checkDuration = System.nanoTime() - checkStart;
-
-        // Then: Verify performance (< 10ms for 1000 entities = ~1ms per 100)
-        double checkMs = checkDuration / 1_000_000.0;
-        log.info("checkTimeouts() took {}ms for {} entities ({} in migration)",
-                String.format("%.3f", checkMs), 1000, migrating);
-
-        assertTrue(checkMs < 10.0, String.format("checkTimeouts() should complete in <10ms, took %.3fms", checkMs));
         assertEquals(migrating, timedOut.size(), "Should find all MIGRATING_OUT entities");
 
-        // And: Measure processTimeouts() execution time
         long processStart = System.nanoTime();
         int rolledBack = fsm.processTimeouts(TIMEOUT_SCALING_BASE_MS + 6000L);
         long processDuration = System.nanoTime() - processStart;
-
-        double processMs = processDuration / 1_000_000.0;
-        log.info("processTimeouts() took {}ms to rollback {} entities", String.format("%.3f", processMs), rolledBack);
-
-        assertTrue(processMs < 50.0, String.format("processTimeouts() should complete in <50ms, took %.3fms", processMs));
         assertEquals(migrating, rolledBack, "Should rollback all timed-out entities");
+
+        return new TimeoutPass(checkDuration / 1_000_000.0, processDuration / 1_000_000.0);
+    }
+
+    private static double median(double[] values) {
+        var sorted = values.clone();
+        Arrays.sort(sorted);
+        return sorted[sorted.length / 2];
     }
 
     /** Fixed time base shared by the FSM's TestClock and the deadlines passed to checkTimeouts/processTimeouts. */
