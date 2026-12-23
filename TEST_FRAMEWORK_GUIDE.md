@@ -118,35 +118,11 @@ This test method carries `@DisabledIfEnvironmentVariable(named = "CI", matches =
 
 **Location**: `simulation/src/test/java/com/hellblazer/luciferase/simulation/animation/VolumeAnimatorGhostTest.java`
 
-**Configuration**:
-```java
-// Line 288-289: method-level disable on testNoPerformanceRegression
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Flaky performance test: Ghost animation overhead varies with CI runner performance")
-void testNoPerformanceRegression() {
+**Threshold**: `testNoPerformanceRegression` requires that 100 ghosts add less than 150% to the cost of an animated frame (`animator.tick`, `bubble.tickGhosts`, `animator.getAnimatedEntities`) over 100 owned entities. It is tagged `performance`, so it runs under `-Pperformance` only; it carries no CI-disable annotation.
 
-// Line 349: performance threshold in testNoPerformanceRegression
-assertTrue(overhead < 1.5,  // 150% overhead tolerance
-    "Ghost animation overhead should be < 150%, was: " + (overhead * 100) + "%");
-```
+**It fails as of 2026-12-23** (Luciferase-8znoq.71): on hellmini the ghosts add about 190%. The owner has not decided what to do about it. Do not change the 150% without that decision.
 
-The class itself is not disabled. Only `testNoPerformanceRegression` is skipped in CI. The other tests in the class run there. Since Luciferase-8znoq.56 `testNoPerformanceRegression` also carries `@Tag("performance")`: it runs under `-Pperformance` only, not in the default local run.
-
-**Recent Fix** (commit b1084c26):
-- Problem: Performance overhead varies with CI runner speed (189% vs 50% local, as recorded in the commit and earlier revisions of this guide)
-- Solution: Disabled `testNoPerformanceRegression` in CI, increased acceptance threshold to 150%
-- Status: Optimization planned for Phase 7B.5+ (caching and batching)
-
-**Threshold Values**:
-- Current acceptance: 150% overhead (temporary, will be optimized)
-- Target for Phase 7B.5+: <100% overhead
-- Issue: 189% overhead when run under CI load (recorded value; not re-measured on 2026-12-16)
-- Success criterion (original): <5% for 100 ghosts (from earlier test comments)
-
-**When to Adjust**:
-- If optimizations implemented: Reduce threshold toward 100% target
-- If Phase 7B.5 caching complete: Remove CI disable and enforce <100%
-- Testing locally: Run with `mvn test -Dtest=VolumeAnimatorGhostTest`
+**What changed in the measurement**: until 2026-12-23 the ghosts were added at simulation time 0 and a warm-up then ticked them past their 500 ms lifetime, so the "with 100 ghosts" loop held no ghost. It compared two equal loops of about 0.5 ms, and its failures (154% on hellmini, 189% recorded earlier under CI load) were differences between them. The frames now keep the ghosts alive, check how many entities they animated, read the positions every frame (`tick` alone reads them every 100th frame, for a log line), and compare medians of 21 passes of 10,000 frames, alternating the two bubbles.
 
 #### 3. MultiBubbleLoadTest (simulation module)
 
@@ -226,11 +202,11 @@ Owner decision of 2026-12-23 (Luciferase-8znoq.71): three bounds set when the te
 
 **Rule**: the bound is twice the median of the samples on the host of the weekly run, rounded up to one significant figure, and above the worst sample seen. A sample is what one JVM asserts on. Take at least ten.
 
-**Samples**: hellmini, `lab-mac-m`, 2026-12-23, 12 JVM runs for each test, one fork: the two timing tests from runs of the three test methods together, the memory test from runs of it alone (it reads less, 0.27 MB, when it follows the timing tests in one JVM). Runs of the simulation module's tagged tests as the weekly job runs them (`-Pperformance -Dtest.forks=4`) stayed under the bounds: worst 28.8 ms and 12.0 ms in seven, and 0.20 MB in each of the three that used the present memory measure.
+**Samples**: hellmini, `lab-mac-m`, 2026-12-23, 12 JVM runs for each test, one fork. The `processTimeouts` samples ran the three test methods of the first version of this table together; the memory samples ran that test alone (it reads less, 0.27 MB, when it follows the timing tests in one JVM). The queue samples were taken again after the migrator stopped logging every overflowing update. Runs of the simulation module's tagged tests as the weekly job runs them (`-Pperformance -Dtest.forks=4`) stayed under the bounds: WEEKLY_PLACEHOLDER
 
 | Test | Asserts on | Median | Worst | Bound (before) |
 |------|------------|--------|-------|----------------|
-| `PerformanceRegressionTest.testPerformance1000QueueOps` | median of 11 timed passes of 1,000 queue operations | 26.2 ms | 26.9 ms | 60 ms (50 ms) |
+| `PerformanceRegressionTest.testPerformance1000QueueOps` | median of 11 timed passes of 1,000 queue operations | 0.36 ms | 0.37 ms | 0.8 ms (50 ms) |
 | `EntityMigrationTimeoutIntegrationTest.testTimeoutPerformanceScalingCheck` | median `processTimeouts()` of 11 timed passes, 400 rollbacks each | 8.9 ms | 9.3 ms | 20 ms (50 ms) |
 | `PerformanceBenchmark.benchmarkMemoryUsage` | retained heap growth over 1,000 driven ticks, 500 entities | 0.42 MB | 0.42 MB | 0.9 MB (50 MB) |
 
@@ -239,7 +215,7 @@ Owner decision of 2026-12-23 (Luciferase-8znoq.71): three bounds set when the te
 - The memory test read used heap 100 ms after `System.gc()` while the simulation was still ticking, so it counted whatever had been allocated since the collection (2 to 77 MB across the weekly runs of 2026-12-20 to 22). It now drives the ticks with `GridMultiBubbleSimulation.tick()` and, with nothing running, sums the reachable objects in the JVM's class histogram, which collects first.
 - Used heap after a full collection is not that sum. It also holds the dead space the collection leaves uncompacted (`jdk.internal.vm.FillerElement`), which read 0.44 MB of growth in one JVM and 0.70 MB in the next. The histogram lists the filler too, so the test leaves it out; five JVMs then agreed within 2 KB.
 
-Both timing figures are mostly console logging (two warnings for each update that overflows a queue, one line for each rollback), so a change to the log configuration moves them.
+The queue figure was 26 ms until `OptimisticMigratorImpl` stopped logging two warnings for each update that overflowed a queue; it now logs when an overflow episode starts, a count at most once a minute, and when it ends. The `processTimeouts` figure is mostly console logging (one line for each rollback), so a change to the log configuration moves it.
 
 ---
 
@@ -271,15 +247,7 @@ void testProbabilisticBehavior() {
 
 The annotation is applied per method in these examples. Each `disabledReason` string is copied from the source.
 
-**1. VolumeAnimatorGhostTest (Performance variance)**
-```java
-@Test
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Flaky performance test: Ghost animation overhead varies with CI runner performance")
-void testNoPerformanceRegression() { ... }
-```
-
-**2. ForestConcurrencyTest (Lock contention)**
+**1. ForestConcurrencyTest (Lock contention)**
 ```java
 @Test
 @DisabledIfEnvironmentVariable(
@@ -290,7 +258,7 @@ void testNoPerformanceRegression() { ... }
 void testConcurrentEntityOperations() { ... }
 ```
 
-**3. and 4. testHeavyLoad500Entities, testLatencyDistribution** carried `@DisabledIfEnvironmentVariable(named = "CI", ...)` for a P99 bound until Luciferase-8znoq.73. The skips are removed: the bounds are tagged `performance` (see MultiBubbleLoadTest above).
+**2. and 3. testHeavyLoad500Entities, testLatencyDistribution** carried `@DisabledIfEnvironmentVariable(named = "CI", ...)` for a P99 bound until Luciferase-8znoq.73. The skips are removed: the bounds are tagged `performance` (see MultiBubbleLoadTest above).
 
 ### Wall-clock and Resource Bounds: Tag Them
 
@@ -447,16 +415,7 @@ assertTrue(latch.await(45, TimeUnit.SECONDS), ...);
 
 ### Ghost Animation Overhead
 
-**Issue**: Processing 100 ghosts with animation adds overhead that varies with system load
-
-**Measurement**: 50% overhead locally and 189% in CI, as recorded in earlier revisions of this guide (not re-measured on 2026-12-16)
-
-**Threshold**: Currently 150% (temporary, will be optimized)
-
-**Solution Path**:
-1. Phase 7B.4 (recorded status): Document overhead, disable in CI to prevent false failures
-2. Phase 7B.5 (planned): Implement caching/batching to reduce to <100%
-3. Phase 7B.6 (planned): Re-enable with <100% threshold
+100 ghosts add about 190% to an animated frame of 100 owned entities on hellmini, against a 150% threshold: about 4 microseconds a frame (2 without ghosts, 6 with). See "2. VolumeAnimatorGhostTest" above.
 
 ### Network Simulation Timing
 
@@ -564,7 +523,7 @@ Changes made during the PrimeMover 1.0.6 upgrade and the test framework consolid
 - Changes: Timeout adjusted to 45 seconds
 
 **Commit: b1084c26** "Adjust ghost animation performance threshold to accommodate system load variance"
-- Disabled the performance test `testNoPerformanceRegression` in CI (at HEAD, the annotation is on that method only)
+- Disabled the performance test `testNoPerformanceRegression` in CI (that annotation is no longer in the source; the method is tagged `performance`)
 - Context: 189% overhead varies with CI runner
 - Changes: Performance threshold increased to 150% (temporary)
 
@@ -593,17 +552,13 @@ int operationsPerThread = 20;
 assertTrue(latch.await(60, TimeUnit.SECONDS), ...);
 ```
 
-### VolumeAnimatorGhostTest Performance Varies
+### VolumeAnimatorGhostTest Fails Under -Pperformance
 
-**Symptom**: Overhead measured as 50% locally, 189% in CI (recorded values)
+**Symptom**: `testNoPerformanceRegression` reports about 190% overhead against a 150% threshold
 
-**Cause**: System load affects animation loop performance
+**Cause**: a ghost costs more to animate than an owned entity; see "2. VolumeAnimatorGhostTest" above
 
-**Status**: Temporary limitation, optimized in Phase 7B.5
-
-**Current**: `testNoPerformanceRegression` is disabled in CI to prevent false failures
-
-**Workaround**: Run locally with `mvn test -Dtest=VolumeAnimatorGhostTest`
+**Status**: awaiting the owner's decision (Luciferase-8znoq.71)
 
 ### MultiBubbleLoadTest P99 Exceeds Threshold
 

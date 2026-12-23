@@ -49,7 +49,7 @@ import java.util.concurrent.CompletableFuture;
  * - Max 100 events per entity (prevents memory leak)
  * - Queued during MIGRATING_IN state
  * - Flushed when transitioned to OWNED
- * - Overflow: log warning, drop oldest events
+ * - Overflow: drop oldest events, and log the episode (start, a periodic count, the total)
  *
  * PERFORMANCE:
  * - initiateOptimisticMigration: O(1)
@@ -100,7 +100,7 @@ public interface OptimisticMigrator {
      * @param position Updated world position (x, y, z)
      * @param velocity Updated velocity vector (vx, vy, vz)
      * @throws NullPointerException if entityId is null or position/velocity missing
-     * @throws IllegalStateException if queue exceeds 100 events (log warning, drop oldest)
+     * A queue that already holds 100 events drops its oldest to make room.
      */
     void queueDeferredUpdate(UUID entityId, float[] position, float[] velocity);
 
