@@ -91,12 +91,15 @@ Exit 1 when
      property excludes a class that .github/ci-gated-tests.json does not list, a listed
      exception has an enabled test method the entry does not name, or an excluded tag runs in
      no profile (Luciferase-8znoq.70).
+ 17. the figures weekly-javafx.yml states (EXACT_EXECUTED_TESTS, MIN_EXECUTED_TESTS) are not the
+     number of portal's javafx-tagged test methods, or that number cannot be read off the source: a
+     javafx test that is not a plain @Test (Luciferase-8znoq.71).
 Exit 2 when an input cannot be read or parsed (a truncated pom, a missing file) or a
 non-vacuity floor is not met (a check that examined too little must not pass).
 
 Poms are parsed as XML (comments are ignored by the parser). Only
 .github/workflows/maven.yml is read for test coverage (checks 1, 2, 12); weekly-integration.yml
-is read only by check 11, and the other workflows (gpu-*, release) do not count as test
+is read only by check 11, weekly-javafx.yml only by check 17, and the other workflows (gpu-*, release) do not count as test
 coverage here. Only the text of `run:` values is read, as shell: full-line comments dropped, backslash continuations joined, each
 mvnw command tokenised with shlex. A step's `name:` line is never a command.
 
@@ -378,6 +381,13 @@ def parse_mvn(toks):
 TEST_ANNOTATION = re.compile(
     r"@(?:org\.junit\.jupiter\.api\.)?(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b")
 
+# the annotations of TEST_ANNOTATION whose method runs exactly once
+SINGLE_TEST = re.compile(r"@(?:org\.junit\.jupiter\.api\.)?Test\b")
+
+# (module, tag, workflow): a job that runs the module's tagged tests and states how many it executes (Check 17).
+TAGGED_RUNS = [("portal", "javafx", ".github/workflows/weekly-javafx.yml")]
+TAGGED_RUN_FIGURES = ("EXACT_EXECUTED_TESTS", "MIN_EXECUTED_TESTS")
+
 # @DisabledIfEnvironmentVariable( ... named = "CI" ... ), allowing a long disabledReason before or after.
 CI_GATE = re.compile(r'@(?:[\w.]+\.)?DisabledIfEnvironmentVariable\s*\((?:[^()"]|"[^"]*")*?named\s*=\s*"CI"')
 
@@ -445,7 +455,7 @@ UNRUN_GROUPS = [
      "weekly-javafx.yml runs them with -Dgroups=javafx on hellmini, and so does a local build",
      [_PORTAL + name + ".java" for name in (
          "JavaFXTestBaseTest",
-         "collision/CollisionDebugSystemTest", "collision/CollisionVisualizationTest",
+         "collision/CollisionDebugSystemTest", "collision/CollisionVisualizationTest", "esvo/renderer/VoxelRendererTest",
          "esvt/renderer/ESVTGPURenderBridgeSettingsTest", "overlay/BeamMetricsOverlayTest",
          "overlay/CoherenceHeatmapPaneTest", "overlay/DispatchStatsPaneTest", "overlay/FrameTimePaneTest",
          "overlay/GPUMemoryPaneTest", "overlay/MetricsIntegrationTest", "overlay/MetricsOverlayControllerTest",
@@ -564,7 +574,8 @@ def declared_types(source, path, meta=None):
         named = METHOD_NAME.search(code, m.end(), end)
         owner["methods"].append((named.group(1) if named else "?",
                                  bool(DISABLED_ANNOTATION.search(code[start:end])),
-                                 header_tags(src, code, start, end, meta)))
+                                 header_tags(src, code, start, end, meta),
+                                 bool(SINGLE_TEST.match(code, m.start()))))
     return types
 
 
@@ -590,7 +601,7 @@ def test_selection(root, modules):
     inherited. unrun: [(module, path, qualified name, why)] for the types with tests that selecting a
     class by its file cannot reach: an abstract class or interface nothing concrete extends, and a member
     class that is not a non-static @Nested. methods maps a class's path (and path::Outer$Inner for
-    an unrun type) to its (name, @Disabled, tags) test methods, inherited ones included.
+    an unrun type) to its (name, @Disabled, tags, runs once) test methods, inherited ones included.
     counts["opaque tags"] lists the @Tag annotations whose value is not a string literal."""
     types, names, everywhere, sources = {}, {}, {}, []
     for m in modules:
@@ -647,7 +658,7 @@ def test_selection(root, modules):
         outer, off = t, False
         while outer is not None:
             off, outer = off or outer["disabled"], outer["parent"]
-        return [(name, disabled or off, tags | class_tags(m, t)) for name, disabled, tags in found]
+        return [(name, disabled or off, tags | class_tags(m, t), once) for name, disabled, tags, once in found]
 
     extended = set()  # ids of the types some concrete class extends or implements, at any distance
     for m in modules:
@@ -1549,7 +1560,7 @@ def main(argv):
     def listed(key, runs_under_performance):
         """A listed class runs only as far as its list entry says: every other test method is @Disabled,
         or tagged performance in a class -Pperformance runs."""
-        for name, disabled, tags in methods.get(key, ()):
+        for name, disabled, tags, _ in methods.get(key, ()):
             if not (disabled or name in launchers.get(key, ()) or ("performance" in tags and runs_under_performance)):
                 fail(f"listed test class '{key}' has the test method '{name}', which no run executes: mark it "
                      "@Disabled with its reason, move it to a class that runs, or name it in the entry")
@@ -1661,7 +1672,7 @@ def main(argv):
         for tag in sorted(eff["groups"] - profile_groups):
             excluded_tags.add((m, tag))
             carriers = {f"{m}/{sub}/{rel}" for cm, sub, rel, _ in classes
-                        if cm == m and any(tag in tags for _, _, tags in methods[f"{m}/{sub}/{rel}"])}
+                        if cm == m and any(tag in tags for _, _, tags, _ in methods[f"{m}/{sub}/{rel}"])}
             listed_here = listed_groups.get((m, tag))
             if listed_here is None:
                 fail(f"tag '{tag}' is excluded in module '{m}' and no profile's <groups> runs it: add a profile "
@@ -1675,6 +1686,35 @@ def main(argv):
                 fail(f"UNRUN_GROUPS entry ({m}, {tag}) lists '{path}', which has no test with that tag: stale")
     for m, tag in sorted(set(listed_groups) - excluded_tags):
         fail(f"UNRUN_GROUPS entry ({m}, {tag}) is stale (the module does not exclude the tag)")
+
+    # 17. the figure a tagged-run workflow states is the number of tests the tree gives it
+    tagged_counts = []
+    for module, tag, workflow in TAGGED_RUNS:
+        count = 0
+        for m, sub, rel, _ in classes:
+            if m != module:  # the job reads the reports of this module only
+                continue
+            path = f"{m}/{sub}/{rel}"
+            run = [(name, once) for name, disabled, tags, once in methods[path]
+                   if tag in tags and not disabled and "performance" not in tags]
+            for name, once in run:
+                if not once:
+                    fail(f"{path}: '{name}' carries the tag '{tag}' and is not a plain @Test, so the tests {workflow} "
+                         "executes cannot be counted from the source")
+            count += len(run)
+        tagged_counts.append((tag, count))
+        if not (root / workflow).is_file():
+            if count:
+                fail(f"{workflow} is missing, and {module} has {count} '{tag}' test(s) for it to run")
+            continue
+        yaml = (root / workflow).read_text(errors="replace")
+        for figure in TAGGED_RUN_FIGURES:
+            stated = re.findall(rf"^\s*{figure}:\s*[\"']?(\d+)", yaml, re.M)
+            if len(stated) != 1:
+                fail(f"{workflow}: {'no' if not stated else 'more than one'} {figure} figure")
+            elif int(stated[0]) != count:
+                fail(f"{workflow}: {figure} is {stated[0]}, and {module} has {count} test(s) tagged '{tag}' for it "
+                     "to execute: change the figure with the tests")
 
     # non-vacuity floors
     for key, have in (("modules", len(modules)), ("modules_with_tests", len(with_tests)),
@@ -1699,7 +1739,7 @@ def main(argv):
           f"conditions={sum(v['conditions'] for v in inv.values())} CI policy reads={policy['count']}; "
           f"unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}; "
           f"test classes selection-checked={selection_examined} outside-default-run: "
-          f"performance-tagged={outside_tagged} listed={outside_listed} ci-gated-by-property={outside_gated} unrun-tagged={unrun_tagged}; member classes with tests={selection_counts['members']} abstract test types={selection_counts['abstract']}")
+          f"performance-tagged={outside_tagged} listed={outside_listed} ci-gated-by-property={outside_gated} unrun-tagged={unrun_tagged}; {' '.join(f'{tag} tests={n}' for tag, n in tagged_counts)}; member classes with tests={selection_counts['members']} abstract test types={selection_counts['abstract']}")
     for m in errors:
         print("ERROR:", m, file=sys.stderr)
     if errors:

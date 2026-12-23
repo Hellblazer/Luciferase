@@ -30,6 +30,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Time bounds on the two ends of the metrics path: collecting them per frame, and showing them in the overlay.
+ * The collector timed is {@link DefaultMetricsCollector}, the {@code render} module's implementation of
+ * {@link MetricsCollector}; no main code constructs one, so its bounds guard the class, not a path the viewer runs.
  * <p>
  * Neither needs a started JavaFX toolkit (the overlay here is attached to no scene), so the class has no CI gate
  * and runs wherever {@code -Pperformance} does, the weekly performance run included. Medians of several batches
@@ -54,12 +56,12 @@ class MetricsPerformanceTest {
     private static final CoherenceSnapshot COHERENCE = new CoherenceSnapshot(0.8, 0.6, 0.95, 100, 5);
 
     /**
-     * T36: testNoPerformanceRegression - what collecting metrics costs a renderer: recording each frame in the
-     * {@link DefaultMetricsCollector}, and taking a snapshot of it.
+     * T36: testNoPerformanceRegression - what collecting metrics would cost a renderer that used a
+     * {@link DefaultMetricsCollector}: recording each frame in it, and taking a snapshot of it.
      */
     @Test
     void testNoPerformanceRegression() {
-        // Given: the product's metrics source, warmed up
+        // Given: a collector, warmed up
         var collector = new DefaultMetricsCollector();
         recordFrames(collector, FRAMES_PER_BATCH);
 

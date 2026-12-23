@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.portal;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -39,5 +40,20 @@ class JavaFXTestBaseTest extends JavaFXTestBase {
             throw new IllegalStateException("thrown on the FX thread");
         }));
         assertEquals("thrown on the FX thread", exception.getMessage());
+    }
+
+    @Test
+    void aThrowableThatIsNeitherErrorNorExceptionFailsTheCallerToo() {
+        var odd = new Throwable("neither");
+
+        var assertion = assertThrows(AssertionError.class, () -> runOnFxThreadAndWait(() -> sneakyThrow(odd)));
+
+        assertSame(odd, assertion.getCause());
+    }
+
+    /** Throws anything from a Runnable; bytecode from other JVM languages can do the same without the trick. */
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> void sneakyThrow(Throwable t) throws T {
+        throw (T) t;
     }
 }

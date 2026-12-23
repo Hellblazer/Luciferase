@@ -124,18 +124,20 @@ class MetricsIntegrationTest {
      */
     @Test
     void testMetricsCollectionDuringRender() throws Exception {
-        // Given: Controller is started
+        // Given: Controller is started, and the overlay has had an update with nothing recorded yet
         WaitForAsyncUtils.asyncFx(controller::start).get(HANG_GUARD_SECONDS, TimeUnit.SECONDS);
+        var stats = controller.getOverlay().getStats();
+        awaitOnFx("The overlay never showed the first update",
+                  () -> stats.getCurrentMetrics() != null && stats.getCurrentMetrics().totalDispatches() == 0);
 
         // When: Simulating render loop recording metrics
         for (int i = 0; i < 5; i++) {
             metricsSource.recordFrame(10);  // 10 dispatches per frame
         }
 
-        // Then: The overlay comes to show all five frames' dispatches
-        var stats = controller.getOverlay().getStats();
+        // Then: A later update shows all five frames' dispatches
         awaitOnFx("The overlay never showed 5 frames * 10 dispatches",
-                  () -> stats.getCurrentMetrics() != null && stats.getCurrentMetrics().totalDispatches() == 50);
+                  () -> stats.getCurrentMetrics().totalDispatches() == 50);
         assertTrue(controller.isRunning(), "Controller should be running");
     }
 

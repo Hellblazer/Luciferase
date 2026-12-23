@@ -3,8 +3,8 @@ name: Weekly JavaFX (hellmini)
 # Weekly run of the @Tag("javafx") tests of the portal module (Luciferase-8znoq.71).
 # maven.yml excludes the tag (-Dportal.excludedGroups= | javafx), so without this job they
 # run only in a local build. They need the native JavaFX toolkit, so the job runs on the
-# macOS pool runner (label lab-mac-m, host hellmini), not under a headless renderer: the
-# owner chose headed (2026-12-23).
+# macOS pool runner (label lab-mac-m, host hellmini), not under a headless renderer.
+# The owner, 2026-12-23: "scheduled job on hellmini, confirm they pass headed first".
 #
 # Display, NOT yet confirmed for this runner: the tests were confirmed on hellmini in an ssh
 # session of the console user (screen locked, display asleep). A pool job runs as the CI
@@ -34,7 +34,7 @@ name: Weekly JavaFX (hellmini)
 
 on:
   schedule:
-    - cron: '23 10 * * 6'   # Saturdays 10:23 UTC; the other weekly runs are on Sunday
+    - cron: '23 10 * * 6'   # Saturdays 10:23 UTC
   workflow_dispatch:
 
 concurrency:
@@ -87,6 +87,7 @@ jobs:
       # A private repository directory inside the workspace, so the job neither reads nor
       # writes the runner user's ~/.m2/repository that other jobs on the host share.
       - name: Build portal and its upstream modules
+        timeout-minutes: 20
         run: ./mvnw -batch-mode -s .github/settings.xml -Dmaven.repo.local="$PWD/m2-repo" install -DskipTests -pl portal -am --file pom.xml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -110,9 +111,10 @@ jobs:
           REPORT_LABEL: javafx
           REPORT_GLOB: portal/target/surefire-reports/TEST-*.xml
           FAIL_ON_TEST_FAILURE: 'true'
-          EXACT_EXECUTED_TESTS: '49'
-          MIN_EXECUTED_TESTS: '49'
-          MIN_REPORT_FILES: '12'
+          # portal's javafx-tagged test methods; check_ci_coverage.py fails a PR that changes them and not these
+          EXACT_EXECUTED_TESTS: '60'
+          MIN_EXECUTED_TESTS: '60'
+          MIN_REPORT_FILES: '13'
         run: python3 -I scripts/weekly_report_summary.py
 
       - name: Upload the reports and the log

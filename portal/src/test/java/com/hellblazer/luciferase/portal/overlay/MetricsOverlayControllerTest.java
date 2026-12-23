@@ -21,6 +21,7 @@ import com.hellblazer.luciferase.portal.JavaFXTestBase;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -108,6 +109,46 @@ class MetricsOverlayControllerTest extends JavaFXTestBase {
             // Double stop should be safe
             assertDoesNotThrow(() -> controller.stop());
         });
+    }
+
+    /**
+     * Test stop - No update is delivered after it. A second controller on the same pulses measures the time: once it
+     * has delivered three more updates, more than two update periods have passed.
+     */
+    @Test
+    void testStopEndsTheUpdates() throws Exception {
+        var updates = new AtomicInteger();
+        var updated = new CountDownLatch(1);
+        var stopped = new MetricsOverlayController(MetricsSnapshot::empty);
+        stopped.setUpdateCallback(snapshot -> {
+            updates.incrementAndGet();
+            updated.countDown();
+        });
+        var witnessUpdates = new Semaphore(0);
+        var witness = new MetricsOverlayController(MetricsSnapshot::empty);
+        witness.setUpdateCallback(snapshot -> witnessUpdates.release());
+
+        runOnFxThreadAndWait(() -> {
+            stopped.start();
+            witness.start();
+        });
+        try {
+            assertTrue(updated.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Should update before the stop");
+            var atStop = new AtomicInteger();
+            runOnFxThreadAndWait(() -> {
+                stopped.stop();
+                atStop.set(updates.get());
+                witnessUpdates.drainPermits();
+            });
+
+            assertTrue(witnessUpdates.tryAcquire(3, HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Pulses should go on");
+            assertEquals(atStop.get(), updates.get(), "No update is delivered after stop");
+        } finally {
+            runOnFxThreadAndWait(() -> {
+                stopped.stop();
+                witness.stop();
+            });
+        }
     }
 
     /**

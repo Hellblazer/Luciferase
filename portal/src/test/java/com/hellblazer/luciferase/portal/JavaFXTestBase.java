@@ -20,9 +20,9 @@ import javafx.application.Platform;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 
+import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -51,10 +51,19 @@ import java.util.concurrent.atomic.AtomicReference;
 @Tag("javafx")
 public abstract class JavaFXTestBase {
 
-    private static final AtomicBoolean initialized = new AtomicBoolean(false);
-
     /** Guards against a hung FX thread; not a performance bound. */
     private static final long HANG_GUARD_SECONDS = 60;
+
+    /**
+     * Never auto-exit: the toolkit stays alive for the whole fork (see {@link #initializeJavaFX()}). Set BEFORE
+     * startup so the policy is in force the instant the toolkit comes up.
+     */
+    private static final ToolkitStart TOOLKIT = new ToolkitStart(up -> {
+        Platform.setImplicitExit(false);
+        Platform.startup(up);
+    }, Duration.ofSeconds(HANG_GUARD_SECONDS));
+
+    private static volatile boolean skippedInCi;
 
     /**
      * Initialize the JavaFX toolkit before any tests run, exactly once per JVM (surefire fork).
@@ -81,14 +90,13 @@ public abstract class JavaFXTestBase {
      * class's {@code @BeforeAll}; the single shared start-and-never-exit lifecycle is the fix for
      * the suite-context FX wedge (Luciferase-tugep). Public so non-{@code JavaFXTestBase} FX tests
      * can route through the same path instead of their own divergent init/exit idioms.
+     *
+     * @throws IllegalStateException if the toolkit did not start, in this call and in every later one
      */
     public static void ensureStarted() {
         // Skip JavaFX initialization in CI (the javafx tag is excluded there; no display available).
         if ("true".equals(System.getenv("CI"))) {
-            initialized.set(true);
-            return;
-        }
-        if (!initialized.compareAndSet(false, true)) {
+            skippedInCi = true;
             return;
         }
         if (Boolean.getBoolean("testfx.headless")) {
@@ -100,25 +108,7 @@ public abstract class JavaFXTestBase {
             System.setProperty("glass.platform", "Monocle");
             System.setProperty("monocle.platform", "Headless");
         }
-        // Never auto-exit: keep the toolkit alive for the whole fork (see method javadoc). Set
-        // BEFORE startup so the policy is in force the instant the toolkit comes up — the startup
-        // runnable fires on the FX thread asynchronously and could otherwise observe the default
-        // implicitExit=true (stageless toolkit) before we flip it.
-        Platform.setImplicitExit(false);
-        var latch = new CountDownLatch(1);
-        try {
-            Platform.startup(latch::countDown);
-        } catch (IllegalStateException alreadyRunning) {
-            // Toolkit already started by another FX test in this fork — adopt it.
-            latch.countDown();
-        }
-        try {
-            if (!latch.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS)) {
-                throw new IllegalStateException("The JavaFX toolkit did not start");
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        TOOLKIT.ensure();
     }
 
     /**
@@ -155,6 +145,9 @@ public abstract class JavaFXTestBase {
             if (thrown.get() instanceof Exception exception) {
                 throw exception;
             }
+            if (thrown.get() != null) {
+                throw new AssertionError("thrown on the FX thread", thrown.get());
+            }
         }
     }
 
@@ -164,6 +157,6 @@ public abstract class JavaFXTestBase {
      * @return true if initialized
      */
     protected boolean isJavaFXInitialized() {
-        return initialized.get();
+        return skippedInCi || TOOLKIT.isStarted();
     }
 }

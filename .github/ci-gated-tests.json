@@ -82,18 +82,18 @@
    "reasons": [
     "Requires JavaFX display not available in CI"
    ],
-   "decision": "accepted: needs the full JavaFX toolkit. The portal CI command runs under xvfb and excludes the javafx tag as unreliable there (maven.yml), and JavaFXTestCondition disables on CI. The portal tests that can run headless carry no gate. (owner, 2026-12-22)"
+   "decision": "proposed: needs the native JavaFX toolkit. @DisabledIfEnvironmentVariable(named = \"CI\") disables the class where CI=true, and maven.yml excludes the javafx tag from portal. weekly-javafx.yml is the job that runs it, on hellmini with CI=false and -Dgroups=javafx (Luciferase-8znoq.71)."
   },
   "portal/src/test/java/com/hellblazer/luciferase/portal/mesh/explorer/JavaFXTestCondition.java": {
    "annotations": 0,
-   "env_reads": 3,
+   "env_reads": 1,
    "disabled": 0,
    "enabled_if_env": 0,
    "requires_javafx": 0,
    "assumes": 0,
    "conditions": 0,
    "reasons": [],
-   "decision": "proposed: helper class that holds no tests of its own. It implements @RequiresJavaFX, which no test carries since 2026-12-23 (Luciferase-8znoq.71); it and the annotation stay for a test that needs them."
+   "decision": "proposed: helper class that holds no tests of its own. It implements @RequiresJavaFX, which no test carries since 2026-12-23 (Luciferase-8znoq.71); it and the annotation stay for a test that needs them. It skips such a test when CI is \"true\", when -Dskip.javafx.tests=true, and on Linux or Unix with no DISPLAY under java.awt.headless=true. It does not read GITHUB_ACTIONS, so a GitHub job that sets CI=false runs the test."
   },
   "portal/src/test/java/com/hellblazer/luciferase/portal/overlay/MetricsIntegrationTest.java": {
    "annotations": 1,
@@ -106,7 +106,7 @@
    "reasons": [
     "Requires JavaFX display not available in CI"
    ],
-   "decision": "accepted: needs the full JavaFX toolkit. The portal CI command runs under xvfb and excludes the javafx tag as unreliable there (maven.yml), and JavaFXTestCondition disables on CI. The portal tests that can run headless carry no gate. (owner, 2026-12-22)"
+   "decision": "proposed: needs the native JavaFX toolkit. @DisabledIfEnvironmentVariable(named = \"CI\") disables the class where CI=true, and maven.yml excludes the javafx tag from portal. weekly-javafx.yml is the job that runs it, on hellmini with CI=false and -Dgroups=javafx (Luciferase-8znoq.71)."
   },
   "portal/src/test/java/com/hellblazer/luciferase/portal/overlay/ViewportControllerTest.java": {
    "annotations": 1,
@@ -119,7 +119,7 @@
    "reasons": [
     "Requires JavaFX display not available in CI"
    ],
-   "decision": "accepted: needs the full JavaFX toolkit. The portal CI command runs under xvfb and excludes the javafx tag as unreliable there (maven.yml), and JavaFXTestCondition disables on CI. The portal tests that can run headless carry no gate. (owner, 2026-12-22)"
+   "decision": "proposed: needs the native JavaFX toolkit. @DisabledIfEnvironmentVariable(named = \"CI\") disables the class where CI=true, and maven.yml excludes the javafx tag from portal. weekly-javafx.yml is the job that runs it, on hellmini with CI=false and -Dgroups=javafx (Luciferase-8znoq.71)."
   },
   "portal/src/test/java/com/hellblazer/luciferase/portal/web/GpuEndpointTest.java": {
    "annotations": 0,
