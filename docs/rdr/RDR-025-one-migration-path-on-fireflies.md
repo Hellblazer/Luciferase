@@ -529,7 +529,9 @@ entity identifier and version. The owner submits it when an entity that is in
 the map leaves the world.
 
 A move made by an operator's reassignment also holds `source_run`: the current
-run of the lost node, as the submitter's map shows it.
+run of the lost node, as the submitter's map shows it when the command starts.
+For a node that never opened a run the field is present and empty, and matches
+only as long as the map has no run for that node.
 
 **The state travels in the transaction.** The other choice is to put a digest
 in the log and send the state beside it. That needs a second way to deliver the
@@ -589,9 +591,10 @@ move that had been applied. That is why rule 5 looks at the creator alone. Once
 it is satisfied, each batch that the creator filled before it applied the
 removal has been applied or belongs to a closed run, and rule 1 ignores any
 repeat of it. A later batch does not name the entity. A creator that has nothing
-to send submits an empty batch when a tombstone of its entities waits for it. If
-the creator never comes back its tombstones stay. It creates nothing more, so
-their number does not grow.
+to send submits an empty batch when a tombstone of its entities waits for it,
+unless one of its undecided batches has a `seen` at or above the height of that
+removal already. If the creator never comes back its tombstones stay. Later
+removals add to them, but there is at most one for each entity that it created.
 
 Rule 1 looks redundant next to the version. It is needed once a tombstone is
 dropped, against a repeated copy of the first move. The identifiers cost little,
@@ -605,8 +608,8 @@ gives to the target. Once the new run is open, the old batch has no effect. A
 reassignment is submitted by another node, whose run stays open, so rule 1 does
 not stop it; the check of `source_run` in rule 2 does, once the lost node has
 opened a new run. If a late opening of an older run closes the run of a live
-node, that node sees it in the log, opens a new run and proposes its moves
-again.
+node, that node sees it in the log, opens a new run and proposes its moves and
+removals again.
 
 #### Entity identifiers
 
@@ -636,7 +639,8 @@ refuses to create an entity whose identifier is in its map or has a tombstone
 there. A first move of an entity that the map already holds has version 0 and is
 skipped by rule 2; if its source is not the recorded creator, the identifier
 repeats. A node that finds an entity of its own, never moved, in the map under
-another creator stops running it. The refusals are reported to the operator with
+another creator, or a tombstone in its place, stops running it for good, also
+after the tombstone is dropped. The refusals are reported to the operator with
 the identifier and both nodes.
 
 #### The placement map
@@ -834,8 +838,9 @@ splits and merges in a cluster to their own RDR.
 
 - A node submits at most one batch per tick, at the end of the apply phase. A
   tick without crossings and removals submits nothing, with two exceptions: a
-  tombstone waits for the node (rule 5), or the node has an entity that is
-  frozen for placement and in no undecided batch.
+  tombstone waits for the node and no undecided batch will release it (rule 5),
+  or the node has an entity that is frozen for placement and in no undecided
+  batch.
 - With a decision at 40 to 140 ticks, a node with crossings in every tick has
   that many batches undecided. A limit on undecided batches, set from the phase
   1 measurement, keeps this bounded. At the limit a node stops proposing.
@@ -964,13 +969,17 @@ node and does not run them. If its first batch comes first, its run has changed
 and the entries and moves are skipped: it keeps its bubbles and entities, and
 the command reports that they were not reassigned.
 
-A reassignment too large for one batch puts all placement entries into the first
-and goes on until the submitter's map gives the lost node no bubble and no
-entity, which also catches an entity that a move gave to the lost node in the
-meantime. The lost node can come back between two of these batches. Then it
-hosts no bubble and still owns some entities, which it proposes to the receiving
-node. A node that comes back after a reassignment hosts no bubbles until the RDR
-on bubble placement gives it some.
+A reassignment of any size goes on until the submitter's map gives the lost node
+no bubble and no entity. The first batch holds all placement entries. Later ones
+take the entities that did not fit and those that a move gave to the lost node
+between the filling of the first batch and its place in the log. Every batch
+carries the `source_run` with which the command started. The command stops, and
+reports what it has reassigned and what not, when the submitter's map shows
+another run for the lost node or when the bubble of a move is not placed on the
+receiving node, because its entry was skipped. The lost node can come back
+between two of these batches. Then it hosts no bubble and still owns some
+entities, which it proposes to the receiving node. A node that comes back after
+a reassignment hosts no bubbles until the RDR on bubble placement gives it some.
 
 The operator has to make sure that the lost node has stopped. A node that is cut
 off and still running goes on running its entities, and does not learn of the
@@ -1551,19 +1560,23 @@ or a time.
 - **Scenario**: a move is applied, the entity is removed, and the move comes out
   of the log again, before and after the tombstone is dropped. **Verify**: the
   entity does not return.
-- **Scenario**: a removal is decided while a move of the same entity at a lower
-  version is undecided, and the move is decided afterwards. **Verify**: the move
-  is skipped, and the tombstone is still there when it comes.
+- **Scenario**: a removal is decided while a batch of the entity's creator, with
+  a move of it at a lower version, is undecided, and that batch is decided
+  afterwards. **Verify**: the move is skipped, and the tombstone is still there
+  when it comes.
 - **Scenario**: an operator reassigns an entity and its new owner removes it,
   while a batch of the lost node that moves or removes it is still undecided.
-  **Verify**: that batch changes nothing, and one tombstone is in every map.
+  Once with the lost node as the creator and once with another. **Verify**: that
+  batch changes nothing, the entity does not return and the maps are equal.
 - **Scenario**: a removal and a reassignment of the same entity are undecided
   together. Both orders. **Verify**: with the removal first the entity is gone;
   with the reassignment first the new owner runs it; no node runs it before the
   first of the two is applied.
 - **Scenario**: entities are created, moved and removed for a long time, and one
   creator stops for good. **Verify**: the tombstones of the others are dropped,
-  and those of the stopped creator do not grow in number.
+  and those of the stopped creator are never more than the entities it created.
+  While a tombstone waits for a creator with nothing to send, one empty batch is
+  undecided and not one per tick.
 - **Scenario**: a future is cancelled and the batch is decided later. **Verify**:
   the entity stays frozen until then and is run by the target only.
 - **Scenario**: the target leaves while the batch is undecided, and the source
@@ -1578,8 +1591,8 @@ or a time.
   opens, and after. **Verify**: before, the target runs the entity; after, the
   batch is ignored and the source runs it.
 - **Scenario**: a withdrawal wins, the entity is moved on and removed, and the
-  first batch comes last. **Verify**: the first batch meets the tombstone and is
-  skipped, and the entity does not return.
+  first batch comes last, from the entity's creator and from a later owner.
+  **Verify**: the first batch is skipped, and the entity does not return.
 - **Scenario**: the log stops deciding. **Verify**: entities that are not in a
   batch keep running, no new batch is made, and the counters rise.
 - **Scenario**: two or three members, and four members of which one leaves while
@@ -1624,10 +1637,21 @@ or a time.
   between them, once with its limit on undecided batches reached. **Verify**: it
   hosts no bubble and runs no entity of one placed elsewhere, the entities it
   still owns reach the receiving node, and the command stops and says so.
+- **Scenario**: a reassignment that fits one batch, and a move to the lost node
+  is decided after the batch is filled and before it is applied. **Verify**: a
+  second batch takes that entity.
+- **Scenario**: the lost node opens a new run before the first batch of the
+  reassignment is applied; and a second operator gives its bubbles to another
+  node first. **Verify**: each time the command ends and reports what it did not
+  reassign. Repeated for a lost node that never opened a run.
+- **Scenario**: a late opening of an older run closes the run of a node that has
+  a move and a removal undecided. **Verify**: both are proposed again in the new
+  run and decided.
 - **Scenario**: two nodes create an entity with the same identifier, and each
   proposes a move of it. Both orders, and with a tombstone in place of the first
-  entity. **Verify**: one entity is run under that identifier, the other is not
-  run and is reported.
+  entity. **Verify**: one entity is run under that identifier, and the other is
+  not run and is reported. With the tombstone no entity is run under it, also
+  after the tombstone is dropped.
 - **Scenario**: a node restarts with a new identity. **Verify**: it hosts and
   runs nothing, and the bubbles and entities of the old identity are reported
   until an operator reassigns them.
@@ -1709,12 +1733,13 @@ the choices under "Choices for the owner at acceptance". "Established in phase
   after phase 3.
 - **D15. Bubble placement.** "record placement in the CHOAM log, fix the
   criticals".
-  - *Proposed realisation.* Which node hosts a bubble is a fact in the log, apart
-    from the resolver. The resolver seeds it once, at genesis, over the members
-    that are not padding, and the first seed in the log wins. Padding members are
-    never in the placement map. A view change does not alter it. No bubble moves
-    in this RDR (D12) with one exception: an operator's reassignment gives the
-    lost node's bubbles, along with its entities (D10), to the receiving node.
+  - *Proposed realisation.* Which node hosts a bubble is a fact in the log,
+    apart from the resolver. The resolver seeds it once, at genesis, over the
+    members that are not padding, and the first seed in the log wins. Padding
+    members are never in the placement map. A view change does not alter it. No
+    bubble moves in this RDR (D12) with one exception: an operator's
+    reassignment gives the lost node's bubbles, along with its entities (D10),
+    to the receiving node.
 - **D16. Removal.** "design in the three significants too".
   - *Proposed realisation.* Removing an entity that is in the ownership map
     leaves a tombstone there, and an undecided removal freezes the entity at its
