@@ -1044,12 +1044,13 @@ under `viz` already serve HTTP with Javalin (`viz/BubbleBoundsServer`,
 
 | Request | Answer |
 |---|---|
-| `GET /api/ownership`, `/api/placement`, `/api/batches`, each with an optional identifier | The List, Info and Verify columns of "Day 2 Operations", from the maps and the undecided batches of the node that is asked |
+| `GET /api/ownership`, `/api/placement`, `/api/batches`, each with an optional identifier | The List, Info and Verify columns of "Day 2 Operations", from the maps and the undecided batches of the node that is asked. The digest of a map comes with the node's current height |
 | `GET /api/reports` | The counters of "Failure Modes" and the latest reports |
 | `POST /api/reassign`, with the lost node and the receiving node | What it would move, and the warning above. With `confirm` it starts the command, whose progress and end are in the reports |
 
-- *Which node.* Any member that has applied its opening batch. It answers from
-  its own maps, which can lag behind those of another node.
+- *Which node.* Any node answers for its reports and its undecided batches. The
+  maps and a reassignment need a member that has applied its opening batch. It
+  answers from its own maps, which can lag behind those of another node.
 - *Who.* The server listens on 127.0.0.1 only. It refuses a request with a
   `Host` that is not loopback, as `RenderingServer` does (`:452-465`), and one
   with an `Origin`, so that a web page open on that machine cannot send the
@@ -1606,8 +1607,8 @@ phase 3 builds.
 | Resource | List | Info | Delete | Verify | Backup |
 |---|---|---|---|---|---|
 | Undecided batches | In scope: by age | In scope: moves and submissions | Through the log only | N/A | N/A |
-| Ownership map | In scope: entities per node, owners not in the view | In scope: one entity's owner and version | Removal batch | In scope: digest per node at a block height | Checkpoint |
-| Placement map | In scope: bubbles per node, nodes not in the view | In scope: one bubble's cell and node | N/A | In scope: digest per node at a block height | Checkpoint |
+| Ownership map | In scope: entities per node, owners not in the view | In scope: one entity's owner and version | Removal batch | In scope: digest per node, with the node's height | Checkpoint |
+| Placement map | In scope: bubbles per node, nodes not in the view | In scope: one bubble's cell and node | N/A | In scope: digest per node, with the node's height | Checkpoint |
 | Entities of an absent node | In scope | In scope | Reassignment by an operator (D10) | N/A | N/A |
 
 ### New Dependencies
