@@ -59,7 +59,8 @@ The owner decided the following on 2026-12-23.
 
 Later the same day he answered the questions that the previous version of this
 document left open. Those answers are D5 to D14, under "Decisions by the owner,
-2026-12-23". Everything that is not in D1 to D14 is a proposal.
+2026-12-23". D15 followed the first gate round. Everything that is not in D1 to
+D15 is a proposal.
 
 Luciferase line numbers are for
 `simulation/src/main/java/com/hellblazer/luciferase/simulation` at commit
@@ -132,9 +133,9 @@ bug fix named in D12 changes the last two.) No other node can read either.
 |---|---|---|
 | RDR-018 (implemented) | A bubble's region is a tetrahedral cell of the partition; split refines a cell and collapse is the inverse | Uses it: the cell that contains an entity decides which bubble should own it |
 | RDR-019 (closed) | A write-ahead log per node, replayed at start; compaction prunes completed departure and commit pairs | Entity transfers no longer write to it. RDR-019 is not edited |
-| RDR-020 (implemented) | For an entity migration the source is the local member and the target is `owner(bubble)`, computed by a hash over the active view; the committee approves migrations and topology changes | Uses the ownership function to find the target node. D4 replaces the vote for entity transfers. Splits and merges keep the vote until their own RDR moves them to CHOAM (D14) |
+| RDR-020 (implemented) | For an entity migration the source is the local member and the target is `owner(bubble)`, computed by a hash over the active view; the committee approves migrations and topology changes | Uses the ownership function once, to seed the placement of bubbles on nodes; the target node is read from the placement (D15). D4 replaces the vote for entity transfers. Splits and merges keep the vote until their own RDR moves them to CHOAM (D14) |
 | RDR-021 (implemented) | The fault subsystem is composed at node start, with no recovery strategy registered | Not changed |
-| RDR-022 (implemented) | The ownership resolver is composed at node start; it has no consumer | Becomes its first consumer, through `Luciferase-ut59r` |
+| RDR-022 (implemented) | The ownership resolver is composed at node start; it has no consumer | Becomes its first consumer: the resolver seeds the placement (D15) |
 | RDR-023 (implemented) | gRPC with mutual TLS | Not changed. CHOAM talks through Delos's own router, the one Fireflies uses |
 | RDR-024 (accepted) | The cell decides ownership, and bubbles exchange *ghosts* (read-only copies of nearby entities) each tick by full replacement | Not changed. "Where transfers meet RDR-024" says where they touch |
 | ADR_001 | Committee vote first, then two-phase commit on quorum; Raft rejected | D4 replaces both for transfers between nodes. Follow-up wording proposed; the file is not edited |
@@ -475,6 +476,8 @@ with no answer from the receiver.
 Each node keeps the *ownership map*: for every entity that ever changed nodes,
 the node and bubble that own it. The map is computed from CHOAM's log and from
 nothing else, so every node that has applied the same blocks has the same map.
+Which node hosts which bubble is recorded in the same log, in the *placement
+map*.
 
 At the end of a tick a node puts all entities that crossed into another node's
 region into one *batch* and submits it as one transaction. From that moment it
@@ -493,7 +496,7 @@ map.
 | Question | Answered by |
 |---|---|
 | Which bubble should own this entity? | The partition cell that contains it (RDR-018, RDR-024) |
-| Which node should host that bubble? | The ownership resolver over the current view (RDR-020, RDR-022) |
+| Which node hosts that bubble? | The placement map (D15) |
 | Which nodes are alive? | Fireflies |
 | Has the entity moved, and in what order did moves happen? | CHOAM's log |
 | Who owns it, on this node's knowledge? | The ownership map |
@@ -505,15 +508,19 @@ module defines it.
 
 | Field | Meaning |
 |---|---|
-| `node`, `run`, `sequence` | The batch identifier. `run` is a random value chosen when the node starts; `sequence` counts batches in that run. Batch 0 is empty and *opens* the run |
+| `format` | The version of the batch format and of the rules that apply it |
+| `node`, `run`, `sequence` | The batch identifier. `run` is a random value chosen when the node starts; `sequence` counts batches in that run. Batch 0 holds no moves and *opens* the run |
+| `padding` | In batch 0 only: whether the node is a padding member, one that hosts no bubbles (D9) |
+| `placement` | A list of placement entries: the seed, in a batch 0, or the changes of a reassignment. Empty in every other batch |
 | `view_id`, `tick` | The Fireflies view and the source's tick. For logs and reports; no rule reads them |
 | `moves` | A list of moves |
+| `removals` | A list of removals |
 
 A *move* holds the entity identifier, the *ownership version* the source
-believes is current, the source and target nodes, the target bubble, and the
-entity's *snapshot*: position, velocity, type, sensing radius, the bucket it
-was added in and its behaviour memory (the fields of
-`TransactionState.SerializedSnapshot`, `:162-185`). A *removal* holds the
+believes is current, the source and target nodes, the target bubble as the
+placement map names it, and the entity's *snapshot*: position, velocity, type,
+sensing radius, the bucket it was added in and its behaviour memory (the fields
+of `TransactionState.SerializedSnapshot`, `:162-185`). A *removal* holds the
 entity identifier and version. A node submits it when an entity that is in the
 map leaves the world.
 
@@ -540,16 +547,18 @@ closed. Applying a batch follows fixed rules:
 
 1. If the batch was applied before, or its run is closed, ignore it. If it opens
    a run, close the node's current run and make this one current. Any other
-   batch counts only if its run is the current one.
+   batch counts only if its run is the current one. Then apply its placement
+   entries, by the rules under "The placement map".
 2. For each move, compare the version with the map. An entity that is not in
    the map has version 0 and belongs to the node that created it. If the
-   version matches, the source is the owner and a `source_run` in the move is
-   still the source's current run, set the new owner and bubble, store the
-   snapshot and add one to the version. If not, skip the move.
+   version matches, the source is the owner, the target node hosts the target
+   bubble in the placement map, and a `source_run` in the move is still the
+   source's current run, set the new owner and bubble, store the snapshot and
+   add one to the version. If not, skip the move.
 3. For each removal, compare the same way, then delete the entry.
 4. Record the batch as applied.
 
-The rules read only the map and the batch: no clock, no Fireflies view, no
+The rules read only the two maps and the batch: no clock, no Fireflies view, no
 entity store. That keeps the maps equal, and it also keeps checkpoints equal.
 The committee signs the block that names a checkpoint, so every member has to
 write the same bytes; entries are written in sorted order.
@@ -578,6 +587,40 @@ opened a new run. If a late opening of an older run closes the run of a live
 node, that node sees it in the log, opens a new run and proposes its moves
 again.
 
+#### The placement map
+
+For each bubble the placement map holds its identifier, its cell and the node
+that hosts it. It is computed from the log like the ownership map, and a
+checkpoint holds both. It is not the ownership resolver: the resolver's answer
+changes with the view, nothing moves bubbles to match it (RDR-020:232-238), and
+it counts padding members like any other.
+
+- *Seed.* A node that forms the genesis and is not padding puts a seed into
+  its batch 0, with one entry for each bubble of the world. It gets the node of
+  each bubble from `FirefliesBubbleOwnershipResolver`, which it gives the
+  genesis members without the padding members. The map takes the first seed in
+  the log and ignores every later one. A node then builds the bubbles that are
+  placed on it, with the identifiers from the entries, because
+  `TetreeBubbleGrid` gives each new bubble a random one (`:178`, `:421`).
+- *Change.* A view change does nothing to the map. The only change that this
+  RDR makes is the one in an operator's reassignment, where the entry also holds
+  the lost node and its `source_run`. It is skipped if that run has changed, if
+  the bubble is no longer placed on the lost node, or if the receiving node is a
+  padding member or has no open run. Every other change belongs to the RDR on
+  bubble placement (D12).
+- *Lookup.* The node for a position is the one in the entry whose cell
+  contains the position. A split refines a cell (RDR-018), so its bubbles stay
+  on the node of the entry. Nothing here merges bubbles of two nodes.
+
+The seed is a transaction and not part of the genesis block. CHOAM can carry
+transactions there (`Parameters.java:445`), but the members do not certify them:
+the block's header hashes the initial view only
+(`support/BlockBuilders.java:138-147`), the signatures cover the header
+(`ViewContext.java:218`), and Delos's helper signs such transactions with a new
+key at each call (`support/BlockBuilders.java:231-240`). Two members could hold
+different seeds. The header of an ordinary block hashes its transactions
+(`support/BlockProducerImpl.java:116-127`). This was read and not run.
+
 #### What "at most one owner" means
 
 The log's order is the decision. Two nodes apply the same block at different
@@ -585,8 +628,9 @@ moments, so "the owner now" has no meaning across nodes by itself. The rule is
 local, and it gives the guarantee that matters:
 
 - **A node runs an entity only if its own map names it as owner, or the entity
-  is not in the map and this node created it, and only if none of its own
-  undecided batches holds a move of the entity at its current version.**
+  is not in the map and this node created it; only if none of its own undecided
+  batches holds a move of the entity at its current version; and only if the
+  placement map gives the entity's bubble to this node.**
 
 *Run* means that the node computes behaviour, moves the entity, or lets
 anything act on it. The source stops running the entity before it submits. The
@@ -594,6 +638,9 @@ target starts after the block that decides. No node runs it in between, so no
 two nodes run it at once, whichever of them applies the block first. The rule
 fails in one case, when an operator reassigns the entities of a node that is cut
 off and still running; see "Reassigning a lost node's entities".
+
+A node that owns an entity whose bubble is placed on another node keeps it
+frozen and proposes it to that node. This happens after a reassignment only.
 
 #### The entity between proposal and decision
 
@@ -705,11 +752,17 @@ takes the version, and the moves of the other are skipped.
 #### View changes
 
 A batch names a view and does not depend on it. A batch submitted in one view
-and decided in the next is valid. The source checks before it submits that the
-target is in the current view. If the target's node no longer hosts the bubble,
-or the bubble was split or merged, the target adds the entity to the local
-bubble whose cell contains it. If it hosts none, it is now the owner and
-proposes the move to the node that should have it.
+and decided in the next is valid. The source reads the target node from the
+placement map and checks before it submits that this node is in the current
+view. If the target has split or merged the bubble, it adds the entity to the
+local bubble whose cell contains it. If the bubble was placed on another node
+before the move is applied, rule 2 skips the move; the source still owns the
+entity, runs it again and proposes it to the new node.
+
+A view change leaves every bubble where it is placed. The bubbles of a node that
+left stay placed on it until it comes back or an operator reassigns them (D10).
+Until then no node runs that region, and entities that cross into it stay with
+their sources, which count and report them.
 
 CHOAM has to follow the membership as well. The listener that receives Fireflies
 view changes passes each to `CHOAM.rotateViewKeys`, as Delos's `ProcessDomain`
@@ -735,8 +788,10 @@ view and lets CHOAM bring it the log or a checkpoint. It must not act on a
 half-replayed log. So its first act is to submit the batch that opens its new
 run. When it applies that batch, its map contains everything decided before it
 restarted, and neither a batch from before the crash nor a reassignment that
-names its old run can take effect any more. It then rebuilds the entities that
-the map gives it, from their snapshots, and starts to run them.
+names its old run can take effect any more. It then builds the bubbles that the
+placement map gives it and the entities that the ownership map gives it, from
+their snapshots, and starts to run them. Both maps come back the same way, from
+the log or from the checkpoint.
 
 The log recovers less than a whole world. It gives back who owns each entity
 that ever changed nodes, and its state when it last changed. It does not give
@@ -752,18 +807,29 @@ store when it starts.
 #### Reassigning a lost node's entities
 
 Only an operator does this (D10). He names the lost node and the node that gets
-its entities. Any running node then submits an ordinary batch whose moves have
-the lost node as their source, with the versions and snapshots from its map, and
-the lost node's current run as `source_run`. Rule 2 compares the source of a
-move with the map and does not ask who submitted the batch. Entities that never
-moved are not in the map and cannot be reassigned.
+its entities. Any running node then submits an ordinary batch. Its placement
+entries put the lost node's bubbles on the receiving node, so that the entities
+have somewhere to run, and its moves have the lost node as their source, with
+the versions and snapshots from the submitter's map. Both carry the lost node's
+current run as `source_run`. The receiving node creates the bubbles empty and
+fills them from the snapshots. Rule 2 compares the source of a move with the map
+and does not ask who submitted the batch. Entities that never moved are not in
+the map and cannot be reassigned.
 
 The lost node can come back while the reassignment is undecided. The log then
 settles which of the two counts. If the reassignment comes first, the lost node
 applies it before its own first batch, finds that the entities belong to another
 node and does not run them. If its first batch comes first, its run has changed
-and the moves are skipped: it keeps its entities, and the command reports that
-they were not reassigned.
+and the entries and moves are skipped: it keeps its bubbles and entities, and
+the command reports that they were not reassigned.
+
+A reassignment too large for one batch puts all placement entries into the first
+and goes on until the submitter's map gives the lost node no bubble and no
+entity, which also catches an entity that a move gave to the lost node in the
+meantime. The lost node can come back between two of these batches. Then it
+hosts no bubble and still owns some entities, which it proposes to the receiving
+node. A node that comes back after a reassignment hosts no bubbles until the RDR
+on bubble placement gives it some.
 
 The operator has to make sure that the lost node has stopped. A node that is cut
 off and still running goes on running its entities, and does not learn of the
@@ -783,26 +849,30 @@ demo and most tests, which keep their in-process movers.
 
 Two or three nodes cannot form a committee. The path refuses to transfer in such
 a cluster (D9): entities stay at their source beyond their cell, and the refusal
-is counted. No other way of deciding is offered, since that would be the second
-path D1 rules out. The leaf slack described above then grows as far as entities
-wander, so such a cluster suits only a world whose entities stay near their
-nodes. The check reads the current Fireflies view, and it applies to a larger
-cluster that shrinks below four as well. It stops new moves to another node. A
-node still submits an undecided batch again, and still submits a withdrawal or a
-removal, in case the log decides them.
+is counted. A cluster that never had four members has no log and so no placement
+map; its nodes take their bubbles from their own configuration, as the two
+processes of `examples/TwoNodeExample.java` do now. No other way of deciding is
+offered, since that would be the second path D1 rules out. The leaf slack
+described above then grows as far as entities wander, so such a cluster suits
+only a world whose entities stay near their nodes. The check reads the current
+Fireflies view, and it applies to a larger cluster that shrinks below four as
+well. It stops new moves to another node. A node still submits an undecided
+batch again, and still submits a withdrawal or a removal, in case the log
+decides them.
 
-A deployment that needs transfers on fewer than four machines can add members
-that host no bubbles, on any of the machines. That is a choice at deployment and
-needs no code in the path. Its failure mode: with two of four members on one
-machine, losing that machine leaves two, and transfers stop until members are
-back. The entities on the other machines keep running.
+A deployment that needs transfers on fewer than four machines can add padding
+members, which host no bubbles, on any of the machines. That is a choice at
+deployment. A padding member says that it is one in its batch 0, and no bubble
+is ever placed on it. Its failure mode: with two of four members on one machine,
+losing that machine leaves two, and transfers stop until members are back. The
+entities on the other machines keep running.
 
 #### Where transfers meet RDR-024
 
 - *Trigger.* In the apply phase an entity that left its cell moves to the bubble
-  that owns its new position. When another node hosts that bubble, the entity
-  enters the batch of this tick instead. This replaces the migration oracle's
-  cube grid.
+  that owns its new position. When the placement map names another node for that
+  bubble, the entity enters the batch of this tick instead. This replaces the
+  migration oracle's cube grid.
 - *Applying.* Blocks arrive on CHOAM's thread. The map changes there. The effects
   on the entity store are queued and carried out in the next apply phase, so a
   tick sees one state from start to end, as RDR-024 requires.
@@ -827,7 +897,7 @@ code reads. It no longer decides anything.
 |---|---|---|
 | Entity put in a batch | MIGRATING_OUT (frozen) | |
 | Move applied | DEPARTED | OWNED |
-| Moved back to the source by the log | ROLLBACK_OWNED, then OWNED | |
+| Moved back to the source by the log, or skipped with the source still the owner | ROLLBACK_OWNED, then OWNED | |
 
 MIGRATING_IN loses its use between nodes. Timeouts and view changes no longer
 roll an entity back.
@@ -858,6 +928,7 @@ path adds.
 | Added | Evidence that the layer does not provide it |
 |---|---|
 | The ownership map and its rules | CHOAM orders opaque messages; the application supplies the `TransactionExecutor` |
+| The placement map | No record of it exists in either. Fireflies knows members and not bubbles, and the resolver in this repository computes an owner that hosting need not match (RDR-020, contract C3) |
 | Batch identifier | Repeats seen in the log, and nothing in `Producer.processTransactions` (`:302-332`) removes them |
 | Submitting again after a failed future | Losses seen; `Session.java:239-249` and `Producer.java:396-401` |
 | Ownership version | A batch that was proposed before another one was decided can come after it in the log |
@@ -887,8 +958,8 @@ caller is not the reason.
 
 New code is small and has one job each: an `OwnershipLog` interface (submit a
 batch; deliver applied batches in order) with a CHOAM implementation in main
-code and a scripted one in the test tree; the ownership map; and the piece of
-the node's tick that fills a batch and applies decided ones.
+code and a scripted one in the test tree; the ownership and placement maps; and
+the piece of the node's tick that fills a batch and applies decided ones.
 
 #### Path 1
 
@@ -946,7 +1017,7 @@ Phase 3 moves them to the new path before R11 goes.
 | Class | Disposition | What happens |
 |---|---|---|
 | `FirefliesMembershipView`, `MembershipView`, `FirefliesViewMonitor` | Rework | Expose the changing view identifier (phase 0); pass view changes to CHOAM |
-| `FirefliesBubbleOwnershipResolver` | Part | Names the target node |
+| `FirefliesBubbleOwnershipResolver` | Part | Seeds the placement map (D15) |
 | `OptimisticMigratorIntegration` | Retire (R9), approved 2026-12-23 | The vote before an entity transfer, which D4 replaces |
 | `ViewCommitteeConsensus` and the rest of `consensus/committee` | Not decided here | `TopologyConsensusCoordinator` uses it for splits and merges (RDR-020) until their own RDR moves them to CHOAM (D14) |
 
@@ -1052,6 +1123,8 @@ at the target, and both nodes run the entity for a moment.
 - One path, with no message between source and target.
 - Every node holds the map of all entities that ever changed nodes.
 - An entity that crosses between nodes stands still for a decision.
+- The region of a node that left stands empty until the node is back or an
+  operator acts.
 - Transfers need four members, and stop when a quorum is gone. Everything else
   in the simulation goes on.
 - After a restart a node gets back the entities it had received, as they were
@@ -1089,8 +1162,8 @@ at the target, and both nodes run the entity for a moment.
 ### Failure Modes
 
 - **Visible**: age of the oldest undecided batch, number of frozen entities,
-  repeats and resubmissions, entities whose owner is not in the view, transfers
-  refused for too few members.
+  repeats and resubmissions, entities whose owner and bubbles whose node are not
+  in the view, transfers refused for too few members.
 - **Silent if done wrong**: a timer that gives a frozen entity back; an
   executor that reads the current view; a node that acts before its first batch
   is applied. The tests target all three.
@@ -1149,16 +1222,18 @@ design, the RDR is revised first.
 
 ### Phase 2: The ownership map
 
-The batch format, the map, its rules, its checkpoint form and the scripted log.
-No CHOAM, no threads. The minimum viable validation passes at the end.
+The batch format, the ownership and placement maps, their rules, their
+checkpoint form and the scripted log. No CHOAM, no threads. The minimum viable
+validation passes at the end.
 
 ### Phase 3: The node
 
-Freezing, one batch per tick, submission until decided, effects in the apply
-phase, the first batch after a restart, the refusal below four members, limits
-and counters, and the operator's reassignment, in `DistributedBubbleNode`. The
-state machine follows the map. The suite runs against the scripted log, and a
-smaller one against the phase 1 cluster.
+The seed, bubbles built from the placement map, freezing, one batch per tick,
+submission until decided, effects in the apply phase, the first batch after a
+restart, the refusal below four members, limits and counters, and the operator's
+reassignment, in `DistributedBubbleNode`. The state machine follows the map. The
+suite runs against the scripted log, and a smaller one against the phase 1
+cluster.
 
 Then the callers move. The multi-process integration tests
 (`simulation/src/integration-test`, 11 tests in five classes) start two or three
@@ -1177,17 +1252,17 @@ In `NodeBootstrap`: the Fireflies view and CHOAM on one router and one identity
 (CHOAM's genesis casts its member to `ControlledIdentifierMember`,
 `support/GenesisFormation.java:56`); four or more members; which of them
 generate the genesis, and that a restarted one does not; view changes to CHOAM
-in the order that E6 finds; the address of each member; and bubbles placed on
-the node the resolver names. A deployment on fewer than four machines adds
-members that host no bubbles (D9).
+in the order that E6 finds; the address of each member; and the list of genesis
+members with the padding members marked, which the seed needs. A deployment on
+fewer than four machines adds padding members (D9).
 
 ### After this plan
 
 Named here so that nobody looks for them in a phase: splits and merges on CHOAM
-(D14), durable storage of entities (D6), and the placement of whole bubbles with
-automatic reassignment (D10, D12), each designed on its own; in Delos, restart
-from stored blocks (D5), the accessor for the view identifier and the repair of
-`deregister` (D13).
+(D14), durable storage of entities (D6), and changes of bubble placement, apart
+from an operator's reassignment, with automatic reassignment (D10, D12), each
+designed on its own; in Delos, restart from stored blocks (D5), the accessor for
+the view identifier and the repair of `deregister` (D13).
 
 ### Day 2 Operations
 
@@ -1195,6 +1270,7 @@ from stored blocks (D5), the accessor for the view identifier and the repair of
 |---|---|---|---|---|---|
 | Undecided batches | In scope: by age | In scope: moves and submissions | Through the log only | N/A | N/A |
 | Ownership map | In scope: entities per node, owners not in the view | In scope: one entity's owner and version | Removal batch | In scope: digest per node at a block height | Checkpoint |
+| Placement map | In scope: bubbles per node, nodes not in the view | In scope: one bubble's cell and node | N/A | In scope: digest per node at a block height | Checkpoint |
 | Entities of an absent node | In scope | In scope | Reassignment by an operator (D10) | N/A | N/A |
 
 ### New Dependencies
@@ -1268,6 +1344,18 @@ or a time.
 - **Scenario**: an operator reassigns the entities of a node that is cut off and
   still running. **Verify**: that node stops running them when it applies the
   block, and the maps are equal.
+- **Scenario**: two nodes put different seeds into the log, and a third applies
+  them late. **Verify**: every map holds the first seed, and no bubble is placed
+  on a padding member.
+- **Scenario**: members join and leave. **Verify**: the placement map does not
+  change, and an entity that enters the region of an absent node stays with its
+  source.
+- **Scenario**: a bubble is reassigned while a move into it is undecided. Both
+  orders. **Verify**: the entity ends on the receiving node, and one node runs
+  it.
+- **Scenario**: a reassignment in two batches, and the lost node comes back
+  between them. **Verify**: it runs no entity of a bubble placed elsewhere, and
+  the entities it still owns reach the receiving node.
 - **Scenario** (real CHOAM, in process): five nodes move entities under load, one
   is removed from the view and one joins. **Verify**: I2 to I5.
 
@@ -1315,7 +1403,8 @@ reported to him.
   The six questions are the exit criteria E1 to E6 of phase 1.
 - **D9. Small clusters.** "no transfers below four, padding as a deployment
   option". No entity is transferred between nodes with fewer than four CHOAM
-  members. Members that host no bubbles may fill a cluster up to four.
+  members. Members that host no bubbles may fill a cluster up to four; they are
+  never in the placement map (D15).
 - **D10. A lost node's entities.** "operator only for now, automatic with bubble
   placement". Only an operator reassigns them. Automatic reassignment, with a
   rule that makes a node cut off from the log stop by itself, is decided
@@ -1338,6 +1427,12 @@ reported to him.
 - **D14. Splits and merges.** "CHOAM for splits and merges too, in their own
   RDR". They move from the committee vote of RDR-020 to CHOAM in a separate RDR
   after phase 3.
+- **D15. Bubble placement.** "record placement in the CHOAM log, fix the
+  criticals". Which node hosts a bubble is a fact in the log, apart from the
+  resolver. The resolver seeds it once, at genesis, over the members that are
+  not padding. A view change does not alter it. D12 stands: no bubble moves in
+  this RDR. The one change of placement is an operator's reassignment, which
+  gives the lost node's bubbles and entities to the receiving node (D10).
 
 ### Established in phase 1
 
@@ -1442,15 +1537,18 @@ claims and is not tested.
 ### Scope Verification
 
 The minimum viable validation is in scope and is the exit of phase 2. It is not
-deferred to node wiring. Out of scope: placement and moving of whole bubbles,
-`BubbleMigrator` and its defects, ghost exchange between nodes, drift, durable
-entity stores, and splits and merges.
+deferred to node wiring. In scope: the placement map, its seed and its change by
+a reassignment (D15). Out of scope: every other change of placement, moving of
+whole bubbles, `BubbleMigrator` and its defects, ghost exchange between nodes,
+drift, durable entity stores, and splits and merges.
 
 ### Cross-Cutting Concerns
 
 - **Versioning**: a new proto file. All nodes of a cluster must run the same
-  rules for applying a batch, so a change of the rules needs a version in the
-  batch and a stop of transfers during an upgrade.
+  rules for applying a batch, so a change of the rules needs a new `format`
+  value and a stop of transfers during an upgrade. The checkpoint carries the
+  same field. A node that meets a value it does not know stops applying batches
+  and proposing moves, and reports it.
 - **Build tool compatibility**: the enforcer passed; `dependency:analyze` needs
   the use in the same pull request.
 - **Licensing**: Delos is AGPL-3.0, as this project is. H2's licence is recorded
