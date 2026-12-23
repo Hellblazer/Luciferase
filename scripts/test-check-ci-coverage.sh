@@ -760,7 +760,7 @@ expect "plant: a quoted -Dsurefire.excludes fails" 1 "$D" "-Dsurefire.excludes s
 new p12; drop; mkdir -p "$D/.mvn"; echo '-Dsurefire.excludesFile=skip.txt' > "$D/.mvn/maven.config"
 expect "plant: -Dsurefire.excludesFile in .mvn/maven.config fails" 1 "$D" "maven.config:1: -Dsurefire.excludesFile applies to every Maven run"
 new p12b; drop; mkdir -p "$D/.mvn"; echo '-Pquick' > "$D/.mvn/maven.config"
-expect "plant: a profile activated in .mvn/maven.config fails" 1 "$D" "maven.config:1: -P applies"
+expect "plant: a profile activated in .mvn/maven.config fails" 1 "$D" "maven.config:1: -Pquick applies"
 new p12c; drop; printf '<settings>\n<profiles>\n<profile><id>q</id></profile>\n</profiles>\n</settings>\n' > "$D/.github/settings.xml"
 expect "plant: a profile in .github/settings.xml fails" 1 "$D" "settings.xml:3: <profile> in Maven settings"
 new p12d; drop; printf '          <activeProfile>q</activeProfile>\n' >> "$W"
@@ -774,13 +774,13 @@ expect "plant: a combine attribute fails" 1 "$D" "combine.children> in the main 
 new p16; drop; edit "$SP" "<include>**/bubble/**/*Test.java</include>" "<include>**/bubble/**/*Test.java</include></includes><excludes><exclude>**/DeepTest.class</exclude></excludes><includes>"
 expect "plant: a batch exclude that the batch checks cannot read fails" 1 "$D" "the batch checks read only"
 new p17; drop; alpha_pom "$S1<configuration><excludedGroups>nightly</excludedGroups></configuration></plugin>"
-expect "plant: a new excluded tag that no profile runs fails" 1 "$D" "tag 'nightly' is excluded in module\(s\) alpha"
+expect "plant: a new excluded tag that no profile runs fails" 1 "$D" "tag 'nightly' is excluded in module 'alpha'"
 new p17b; drop; alpha_pom "$S1<configuration><excludedGroups>performance</excludedGroups></configuration></plugin>"
 expect "a tag the performance profile runs passes" 0 "$D"
 new p17c; drop; alpha_pom "$S1<configuration><excludedGroups>!fast</excludedGroups></configuration></plugin>"
 expect "plant: a negated excluded tag expression fails" 1 "$D" "is a tag expression these guards do not model"
-new p17d; drop; echo '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unrun_groups": [["nightly", "why"]]}' > "$D/lists.json"
-expect "a stale unrun-groups entry fails" 1 "$D" "UNRUN_GROUPS entry 'nightly' is stale"
+new p17d; drop; echo '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unrun_groups": [["alpha", "nightly", "why", []]]}' > "$D/lists.json"
+expect "a stale unrun-groups entry fails" 1 "$D" "UNRUN_GROUPS entry \(alpha, nightly\) is stale"
 new p18; printf '@Tag("performance")\nclass FooBenchmark { @Test void t() {} }\n' > "$D/$A/FooBenchmark.java"; alpha_pom "$(ex '**/*Benchmark.java')"
 expect "plant: an exclude that survives -Pperformance removes the performance excuse" 1 "$D" "FooBenchmark.java' is outside"
 new p19; printf '@Tag("performance")\nclass FooBenchmark { @Test void t() {} }\n' > "$D/$A/FooBenchmark.java"; edit "$RP" "<include>**/*Benchmark.java</include>" ""
@@ -792,6 +792,93 @@ new p20b; printf 'class Drop {\n  @Test @Disabled("manual") void run() {}\n}\n' 
 expect "a listed class whose tests are all @Disabled passes" 0 "$D" "listed=1"
 new p20c; printf 'class Drop {\n  @Test void serve() {}\n}\n' > "$D/$A/Drop.java"; echo '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unselected": [["alpha/src/test/java/Drop.java", "launcher", ["serve"]]]}' > "$D/lists.json"
 expect "a launcher method the entry names passes" 0 "$D" "listed=1"
+
+# --- the second round of planted forms (Luciferase-8znoq.70 confirmation) ---
+# a: a ci-batch profile outside simulation/pom.xml
+batch9() { printf '<profile><id>%s</id><build><plugins>%s</plugins></build></profile>' "$1" "$2"; }
+on_ci() { edit "$W" "-pl alpha --file" "-pl alpha $1 --file"; }
+NARROW="$S1<configuration><includes><include>**/A*Test.java</include></includes></configuration></plugin>"
+new a1; drop; alpha_pom "" "$(batch9 ci-batch-9 "$(ex '**/DropTest.java')")"; on_ci -Pci-batch-9
+expect "plant: a ci-batch exclude outside simulation fails" 1 "$D" "alpha/pom.xml: <excludes> in profile 'ci-batch-9': only simulation/pom.xml"
+expect "plant: and the class that -P leaves out is named" 1 "$D" "DropTest.java' is run by no CI test command of module 'alpha'"
+new a2; drop; edit "$RP" "<profiles>" "<profiles>$(batch9 ci-batch-9 "$(ex '**/DropTest.java')")"; on_ci -Pci-batch-9
+expect "plant: a ci-batch exclude in the root pom fails" 1 "$D" "pom.xml: <excludes> in profile 'ci-batch-9': only simulation/pom.xml"
+new a3; drop; alpha_pom "" "$(batch9 ci-batch-9 "$NARROW")"; on_ci -Pci-batch-9
+expect "plant: a ci-batch narrowed include outside simulation fails" 1 "$D" "<includes> in profile 'ci-batch-9': only simulation/pom.xml"
+expect "plant: check 15 applies the narrowed include to the command's module" 1 "$D" "DropTest.java' is run by no CI test command"
+new a4; drop; alpha_pom "" "$(batch9 ci-batch-1 "$(ex '**/DropTest.java')")"; edit "$W" "-pl alpha --file" "-pl alpha -Pci-batch-1 --file"
+expect "plant: the id of a real batch does not excuse another pom" 1 "$D" "alpha/pom.xml: <excludes> in profile 'ci-batch-1': only simulation/pom.xml"
+
+# b: --define, the long form of -D
+new b1; drop; on_ci "--define surefire.excludesFile=skip.txt"
+expect "plant: --define x on a CI command fails" 1 "$D" "maven.yml:[0-9]*: -Dsurefire.excludesFile selects tests"
+new b2; drop; on_ci "--define=surefire.excludesFile=skip.txt"
+expect "plant: --define=x on a CI command fails" 1 "$D" "maven.yml:[0-9]*: -Dsurefire.excludesFile selects tests"
+new b3; drop; on_ci "--define \\
+          surefire.excludesFile=skip.txt"
+expect "plant: --define split over a continued line fails" 1 "$D" "-Dsurefire.excludesFile selects tests"
+new b4; drop; mkdir -p "$D/.mvn"; printf -- '--define\nsurefire.excludesFile=skip.txt\n' > "$D/.mvn/maven.config"
+expect "plant: --define and its property on two lines of maven.config fail" 1 "$D" "maven.config:1: -Dsurefire.excludesFile applies"
+new b5; drop; mkdir -p "$D/.mvn"; printf -- '-D\nsurefire.excludesFile=skip.txt\n' > "$D/.mvn/maven.config"
+expect "plant: -D and its property on two lines of maven.config fail" 1 "$D" "maven.config:1: -Dsurefire.excludesFile applies"
+new b6; drop; on_ci "--define skipTests"
+expect "--define skipTests makes the command run no tests" 1 "$D" "module 'alpha' has test sources but is in no -pl list"
+
+new b7; drop; on_ci "--define=skipTests"
+expect "--define=skipTests makes the command run no tests" 1 "$D" "module 'alpha' has test sources but is in no -pl list"
+
+# c: engine and tag filters, and a settings file the guards cannot read
+conf() { alpha_pom "$S1<configuration>$1</configuration></plugin>"; }
+new c1; drop; conf '<excludeJUnit5Engines><engine>junit-jupiter</engine></excludeJUnit5Engines>'
+expect "plant: <excludeJUnit5Engines> fails" 1 "$D" "<excludeJUnit5Engines> in the surefire configuration is not modelled"
+new c2; drop; conf '<properties><excludeTags>slow</excludeTags></properties>'
+expect "plant: a surefire excludeTags property fails" 1 "$D" "<properties> \(excludeTags\) in the surefire configuration"
+new c3; drop; conf '<properties><includeTags>fast</includeTags></properties>'
+expect "plant: a surefire includeTags property fails" 1 "$D" "<properties> \(includeTags\) in the surefire configuration"
+new c4; drop; conf '<properties><configurationParameters>junit.platform.execution.dryRun.enabled=true</configurationParameters></properties>'
+expect "plant: surefire configurationParameters fail" 1 "$D" "<properties> \(configurationParameters\) in the surefire configuration"
+new c5; drop; edit "$RP" "<groups>performance</groups>" "<groups>performance</groups><properties><excludeTags>x</excludeTags></properties>"
+expect "plant: a tag filter in the performance profile fails" 1 "$D" "<properties> in profile 'performance' filters tests"
+new c6; drop; on_ci "-s /tmp/other.xml"
+expect "plant: -s with a settings file outside .github fails" 1 "$D" "takes the settings file '/tmp/other.xml', outside .github"
+new c7; drop; on_ci "--settings=ci/settings.xml"
+expect "plant: --settings= with a settings file outside .github fails" 1 "$D" "takes the settings file 'ci/settings.xml'"
+new c8; drop; on_ci "-gs .github/../other.xml"
+expect "plant: -gs that walks out of .github fails" 1 "$D" "takes the settings file '.github/../other.xml'"
+new c9; on_ci "-s .github/settings.xml"
+expect "-s .github/settings.xml passes" 0 "$D"
+new c10; drop; printf '<settings>\n<profiles><profile><id>q</id></profile></profiles>\n</settings>\n' > "$D/.github/other.xml"; on_ci "-s .github/other.xml"
+expect "plant: a profile in another .github settings file fails" 1 "$D" ".github/other.xml:2: <profile> in Maven settings"
+new c11; drop; mkdir -p "$D/.mvn"; printf -- '-s\nother.xml\n' > "$D/.mvn/maven.config"
+expect "plant: -s in maven.config fails" 1 "$D" "maven.config:1: -s applies to every Maven run"
+
+# d: excluded tags that no profile runs are listed by module and class
+JFX="$S1<configuration><excludedGroups>javafx</excludedGroups></configuration></plugin>"
+ui() { alpha_pom "$JFX"; printf '@Tag("javafx")\nclass UiTest { @Test void t() {} }\n' > "$D/$A/UiTest.java"
+       printf '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unrun_groups": [["alpha", "javafx", "no toolkit", ["alpha/src/test/java/UiTest.java"]]]}' > "$D/lists.json"; }
+new d1; ui; expect "a listed tagged class passes" 0 "$D" "unrun-tagged=1"
+new d2; ui; printf '@Tag("javafx")\nclass NewTest { @Test void t() {} }\n' > "$D/$A/NewTest.java"
+expect "plant: a new class with a listed excluded tag fails" 1 "$D" "NewTest.java' carries the tag 'javafx'"
+new d3; ui; printf 'class NewTest {\n  @Test @Tag("javafx") void t() {}\n}\n' > "$D/$A/NewTest.java"
+expect "plant: a method-level excluded tag fails" 1 "$D" "NewTest.java' carries the tag 'javafx'"
+new d4; ui; printf '@Tag("javafx")\nabstract class UiBase {}\n' > "$D/$A/UiBase.java"; printf 'class NewTest extends UiBase { @Test void t() {} }\n' > "$D/$A/NewTest.java"
+expect "plant: an excluded tag inherited from a base class fails" 1 "$D" "NewTest.java' carries the tag 'javafx'"
+new d5; ui; printf '@Tag("javafx")\n@interface Gui {}\n' > "$D/$A/Gui.java"; printf '@Gui\nclass NewTest { @Test void t() {} }\n' > "$D/$A/NewTest.java"
+expect "plant: an excluded tag on a meta-annotation fails" 1 "$D" "NewTest.java' carries the tag 'javafx'"
+new d6; ui; printf 'class UiTest { @Test void t() {} }\n' > "$D/$A/UiTest.java"
+expect "plant: a listed class that lost the tag is stale" 1 "$D" "lists 'alpha/src/test/java/UiTest.java', which has no test with that tag"
+new d7; ui; echo '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]]}' > "$D/lists.json"
+expect "plant: an excluded tag with no entry names its classes" 1 "$D" "tag 'javafx' is excluded in module 'alpha'.*UiTest.java"
+new d8; drop; printf '@Tag(Tags.UI)\nclass NewTest { @Test void t() {} }\n' > "$D/$A/NewTest.java"
+expect "plant: a @Tag that is not a literal fails" 1 "$D" "NewTest.java:1: a @Tag whose value is not a string literal"
+
+# e: comments are not configuration
+new e1; printf '      # a <profile> or <activeProfile> here would be refused; so would -Dgroups=x\n' >> "$W"
+expect "a YAML comment that mentions <profile> passes" 0 "$D"
+new e2; edit "$W" "-pl alpha --file pom.xml" "-pl alpha --file pom.xml  # no <profile>, no --define groups=x"
+expect "a trailing YAML comment passes" 0 "$D"
+new e3; printf '<settings>\n<!-- no\n<profile> here -->\n</settings>\n' > "$D/.github/settings.xml"
+expect "an XML comment in settings.xml passes" 0 "$D"
 
 new selnone;  expect "no selected test classes is exit 2 when a floor is set" 2 "$D" "selection classes" --min-selection-classes 1
 

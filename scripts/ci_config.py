@@ -248,6 +248,8 @@ def workflow_properties(workflow_path):
         raw = Path(workflow_path).read_text()
     except OSError:
         return {}
+    # --define x and --define=x are -Dx
+    raw = re.sub(r"(?<![\w-])--define(?:\s*=\s*|\s+)([\"']?)", r"\1-D", raw)
     props = {}
     for m in re.finditer(r'"-D([\w.]+)=([^"]*)"|(?<![\w"])-D([\w.]+)=([^\s"]*)', raw):
         props[m.group(1) or m.group(3)] = m.group(2) if m.group(1) else m.group(4)
@@ -277,7 +279,7 @@ def effective_surefire(src_root, mod, workflow_props=None, profile=None):
     """-> {"excludes": [patterns], "includes": [patterns], "groups": {tags}, "only_groups": {tags},
     "property_excludes": {patterns}, "excludes_source": "module"|"root",
     "excludes_configured": bool} for the test run of module `mod` in CI: with no -P, or, when
-    `profile` names one, with that profile of the root and module poms. A profile the CI variable
+    `profile` names one or a set of them, with those profiles of the root and module poms. A profile the CI variable
     activates applies its properties. ${property} values come from the workflow's -D arguments, then
     active profiles, then the module's properties, then the root's. property_excludes are the
     excludes that came from a ${property}. A comma-separated pattern is split."""
@@ -287,8 +289,10 @@ def effective_surefire(src_root, mod, workflow_props=None, profile=None):
     mod_path = Path(src_root) / mod / "pom.xml"
     mod_el = parse_xml(mod_path) if mod != "." and mod_path.is_file() else None
 
+    wanted = {profile} if isinstance(profile, str) else set(profile or ())
+
     def chosen(pom_root):
-        return [pr for pr in profiles_of(pom_root) if profile and profile_id(pr) == profile]
+        return [pr for pr in profiles_of(pom_root) if profile_id(pr) in wanted]
 
     def properties(pom_root):
         props = pom_properties(pom_root) if pom_root is not None else {}
