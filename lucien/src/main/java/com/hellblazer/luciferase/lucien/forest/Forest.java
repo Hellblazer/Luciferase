@@ -286,8 +286,9 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * entities only from the unit cube at the origin regardless of the
      * caller's actual query (Luciferase-lgs).
      * <p>
-     * An entity a direct write of a tree's entity manager moved is not in the nodes around its position, nor counted in
-     * the tree's global bounds, so each tree's such entities are tested whatever its bounds and nodes say.
+     * Every tree's index is asked, whatever the tree's global bounds say: only the forest's own managers keep those. An
+     * entity a direct write of a tree's entity manager moved is not in the nodes around its position, so each tree's
+     * such entities are tested too.
      * <p>
      * Results are deduplicated across trees by entity ID. Currently supports
      * {@link Spatial.Cube}, {@link Spatial.Sphere}, {@link Spatial.aabb},
@@ -303,7 +304,6 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
         for (var tree : treeMap.values()) {
             var spatialIndex = tree.getSpatialIndex();
-            var bounds = tree.getGlobalBounds();
             Consumer<ID> test = id -> {
                 if (!seen.add(id)) {
                     return;
@@ -315,14 +315,6 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
             };
 
             spatialIndex.getEntityManager().entitiesAwayFromNodes().forEach(test);
-
-            // Quick AABB-vs-AABB overlap check; if the tree has no explicit
-            // global bounds (e.g. unbounded / not yet computed), skip the
-            // pre-filter and query the index directly.
-            if (bounds != null && !regionOverlapsBounds(region, bounds)) {
-                continue;
-            }
-
             spatialIndex.bounding(region).forEach(node -> node.entityIds().forEach(test));
         }
 
@@ -403,7 +395,9 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
     
     /**
-     * Route a query to the appropriate trees based on spatial bounds.
+     * Route a query to the appropriate trees based on their global bounds; a tree that holds entities and has none is
+     * taken too. The bounds are what the forest's own managers have stamped and grown: an entity written through a
+     * tree's index does not grow them, so the forest's queries ask every tree instead.
      *
      * @param queryBounds the spatial bounds of the query
      * @return stream of trees that potentially contain relevant data
@@ -412,7 +406,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         return treeMap.values().stream()
             .filter(tree -> {
                 var treeBounds = tree.getGlobalBounds();
-                return treeBounds != null && boundsOverlap(queryBounds, treeBounds);
+                return treeBounds == null ? tree.getSpatialIndex().entityCount() > 0
+                                          : boundsOverlap(queryBounds, treeBounds);
             });
     }
     
@@ -618,23 +613,6 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         totalEntityCount.set(count);
     }
     
-    private boolean regionOverlapsBounds(Spatial region, EntityBounds bounds) {
-        // AABB-vs-AABB overlap test using VolumeBounds.from which dispatches per
-        // Spatial subclass (cube, sphere, aabb, parallelepiped, tetrahedron).
-        // Previously: only Spatial.Cube was handled, others fell through to
-        // 'return true' which over-fetched but was at least safe; this version
-        // tightens the prune for all known shapes.
-        var rv = VolumeBounds.from(region);
-        if (rv == null) {
-            return true;  // Unknown shape — conservative
-        }
-        var min = bounds.getMin();
-        var max = bounds.getMax();
-        return rv.maxX() >= min.x && rv.minX() <= max.x
-            && rv.maxY() >= min.y && rv.minY() <= max.y
-            && rv.maxZ() >= min.z && rv.minZ() <= max.z;
-    }
-
 
     private boolean boundsOverlap(EntityBounds bounds1, EntityBounds bounds2) {
         var min1 = bounds1.getMin();

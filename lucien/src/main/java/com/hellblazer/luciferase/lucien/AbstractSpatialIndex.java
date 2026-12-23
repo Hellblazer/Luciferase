@@ -3324,7 +3324,9 @@ implements SpatialIndex<Key, ID, Content>,
     // ========================================
     
     /**
-     * Called after bulk insertions to trigger ghost updates if enabled.
+     * Called after bulk insertions to trigger ghost updates if enabled. A parallel insert's regions call it holding
+     * the index's write lock, so that a failed update rolls its region back unseen: an override must not wait for
+     * another thread that takes that lock.
      */
     protected void triggerGhostUpdateAfterBulkInsert() {
         ghost.triggerGhostUpdateAfterBulkInsert();

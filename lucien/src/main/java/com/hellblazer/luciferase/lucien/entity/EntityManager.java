@@ -208,7 +208,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * record of an entity that is away already is kept.
      *
      * @param entityId the entity ID
-     * @param content  the content to store
+     * @param content  the content of a new entity; an entity already held keeps the content it has
      * @param position the entity position
      * @param bounds   optional entity bounds
      * @return the created or updated entity

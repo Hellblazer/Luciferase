@@ -17,7 +17,6 @@
 package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.lucien.*;
-import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -129,24 +128,13 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      * @return list of entities within the radius
      */
     public List<ID> findEntitiesWithinDistance(Point3f center, float radius) {
-        var bounds = new EntityBounds(
-            new Point3f(center.x - radius, center.y - radius, center.z - radius),
-            new Point3f(center.x + radius, center.y + radius, center.z + radius)
-        );
-        
-        // Route query to relevant trees, and to any tree holding an entity a direct write moved: such an entity is not
-        // counted in its tree's global bounds
-        var routed = forest.routeQuery(bounds).collect(Collectors.toSet());
-        var relevantTrees = forest.getAllTrees()
-                                  .stream()
-                                  .filter(tree -> routed.contains(tree)
-                                  || !tree.getSpatialIndex().getEntityManager().entitiesAwayFromNodes().isEmpty())
-                                  .collect(Collectors.toList());
-        
+        // Every tree's index is asked: a tree's global bounds do not follow what is written through its index
+        var relevantTrees = forest.getAllTrees();
+
         if (relevantTrees.isEmpty()) {
             return Collections.emptyList();
         }
-        
+
         // Use parallel processing if enough trees
         if (relevantTrees.size() >= config.getMinTreesForParallel()) {
             return findEntitiesWithinDistanceParallel(center, radius, relevantTrees);
@@ -267,11 +255,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
             
             // Collect results
             for (var future : futures) {
-                try {
-                    visibleWithDistance.addAll(future.get());
-                } catch (InterruptedException | ExecutionException e) {
-                    log.error("Error in parallel frustum culling", e);
-                }
+                visibleWithDistance.addAll(joined(future));
             }
         } else {
             // Sequential collection
@@ -387,16 +371,12 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         var allCandidates = new PriorityQueue<EntityDistance<ID>>(maxHeapComparator());
         
         for (var future : futures) {
-            try {
-                var treeCandidates = future.get();
-                for (var candidate : treeCandidates) {
-                    allCandidates.offer(candidate);
-                    if (allCandidates.size() > k) {
-                        allCandidates.poll();
-                    }
+            var treeCandidates = joined(future);
+            for (var candidate : treeCandidates) {
+                allCandidates.offer(candidate);
+                if (allCandidates.size() > k) {
+                    allCandidates.poll();
                 }
-            } catch (InterruptedException | ExecutionException e) {
-                log.error("Error in parallel k-NN search", e);
             }
         }
         
@@ -453,11 +433,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         // Collect results
         var results = new HashSet<ID>();
         for (var future : futures) {
-            try {
-                results.addAll(future.get());
-            } catch (InterruptedException | ExecutionException e) {
-                log.error("Error in parallel range query", e);
-            }
+            results.addAll(joined(future));
         }
         
         return new ArrayList<>(results);
@@ -490,11 +466,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         var allIntersections = new ArrayList<SpatialIndex.RayIntersection<ID, Content>>();
         
         for (var future : futures) {
-            try {
-                allIntersections.addAll(future.get());
-            } catch (InterruptedException | ExecutionException e) {
-                log.error("Error in parallel ray intersection", e);
-            }
+            allIntersections.addAll(joined(future));
         }
         
         Collections.sort(allIntersections);
@@ -525,16 +497,28 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         var visibleEntities = new HashSet<ID>();
         
         for (var future : futures) {
-            try {
-                visibleEntities.addAll(future.get());
-            } catch (InterruptedException | ExecutionException e) {
-                log.error("Error in parallel frustum culling", e);
-            }
+            visibleEntities.addAll(joined(future));
         }
         
         return new ArrayList<>(visibleEntities);
     }
     
+    /**
+     * The answer of one tree's part of a parallel query. A failure is thrown as the tree threw it, so that the query does
+     * not answer from the other trees alone. The wait ignores interrupts and leaves the interrupt status set.
+     */
+    private static <T> T joined(CompletableFuture<T> future) {
+        try {
+            return future.join();
+        } catch (CompletionException e) {
+            switch (e.getCause()) {
+                case RuntimeException cause -> throw cause;
+                case Error cause -> throw cause;
+                default -> throw e;
+            }
+        }
+    }
+
     /**
      * Helper class for entity distance tracking.
      */

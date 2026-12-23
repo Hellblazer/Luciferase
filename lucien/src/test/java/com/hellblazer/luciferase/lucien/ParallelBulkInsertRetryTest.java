@@ -150,22 +150,56 @@ class ParallelBulkInsertRetryTest {
     }
 
     /**
-     * Regions take the lock in turn, so most of them wait behind their siblings far longer than the lock timeout. While
-     * the call is getting somewhere none of them is given up.
+     * Regions take the lock in turn, so most of them wait behind their siblings, however long those take. While a region
+     * is storing, none is given up. The executor keeps the tasks: the caller's first wait starts another region than the
+     * one awaited, which does not end until three waits have timed out.
      */
     @Test
-    void aRegionWaitingBehindItsSiblingsIsNotGivenUp() throws InterruptedException {
+    void aRegionWaitingBehindItsSiblingsIsNotGivenUp() throws Exception {
+        var begun = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
         var index = index(() -> {
-            var id = nextId();
-            if (id.getValue() % 50 == 1) {
-                sleep(600); // each region of 50 takes longer to store than the timeout
+            begun.countDown();
+            await(release);
+            return nextId();
+        }, 5_000);
+        index.configureParallelOperations(config(5_000).withBatchSize(50).withWorkStealing(false));
+        var tasks = new CopyOnWriteArrayList<FutureTask<?>>();
+        var waits = new AtomicInteger();
+        replacePool(index, pool -> new ForwardingExecutor(pool) {
+            @Override
+            protected <T> RunnableFuture<T> newTaskFor(Callable<T> callable) {
+                return new FutureTask<T>(callable) {
+                    @Override
+                    public T get(long timeout, TimeUnit unit)
+                    throws InterruptedException, ExecutionException, TimeoutException {
+                        var wait = waits.incrementAndGet();
+                        if (wait == 1) {
+                            var awaited = this;
+                            pool.execute(tasks.stream().filter(task -> task != awaited).findFirst().orElseThrow());
+                            await(begun);
+                        }
+                        if (wait <= 3) {
+                            throw new TimeoutException("scripted");
+                        }
+                        if (wait == 4) {
+                            release.countDown();
+                            tasks.forEach(pool::execute); // a task that is running or has run does not run again
+                        }
+                        return get();
+                    }
+                };
             }
-            return id;
-        }, 500);
-        index.configureParallelOperations(config(500).withBatchSize(50));
+
+            @Override
+            public void execute(Runnable task) {
+                tasks.add((FutureTask<?>) task);
+            }
+        });
 
         var result = index.insertBatchParallel(positions(), contents(), LEVEL);
 
+        assertTrue(waits.get() >= 4, "the waits timed out");
         assertEquals(List.of(), result.getFailedInputs());
         assertEquals(List.of(), result.getErrors());
         drain(index);
@@ -390,14 +424,21 @@ class ParallelBulkInsertRetryTest {
     void aRegionWaitingForAnotherThreadsLockIsWaitedFor() throws Exception {
         var monitor = new Object();
         var held = new CountDownLatch(1);
-        var begun = new CountDownLatch(1);
+        var isBlocked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
         var blocked = new AtomicReference<Thread>();
-        var index = index(this::nextId, 100);
-        index.configureParallelOperations(config(100).withBatchSize(COUNT).withWorkStealing(false)); // one region
-        submitAfterARegionHasBegun(index, begun);
+        var index = index(this::nextId, 5_000);
+        index.configureParallelOperations(config(5_000).withBatchSize(COUNT).withWorkStealing(false)); // one region
+        var timeouts = new AtomicInteger(3);
+        replacePool(index, pool -> new ForwardingExecutor(pool) {
+            @Override
+            protected <T> RunnableFuture<T> newTaskFor(Callable<T> callable) {
+                // each wait ends with the region blocked
+                return timingOut(callable, timeouts, () -> await(isBlocked), release);
+            }
+        });
         index.getEntityManager().addChangeListener(id -> {
             blocked.compareAndSet(null, Thread.currentThread());
-            begun.countDown();
             synchronized (monitor) {
                 Thread.onSpinWait();
             }
@@ -408,7 +449,8 @@ class ParallelBulkInsertRetryTest {
                 while (blocked.get() == null || blocked.get().getState() != Thread.State.BLOCKED) {
                     Thread.yield();
                 }
-                sleep(1_000); // several of the caller's waits end while the region is blocked
+                isBlocked.countDown();
+                await(release);
             }
         });
         await(held);
@@ -416,6 +458,7 @@ class ParallelBulkInsertRetryTest {
         var result = index.insertBatchParallel(positions(), contents(), LEVEL);
         join(holder);
 
+        assertTrue(timeouts.get() <= 0, "the waits timed out");
         assertEquals(List.of(), result.getFailedInputs());
         drain(index);
         assertEquals(COUNT, index.entityCount(), "each input once");
@@ -598,6 +641,26 @@ class ParallelBulkInsertRetryTest {
         }
     }
 
+    /**
+     * A task whose first {@code timeouts} timed waits time out at once; the next one opens {@code release} and waits
+     * without a timeout. Every timed wait runs {@code before} first.
+     */
+    private static <T> FutureTask<T> timingOut(Callable<T> callable, AtomicInteger timeouts, Runnable before,
+                                               CountDownLatch release) {
+        return new FutureTask<T>(callable) {
+            @Override
+            public T get(long timeout, TimeUnit unit)
+            throws InterruptedException, ExecutionException, TimeoutException {
+                before.run();
+                if (timeouts.getAndDecrement() > 0) {
+                    throw new TimeoutException("scripted");
+                }
+                release.countDown();
+                return get();
+            }
+        };
+    }
+
     /** Replaces the fixed pool of the index's parallel operations. */
     private static void replacePool(Octree<LongEntityID, String> index, UnaryOperator<ExecutorService> replacement)
     throws Exception {
@@ -631,14 +694,6 @@ class ParallelBulkInsertRetryTest {
     private static void await(CountDownLatch latch) {
         try {
             assertTrue(latch.await(30, TimeUnit.SECONDS), "latch");
-        } catch (InterruptedException e) {
-            throw new AssertionError(e);
-        }
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
         } catch (InterruptedException e) {
             throw new AssertionError(e);
         }
