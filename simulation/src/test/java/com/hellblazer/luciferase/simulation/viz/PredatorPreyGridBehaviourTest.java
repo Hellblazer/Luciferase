@@ -152,9 +152,9 @@ class PredatorPreyGridBehaviourTest {
      * does: the default configuration with seeds 42, 1 and 2, to tick 1,300, each on a thread of its own (a run is
      * single-threaded and shares nothing with another). The splits of the first hundred ticks are the spawned groups
      * being too big for one bubble; what follows is the animals' doing. One seed gives from 2 to 8 events, too few to
-     * judge a rate by; the three together gave 11 splits and 10 collapses when this was written, so the floors, 12
+     * judge a rate by; the three together give 8 splits and 9 collapses with hunters taking prey, so the floors, 12
      * events of which 6 are collapses, leave room for a change that reshuffles the run and fail a rate that has
-     * halved (10 events, 5 collapses). {@link PredatorPreyGridOracleLongTest} holds the whole rate against main's,
+     * halved (8 or 9 events, 4 or 5 collapses). {@link PredatorPreyGridOracleLongTest} holds the whole rate against main's,
      * over four seeds, under the long profile.
      */
     @Test
