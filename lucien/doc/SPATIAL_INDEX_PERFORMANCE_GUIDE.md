@@ -66,7 +66,8 @@ Parallel loading suits large batches. Measure the crossover for your entity coun
 
 - `entitiesInRegion(Spatial.Cube region)` returns the IDs of entities inside a cube.
 - `kNearestNeighbors(Point3f, int k, float maxDistance)` returns the k nearest entities within a distance bound.
-- `boundedBy(Spatial)` returns a stream of `SpatialNode` values for nodes that overlap a region.
+- `boundedBy(Spatial)` returns a stream of `SpatialNode` values for the nodes wholly inside a volume.
+- `bounding(Spatial)` returns a stream of `SpatialNode` values for the nodes that meet a volume.
 
 `TetreeRegionCache.precomputeRegion(VolumeBounds, byte level)` fills the Tetree region cache for one level. `Tetree` calls it internally. The method is not a public entry point on `Tetree`.
 

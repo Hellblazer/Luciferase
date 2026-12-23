@@ -198,7 +198,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     }
 
     /**
-     * Create or update an entity
+     * Create or update an entity. This writes the manager only: an entity an index holds is not moved between its
+     * nodes, so one whose position changes is recorded as away from them, from before the new position is written. The
+     * record of an entity that is away already is kept.
      *
      * @param entityId the entity ID
      * @param content  the content to store
@@ -208,19 +210,20 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      */
     public Entity<Key, Content> createOrUpdateEntity(ID entityId, Content content, Point3f position,
                                                      EntityBounds bounds) {
-        var held = entities.get(entityId);
-        var moved = held != null && !held.getLocations().isEmpty() && !held.getPosition().equals(position);
-        // This write files the entity nowhere, so one that was away from its nodes still is
-        var wasAway = awayFromNodes.contains(entityId);
-        var entity = fileEntity(entityId, content, position, bounds);
-        if (wasAway || moved) {
-            markAwayFromNodes(entityId);
-        }
-        return entity;
+        return writeEntity(entityId, content, position, bounds, false);
     }
 
     /** {@link #createOrUpdateEntity} for the index, which files the entity in the nodes of the position it gives. */
     Entity<Key, Content> fileEntity(ID entityId, Content content, Point3f position, EntityBounds bounds) {
+        return writeEntity(entityId, content, position, bounds, true);
+    }
+
+    /**
+     * The write of {@link #createOrUpdateEntity} and {@link #fileEntity}; {@code filed} says that the caller files the
+     * entity in the nodes of {@code position}, which alone ends the record that it is away from them.
+     */
+    private Entity<Key, Content> writeEntity(ID entityId, Content content, Point3f position, EntityBounds bounds,
+                                             boolean filed) {
         if (bounds != null) {
             anyBounds = true;
         }
@@ -230,15 +233,25 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         }
         var entity = entities.get(entityId);
         boolean isNew = (entity == null);
-        // Before the position is written: a direct write that comes between then records the entity again
-        awayFromNodes.remove(entityId);
 
         if (isNew) {
+            if (filed) {
+                awayFromNodes.remove(entityId);
+            }
             entity = bounds != null ? new Entity<>(content, position, bounds) : new Entity<>(content, position);
             entities.put(entityId, entity);
         } else {
-            // Update existing entity
-            entity.setPosition(position);
+            // The record and the position change together, under the monitor every writer of a position takes: an
+            // index move comes before both or after both. A rewrite that finds the position it gives already there
+            // leaves the record as it is; any other has not filed the entity where it puts it.
+            synchronized (entity) {
+                if (filed) {
+                    awayFromNodes.remove(entityId);
+                } else if (!entity.getPosition().equals(position)) {
+                    recordAway(entityId);
+                }
+                entity.setPosition(position);
+            }
             if (bounds != null) {
                 entity.setBounds(bounds);
             }
@@ -502,14 +515,15 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         if (entity == null) {
             throw new IllegalArgumentException("Entity not found: " + entityId);
         }
-        // An index move drops the record before it writes, so that a direct write coming between records it again. A
-        // direct write records after it writes.
-        if (!away) {
-            awayFromNodes.remove(entityId);
-        }
-        entity.setPosition(newPosition);
-        if (away) {
-            recordAway(entityId);
+        // As in writeEntity: the record and the position change together, so that a direct write and an index move
+        // cannot come between each other's two steps
+        synchronized (entity) {
+            if (away) {
+                recordAway(entityId);
+            } else {
+                awayFromNodes.remove(entityId);
+            }
+            entity.setPosition(newPosition);
         }
         changed(entityId);
 

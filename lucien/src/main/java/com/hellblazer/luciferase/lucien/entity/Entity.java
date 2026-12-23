@@ -190,9 +190,13 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     }
 
     /**
-     * Update the entity's position
+     * Update the entity's position. Synchronized on this entity: {@code EntityManager} holds that monitor to change the
+     * position together with the record of whether the entity is in the nodes of it, and {@code DsocController} holds
+     * it while it applies a deferred move, so that a write made during the apply waits for it and is not overwritten by
+     * the older move. Lock order: an index's write lock, then this monitor, which is otherwise the innermost but for
+     * the manager's away record.
      */
-    public void setPosition(Point3f newPosition) {
+    public synchronized void setPosition(Point3f newPosition) {
         this.position = new Point3f(newPosition);
         POSITION_VERSION.incrementAndGet(this);
     }

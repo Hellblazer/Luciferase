@@ -190,6 +190,19 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         return false;
     }
 
+    /**
+     * The cells that meet or touch the box. The range query over-includes, which the collision queries built on it rely
+     * on, so the cut to the box is made here and not in it. It is asked to reach a step below the box, since a cell that
+     * only touches the box from below is outside the range of the box's own corners.
+     */
+    @Override
+    protected Stream<Map.Entry<MortonKey, SpatialNodeImpl<ID>>> boundingCandidates(VolumeBounds box) {
+        var reach = new VolumeBounds(Math.nextDown(box.minX()), Math.nextDown(box.minY()), Math.nextDown(box.minZ()),
+                                     box.maxX(), box.maxY(), box.maxZ());
+        return spatialRangeQuery(reach, true).filter(
+        entry -> isCubeMeeting((Spatial.Cube) getNodeBounds(entry.getKey()), box));
+    }
+
     @Override
     protected boolean doesPlaneIntersectNode(MortonKey nodeIndex, Plane3D plane) {
         var cube = getCubeFromIndex(nodeIndex);
@@ -549,7 +562,7 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
     protected boolean isNodeContainedInVolume(MortonKey mortonIndex, Spatial volume) {
         var nodeBounds = getNodeBounds(mortonIndex);
         if (nodeBounds instanceof Spatial.Cube cube) {
-            return isCubeContainedInVolume(cube, volume);
+            return isCubeContainedIn(cube, volume);
         }
         return false;
     }
@@ -629,35 +642,6 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         };
     }
 
-    boolean isCubeContainedInVolume(Spatial.Cube cube, Spatial volume) {
-        return switch (volume) {
-            case Spatial.Cube other ->
-            cube.originX() >= other.originX() && cube.originY() >= other.originY() && cube.originZ() >= other.originZ()
-            && cube.originX() + cube.extent() <= other.originX() + other.extent()
-            && cube.originY() + cube.extent() <= other.originY() + other.extent()
-            && cube.originZ() + cube.extent() <= other.originZ() + other.extent();
-
-            case Spatial.Sphere sphere -> {
-                // Check all 8 corners of the cube
-                for (var i = 0; i < OCTREE_CHILDREN; i++) {
-                    var x = cube.originX() + ((i & 1) != 0 ? cube.extent() : 0);
-                    var y = cube.originY() + ((i & 2) != 0 ? cube.extent() : 0);
-                    var z = cube.originZ() + ((i & 4) != 0 ? cube.extent() : 0);
-
-                    var dx = x - sphere.centerX();
-                    var dy = y - sphere.centerY();
-                    var dz = z - sphere.centerZ();
-
-                    if ((dx * dx + dy * dy + dz * dz) > (sphere.radius() * sphere.radius())) {
-                        yield false;
-                    }
-                }
-                yield true;
-            }
-
-            default -> false; // Conservative: exclude for other volume types
-        };
-    }
 
     /**
      * Helper method to add intersecting child nodes to the traversal queue

@@ -19,8 +19,8 @@ All methods are declared on `AbstractSpatialIndex` in `lucien/src/main/java/com/
 | `insertBatchWithSpanning(List<EntityBounds> bounds, List<Content> contents, byte level)` | `List<ID>` | Entities may span several nodes |
 | `insertBatchParallel(List<Point3f> positions, List<Content> contents, byte level)` | `ParallelBulkOperations.ParallelOperationResult<ID>` | Declares `throws InterruptedException` |
 
-`ParallelOperationResult` has `getInsertedIds()`, `getErrors()`, `hasErrors()`, `getStatistics()`, `getTimings()`,
-`getTotalTime()` and `getThroughput()`.
+`ParallelOperationResult` has `getInsertedIds()`, `getFailedInputs()`, `getErrors()`, `hasErrors()`,
+`getStatistics()`, `getTimings()`, `getTotalTime()` and `getThroughput()`.
 
 ```java
 List<Point3f> positions = new ArrayList<>();
@@ -41,6 +41,22 @@ if (result.hasErrors()) {
     log.warn("{} errors during parallel insert", result.getErrors().size());
 }
 ```
+
+An `insertBatch` that throws stores nothing: it takes out what it had stored, and so does each region of a parallel
+insert. `insertBatchWithSpanning` and `insertAll` do not. `getFailedInputs()` lists the positions in the input of the entities that were not inserted, whether or not the
+index tracks ids. None of them is in the index, so they can be inserted again.
+
+A parallel insert of fewer than `threadCount * taskThreshold` inputs is one `insertBatch` call on the calling thread,
+which waits for the index's lock however long it takes. The lock timeout (`ParallelConfig.withLockTimeout`) does not
+apply to it. A larger batch is split into regions. A region that has not begun to store is given up, and stores nothing,
+when the call has made no progress for the lock timeout, that is, none of its regions stored or finished. A region that
+has begun is waited for without a timeout.
+
+An interrupt of the caller gives up the regions that have not begun, waits for those that have, and leaves the thread's
+interrupt status set. `insertBatchParallel` declares `InterruptedException` but does not throw it.
+
+For a batch split into regions, change listeners run on the pool's threads, so a caller that holds a monitor which a
+change listener also takes will hang.
 
 ## Configuration
 

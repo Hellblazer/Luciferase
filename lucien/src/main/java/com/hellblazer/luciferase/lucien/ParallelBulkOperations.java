@@ -24,8 +24,11 @@ import org.slf4j.LoggerFactory;
 import javax.vecmath.Point3f;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * High-performance parallel bulk operations for spatial indices. Implements concurrent processing with optimized
@@ -126,7 +129,25 @@ implements AutoCloseable {
     }
 
     /**
-     * Perform parallel bulk insertion with optimized batch operations
+     * Perform parallel bulk insertion with optimized batch operations.
+     *
+     * <p>A batch of fewer than {@code threadCount * taskThreshold} inputs is stored by one
+     * {@link AbstractSpatialIndex#insertBatch} call on the calling thread, which waits for the index's lock however
+     * long it takes: the lock timeout does not apply to it. A larger batch is split into regions stored on the pool. A
+     * region that has not begun to store is given up, and stores nothing, when the call has made no progress for the
+     * lock timeout: none of its regions storing or finishing. A region that has begun cannot be stopped and is waited
+     * for without a timeout.
+     *
+     * <p>A region, or a small batch, that fails stores nothing ({@code insertBatch} takes out what it had stored), so
+     * the inputs of {@link ParallelOperationResult#getFailedInputs()} are not in the index and can be inserted again.
+     *
+     * <p>An interrupt of the caller gives up every region that has not begun; those that have begun are still waited
+     * for, and the thread's interrupt status is left set. The method declares {@link InterruptedException} but does
+     * not throw it: the result says what was stored.
+     *
+     * <p>For a batch split into regions, change listeners run on the pool's threads. A caller that holds a monitor
+     * which a change listener also takes will hang: the region that is storing waits for the monitor, and the call
+     * waits for the region.
      */
     public ParallelOperationResult<ID> insertBatchParallel(List<Point3f> positions, List<Content> contents, byte level)
     throws InterruptedException {
@@ -141,6 +162,7 @@ implements AutoCloseable {
         Map<String, Integer> statistics = new ConcurrentHashMap<>();
         List<Exception> errors = Collections.synchronizedList(new ArrayList<>());
         List<ID> allInsertedIds = Collections.synchronizedList(new ArrayList<>());
+        var failedInputs = new ArrayList<Integer>();
 
         // For small datasets, use single-threaded batch insertion
         if (positions.size() < config.getThreadCount() * config.getTaskThreshold()) {
@@ -157,9 +179,10 @@ implements AutoCloseable {
             } catch (Exception e) {
                 errors.add(e);
                 allInsertedIds.addAll(Collections.nCopies(positions.size(), null));
+                IntStream.range(0, positions.size()).forEach(failedInputs::add);
             }
             timings.put("total", clock.currentTimeMillis() - startTime);
-            return new ParallelOperationResult<>(allInsertedIds, timings, statistics, errors);
+            return new ParallelOperationResult<>(allInsertedIds, timings, statistics, errors, failedInputs);
         }
 
         try {
@@ -176,7 +199,7 @@ implements AutoCloseable {
 
             // Phase 3: Parallel batch insertion with coarse-grained locking
             long insertionStart = clock.currentTimeMillis();
-            insertPartitionsParallel(partitionedEntities, level, allInsertedIds, errors);
+            insertPartitionsParallel(partitionedEntities, level, allInsertedIds, failedInputs, errors);
             timings.put("insertion", clock.currentTimeMillis() - insertionStart);
 
             // Collect statistics
@@ -188,14 +211,15 @@ implements AutoCloseable {
 
         } catch (Exception e) {
             errors.add(e);
-            if (allInsertedIds.isEmpty()) {
+            if (allInsertedIds.isEmpty() && failedInputs.isEmpty()) {
                 allInsertedIds.addAll(Collections.nCopies(positions.size(), null));
+                IntStream.range(0, positions.size()).forEach(failedInputs::add);
             }
         }
 
         timings.put("total", clock.currentTimeMillis() - startTime);
 
-        return new ParallelOperationResult<>(allInsertedIds, timings, statistics, errors);
+        return new ParallelOperationResult<>(allInsertedIds, timings, statistics, errors, failedInputs);
     }
 
     /**
@@ -361,48 +385,137 @@ implements AutoCloseable {
     }
 
     /**
-     * Insert partitions in parallel with region-based locking
+     * Insert partitions in parallel with region-based locking. A region that has not begun to store is given up when
+     * the call makes no progress for the lock timeout, and stores nothing; one that has begun cannot be stopped and is
+     * waited for. Either way, what the caller is told about a region does not change after the call returns.
      */
     private void insertPartitionsParallel(
     Map<Key, List<BulkOperationProcessor.SfcEntity<Key, Content>>> partitionedEntities, byte level,
-    List<ID> allInsertedIds, List<Exception> errors) throws InterruptedException {
+    List<ID> allInsertedIds, List<Integer> failedInputs, List<Exception> errors) throws InterruptedException {
 
         ExecutorService executor = getExecutor();
 
         var regions = List.copyOf(partitionedEntities.entrySet());
-        var futures = regions.parallelStream().map(entry -> {
-            var regionId = entry.getKey();
-            List<BulkOperationProcessor.SfcEntity<Key, Content>> entities = entry.getValue();
+        // Set once for each region, by its task when it begins to store or by the caller when it gives the region up
+        var claims = Stream.generate(AtomicBoolean::new).limit(regions.size()).toList();
+        var progress = new Progress(new AtomicInteger(), new AtomicInteger());
+        var futures = IntStream.range(0, regions.size()).parallel().<Future<List<ID>>>mapToObj(region -> {
+            var regionId = regions.get(region).getKey();
+            List<BulkOperationProcessor.SfcEntity<Key, Content>> entities = regions.get(region).getValue();
+            var claim = claims.get(region);
 
-            return executor.submit(() -> insertRegionEntities(regionId, entities, level));
+            try {
+                return executor.submit(() -> insertUnlessGivenUp(claim, progress, regionId, entities, level));
+            } catch (RejectedExecutionException e) {
+                // The pool was shut down under this call: this region stores nothing, those submitted still do
+                return CompletableFuture.failedFuture(e);
+            }
         }).collect(Collectors.toList());
 
         // Collect results, each id at the place its entity had in the input; a failed region leaves its places null
         var byInput = new ArrayList<ID>(Collections.<ID>nCopies(
         regions.stream().mapToInt(entry -> entry.getValue().size()).sum(), null));
         var failed = false;
+        var untracked = false;
         for (int region = 0; region < futures.size(); region++) {
+            var entities = regions.get(region).getValue();
             try {
-                List<ID> regionIds = futures.get(region).get(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
-                var entities = regions.get(region).getValue();
+                List<ID> regionIds = awaitRegion(futures.get(region), claims.get(region), progress);
+                // A region has inputs, so none of their ids means that the index does not track them
+                untracked |= regionIds.isEmpty();
                 for (int i = 0; i < regionIds.size(); i++) {
                     byInput.set(entities.get(i).originalIndex, regionIds.get(i));
                 }
-            } catch (ExecutionException | TimeoutException e) {
+            } catch (ExecutionException | TimeoutException | InterruptedException e) {
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt(); // the regions not yet begun are given up in turn
+                }
                 failed = true;
-                var entities = regions.get(region).getValue();
+                entities.forEach(entity -> failedInputs.add(entity.originalIndex));
                 var message = "Region " + regions.get(region).getKey() + " of " + entities.size() + " inputs, from input "
-                + entities.getFirst().originalIndex + ", " + (e instanceof TimeoutException
-                                                              ? "did not finish in " + config.getLockTimeoutMs()
-                                                              + " ms (it is not stopped and may still store them)"
-                                                              : "failed");
+                + entities.getFirst().originalIndex + ", " + switch (e) {
+                    case TimeoutException t -> "did not begin, and no region stored or finished in "
+                    + config.getLockTimeoutMs() + " ms (it was given up and stores nothing)";
+                    case InterruptedException i -> "was given up when the caller was interrupted (it stores nothing)";
+                    default -> "failed (it stores nothing)";
+                };
                 log.error(message, e);
                 errors.add(new RuntimeException(message, e));
             }
         }
-        // With ids not tracked (the stack builder's trackInsertedIds off) there are none to place
-        if (failed || byInput.stream().anyMatch(Objects::nonNull)) {
+        Collections.sort(failedInputs);
+        // With ids not tracked (the stack builder's trackInsertedIds off) there are none to place: a list of nulls
+        // would say that nothing was inserted
+        if (!untracked && (failed || byInput.stream().anyMatch(Objects::nonNull))) {
             allInsertedIds.addAll(byInput);
+        }
+    }
+
+    /**
+     * The ids of a region, once it is known whether it is stored: see {@link #insertPartitionsParallel}. A region that
+     * has not begun is waited for as long as the call makes progress.
+     */
+    private List<ID> awaitRegion(Future<List<ID>> future, AtomicBoolean claim, Progress progress)
+    throws ExecutionException, TimeoutException, InterruptedException {
+        while (true) {
+            var ended = progress.ended().get();
+            try {
+                return future.get(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                // Another region storing now, or one that ended during the wait: this one is waiting its turn
+                if (!claim.get() && (progress.storing().get() > 0 || progress.ended().get() != ended)) {
+                    continue;
+                }
+                if (claim.compareAndSet(false, true)) {
+                    throw e;
+                }
+            } catch (InterruptedException e) {
+                if (claim.compareAndSet(false, true)) {
+                    throw e;
+                }
+                Thread.currentThread().interrupt();
+            }
+            return awaitBegunRegion(future);
+        }
+    }
+
+    /** Waits for a region that is storing. An interrupt does not end the wait; it is left set for the caller. */
+    private List<ID> awaitBegunRegion(Future<List<ID>> future) throws ExecutionException {
+        var interrupted = false;
+        try {
+            while (true) {
+                try {
+                    return future.get();
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private List<ID> insertUnlessGivenUp(AtomicBoolean claim, Progress progress, Key regionId,
+                                         List<BulkOperationProcessor.SfcEntity<Key, Content>> entities, byte level) {
+        // The write lock is what a region waits for, so it claims itself only once it holds it: until then the caller
+        // can give it up. It keeps the lock through the insert, so a region that has claimed itself waits for no one.
+        var writeLock = spatialIndex.lock.writeLock();
+        writeLock.lock();
+        try {
+            if (!claim.compareAndSet(false, true)) {
+                return List.of();
+            }
+            progress.storing().incrementAndGet();
+            try {
+                return insertRegionEntities(regionId, entities, level);
+            } finally {
+                progress.ended().incrementAndGet();
+                progress.storing().decrementAndGet();
+            }
+        } finally {
+            writeLock.unlock();
         }
     }
 
@@ -443,6 +556,10 @@ implements AutoCloseable {
 
         // Use the bulk processor's parallel preprocessing which already handles this efficiently
         return bulkProcessor.preprocessBatchParallel(positions, contents, level, true, config.getTaskThreshold());
+    }
+
+    /** The regions of one call that are storing now, and how many have ended, stored or failed. */
+    private record Progress(AtomicInteger storing, AtomicInteger ended) {
     }
 
     /**
@@ -486,6 +603,12 @@ implements AutoCloseable {
             return this;
         }
 
+        /**
+         * How long a parallel insert goes on without progress, none of its regions storing or finishing, before it
+         * gives up a region that has not begun to store: that is the case while another thread holds the index's lock.
+         * A region that has begun is waited for however long it takes. A batch below
+         * {@code threadCount * taskThreshold} is stored on the calling thread, which waits without a timeout.
+         */
         public ParallelConfig withLockTimeout(long timeoutMs) {
             this.lockTimeoutMs = Math.max(100, timeoutMs);
             return this;
@@ -526,13 +649,30 @@ implements AutoCloseable {
         private final Map<String, Long>    timings;
         private final Map<String, Integer> statistics;
         private final List<Exception>      errors;
+        private final List<Integer>        failedInputs;
 
         public ParallelOperationResult(List<ID> insertedIds, Map<String, Long> timings, Map<String, Integer> statistics,
                                        List<Exception> errors) {
+            this(insertedIds, timings, statistics, errors, List.of());
+        }
+
+        private ParallelOperationResult(List<ID> insertedIds, Map<String, Long> timings,
+                                        Map<String, Integer> statistics, List<Exception> errors,
+                                        List<Integer> failedInputs) {
             this.insertedIds = insertedIds;
             this.timings = timings;
             this.statistics = statistics;
             this.errors = errors;
+            this.failedInputs = Collections.unmodifiableList(failedInputs);
+        }
+
+        /**
+         * The positions in the input, ascending, of the entities that were not inserted, whether or not the index
+         * tracks ids. None of them is in the index, so they can be inserted again: a region that was given up never
+         * stored, and one that threw took out what it had stored.
+         */
+        public List<Integer> getFailedInputs() {
+            return failedInputs;
         }
 
         public List<Exception> getErrors() {
@@ -541,8 +681,9 @@ implements AutoCloseable {
 
         /**
          * The ids of an insert, in the order of its input: the i-th belongs to the i-th position. A {@code null} is an
-         * input whose insertion failed ({@link #getErrors()} says why). Empty when the index does not track ids and
-         * nothing failed.
+         * input that was not inserted ({@link #getErrors()} says why, {@link #getFailedInputs()} lists them), and every
+         * other id is that of an entity the insert stored. When the index does not track ids the list is empty, unless
+         * nothing at all was stored, where every place is null.
          */
         public List<ID> getInsertedIds() {
             return insertedIds;
