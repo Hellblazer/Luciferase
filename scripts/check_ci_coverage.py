@@ -439,9 +439,10 @@ UNRUN_GROUPS = [
      "-Pperformance and the weekly performance run execute them, and a plain build does not",
      ["render/src/test/java/com/hellblazer/luciferase/render/benchmark/Phase5a5BenchmarkTest.java"]),
     ("portal", "javafx",
-     "maven.yml excludes it from portal (no JavaFX toolkit on the runner); no profile or workflow runs these "
-     "classes, a local build does",
+     "maven.yml excludes it from portal (no JavaFX toolkit on the runner); no profile runs these classes, "
+     "weekly-javafx.yml runs them with -Dgroups=javafx on hellmini, and so does a local build",
      [_PORTAL + name + ".java" for name in (
+         "JavaFXTestBaseTest",
          "collision/CollisionDebugSystemTest", "collision/CollisionVisualizationTest",
          "esvt/renderer/ESVTGPURenderBridgeSettingsTest", "overlay/BeamMetricsOverlayTest",
          "overlay/CoherenceHeatmapPaneTest", "overlay/DispatchStatsPaneTest", "overlay/FrameTimePaneTest",
