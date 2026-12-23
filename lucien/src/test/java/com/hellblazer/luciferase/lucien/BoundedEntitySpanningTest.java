@@ -37,6 +37,9 @@ class BoundedEntitySpanningTest {
 
     private static final float WORLD = 1 << 16;
 
+    /** The most prisms one box is filed in. */
+    private static final int MOST_PRISMS = 16;
+
     enum Index {
         OCTREE(10), TETREE(10), SFC_ARRAY(10), PYRAMID(10), PRISM(5);
 
@@ -196,14 +199,17 @@ class BoundedEntitySpanningTest {
     }
 
     /**
-     * A box far larger than the cells of its level is filed in no more cells than the spanning policy lets one entity
-     * span, in coarser ones, and every query still finds it, also after the cells it is filed in have split.
+     * A box far larger than the cells of its level is filed in coarser ones, no more of them than the spanning policy
+     * lets one entity span, 16 on a prism index, and every query still finds it, also after the cells it is filed in
+     * have split.
      */
     @ParameterizedTest
     @EnumSource(Index.class)
     void aHugeBoxAtAFineLevelSpansABoundedNumberOfCellsAndIsFoundByEveryQuery(Index kind) {
         var index = kind.create(2);
-        var most = com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy.withSpanning().getMaxSpanNodes();
+        var most = kind == Index.PRISM ? MOST_PRISMS
+                                       : com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy.withSpanning()
+                                                                                                      .getMaxSpanNodes();
         // cells 64 wide in the cube indices, 32 in the prism index: the box holds more than 100,000 of them
         var fine = (byte) (kind == Index.PRISM ? 11 : 15);
         var bounds = new EntityBounds(new Point3f(1000, 1000, 1000), new Point3f(30_000, 3000, 1500));
@@ -280,7 +286,8 @@ class BoundedEntitySpanningTest {
 
     /**
      * The prisms that list a box are the ones it reaches: every prism it shares a volume with, and none it does not
-     * touch. The oracle separates each prism from the box along the box's axes and the triangle's edge normals.
+     * touch, at the finest level, up to the one asked for, at which the grid squares the box meets hold no more than 16
+     * prisms. The oracle separates each prism from the box along the box's axes and the triangle's edge normals.
      */
     @Test
     void aBoxIsListedInThePrismsItReaches() {
@@ -288,8 +295,11 @@ class BoundedEntitySpanningTest {
         byte level = 3;
         float size = world / (1 << level);
         var random = new Random(0x5eed);
-        var keys = cellsAt(world, level);
-        assertEquals(2 * (1 << level) * (1 << level) * (1 << level), keys.size());
+        var cellsAtLevel = new ArrayList<HashSet<PrismKey>>();
+        for (byte at = 0; at <= level; at++) {
+            cellsAtLevel.add(cellsAt(world, at));
+            assertEquals(2 << (3 * at), cellsAtLevel.get(at).size());
+        }
 
         var wrong = new ArrayList<String>();
         for (int i = 0; i < 40; i++) {
@@ -299,7 +309,9 @@ class BoundedEntitySpanningTest {
             for (int axis = 0; axis < 3; axis++) {
                 // half of them with faces on the faces of cells
                 var from = random.nextFloat() * world * 0.6f;
-                var extent = size * 2 + random.nextFloat() * world * 0.35f;
+                // every other pair small enough to stay at the level asked for
+                var extent = i % 4 < 2 ? size * 2 + random.nextFloat() * world * 0.35f
+                                       : size * (0.1f + 0.8f * random.nextFloat());
                 if (i % 2 == 0) {
                     from = size * (int) (from / size);
                     extent = size * (int) (extent / size);
@@ -313,6 +325,11 @@ class BoundedEntitySpanningTest {
 
             var listed = new HashSet<PrismKey>();
             index.nodes().filter(node -> node.entityIds().contains(id)).forEach(node -> listed.add(node.sfcIndex()));
+            var expected = filingLevel(world, level, min, max);
+            var keys = cellsAtLevel.get(expected);
+            if (!keys.containsAll(listed)) {
+                wrong.add("box " + i + ": listed outside level " + expected);
+            }
             var missed = keys.stream()
                              .filter(key -> reaches(key, world, min, max, true) && !listed.contains(key))
                              .count();
@@ -325,19 +342,120 @@ class BoundedEntitySpanningTest {
 
         // a box reaching out of the world is listed in the cells inside it
         var index = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), world, 21);
-        var id = new LongEntityID(100);
         var everywhere = new EntityBounds(new Point3f(-50, -50, -50), new Point3f(50, 50, 50));
-        index.insert(id, new Point3f(1, 1, 1), (byte) 2, "box", everywhere);
-        assertEquals(cellsAt(world, (byte) 2).size(), index.getEntitySpanCount(id), "every cell");
+        for (var asked : new byte[] { 2, 12 }) {
+            // 128 prisms at level 2 and more at level 12 reach it: it is listed in the 16 of level 1
+            var id = new LongEntityID(100 + asked);
+            index.insert(id, new Point3f(1, 1, 1), asked, "box", everywhere);
+            assertEquals(cellsAtLevel.get(1).size(), index.getEntitySpanCount(id), "every cell of level 1");
+            assertTrue(index.bounding(new Spatial.Cube(15, 15, 15, 0.5f))
+                            .anyMatch(node -> node.entityIds().contains(id)), "the far corner lists it");
+        }
+    }
 
-        // one reaching more cells than an entity may span is listed in coarser cells
-        var coarse = new LongEntityID(101);
-        index.insert(coarse, new Point3f(1, 1, 1), (byte) 12, "box", everywhere);
-        var most = com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy.withSpanning().getMaxSpanNodes();
-        var spanned = index.getEntitySpanCount(coarse);
-        assertTrue(spanned > 1 && spanned <= most, "within the policy's limit of " + most + ": " + spanned);
-        assertTrue(index.bounding(new Spatial.Cube(15, 15, 15, 0.5f))
-                        .anyMatch(node -> node.entityIds().contains(coarse)), "the far corner lists it");
+    /** Boxes a few hundredths of the world wide, filed far below them, take at most 16 prisms each. */
+    @Test
+    void aPrismBoxSpansNoMoreThanSixteenPrisms() {
+        var index = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1, 21);
+        var random = new Random(0x5eed);
+        var widest = 0;
+        var boxes = 400;
+        for (int i = 0; i < boxes; i++) {
+            var half = 0.003f + random.nextFloat() * 0.007f;
+            var centre = new Point3f(0.02f + random.nextFloat() * 0.96f, 0.02f + random.nextFloat() * 0.96f,
+                                     0.02f + random.nextFloat() * 0.96f);
+            var id = new LongEntityID(i);
+            index.insert(id, centre, (byte) 10, "box",
+                         new EntityBounds(new Point3f(centre.x - half, centre.y - half, centre.z - half),
+                                          new Point3f(centre.x + half, centre.y + half, centre.z + half)));
+            widest = Math.max(widest, index.getEntitySpanCount(id));
+            for (var corner = 0; corner < 8; corner++) {
+                var inside = new Point3f(centre.x + ((corner & 1) == 0 ? -0.99f : 0.99f) * half,
+                                         centre.y + ((corner & 2) == 0 ? -0.99f : 0.99f) * half,
+                                         centre.z + ((corner & 4) == 0 ? -0.99f : 0.99f) * half);
+                assertTrue(index.lookup(inside, (byte) 10).contains(id), "lookup at a corner of box " + i);
+            }
+        }
+        assertTrue(widest <= MOST_PRISMS, "prisms one box is listed in: " + widest);
+        var entries = index.nodes().mapToLong(node -> node.entityIds().size()).sum();
+        assertTrue(entries <= (long) MOST_PRISMS * boxes, "node entries for " + boxes + " boxes: " + entries);
+    }
+
+    /** Collisions between boxes from a tenth of a cell to thirty cells wide, filed at different levels, against all pairs. */
+    @Test
+    void prismBoxesOfVeryDifferentSizesCollide() {
+        var index = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), WORLD, 21);
+        var random = new Random(0x5eed);
+        float cell = WORLD / (1 << 5);
+        var boxes = new ArrayList<EntityBounds>();
+        for (int i = 0; i < 150; i++) {
+            var min = new float[3];
+            var max = new float[3];
+            var width = cell * (float) Math.pow(300, random.nextFloat()) * 0.1f;
+            for (int axis = 0; axis < 3; axis++) {
+                min[axis] = random.nextFloat() * (WORLD - width);
+                max[axis] = min[axis] + width * (0.5f + 0.5f * random.nextFloat());
+            }
+            var bounds = new EntityBounds(new Point3f(min[0], min[1], min[2]), new Point3f(max[0], max[1], max[2]));
+            boxes.add(bounds);
+            index.insert(new LongEntityID(i), bounds.getCenter(), (byte) 5, "box", bounds);
+        }
+
+        var expected = new HashSet<String>();
+        var levels = new HashSet<Byte>();
+        for (int i = 0; i < boxes.size(); i++) {
+            for (int j = i + 1; j < boxes.size(); j++) {
+                if (overlap(boxes.get(i), boxes.get(j))) {
+                    expected.add(i + "," + j);
+                }
+            }
+        }
+        index.nodes().forEach(node -> levels.add(node.sfcIndex().getLevel()));
+        assertTrue(levels.size() > 2 && expected.size() > 100, "levels " + levels + ", pairs " + expected.size());
+
+        var all = new HashSet<String>();
+        index.findAllCollisions()
+             .forEach(pair -> all.add(pairOf(pair.entityId1().getValue(), pair.entityId2().getValue())));
+        assertEquals(expected, all, "all collisions");
+        for (int i = 0; i < boxes.size(); i++) {
+            var id = new LongEntityID(i);
+            var mine = new HashSet<String>();
+            index.findCollisions(id)
+                 .forEach(pair -> mine.add(pairOf(pair.entityId1().getValue(), pair.entityId2().getValue())));
+            var want = new HashSet<String>();
+            for (var pair : expected) {
+                var ends = pair.split(",");
+                if (ends[0].equals("" + i) || ends[1].equals("" + i)) {
+                    want.add(pair);
+                }
+            }
+            assertEquals(want, mine, "collisions of " + i);
+        }
+    }
+
+    private static String pairOf(long a, long b) {
+        return Math.min(a, b) + "," + Math.max(a, b);
+    }
+
+    private static boolean overlap(EntityBounds a, EntityBounds b) {
+        return a.getMinX() <= b.getMaxX() && b.getMinX() <= a.getMaxX() && a.getMinY() <= b.getMaxY()
+        && b.getMinY() <= a.getMaxY() && a.getMinZ() <= b.getMaxZ() && b.getMinZ() <= a.getMaxZ();
+    }
+
+    /** The finest level up to the one asked for at which the grid squares the box meets hold no more than 16 prisms. */
+    private static byte filingLevel(float world, byte asked, float[] min, float[] max) {
+        for (byte at = asked; at > 0; at--) {
+            var size = world / (1 << at);
+            var prisms = 2;
+            for (int axis = 0; axis < 3; axis++) {
+                var last = Math.min((1 << at) - 1, (int) Math.floor(max[axis] / size));
+                prisms *= last - Math.max(0, (int) Math.floor(min[axis] / size)) + 1;
+            }
+            if (prisms <= MOST_PRISMS) {
+                return at;
+            }
+        }
+        return 0;
     }
 
     /** The keys of all the prisms at the level. */

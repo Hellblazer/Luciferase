@@ -57,7 +57,15 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
 
     /** Maximum subdivision level */
     public static final int MAX_LEVEL = 21;
-    
+
+    /**
+     * The most prisms one bounded entity is filed in. A prism index always files a box in every prism it reaches, so
+     * the spanning policy's limit alone (1000 by default) let a box a few cells wide take hundreds of entries. 16 is
+     * two cells along each axis and two prisms to a square, so a box is never filed coarser than the finest level whose
+     * cells are as wide as it, wherever it lies on the grid.
+     */
+    public static final int MOST_PRISMS_PER_BOX = 16;
+
     private final float worldSize;
     private final int maxLevel;
     private final PrismSubdivisionStrategy<ID, Content> subdivisionStrategy;
@@ -381,9 +389,9 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     }
     
     /**
-     * File a bounded entity in every prism its box reaches. A box whose grid squares hold more prisms at the level than
-     * the spanning policy lets one entity span ({@link EntitySpanningPolicy#getMaxSpanNodes()}) is filed in the prisms
-     * of a coarser level, and a box wholly outside the world at its position.
+     * File a bounded entity in every prism its box reaches: at the level asked for, or the finest coarser one at which
+     * the grid squares the box meets hold no more than {@link #MOST_PRISMS_PER_BOX} prisms, fewer if the spanning
+     * policy lets one entity span fewer. A box wholly outside the world is filed at its position.
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
@@ -397,7 +405,7 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
         var low = new int[3];
         var high = new int[3];
         var cellLevel = level;
-        var most = spanningPolicy.getMaxSpanNodes();
+        var most = Math.min(spanningPolicy.getMaxSpanNodes(), MOST_PRISMS_PER_BOX);
         while (true) {
             var cells = 1 << cellLevel;
             for (var axis = 0; axis < 3; axis++) {
