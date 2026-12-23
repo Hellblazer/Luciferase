@@ -72,7 +72,8 @@ public class TetreeFamily {
      *
      * @param tet1 first tetrahedron
      * @param tet2 second tetrahedron
-     * @return the lowest common ancestor, or null if they have no common ancestor
+     * @return the lowest common ancestor. Tetrahedra of different root trees meet only in the root cube, for which
+     *         the type 0 root stands, as it does for the level 0 tree key
      */
     public static Tet findCommonAncestor(Tet tet1, Tet tet2) {
         // Build path from tet1 to root
@@ -98,7 +99,7 @@ public class TetreeFamily {
             return current;
         }
 
-        return null; // No common ancestor (shouldn't happen in valid tree)
+        return Tet.rootTetrahedron((byte) 0); // different root trees
     }
 
     /**

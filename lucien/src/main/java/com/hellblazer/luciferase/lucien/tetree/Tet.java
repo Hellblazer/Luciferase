@@ -100,6 +100,30 @@ public class Tet implements Spatial.aabt, HybridElement {
         this.minTetLevel = minTetLevel;
     }
 
+    /** A level 0 tetrahedron of any type; see {@link #rootTetrahedron}. */
+    private Tet(byte rootType) {
+        this.x = 0;
+        this.y = 0;
+        this.z = 0;
+        this.l = 0;
+        this.type = rootType;
+        this.minTetLevel = NO_TET_ANCESTOR;
+    }
+
+    /**
+     * The level 0 tetrahedron of the given type: one of the six root trees that fill the root cube, and the parent of
+     * that tree's level 1 cells. The public constructors accept only type 0 at level 0. The level 0 tree key is one for
+     * all six and decodes to the type 0 tetrahedron, which there stands for the whole cube.
+     *
+     * @param type 0 to 5
+     */
+    public static Tet rootTetrahedron(byte type) {
+        if (type < 0 || type > 5) {
+            throw new IllegalArgumentException("Type must be 0-5, got: " + type);
+        }
+        return new Tet(type);
+    }
+
     /**
      * Create a validated Tet instance. This factory method ensures that only valid tetrahedra can be created.
      *
@@ -987,7 +1011,9 @@ public class Tet implements Spatial.aabt, HybridElement {
             return type;
         }
         if (level == 0) {
-            return 0; // Root is always type 0
+            // Level 0 as one node, the whole root cube, as in the tree key: type 0 for all six root trees. parent()
+            // of a level 1 cell, in contrast, is the tetrahedron of its own tree (rootTetrahedron).
+            return 0;
         }
 
         // RDR-010 Luciferase-4pd: walk UP from this tet's type using t8code's canonical
@@ -1017,7 +1043,7 @@ public class Tet implements Spatial.aabt, HybridElement {
      * <p><b>CRITICAL: what the index is unique within.</b> It is unique among the tetrahedra of one level that
      * descend from the same level 0 tetrahedron, and in each such tree it takes the values {@code 0} to
      * {@code 8^level - 1}. There are six level 0 tetrahedra, one per type, filling the root cube
-     * ({@link #parent()} reports the type 0 one at level 0 for all of them). The index records the local index at
+     * ({@link #parent()} of a level 1 cell is the one of its tree, {@link #rootTetrahedron}). The index records the local index at
      * levels 1 to {@code level} and not the type at level 0, so six tetrahedra of a level, one in each tree, share
      * every value. It is also not unique across levels, so it does <b>not</b> implement a space
      * filling curve.</p>
@@ -1499,17 +1525,10 @@ public class Tet implements Spatial.aabt, HybridElement {
             return null;
         }
 
-        // At level 0 a single-tree Tetree is a single type-0 root tet (t8code: the root tet's type is hardcoded
-        // to 0). t8code's t8_dtri_is_inside_root classifies a level-0 simplex as inside the root tree only when
-        // type==0 (and the anchor is the origin); a type-changing root face (faces 1/2 keep the coordinates but
-        // change type) names a level-0 non-type-0 tet, which is OUTSIDE the root tree. t8code expects callers to
-        // run is_inside_root after t8_dtri_face_neighbour; this guard inlines that caller-side check, returning
-        // null (no same-tree neighbor). (Luciferase-t6su confirmed the guard is correct — NOT spurious. Note: it
-        // is load-bearing under the default assertions-disabled build, where the Tet constructor's
-        // validateAnchorCoordinates assert does not fire; without this guard faceNeighbor would return a
-        // FaceNeighbor wrapping a semantically-invalid level-0 non-type-0 tet. Faces 0/3 are already rejected by
-        // the out-of-bounds check above.)
-        if (l == 0 && typeNew != 0) {
+        // A level 0 tetrahedron is a whole tree (t8code t8_dtri_is_inside_root: a type-changing root face leaves the
+        // tree), so it has no same-tree face neighbor. Faces 0/3 are already rejected by the bounds check above;
+        // faces 1/2 keep the coordinates and change type. (Luciferase-t6su)
+        if (l == 0) {
             return null;
         }
 
@@ -1741,7 +1760,7 @@ public class Tet implements Spatial.aabt, HybridElement {
             int parentY = y & ~h;
             int parentZ = z & ~h;
             byte parentLevel = (byte) (l - 1);
-            byte parentType = computeParentType(parentX, parentY, parentZ, parentLevel);
+            byte parentType = computeParentType();
             return new Tet(parentX, parentY, parentZ, parentLevel, parentType, minTetLevel);
         }
 
@@ -1764,11 +1783,12 @@ public class Tet implements Spatial.aabt, HybridElement {
         byte parentType = TetreeLevelCache.getCachedParentType(x, y, z, l, type);
         if (parentType == -1) {
             // Cache miss - compute parent type
-            parentType = computeParentType(parentX, parentY, parentZ, parentLevel);
+            parentType = computeParentType();
             TetreeLevelCache.cacheParentType(x, y, z, l, type, parentType);
         }
 
-        Tet parent = new Tet(parentX, parentY, parentZ, parentLevel, parentType);
+        Tet parent = parentLevel == 0 ? rootTetrahedron(parentType)
+                                      : new Tet(parentX, parentY, parentZ, parentLevel, parentType);
 
         // Cache the complete parent for future lookups
         TetreeLevelCache.cacheParent(x, y, z, l, type, parent);
@@ -2291,10 +2311,7 @@ public class Tet implements Spatial.aabt, HybridElement {
      * (O(parentLevel)) on the false premise that the reverse lookup was not a unique inverse; the t8code
      * {@code CID_TYPE_TO_PARENTTYPE} table keyed by (cubeId, childType) is the correct O(1) inverse.</p>
      */
-    private byte computeParentType(int parentX, int parentY, int parentZ, byte parentLevel) {
-        if (parentLevel == 0) {
-            return 0; // Root is always type 0
-        }
+    private byte computeParentType() {
         // RDR-010 Luciferase-4pd: t8code's canonical O(1) parent-type lookup. The parent is exactly one
         // level above this tet, so its type is cid_type_to_parenttype[childCubeId][childType] keyed by
         // THIS tet's cube-id and type (t8_dtet_parent).
@@ -2474,10 +2491,9 @@ public class Tet implements Spatial.aabt, HybridElement {
      * @return true if this is a valid tetrahedron, false otherwise
      */
     private boolean isValidTetrahedron() {
-        // Special case: root tetrahedron
+        // Special case: root tetrahedron, one of the six (see rootTetrahedron)
         if (l == 0) {
-            // Root must be at origin with type 0
-            return x == 0 && y == 0 && z == 0 && type == 0;
+            return x == 0 && y == 0 && z == 0;
         }
 
         // Check coordinates are aligned to the grid at this level

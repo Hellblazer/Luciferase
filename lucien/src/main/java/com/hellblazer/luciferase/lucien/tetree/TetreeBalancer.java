@@ -262,19 +262,38 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
             return Collections.emptyList();
         }
 
-        Tet tet = Tet.tetrahedron(nodeIndex);
         List<TetreeKey<? extends TetreeKey<?>>> children = new ArrayList<>();
-        // Loop index 0-7 is always valid (no IllegalArgumentException from child()).
         // The level < maxDepth guard above prevents IllegalStateException from max-depth refinement.
-        // Any other exception here is a genuine bug and must propagate, not be silently swallowed.
-        for (int i = 0; i < 8; i++) {
-            var childTet = tet.child(i);
+        // Any exception here is a genuine bug and must propagate, not be silently swallowed.
+        for (var childTet : childCells(Tet.tetrahedron(nodeIndex))) {
             var childIndex = childTet.tmIndex();
             if (tetree.getSpatialIndex().containsKey(childIndex)) {
                 children.add(childIndex);
             }
         }
         return children;
+    }
+
+    /**
+     * The cells one level below the node of {@code tet}. The level 0 node stands for the whole root cube, so its
+     * children are those of all six root trees; any other node's are its eight Bey children.
+     */
+    private static List<Tet> childCells(Tet tet) {
+        var cells = new ArrayList<Tet>();
+        var parents = new ArrayList<Tet>();
+        if (tet.l() == 0) {
+            for (byte type = 0; type < TetreeConnectivity.TET_TYPES; type++) {
+                parents.add(Tet.rootTetrahedron(type));
+            }
+        } else {
+            parents.add(tet);
+        }
+        for (var parent : parents) {
+            for (int i = 0; i < TetreeConnectivity.CHILDREN_PER_TET; i++) {
+                cells.add(parent.child(i));
+            }
+        }
+        return cells;
     }
 
     @Override
@@ -307,8 +326,7 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
         // Get entities to redistribute
         Set<ID> entities = new HashSet<>(node.getEntityIds());
 
-        // Get parent tetrahedron
-        Tet parentTet = Tet.tetrahedron(tetIndex);
+        var childCells = childCells(Tet.tetrahedron(tetIndex));
 
         // Create child nodes
         List<TetreeKey<? extends TetreeKey<?>>> createdChildren = new ArrayList<>();
@@ -322,16 +340,11 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
             }
 
             // Find which child contains this position
-            for (int i = 0; i < 8; i++) {
-                try {
-                    Tet child = parentTet.child(i);
-                    if (child.contains(pos)) {
-                        TetreeKey<? extends TetreeKey<?>> childIndex = child.tmIndex();
-                        childEntityMap.computeIfAbsent(childIndex, k -> new HashSet<>()).add(entityId);
-                        break; // Entity placed in correct child
-                    }
-                } catch (Exception e) {
-                    // Skip invalid children
+            for (var child : childCells) {
+                if (child.contains(pos)) {
+                    TetreeKey<? extends TetreeKey<?>> childIndex = child.tmIndex();
+                    childEntityMap.computeIfAbsent(childIndex, k -> new HashSet<>()).add(entityId);
+                    break; // Entity placed in correct child
                 }
             }
         }
@@ -367,15 +380,10 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
 
         // Mark parent node as having children
         for (TetreeKey<? extends TetreeKey<?>> childTetIndex : createdChildren) {
-            for (int i = 0; i < 8; i++) {
-                try {
-                    Tet expectedChild = parentTet.child(i);
-                    if (expectedChild.tmIndex() == childTetIndex) {
-                        node.setChildBit(i);
-                        break;
-                    }
-                } catch (Exception e) {
-                    // Skip invalid children
+            for (int i = 0; i < childCells.size(); i++) {
+                if (childCells.get(i).tmIndex().equals(childTetIndex)) {
+                    node.setChildBit(i % TetreeConnectivity.CHILDREN_PER_TET);
+                    break;
                 }
             }
         }

@@ -957,7 +957,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         var childBounds = new ArrayList<TetrahedralBounds>(6);
 
         for (byte type = 0; type < 6; type++) {
-            var tet = new Tet(anchorX, anchorY, anchorZ, tetLevel, type);
+            var tet = tetLevel == 0 ? Tet.rootTetrahedron(type) : new Tet(anchorX, anchorY, anchorZ, tetLevel, type);
             var tetBounds = new TetrahedralBounds(tet);
             var childTree = createChildTreeWithBounds(parentTree, tetBounds, type);
             childTrees.add(childTree);

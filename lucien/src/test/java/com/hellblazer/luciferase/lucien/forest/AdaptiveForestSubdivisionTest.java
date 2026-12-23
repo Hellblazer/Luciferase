@@ -37,6 +37,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(60)
 class AdaptiveForestSubdivisionTest {
 
+    /** A position outside the boxes of the trees that track it, so no child tetrahedron holds it. */
+    private static final Point3f OUTSIDE = new Point3f(1_500_000, 100, 100);
+
     private final List<AdaptiveForest<MortonKey, LongEntityID, String>> forests = new ArrayList<>();
 
     @AfterEach
@@ -52,6 +55,7 @@ class AdaptiveForestSubdivisionTest {
         boxes.add(cube(0, 1000));
         boxes.add(cube(0, 1024));
         boxes.add(cube(1 << 20, 1 << 20));
+        boxes.add(cube(0, 1 << 21)); // the root cube, whose tetrahedra are the six level 0 ones
         boxes.add(new EntityBounds(new Point3f(0, 0, 0), new Point3f(1024, 1024, 512)));
         var random = new Random(42);
         for (int i = 0; i < 20; i++) {
@@ -119,10 +123,10 @@ class AdaptiveForestSubdivisionTest {
         var forest = forest(5);
         var root = tree(forest, box);
         var entities = fill(forest, root, box, 20, new Random(5));
-        var outside = new Point3f(1_500_000, 100, 100);
-        var id = root.getSpatialIndex().insert(outside, (byte) 0, "outside");
-        forest.trackEntityInsertion(root.getTreeId(), id, outside);
-        entities.put(id, outside);
+        var id = ids.generateID();
+        root.getSpatialIndex().insert(id, OUTSIDE, (byte) 0, "outside");
+        forest.trackEntityInsertion(root.getTreeId(), id, OUTSIDE);
+        entities.put(id, OUTSIDE);
 
         forest.checkAndAdapt();
 
@@ -262,7 +266,7 @@ class AdaptiveForestSubdivisionTest {
                                 .toList();
             if (holders.size() != 1) {
                 lost.add(p + " is held by " + holders.size() + " trees at its position");
-            } else if (holders.getFirst().getTreeBounds() instanceof TetrahedralBounds bounds && p.x < 1_100_000
+            } else if (holders.getFirst().getTreeBounds() instanceof TetrahedralBounds bounds && !p.equals(OUTSIDE)
             && !inside(bounds.tet(), p)) {
                 lost.add(p + " is outside " + bounds.tet() + " which holds it");
             }
