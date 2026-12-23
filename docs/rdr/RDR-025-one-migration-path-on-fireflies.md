@@ -465,7 +465,7 @@ with no answer from the receiver.
   five or more members (E2).
 - [ ] **A4**: A restarted node can rejoin and gets the whole decided state.
   Status: Observed with an empty block store and without a checkpoint. Method:
-  Spike with a checkpoint (phase 1).
+  Spike with a checkpoint (phase 1). Phase 3 does not start before it holds.
 - [ ] **A5**: Nodes fail by stopping. A node that lies can keep a copy of an
   entity it gave away, and no log prevents that. Status: Assumed.
 
@@ -1139,7 +1139,8 @@ at the target, and both nodes run the entity for a moment.
   accepted for now (D5). A restarted node uses an empty block store, no node
   forms a genesis by itself, and the fix belongs in Delos.
 - **Risk**: phase 1 finds behaviour that this design cannot live with.
-  **Mitigation**: phase 3 waits for E1 to E6, and nothing is removed before.
+  **Mitigation**: phase 3 waits for E1 to E6 and A4, and nothing is removed
+  before.
 - **Risk**: a dying member stalls all transfers for seconds at the moment when
   the cluster is under stress. **Mitigation**: none here beyond the report; E2
   and E3 measure it.
@@ -1172,16 +1173,16 @@ at the target, and both nodes run the entity for a moment.
 ## Implementation Plan
 
 Every phase lands in classes that exist, apart from the three new pieces named
-above. All removals happen in phase 3. Phases 0 to 3 need no node wiring.
-Phases 1 and 2 do not depend on each other. Phase 3 needs both, and the owner's
-reading of phase 1's results.
+above and the test harness of phase 3. All removals happen in phase 3. Phases 0
+to 3 do not need the wiring in `NodeBootstrap`. Phases 1 and 2 do not depend on
+each other. Phase 3 needs both, and the owner's reading of phase 1's results.
 
 ### Prerequisites
 
 - [x] The owner has answered the open questions (D5 to D14, 2026-12-23).
 - [x] The owner has approved R1 to R9 and R11 and held R10 (D11).
-- [ ] Before phase 3: E1 to E6 are answered and reported to the owner, with R10
-  for his decision.
+- [ ] Before phase 3: A1 and A4 hold, and E1 to E6 are answered and reported to
+  the owner, with R10 for his decision.
 - [x] PR 444 is merged. The first draft recommended that, and D4 does not
   change the reasoning: it repaired the state machine, which stays.
 
@@ -1197,7 +1198,11 @@ map is equal and every entity is run by its owner or reported.
 
 `MembershipView.ViewChange` carries the identifier from the Delos notification
 and `FirefliesMembershipView` returns the last one received, or null before the
-first (D13). A null refuses a transfer. Settles A1.
+first (D13). A null refuses a transfer. The phase settles A1. If a listener does
+not get every view change, the phase does not end: CHOAM would miss changes of
+its membership too. The finding goes to the owner, and the RDR is revised before
+phase 3.
+
 `FirefliesViewMonitorIntegrationTest:57` changes its expectation. The committee
 and view tests run against the changing identifier.
 
@@ -1205,43 +1210,66 @@ and view tests run against the changing identifier.
 
 `choam` and `ethereal` enter the root `dependencyManagement` with
 `${delos.version}`, next to the other Delos modules, and `simulation` without a
-version. The same pull request must use them, because `dependency:analyze` fails
-on an unused declaration.
+version and with test scope. In this phase only tests use them, and
+`dependency:analyze` fails the build on a compile-scope dependency that only
+tests use, as on an unused one (`pom.xml:574-576`). Phase 3 changes the scope to
+compile together with the first main code that uses them.
 
 An in-process cluster of four to seven CHOAM nodes joins the test tree. It is
 built like Delos's `TestCHOAM`: `LocalServer` routers, in-memory keys, an
 in-memory block store. `TestClusterBuilder` already builds Fireflies views on
 the same routers, so the two are joined and real view changes drive CHOAM. The
 tests also cover a rejoin with an empty block store, with and without a
-checkpoint, which settles A4.
+checkpoint, which settles A4. An executor in the test tree with a small state of
+its own writes the checkpoint and restores it, since the maps come in phase 2.
+E1 also runs the cluster over loopback gRPC, still in one JVM.
 
-The phase ends when E1 to E6, under "Established in phase 1", are answered and
-reported to the owner. Nothing is retired and phase 3 does not start before
-that. R10 goes back to him with the same report. If an answer contradicts the
-design, the RDR is revised first.
+The phase ends when E1 to E6 and A4, under "Established in phase 1", are
+answered and reported to the owner. Nothing is retired and phase 3 does not
+start before that. R10 goes back to him with the same report. If an answer
+contradicts the design, the RDR is revised first. That is the case if A4 fails:
+a node that rejoins without the whole decided state cannot be restarted safely,
+and the path is not built until Delos is repaired or the restart is designed
+again.
 
 ### Phase 2: The ownership map
 
 The batch format, the ownership and placement maps, their rules, their
-checkpoint form and the scripted log. No CHOAM, no threads. The minimum viable
-validation passes at the end.
+checkpoint form and the scripted log. With them, as pure logic that takes the
+two maps and the node's undecided batches and returns a decision: whether the
+node runs an entity, whether it holds a proposal back, and what it may do before
+its first batch is applied. Phase 3 calls this logic and does not write its own.
+No CHOAM, no threads, no `DistributedBubbleNode`. The minimum viable validation
+passes at the end.
 
 ### Phase 3: The node
 
-The seed, bubbles built from the placement map, freezing, one batch per tick,
-submission until decided, effects in the apply phase, the first batch after a
-restart, the refusal below four members, limits and counters, and the operator's
-reassignment, in `DistributedBubbleNode`. The state machine follows the map. The
-suite runs against the scripted log, and a smaller one against the phase 1
-cluster.
+The CHOAM implementation of `OwnershipLog` comes first, in main code: the
+`TransactionExecutor` that applies batches to the maps, the checkpointer and the
+restorer that write and read them, and the listener that passes view changes to
+`rotateViewKeys` in the order that E6 finds.
+
+Then the node, in `DistributedBubbleNode`: the seed, bubbles built from the
+placement map, one batch per tick, submission until decided, effects in the
+apply phase, the calls to the logic of phase 2, the refusal below four members,
+limits and counters, and the operator's reassignment. The state machine follows
+the map. The suite runs against the scripted log, and a smaller one against the
+phase 1 cluster.
 
 Then the callers move. The multi-process integration tests
 (`simulation/src/integration-test`, 11 tests in five classes) start two or three
 processes. A transfer needs four members, so on the new path they start four, of
 which some may host no bubbles; with fewer they would exercise only the refusal.
-Each child process connects Fireflies and CHOAM itself, as the phase 1 cluster
-does over loopback gRPC. The weekly floor of 11 executed tests stays.
-`TwoNodeExample` and `SimpleMigrationNode` need the same.
+The weekly floor of 11 executed tests stays.
+
+Those processes need a bootstrap harness, and it is a deliverable of this phase.
+The phase 1 cluster does not serve: it is one JVM. The harness gives each child
+process an identity, the addresses of the other members on loopback ports chosen
+at run time, the list of genesis members with the padding members marked, and
+starts its Fireflies view and CHOAM over gRPC. It lives beside
+`MigrationTestNode` in `simulation/src/integration-test`. `TwoNodeExample` and
+`SimpleMigrationNode` start their processes the same way. `NodeBootstrap` does
+not change before phase 4, which moves what the harness showed to work into it.
 
 When all of that passes, R1 to R9 and R11 leave the tree (R1 as described under
 "Path 2"), and R10 if the owner has approved it by then.
@@ -1400,7 +1428,7 @@ reported to him.
   every phase of this plan. "Drift, if the pause looks bad" says what the
   dead-reckoning code in the repository could do and what is missing.
 - **D8. How CHOAM behaves.** "leave those for phase 1's harness to establish".
-  The six questions are the exit criteria E1 to E6 of phase 1.
+  The six questions are the exit criteria E1 to E6 of phase 1. A4 is one more.
 - **D9. Small clusters.** "no transfers below four, padding as a deployment
   option". No entity is transferred between nodes with fewer than four CHOAM
   members. Members that host no bubbles may fill a cluster up to four; they are
@@ -1437,7 +1465,7 @@ reported to him.
 ### Established in phase 1
 
 Phase 1 ends when each of these has an answer, shown by a test or a measurement
-in this repository, and all six are reported to the owner. Until then nothing is
+in this repository, and all are reported to the owner. Until then nothing is
 retired and phase 3 does not start. "It cannot be done with 0.5.1" is an answer.
 Figures from the scratch runs are the starting point. The design does not wait
 for good answers on repeats and losses: it recognizes repeats and submits again
@@ -1475,6 +1503,10 @@ as described above, whatever E4 finds.
   changes arrive close together or in the wrong order, which Fireflies permits
   (`View.java:522-548`). State the order that the repository's listener has to
   enforce.
+- **A4. Rejoin through a checkpoint.** Stop a member, let the others pass a
+  checkpoint, and start it again with an empty block store. Show that the
+  restorer is called and that the member then holds the same state as the
+  others. So far no run has reached the restorer.
 
 ### Required follow-up edits by the owner
 
@@ -1519,9 +1551,10 @@ This RDR does not edit these files.
 
 ### Assumption Verification
 
-A1 is settled in phase 0, A3 and A4 in phase 1, before the path is built. For A2
-phase 1 supplies the length of the pause, and phase 3 the picture. A5 limits the
-claims and is not tested.
+A1 is settled in phase 0, A3 and A4 in phase 1, before the path is built. If A1
+or A4 fails, phase 3 does not start and the RDR is revised. For A2 phase 1
+supplies the length of the pause, and phase 3 the picture. A5 limits the claims
+and is not tested.
 
 #### API Verification
 
@@ -1536,11 +1569,12 @@ claims and is not tested.
 
 ### Scope Verification
 
-The minimum viable validation is in scope and is the exit of phase 2. It is not
-deferred to node wiring. In scope: the placement map, its seed and its change by
-a reassignment (D15). Out of scope: every other change of placement, moving of
-whole bubbles, `BubbleMigrator` and its defects, ghost exchange between nodes,
-drift, durable entity stores, and splits and merges.
+The minimum viable validation is in scope and is the exit of phase 2, which
+holds all the logic that it needs. It is not deferred to node wiring. In scope:
+the placement map, its seed and its change by a reassignment (D15). Out of
+scope: every other change of placement, moving of whole bubbles,
+`BubbleMigrator` and its defects, ghost exchange between nodes, drift, durable
+entity stores, and splits and merges.
 
 ### Cross-Cutting Concerns
 
@@ -1550,7 +1584,7 @@ drift, durable entity stores, and splits and merges.
   same field. A node that meets a value it does not know stops applying batches
   and proposing moves, and reports it.
 - **Build tool compatibility**: the enforcer passed; `dependency:analyze` needs
-  the use in the same pull request.
+  test scope in phase 1 and compile scope with the adapter in phase 3.
 - **Licensing**: Delos is AGPL-3.0, as this project is. H2's licence is recorded
   in phase 1.
 - **Deployment model**: four or more members; one identity and one router for
