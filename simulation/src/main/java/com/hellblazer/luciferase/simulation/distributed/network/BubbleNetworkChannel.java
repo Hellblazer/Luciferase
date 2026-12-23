@@ -8,6 +8,7 @@ package com.hellblazer.luciferase.simulation.distributed.network;
 import com.hellblazer.luciferase.simulation.distributed.migration.*;
 import com.hellblazer.luciferase.simulation.events.*;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Network communication channel abstraction for inter-bubble message exchange.
@@ -58,6 +59,21 @@ public interface BubbleNetworkChannel extends AutoCloseable {
      * @return true if the message was queued/dispatched (not a delivery guarantee)
      */
     boolean sendEntityDeparture(UUID targetNodeId, EntityDepartureEvent event);
+
+    /**
+     * Send a departure and learn whether the peer took it. A caller that must not lose the entity keeps it until the
+     * future completes, and takes it back when the result is false.
+     * <p>
+     * The default can only report what {@link #sendEntityDeparture} knows, that the event was dispatched; a channel
+     * that hears from its peer overrides it.
+     *
+     * @return true once the peer has answered that it took the event; false when it refused or no answer came. In the
+     *         second case it may still have taken it, so a caller that takes the entity back can leave two copies.
+     *         Never completes exceptionally.
+     */
+    default CompletableFuture<Boolean> sendEntityDepartureConfirmed(UUID targetNodeId, EntityDepartureEvent event) {
+        return CompletableFuture.completedFuture(sendEntityDeparture(targetNodeId, event));
+    }
 
     /**
      * Send view synchrony acknowledgment to source bubble node.

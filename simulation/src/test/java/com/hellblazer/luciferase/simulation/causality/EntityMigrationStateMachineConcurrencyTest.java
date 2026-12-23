@@ -239,6 +239,7 @@ class EntityMigrationStateMachineConcurrencyTest {
         }
 
         long initialTransitions = fsm.getTotalTransitions();
+        var refusedReturns = new AtomicInteger();
 
         // Each thread does transitions
         for (int t = 0; t < threads; t++) {
@@ -246,11 +247,14 @@ class EntityMigrationStateMachineConcurrencyTest {
             executor.submit(() -> {
                 try {
                     var id = entities.get(threadId);
-                    // Transition chain: OWNED -> MIGRATING_OUT -> ROLLBACK_OWNED -> OWNED
+                    // Transition chain: OWNED -> MIGRATING_OUT -> ROLLBACK_OWNED, which goes on to OWNED by itself
                     for (int i = 0; i < transitionsPerThread; i++) {
                         fsm.transition(id, EntityMigrationState.MIGRATING_OUT);
                         fsm.transition(id, EntityMigrationState.ROLLBACK_OWNED);
-                        fsm.transition(id, EntityMigrationState.OWNED);
+                        if (!fsm.transition(id, EntityMigrationState.OWNED).success) {
+                            refusedReturns.incrementAndGet();
+                        }
+                        fsm.resetRetries(id);
                     }
                 } finally {
                     latch.countDown();
@@ -265,9 +269,8 @@ class EntityMigrationStateMachineConcurrencyTest {
         long finalTransitions = fsm.getTotalTransitions();
         long expectedTransitions = initialTransitions + (threads * transitionsPerThread * 3);
 
-        // Allow some variation due to race conditions in counting, but should be close
-        assertTrue(Math.abs(finalTransitions - expectedTransitions) <= threads,
-                  "Metrics should be consistent (got " + finalTransitions + ", expected ~" + expectedTransitions + ")");
+        assertEquals(expectedTransitions, finalTransitions, "Each thread has its own entity, so none is lost");
+        assertEquals(threads * transitionsPerThread, refusedReturns.get(), "Already OWNED by the time it is asked");
     }
 
     @Test
