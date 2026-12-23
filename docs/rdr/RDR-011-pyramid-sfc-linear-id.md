@@ -24,8 +24,8 @@ t8code's `t8_dpyramid` SFC is a **different object**: a variable-radix compresse
 The gap (6-axis gap analysis, 2026-05-31, against t8code `main@76a5347b`):
 
 1. **No linear-id primitive.** Luciferase has no `init_linear_id` / `linear_id` / "i-th element at level ℓ" / locate-by-rank. Encode/decode are path-walks, not closed-form rank/unrank.
-2. **`estimateSFCRange` is a stub.** `PyramidKey.estimateSFCRange` (`PyramidKey.java:264-287`) returns a full-band range, so any range-query / SFC-locality optimization that relies on it degenerates.
-3. **k-NN falls back to BFS.** Without a usable SFC range, nearest-neighbour search cannot prune by SFC locality the way the Octree/Tetree paths do.
+2. **`estimateSFCRange` is a stub.** `PyramidKey.estimateSFCRange` (`PyramidKey.java:266-289`) returns a full-band range, so any range-query / SFC-locality optimization that relies on it degenerates.
+3. **k-NN falls back to a nearest-cell-first walk of the nodes, with no SFC pruning.** Without a usable SFC range, nearest-neighbour search cannot prune by SFC locality the way the Octree/Tetree paths do.
 4. **Ordering parity is unproven.** No test establishes whether `PyramidKey.compareTo` order matches t8code's `linear_id` traversal order over a refined hybrid tree. They may differ (level-major key sort vs. within-level rank), which would surprise anyone reasoning from the t8code literature.
 5. **Two ranking tables are unported** (gap-axis-2): `type_cid_to_Iloc[8][8]` and `parenttype_iloc_pyra_w_lower_id[2][10]` — the tables that make consecutive-index ranking possible.
 
@@ -39,10 +39,10 @@ None of this is a correctness bug today — it is a **capability gap and an unva
 
 ## Decision (DRAFT — gate question open)
 
-**Gate question:** Does `PyramidIndex` need closed-form SFC rank/unrank + tight range estimation + SFC-pruned k-NN, or is the Morton-key + BFS-k-NN contract acceptable as the permanent design?
+**Gate question:** Does `PyramidIndex` need closed-form SFC rank/unrank + tight range estimation + SFC-pruned k-NN, or is the Morton-key contract, with k-NN as a nearest-cell-first walk of the nodes, with no SFC pruning, acceptable as the permanent design?
 
 - **Direction A — Port the linear-id primitive.** Add `linear_id(level)` and `fromLinearId(level, id)` (rank/unrank) over the Morton key, a tight `estimateSFCRange`, SFC-pruned k-NN, and the two ranking tables. Add a parity test proving the chosen traversal order matches t8code `linear_id`. Cost: real implementation + the subtle radix arithmetic; benefit: feature parity + range-query/k-NN performance + literature-faithful ordering.
-- **Direction B — Formally accept the divergence.** Document that `PyramidKey` is a Morton key, *not* a t8code linear id; that `estimateSFCRange` is intentionally a conservative full-band stub; and that k-NN uses BFS by design. Add a test asserting the documented contract (BFS k-NN correctness; range stub returns valid conservative bounds). Cost: ~0 implementation; benefit: honest contract, no dark capability gap. Risk: leaves a permanent perf gap vs. Octree/Tetree on range/k-NN.
+- **Direction B — Formally accept the divergence.** Document that `PyramidKey` is a Morton key, *not* a t8code linear id; that `estimateSFCRange` is intentionally a conservative full-band stub; and that k-NN uses a nearest-cell-first walk of the nodes, with no SFC pruning, by design. Add a test asserting the documented contract (k-NN correctness; range stub returns valid conservative bounds). Cost: ~0 implementation; benefit: honest contract, no dark capability gap. Risk: leaves a permanent perf gap vs. Octree/Tetree on range/k-NN.
 - **Direction C — Hybrid.** Direction B now (document + contract test), but port only `estimateSFCRange` to a *tighter-than-full-band* bound (cheap, biggest single perf win) without full rank/unrank.
 
 **Recommendation pending gate:** Direction C unless a concrete workload needs ranked iteration or locate-by-rank, in which case Direction A.
@@ -65,9 +65,9 @@ None of this is a correctness bug today — it is a **capability gap and an unva
 
 > Code-verified 2026-05-31 against the current tree (branch `feature/pyramid-t8code-remediation`). All five Problem-Statement claims hold; two stale javadoc rationales materially change the gate calculus.
 
-- **F1 — `estimateSFCRange` is a full-band stub (CONFIRMED).** `PyramidKey.estimateSFCRange:264-286` returns `[(level,0,0), (level,maxLow,maxHigh)]` — every key at the radius-derived level. Verified by read.
+- **F1 — `estimateSFCRange` is a full-band stub (CONFIRMED).** `PyramidKey.estimateSFCRange:266-289` returns `[(level,0,0), (level,maxLow,maxHigh)]` — every key at the radius-derived level. Verified by read.
 - **F2 — `estimateSFCRange` has ZERO production consumers (NEW, decisive for the gate).** Census across `lucien/src/main`: the only references are its own javadoc and definition; the sole caller anywhere is `PyramidKeyTest`. The "is there an actual consumer?" gate question currently answers **no** — nothing in production reads the range, so even tightening it (Direction C) buys nothing measurable today.
-- **F3 — k-NN falls back to BFS by design (CONFIRMED).** `PyramidKey` (`:26-28`) implements `SpatialKey` directly and inherits the default **empty** `sfcRangesForKNN`; k-NN cannot prune by SFC locality. `PyramidIndex` provides only `estimateNodeDistance:915` (used for occlusion ordering, `:903-904`), not SFC-range k-NN.
+- **F3 — k-NN falls back to a nearest-cell-first walk of the nodes, with no SFC pruning, by design (CONFIRMED).** `PyramidKey` (`:26-28`) implements `SpatialKey` directly and inherits the default **empty** `sfcRangesForKNN`; k-NN cannot prune by SFC locality. `PyramidIndex` provides only `estimateNodeDistance:915` (used for occlusion ordering, `:903-904`), not SFC-range k-NN.
 - **F4 — ordering is structurally different from t8code `linear_id`, and unproven (CONFIRMED).** `compareTo:154-167` is level-major, then `(highBits,lowBits)` as a 128-bit unsigned **coarse-dominant** value (Knapp Eq 3.4) — the shallowest step in the MSBs. This is a key-bit total order, NOT t8code's within-level rank traversal. No parity test exists. Reconciling them (Direction A prerequisite) would require either a separate rank function over the key or a key-ordering change.
 - **F5 — no linear-id primitive (CONFIRMED).** No `linear_id`/`fromLinearId`/locate-by-rank; encode/decode are path-walks. The two ranking tables (`type_cid_to_Iloc`, `parenttype_iloc_pyra_w_lower_id`) are unported.
 - **F6 — both stub rationales are now STALE (NEW).** `estimateSFCRange` javadoc (`:254-255`) and the k-NN-BFS note (`:27-28`) both defer to "until a `locate` primitive exists / lands in a later phase." That primitive **has landed** (RDR-010 — `PyramidIndex` locates points and is the production path). So the "temporary stub pending locate" framing has expired: the stub + BFS are now *deliberate non-implementations*, not blocked work. A decision (B/C/A) is forced; the docs must stop citing an unmet prerequisite that is in fact met.
