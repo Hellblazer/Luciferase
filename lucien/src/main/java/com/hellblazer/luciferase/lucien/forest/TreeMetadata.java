@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.HashMap;
@@ -29,8 +30,14 @@ public class TreeMetadata {
     private final Instant creationTimestamp;
     private final TreeType treeType;
     private final Map<String, Object> properties;
+    /**
+     * Whether a clocked forest may replace the timestamp: it is a default from the system clock (neither a timestamp
+     * nor a clock was given) and no forest has stored this instance. Once one has, it is that tree's creation time.
+     */
+    private volatile boolean restampable;
     
     private TreeMetadata(Builder builder) {
+        this.restampable = !builder.timestampSet && !builder.clockSet;
         this.name = Objects.requireNonNull(builder.name, "Tree name cannot be null");
         this.creationTimestamp = Objects.requireNonNull(builder.creationTimestamp, "Creation timestamp cannot be null");
         this.treeType = Objects.requireNonNull(builder.treeType, "Tree type cannot be null");
@@ -47,7 +54,10 @@ public class TreeMetadata {
     }
     
     /**
-     * Returns the timestamp when this tree was created
+     * Returns the timestamp when this tree was created. A timestamp that was not set with
+     * {@link Builder#creationTimestamp} is read when {@link Builder#build} runs, from the builder's {@link Clock}, and
+     * so has millisecond resolution. A forest that has been given a clock stores, for metadata that was built with
+     * neither a timestamp nor a clock and that no forest has stored, a copy stamped by its own.
      * 
      * @return the creation timestamp
      */
@@ -100,6 +110,20 @@ public class TreeMetadata {
         return null;
     }
     
+    boolean restampable() {
+        return restampable;
+    }
+
+    /** A forest has stored this instance: its timestamp now stands. */
+    void recorded() {
+        restampable = false;
+    }
+
+    /** A copy stamped now by {@code clock}. */
+    TreeMetadata stampedBy(Clock clock) {
+        return builder().name(name).treeType(treeType).properties(properties).clock(clock).build();
+    }
+
     /**
      * Creates a new builder for TreeMetadata
      * 
@@ -150,7 +174,10 @@ public class TreeMetadata {
      */
     public static class Builder {
         private String name;
-        private Instant creationTimestamp = Instant.now();
+        private Instant creationTimestamp;
+        private boolean timestampSet;
+        private Clock clock = Clock.system();
+        private boolean clockSet;
         private TreeType treeType;
         private final Map<String, Object> properties = new HashMap<>();
         
@@ -176,6 +203,19 @@ public class TreeMetadata {
          */
         public Builder creationTimestamp(Instant timestamp) {
             this.creationTimestamp = timestamp;
+            this.timestampSet = true;
+            return this;
+        }
+
+        /**
+         * Sets the time source for the creation timestamp of a tree that is not given one
+         *
+         * @param clock the clock read by {@link #build()}
+         * @return this builder
+         */
+        public Builder clock(Clock clock) {
+            this.clock = Objects.requireNonNull(clock, "Clock cannot be null");
+            this.clockSet = true;
             return this;
         }
         
@@ -221,6 +261,9 @@ public class TreeMetadata {
          * @throws NullPointerException if required fields are null
          */
         public TreeMetadata build() {
+            if (!timestampSet) {
+                creationTimestamp = Instant.ofEpochMilli(clock.currentTimeMillis());
+            }
             return new TreeMetadata(this);
         }
     }

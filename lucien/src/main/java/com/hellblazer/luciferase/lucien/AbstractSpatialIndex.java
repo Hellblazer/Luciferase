@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.lucien.FineGrainedLockingStrategy.LockingConfig;
 import com.hellblazer.luciferase.lucien.balancing.DefaultBalancingStrategy;
 import com.hellblazer.luciferase.lucien.balancing.TreeBalancer;
@@ -27,6 +28,7 @@ import com.hellblazer.luciferase.lucien.cull.CullGeometry;
 import com.hellblazer.luciferase.lucien.cull.Culler;
 import com.hellblazer.luciferase.lucien.entity.*;
 import com.hellblazer.luciferase.lucien.forest.ghost.*;
+import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
 import com.hellblazer.luciferase.lucien.internal.EntityCache;
 import com.hellblazer.luciferase.lucien.occlusion.*;
 import com.hellblazer.luciferase.lucien.internal.ObjectPools;
@@ -171,6 +173,12 @@ implements SpatialIndex<Key, ID, Content>,
     private final   java.util.concurrent.atomic.AtomicLong          lastBalancingTime        = new java.util.concurrent.atomic.AtomicLong(0);
     // Luciferase-7wzml.125: volatile for safe publication when setClock() swaps the implementation.
     private volatile Clock                                           clock                    = Clock.system();
+    // What the parts this index builds read time through, so that setClock reaches them (Luciferase-mt7hi).
+    private final   Clock                                            indexClock               = new DelegatingClock(
+    () -> clock);
+    // Held while the clock is replaced and while enableDSOC builds a controller from it, so that a controller is never
+    // published with a clock the index has just replaced.
+    private final   Object                                           clockMonitor             = new Object();
 
     /**
      * Constructor with common parameters
@@ -178,6 +186,7 @@ implements SpatialIndex<Key, ID, Content>,
     protected AbstractSpatialIndex(EntityIDGenerator<ID> idGenerator, int maxEntitiesPerNode, byte maxDepth,
                                    EntitySpanningPolicy spanningPolicy) {
         this.entityManager = new EntityManager<>(idGenerator);
+        this.entityManager.setClock(indexClock);
         this.maxEntitiesPerNode = maxEntitiesPerNode;
         this.maxDepth = maxDepth;
         this.spanningPolicy = Objects.requireNonNull(spanningPolicy);
@@ -186,19 +195,21 @@ implements SpatialIndex<Key, ID, Content>,
         this.balancingStrategy = new DefaultBalancingStrategy<>(0.25, 0.9, 0.3, 60000, maxEntitiesPerNode);
         this.treeBalancer = createTreeBalancer();
         this.bulkProcessor = new BulkOperationProcessor<>(this);
-        this.subdivisionManager = new DeferredSubdivisionManager<>();
+        this.subdivisionManager = new DeferredSubdivisionManager<>(indexClock);
         this.nodePool = new SpatialNodePool<>(this::createNode);
         this.parallelOperations = new ParallelBulkOperations<>(this, bulkProcessor,
                                                                ParallelBulkOperations.defaultConfig());
+        this.parallelOperations.setClock(indexClock);
         this.subdivisionStrategy = createDefaultSubdivisionStrategy();
-        this.treeBuilder = new StackBasedTreeBuilder<>(StackBasedTreeBuilder.defaultConfig());
+        this.treeBuilder = new StackBasedTreeBuilder<>(StackBasedTreeBuilder.defaultConfig(), indexClock);
         this.entityCache = new EntityCache<>(10000); // Cache up to 10k entities
         this.knnCache = new com.hellblazer.luciferase.lucien.cache.KNNCache<>(); // k-NN result caching
         // RDR-008 P0+P6: wrap the now-initialized seven-field nucleus (six immutable + the mutable
         // lockingStrategy) in a single shared view for feature-object collaborators. The initial locking strategy
         // is constructed inline; configureFineGrainedLocking later mutates the volatile field inside core.
         var initialLockingStrategy = new FineGrainedLockingStrategy<ID, Content>(this,
-                                                                                 FineGrainedLockingStrategy.defaultConfig());
+                                                                                 FineGrainedLockingStrategy.defaultConfig(),
+                                                                                 indexClock);
         this.core = new SpatialIndexCore<>(spatialIndex, lock, spatialVersion, knnCache, entityManager, entityCache,
                                            initialLockingStrategy);
 
@@ -224,7 +235,8 @@ implements SpatialIndex<Key, ID, Content>,
         // (storage-only) — the this-escape invariant.
         this.entityLifecycle = new com.hellblazer.luciferase.lucien.entity.EntityLifecycleManager<>(core,
                                                                                                     new EntityLifecycleGeometryImpl(),
-                                                                                                    new EntityLifecycleHostImpl());
+                                                                                                    new EntityLifecycleHostImpl(),
+                                                                                                    indexClock);
 
         // RDR-008 P2: distributed-ghost cluster lives in GhostCoordinator; constructed eagerly so subclasses can
         // call setNeighborDetector during their own initialization.
@@ -240,7 +252,7 @@ implements SpatialIndex<Key, ID, Content>,
         // The `knn` argument below satisfies KnnProvider<Key,ID> (P3-main moved this role off the façade); the
         // second `this` is the façade back-reference the ghost subsystem (GhostBoundaryDetector +
         // DistributedGhostManager) needs in their ctors.
-        this.ghost = new GhostCoordinator<>(core, knn, this);
+        this.ghost = new GhostCoordinator<>(core, knn, this, indexClock);
     }
 
     @Override
@@ -349,7 +361,7 @@ implements SpatialIndex<Key, ID, Content>,
     public void configureFineGrainedLocking(LockingConfig config) {
         lock.writeLock().lock();
         try {
-            core.setLockingStrategy(new FineGrainedLockingStrategy<>(this, config));
+            core.setLockingStrategy(new FineGrainedLockingStrategy<>(this, config, indexClock));
         } finally {
             lock.writeLock().unlock();
         }
@@ -365,6 +377,7 @@ implements SpatialIndex<Key, ID, Content>,
         }
         var old = this.parallelOperations;
         this.parallelOperations = new ParallelBulkOperations<>(this, bulkProcessor, config);
+        this.parallelOperations.setClock(indexClock);
         if (old != null) {
             old.close(); // shutdown + awaitTermination; safe to call after the swap
         }
@@ -387,7 +400,7 @@ implements SpatialIndex<Key, ID, Content>,
         if (config == null) {
             throw new IllegalArgumentException("Tree builder config cannot be null");
         }
-        this.treeBuilder = new StackBasedTreeBuilder<>(config);
+        this.treeBuilder = new StackBasedTreeBuilder<>(config, indexClock);
     }
 
     /**
@@ -1291,13 +1304,43 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
+     * @return the clock this index times itself on now: the one {@link #setClock} last accepted, or the system clock
+     */
+    public Clock getClock() {
+        return clock;
+    }
+
+    /**
+     * The clock of the parts this index builds: it reads whatever clock {@link #setClock} last set.
+     */
+    protected Clock indexClock() {
+        return indexClock;
+    }
+
+    /**
      * Inject a clock for deterministic time control in tests (Luciferase-7wzml.125 / mt7hi).
-     * Defaults to {@link Clock#system()} at construction time.
+     * Defaults to {@link Clock#system()} at construction time. It reaches everything the index builds: the entity
+     * manager, locking strategy, tree builder, subdivision manager, balancer, bulk operations, entity lifecycle, ghost
+     * manager and occlusion culling.
+     * <p>
+     * The clock must support {@link Clock#nanoTime()}, which times bulk work, rebalancing and culls, so
+     * {@link Clock#fixed} is refused. {@code Clock} has a default {@code nanoTime()} that reads the system, so a clock
+     * written as a lambda sets the millisecond timestamps only; the durations still run on real time.
+     *
+     * @param clock the clock to use
+     * @throws NullPointerException     if the clock is null
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}, or is this index's own
+     *                                  {@link #indexClock()}; nothing changes
      */
     public void setClock(Clock clock) {
-        this.clock = Objects.requireNonNull(clock, "clock must not be null");
-        if (dsoc != null) {
-            dsoc.setClock(clock);
+        Objects.requireNonNull(clock, "clock must not be null");
+        DelegatingClock.refuseSelf(clock, indexClock);
+        TimingClocks.requireTiming(clock);
+        synchronized (clockMonitor) {
+            this.clock = clock;
+            if (dsoc != null) {
+                dsoc.setClock(clock);
+            }
         }
     }
 
@@ -2880,7 +2923,7 @@ implements SpatialIndex<Key, ID, Content>,
 
         @Override
         public RebalancingResult rebalanceTree() {
-            var startTime = System.currentTimeMillis();
+            var startTime = clock.nanoTime();
             var nodesCreated = 0;
             var nodesRemoved = 0;
             var nodesMerged = 0;
@@ -2896,11 +2939,11 @@ implements SpatialIndex<Key, ID, Content>,
                     nodesSplit += modifications;
                 }
 
-                long timeTaken = System.currentTimeMillis() - startTime;
+                long timeTaken = clock.nanoTime() - startTime;
                 return new RebalancingResult(nodesCreated, nodesRemoved, nodesMerged, nodesSplit, entitiesRelocated,
                                              timeTaken, true);
             } catch (Exception e) {
-                long timeTaken = System.currentTimeMillis() - startTime;
+                long timeTaken = clock.nanoTime() - startTime;
                 return new RebalancingResult(0, 0, 0, 0, 0, timeTaken, false);
             }
         }
@@ -3329,11 +3372,13 @@ implements SpatialIndex<Key, ID, Content>,
                 previous.applyAllDeferred();
             }
             // RDR-008 P1: the DSOC cluster is encapsulated in DsocController.
-            var created = new DsocController<>(core, new FrustumGeometryImpl(), culler, config, bufferWidth, bufferHeight);
-            created.setMoveApplier((id, position, level) -> entityLifecycle.applyDeferredUpdate(id, position, level));
-            // Forward any pre-installed clock so frame-timing is deterministic (Luciferase-7wzml.144).
-            created.setClock(this.clock);
-            this.dsoc = created;
+            synchronized (clockMonitor) {
+                var created = new DsocController<>(core, new FrustumGeometryImpl(), culler, config, bufferWidth,
+                                                   bufferHeight, this.clock);
+                created.setMoveApplier(
+                (id, position, level) -> entityLifecycle.applyDeferredUpdate(id, position, level));
+                this.dsoc = created;
+            }
         } finally {
             lock.writeLock().unlock();
         }

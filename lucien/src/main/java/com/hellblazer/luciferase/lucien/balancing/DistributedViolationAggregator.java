@@ -16,7 +16,9 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.SpatialKey;
+import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -54,6 +56,8 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
     private final ViolationExchange<Key> exchange;
     private final int myRank;
     private final long timeoutMillis;
+    private volatile Clock clock;
+    private final Clock aggregatorClock = new DelegatingClock(() -> clock);
 
     // Metrics
     private final AtomicLong successfulExchanges;
@@ -83,7 +87,22 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
      */
     public DistributedViolationAggregator(int myRank, int totalPartitions,
                                          ViolationExchange<Key> exchange, long timeoutMillis) {
+        this(myRank, totalPartitions, exchange, timeoutMillis, Clock.system());
+    }
+
+    /**
+     * Creates a new distributed violation aggregator with custom timeout and time source.
+     *
+     * @param myRank this partition's rank
+     * @param totalPartitions total number of partitions
+     * @param exchange the violation-exchange port for network communication
+     * @param timeoutMillis timeout for each exchange in milliseconds
+     * @param clock time source for exchange latencies and batch timestamps
+     */
+    public DistributedViolationAggregator(int myRank, int totalPartitions,
+                                         ViolationExchange<Key> exchange, long timeoutMillis, Clock clock) {
         Objects.requireNonNull(exchange, "exchange cannot be null");
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
 
         this.myRank = myRank;
         this.exchange = exchange;
@@ -98,10 +117,19 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
         var exchanger = this.createExchanger();
 
         // Create butterfly aggregator with the exchanger
-        this.aggregator = new ButterflyViolationAggregator<>(myRank, totalPartitions, exchanger);
+        this.aggregator = new ButterflyViolationAggregator<>(myRank, totalPartitions, exchanger, aggregatorClock);
 
         log.debug("DistributedViolationAggregator initialized for rank {} of {} partitions (timeout: {}ms)",
                  myRank, totalPartitions, timeoutMillis);
+    }
+
+    /**
+     * Inject a clock for deterministic latencies and batch timestamps (Luciferase-mt7hi).
+     *
+     * @param clock the clock to use; must not be null
+     */
+    public void setClock(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
@@ -117,9 +145,9 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
 
         log.debug("Starting distributed violation aggregation with {} local violations", localViolations.size());
 
-        var startTime = System.currentTimeMillis();
+        var startTime = clock.currentTimeMillis();
         var result = aggregator.aggregateViolations(localViolations);
-        var duration = System.currentTimeMillis() - startTime;
+        var duration = clock.currentTimeMillis() - startTime;
 
         log.info("Distributed aggregation complete: {} total violations in {}ms (success: {}, failures: {}, retries: {})",
                 result.size(), duration, successfulExchanges.get(), failedExchanges.get(), retries.get());
@@ -132,7 +160,7 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
      */
     private BiFunction<Integer, ViolationBatch<Key>, ViolationBatch<Key>> createExchanger() {
         return (partner, batch) -> {
-            var startTime = System.currentTimeMillis();
+            var startTime = clock.currentTimeMillis();
 
             // Try exchange with retry on transient failures
             for (int attempt = 0; attempt <= MAX_RETRIES; attempt++) {
@@ -148,7 +176,7 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
                     // empty-batch fallback without counting it as a success (graceful degradation).
                     if (responseBatch != null) {
                         successfulExchanges.incrementAndGet();
-                        var latency = System.currentTimeMillis() - startTime;
+                        var latency = clock.currentTimeMillis() - startTime;
                         exchangeLatencies.put(partner, latency);
 
                         log.debug("Successfully exchanged {} violations with partner {} ({}ms, {} received)",
@@ -163,7 +191,7 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
                     if (e.isTimeout()) {
                         timeouts.incrementAndGet();
                         log.warn("Exchange with partner {} timed out after {}ms",
-                                partner, System.currentTimeMillis() - startTime);
+                                partner, clock.currentTimeMillis() - startTime);
                         failedExchanges.incrementAndGet();
                         break; // Don't retry timeouts
                     }
@@ -187,7 +215,7 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
             }
 
             // Return empty batch on failure - aggregation continues with partial results
-            return new ViolationBatch<>(partner, myRank, batch.roundNumber(), List.of(), System.currentTimeMillis());
+            return new ViolationBatch<>(partner, myRank, batch.roundNumber(), List.of(), clock.currentTimeMillis());
         };
     }
 

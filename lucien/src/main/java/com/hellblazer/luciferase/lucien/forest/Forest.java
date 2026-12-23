@@ -16,12 +16,15 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
+import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -78,6 +81,18 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     /** Total entity count across all trees */
     private final AtomicInteger totalEntityCount;
     
+    /** The forest's time source; see {@link #setClock}. */
+    private volatile Clock clock = Clock.system();
+
+    /** Whether a clock was injected, in which case the trees' spatial indexes are given it too. */
+    private volatile boolean clockInjected;
+
+    /** What the tree nodes and metadata built here read time through, so that setClock reaches them. */
+    private final Clock forestClock = new DelegatingClock(() -> clock);
+
+    /** Held while the clock is replaced and while a new tree is published and given it, so neither undoes the other. */
+    private final Object clockMonitor = new Object();
+
     /**
      * Create a new Forest with the specified configuration.
      *
@@ -94,6 +109,49 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
     
     /**
+     * Create a new Forest with the specified configuration and time source.
+     *
+     * @param config the forest configuration
+     * @param clock  the time source, as if passed to {@link #setClock}
+     */
+    public Forest(ForestConfig config, Clock clock) {
+        this(config);
+        setClock(clock);
+    }
+
+    /**
+     * Inject a clock for deterministic time (Luciferase-mt7hi). It times the forest and its tree nodes, and it is given
+     * to the spatial index of every tree in the forest, including trees added later. A forest that was never given a
+     * clock leaves each index's clock alone.
+     * <p>
+     * The trees' indexes time work with {@link Clock#nanoTime()}, so {@link Clock#fixed} is refused. {@code Clock} has
+     * a default {@code nanoTime()} that reads the system, so a clock written as a lambda sets the millisecond
+     * timestamps only; the durations still run on real time.
+     *
+     * @param clock the clock to use
+     * @throws NullPointerException     if the clock is null
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}, or is this forest's own
+     *                                  {@link #clock()}; nothing changes
+     */
+    public void setClock(Clock clock) {
+        Objects.requireNonNull(clock, "clock cannot be null");
+        DelegatingClock.refuseSelf(clock, forestClock);
+        TimingClocks.requireTiming(clock);
+        synchronized (clockMonitor) {
+            this.clock = clock;
+            this.clockInjected = true;
+            treeMap.values().forEach(tree -> tree.getSpatialIndex().setClock(clock));
+        }
+    }
+
+    /**
+     * @return a clock that reads whatever clock this forest currently holds
+     */
+    protected Clock clock() {
+        return forestClock;
+    }
+
+    /**
      * Create a new Forest with default configuration.
      */
     public Forest() {
@@ -104,20 +162,30 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * Add a new tree to the forest.
      *
      * @param spatialIndex the spatial index to add
-     * @param metadata optional metadata for the tree
+     * @param metadata optional metadata for the tree; if it was built with neither a timestamp nor a clock, no forest
+     *                 has stored it, and this forest has been given a clock, the tree stores a copy stamped by the
+     *                 forest's clock. Otherwise the tree stores this instance, and its timestamp stands from then on
      * @return the ID assigned to the new tree
      */
     public String addTree(AbstractSpatialIndex<Key, ID, Content> spatialIndex, TreeMetadata metadata) {
         var treeId = generateTreeId(metadata);
-        var treeNode = new TreeNode<>(treeId, spatialIndex);
+        var treeNode = new TreeNode<>(treeId, spatialIndex, forestClock);
         
         // Store metadata in the tree node
         if (metadata != null) {
-            treeNode.setMetadata("metadata", metadata);
+            var stored = clockInjected && metadata.restampable() ? metadata.stampedBy(forestClock) : metadata;
+            stored.recorded();
+            treeNode.setMetadata("metadata", stored);
         }
         
         // Single atomic publication via treeMap; no dual-structure inconsistency window.
-        treeMap.put(treeId, treeNode);
+        synchronized (clockMonitor) {
+            // The clock goes to the index first: nothing is published if the index refuses it.
+            if (clockInjected) {
+                spatialIndex.setClock(clock);
+            }
+            treeMap.put(treeId, treeNode);
+        }
         
         // Update statistics
         treeNode.refreshStatistics();

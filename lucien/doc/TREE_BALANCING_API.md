@@ -48,8 +48,8 @@ methods `imbalanceFactor()`, `underpopulatedPercentage()` and `overpopulatedPerc
   `setBalancingStrategy(TreeBalancingStrategy<ID>)`.
 
 `RebalancingResult` is a record with `nodesCreated`, `nodesRemoved`, `nodesMerged`, `nodesSplit`,
-`entitiesRelocated`, `timeTaken` (milliseconds) and `successful`. It also has `hasChanges()` and
-`totalModifications()`.
+`entitiesRelocated`, `timeTaken` (nanoseconds, on the clock of the index) and `successful`. It also has
+`hasChanges()` and `totalModifications()`.
 
 `NoOpTreeBalancer` implements the interface with no effect.
 
@@ -78,7 +78,7 @@ When automatic balancing is on, the index checks the strategy after updates. A r
 
 ```java
 TreeBalancer.RebalancingResult result = spatialIndex.rebalanceTree();
-log.info("Rebalance: created={} removed={} relocated={} ms={}",
+log.info("Rebalance: created={} removed={} relocated={} ns={}",
          result.nodesCreated(), result.nodesRemoved(), result.entitiesRelocated(), result.timeTaken());
 ```
 

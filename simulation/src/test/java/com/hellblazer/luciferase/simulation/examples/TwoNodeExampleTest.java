@@ -5,6 +5,7 @@
 
 package com.hellblazer.luciferase.simulation.examples;
 
+import com.hellblazer.luciferase.simulation.ChildPorts;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -13,7 +14,6 @@ import org.junit.jupiter.api.Timeout;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -115,21 +115,20 @@ public class TwoNodeExampleTest {
     @Test
     @Timeout(value = 600, unit = TimeUnit.SECONDS)
     void testTwoNodeEntityMigration() throws Exception {
-        // Setup: Dynamic ports for gRPC servers
-        var node1Port = findAvailablePort();
-        var node2Port = findAvailablePort();
-
         System.out.println("Starting TwoNodeExample test:");
-        System.out.println("  Node 1: port " + node1Port + " (bounds: 0-50)");
-        System.out.println("  Node 2: port " + node2Port + " (bounds: 50-100)");
+        System.out.println("  Node 1: bounds 0-50");
+        System.out.println("  Node 2: bounds 50-100");
 
         // Start Node 1 (will spawn entities)
-        var node1 = startNodeProcess("Node1", node1Port, node2Port);
+        var node1 = startNodeProcess("Node1");
         processes.add(node1);
 
         // Start Node 2 (will receive entities)
-        var node2 = startNodeProcess("Node2", node2Port, node1Port);
+        var node2 = startNodeProcess("Node2");
         processes.add(node2);
+
+        // Each binds a port of its own and learns the other's
+        ChildPorts.introduce(node1, logFiles.get(0), node2, logFiles.get(1), READY_TIMEOUT);
 
         // Phase 1: Wait for both nodes to be ready
         assertThat(waitForNodesReady(node1, node2, READY_TIMEOUT))
@@ -170,11 +169,9 @@ public class TwoNodeExampleTest {
      * Start a node process for TwoNodeExample.
      *
      * @param nodeName Node name ("Node1" or "Node2")
-     * @param serverPort Port this node listens on
-     * @param peerPort Port of peer node
      * @return Started Process
      */
-    private Process startNodeProcess(String nodeName, int serverPort, int peerPort) throws IOException {
+    private Process startNodeProcess(String nodeName) throws IOException {
         var javaHome = System.getProperty("java.home");
         var classPath = System.getProperty("java.class.path");
         var logFile = Files.createTempFile("two-node-" + nodeName.toLowerCase() + "-", ".log");
@@ -186,8 +183,8 @@ public class TwoNodeExampleTest {
             "-cp", classPath,
             "com.hellblazer.luciferase.simulation.examples.TwoNodeExample",
             nodeName,
-            String.valueOf(serverPort),
-            String.valueOf(peerPort)
+            "0",
+            "0"
         );
 
         pb.redirectErrorStream(true);
@@ -439,18 +436,6 @@ public class TwoNodeExampleTest {
             } else {
                 System.err.println("Log file does not exist: " + logFile);
             }
-        }
-    }
-
-    /**
-     * Find an available port for binding.
-     */
-    private int findAvailablePort() {
-        try (var socket = new ServerSocket(0)) {
-            socket.setReuseAddress(true);
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to find available port", e);
         }
     }
 }

@@ -5,6 +5,9 @@
 
 package com.hellblazer.luciferase.simulation.benchmarks.distributed;
 
+import java.io.InputStreamReader;
+import java.io.BufferedReader;
+import com.hellblazer.luciferase.simulation.ChildPorts;
 import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.distributed.network.GrpcBubbleNetworkChannel;
@@ -133,7 +136,7 @@ public class SimpleCapacityNode {
 
         nodeName = args[0];
         var serverPort = Integer.parseInt(args[1]);
-        var peerPort = Integer.parseInt(args[2]);
+        var peerPortArg = Integer.parseInt(args[2]);
         var entityCount = Integer.parseInt(args[3]);
 
         // Initialize network (required but not used for capacity test)
@@ -142,6 +145,12 @@ public class SimpleCapacityNode {
         // Explicit plaintext opt-in for benchmark harness (Luciferase-7wzml.200).
         var networkChannel = new GrpcBubbleNetworkChannel(true);
         networkChannel.initialize(nodeId, "localhost:" + serverPort);
+        var peerPort = peerPortArg;
+        if (peerPort == 0) {
+            var bound = networkChannel.getLocalAddress();
+            System.out.println("[" + nodeName + "] LISTENING " + bound.substring(bound.indexOf(':') + 1));
+            peerPort = ChildPorts.readPeerPort(new BufferedReader(new InputStreamReader(System.in)));
+        }
         networkChannel.registerNode(peerNodeId, "localhost:" + peerPort);
 
         // Create bubble

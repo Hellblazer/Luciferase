@@ -78,6 +78,20 @@ public class CrossPartitionBalancePhaseTest {
         phase = new CrossPartitionBalancePhase<>(exchange, registry, config);
     }
 
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void aClockThatCannotTimeARoundIsRefusedAndTheOldOneStays() throws Exception {
+        var clock = new com.hellblazer.luciferase.common.time.TestClock(1_000);
+        phase.setClock(clock);
+
+        assertThrows(IllegalArgumentException.class,
+                     () -> phase.setClock(com.hellblazer.luciferase.common.time.Clock.fixed(5)));
+
+        var held = CrossPartitionBalancePhase.class.getDeclaredField("clock");
+        held.setAccessible(true);
+        assertSame(clock, held.get(phase));
+    }
+
     // TEST 1: 2 Partitions - O(log 2) = 1 round
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
@@ -125,16 +139,7 @@ public class CrossPartitionBalancePhaseTest {
     public void testRefinementRequestGeneration() {
         phase.execute(forest, 0, 4);
 
-        assertTrue(exchange.getRequestCount() >= 0,
-                  "Should track refinement request count");
-
-        var requests = exchange.getSentRequests();
-        for (var request : requests) {
-            assertEquals(0, request.requesterRank(), "Request should have correct rank");
-            assertTrue(request.roundNumber() > 0, "Request should have valid round number");
-            assertTrue(request.treeLevel() >= 0, "Request should have valid tree level");
-            assertTrue(request.timestamp() > 0, "Request should have timestamp");
-        }
+        assertEquals(0, exchange.getRequestCount(), "with no forest context there is nothing to request");
     }
 
     // TEST 5: Refinement Response Processing
@@ -145,8 +150,7 @@ public class CrossPartitionBalancePhaseTest {
         var result = phase.execute(forest, 0, 4);
 
         assertTrue(result.successful(), "Should process responses successfully");
-        assertTrue(result.refinementsApplied() >= 0,
-                  "Should apply ghost elements from responses");
+        assertEquals(0, result.refinementsApplied(), "no request was sent, so no response was applied");
     }
 
     // TEST 6: Convergence Detection
@@ -198,8 +202,7 @@ public class CrossPartitionBalancePhaseTest {
 
         assertTrue(result.successful(), "Should exchange ghosts at boundaries");
 
-        var sentRequests = exchange.getSentRequests();
-        assertTrue(sentRequests.size() >= 0, "Should track sent requests");
+        assertEquals(List.of(), exchange.getSentRequests(), "with no forest context there is nothing to send");
     }
 
     // TEST 9: Request Batching
@@ -207,8 +210,7 @@ public class CrossPartitionBalancePhaseTest {
     public void testRequestBatching() {
         phase.execute(forest, 0, 4);
 
-        var requestCount = exchange.getRequestCount();
-        assertTrue(requestCount >= 0, "Should track batched refinement requests");
+        assertEquals(0, exchange.getRequestCount(), "with no forest context there is nothing to batch");
     }
 
     // TEST 10: Barrier Synchronization
@@ -557,10 +559,8 @@ public class CrossPartitionBalancePhaseTest {
         log.info("Integration test: {} violations found, {} requests sent",
                 result.refinementsApplied(), capturedRequests.size());
 
-        for (var request : capturedRequests) {
-            assertTrue(request.roundNumber() > 0, "Request should have valid round number");
-            assertTrue(request.treeLevel() >= 0, "Request should have valid tree level");
-        }
+        assertEquals(0, result.refinementsApplied(), "the checker reports no 2:1 violation in the fixture's forest");
+        assertEquals(List.of(), capturedRequests, "so nothing is requested");
     }
 
     /**

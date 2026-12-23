@@ -7,6 +7,7 @@
  */
 package com.hellblazer.luciferase.simulation.distributed.grid;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostEntityHalo;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
@@ -100,6 +101,28 @@ class GridGhostOwnEntityTest {
             }
             assertTrue(sim.getMigrationMetrics().getTotalMigrations() > 0, "entities migrated by motion");
             assertTrue(ghostTicks > 0, "ghosts existed");
+        }
+    }
+
+    /** The simulation's clock stamps the ghosts its adapter makes (Luciferase-mt7hi). */
+    @Test
+    void testGhostsAreStampedByTheSimulationClock() {
+        try (var sim = new GridMultiBubbleSimulation(config, ENTITIES, WorldBounds.DEFAULT, driftEast())) {
+            sim.setClock(new TestClock(77_000));
+            int ghosts = 0;
+            for (int t = 1; t <= TICKS && ghosts == 0; t++) {
+                sim.tick();
+                for (int row = 0; row < config.rows(); row++) {
+                    for (int col = 0; col < config.columns(); col++) {
+                        var bubble = sim.getBubble(new BubbleCoordinate(row, col));
+                        for (var ghost : sim.ghostSyncAdapter().getGhostsForBubble(bubble.id())) {
+                            assertEquals(77_000L, ghost.timestamp(), "tick " + t + ": " + ghost.entityId());
+                            ghosts++;
+                        }
+                    }
+                }
+            }
+            assertTrue(ghosts > 0, "ghosts existed");
         }
     }
 

@@ -45,6 +45,17 @@ public final class GhostEntityHalo<ID extends EntityID, Content> {
     }
 
     /**
+     * Create a halo stamped with the current time of the given clock.
+     *
+     * @param clock the time source; must not be null
+     */
+    public GhostEntityHalo(ID entityId, Content content, Point3f position, EntityBounds bounds,
+                           String sourceTreeId, Clock clock) {
+        this(entityId, content, position, bounds, sourceTreeId,
+             Objects.requireNonNull(clock, "clock cannot be null").currentTimeMillis());
+    }
+
+    /**
      * Create a halo with an explicit observation timestamp (Luciferase-55pi). This is the injectable seam:
      * callers with a {@link Clock} pass {@code clock.currentTimeMillis()}, and tests pass a fixed value, so
      * staleness-detection logic is deterministic.

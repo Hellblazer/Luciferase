@@ -5,13 +5,14 @@
 
 package com.hellblazer.luciferase.simulation.benchmarks.distributed;
 
+import java.time.Duration;
+import com.hellblazer.luciferase.simulation.ChildPorts;
 import org.openjdk.jmh.annotations.*;
 import org.openjdk.jmh.infra.Blackhole;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -83,16 +84,14 @@ public class DistributedMigrationBenchmark {
      * Run migration benchmark with specified entity count.
      */
     private void runMigrationBenchmark(int entityCount, Blackhole blackhole) throws Exception {
-        var node1Port = findAvailablePort();
-        var node2Port = findAvailablePort();
-
         // Start Node2 (receiver)
-        var node2 = startBenchmarkNode("Node2", node2Port, node1Port, 0);
+        var node2 = startBenchmarkNode("Node2", 0);
         processes.add(node2);
 
         // Start Node1 (sender)
-        var node1 = startBenchmarkNode("Node1", node1Port, node2Port, entityCount);
+        var node1 = startBenchmarkNode("Node1", entityCount);
         processes.add(node1);
+        ChildPorts.introduce(node2, logFiles.get(0), node1, logFiles.get(1), Duration.ofSeconds(30));
 
         // Wait for both nodes to be ready
         waitForNodesReady(10_000);
@@ -111,7 +110,7 @@ public class DistributedMigrationBenchmark {
     /**
      * Start a benchmark node process.
      */
-    private Process startBenchmarkNode(String nodeName, int serverPort, int peerPort, int entityCount)
+    private Process startBenchmarkNode(String nodeName, int entityCount)
         throws IOException {
         var javaHome = System.getProperty("java.home");
         var classPath = System.getProperty("java.class.path");
@@ -123,8 +122,8 @@ public class DistributedMigrationBenchmark {
             "-cp", classPath,
             "com.hellblazer.luciferase.simulation.benchmarks.distributed.SimpleMigrationNode",
             nodeName,
-            String.valueOf(serverPort),
-            String.valueOf(peerPort),
+            "0",
+            "0",
             String.valueOf(entityCount)
         );
 
@@ -202,18 +201,6 @@ public class DistributedMigrationBenchmark {
         }
 
         return 0;
-    }
-
-    /**
-     * Find available port for binding.
-     */
-    private int findAvailablePort() {
-        try (var socket = new ServerSocket(0)) {
-            socket.setReuseAddress(true);
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to find available port", e);
-        }
     }
 
     /**

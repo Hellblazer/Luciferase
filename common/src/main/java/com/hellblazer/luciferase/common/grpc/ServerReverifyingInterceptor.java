@@ -111,7 +111,7 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
     private final AtomicLong                       epoch      = new AtomicLong();
     private final AtomicBoolean                    holding    = new AtomicBoolean();
     private final Set<ReverifyingCall<?, ?>>       open       = ConcurrentHashMap.newKeySet();
-    private volatile long                          holdUntil;
+    private volatile Hold                          hold;
     private volatile ManagedChannel                channel;
     private ScheduledFuture<?>                     timer;     // guarded by lock
 
@@ -162,7 +162,7 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
     public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(MethodDescriptor<ReqT, RespT> method,
                                                                CallOptions callOptions, Channel next) {
         if (holding.get()) {
-            if (clock.nanoTime() - holdUntil < 0) {
+            if (holdRunning()) {
                 return new RefusedCall<>();
             }
             endHold();
@@ -176,6 +176,29 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
         var tracked = callOptions.withStreamTracerFactory(call.tracerFactory());
         call.attach(next.newCall(method, tracked));
         return call;
+    }
+
+    /**
+     * Whether the hold's time is still to run. A reading of {@link Clock#nanoTime()} means nothing on another clock, so
+     * when the clock in force is no longer the one the hold was timed on, what was left of the hold on that one is
+     * carried to the new one. It is carried rather than dropped because the hold keeps a refused server off, and it is
+     * limited to one hold's length. The time left is read when the replacement is first noticed, so a hold can outlast
+     * its length by the time from the swap to that call.
+     */
+    private boolean holdRunning() {
+        var current = hold;
+        if (current.on() != clock.underlying()) {
+            synchronized (lock) {
+                current = hold;
+                var replacement = clock.underlying();
+                if (current.on() != replacement) {
+                    var left = Math.clamp(current.until() - current.on().nanoTime(), 0L, refusalHoldNanos);
+                    current = new Hold(replacement, replacement.nanoTime() + left);
+                    hold = current;
+                }
+            }
+        }
+        return current.on().nanoTime() - current.until() < 0;
     }
 
     /**
@@ -205,7 +228,8 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
     private void refuse() {
         Set<ReverifyingCall<?, ?>> victims;
         synchronized (lock) {
-            holdUntil = clock.nanoTime() + refusalHoldNanos;
+            var on = clock.underlying();
+            hold = new Hold(on, on.nanoTime() + refusalHoldNanos);
             holding.set(true);                  // before the certificate is forgotten
             epoch.incrementAndGet();
             peer.set(null);
@@ -275,7 +299,7 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
                 var period = Math.max(1L, streamRecheckNanos);
                 timer = scheduler.scheduleWithFixedDelay(this::recheckOpenCalls, period, period, TimeUnit.NANOSECONDS);
             }
-            stale = call.epoch != epoch.get() || holding.get() && clock.nanoTime() - holdUntil < 0;
+            stale = call.epoch != epoch.get() || holding.get() && holdRunning();
         }
         if (stale) {
             call.cancelRefused();       // created before a refusal, or started during its hold
@@ -463,5 +487,9 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
             refused = true;
             delegate.cancel("the server is no longer verified as an active member", null);
         }
+    }
+
+    /** The end of a hold, as a {@link Clock#nanoTime()} reading of the clock it was timed on. */
+    private record Hold(Clock on, long until) {
     }
 }

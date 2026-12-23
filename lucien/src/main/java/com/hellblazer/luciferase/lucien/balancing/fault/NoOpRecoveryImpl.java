@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -32,6 +33,7 @@ public final class NoOpRecoveryImpl implements PartitionRecovery {
 
     private final FaultConfiguration config;
     private final long simulatedDelayMs;
+    private volatile Clock clock = Clock.system();
 
     /**
      * Create NoOp recovery with default configuration.
@@ -65,6 +67,17 @@ public final class NoOpRecoveryImpl implements PartitionRecovery {
         this.simulatedDelayMs = simulatedDelayMs;
     }
 
+    /**
+     * Inject a deterministic clock (Luciferase-mt7hi). Defaults to {@code Clock.system()}.
+     *
+     * @param clock the clock the reported recovery duration is read from
+     * @return this strategy
+     */
+    public NoOpRecoveryImpl setClock(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock");
+        return this;
+    }
+
     @Override
     public CompletableFuture<RecoveryResult> recover(UUID partitionId, FaultHandler handler) {
         Objects.requireNonNull(partitionId, "partitionId cannot be null");
@@ -73,7 +86,7 @@ public final class NoOpRecoveryImpl implements PartitionRecovery {
         log.debug("NoOp recovery initiated for partition {} (simulated delay: {}ms)",
             partitionId, simulatedDelayMs);
 
-        var startTime = System.currentTimeMillis();
+        var startTime = clock.currentTimeMillis();
 
         // Simulate delay if configured
         if (simulatedDelayMs > 0) {
@@ -82,7 +95,7 @@ public final class NoOpRecoveryImpl implements PartitionRecovery {
                     Thread.sleep(simulatedDelayMs);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    var duration = System.currentTimeMillis() - startTime;
+                    var duration = clock.currentTimeMillis() - startTime;
                     return RecoveryResult.failure(
                         partitionId,
                         duration,
@@ -93,7 +106,7 @@ public final class NoOpRecoveryImpl implements PartitionRecovery {
                     );
                 }
 
-                var duration = System.currentTimeMillis() - startTime;
+                var duration = clock.currentTimeMillis() - startTime;
                 log.debug("NoOp recovery completed for partition {} in {}ms",
                     partitionId, duration);
 
@@ -108,7 +121,7 @@ public final class NoOpRecoveryImpl implements PartitionRecovery {
         }
 
         // Immediate success
-        var duration = System.currentTimeMillis() - startTime;
+        var duration = clock.currentTimeMillis() - startTime;
         log.debug("NoOp recovery completed immediately for partition {}", partitionId);
 
         return CompletableFuture.completedFuture(
