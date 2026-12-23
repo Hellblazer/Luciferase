@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package com.hellblazer.luciferase.lucien;
+
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
+import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.prism.Prism;
+import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
+import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
+import com.hellblazer.luciferase.lucien.tetree.Tetree;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import javax.vecmath.Point3f;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The region queries of every index against a scan of the entities: an entity with a box is found wherever its box
+ * reaches, not only in the cells it is filed in, under the index's default spanning policy and with spanning.
+ *
+ * @author hal.hildebrand
+ */
+@Timeout(120)
+class RegionBoxOracleTest {
+
+    private static final int ENTITIES = 600;
+
+    enum Index {
+        OCTREE((byte) 10), SFC_ARRAY((byte) 10), TETREE((byte) 10), PYRAMID((byte) 10), PRISM((byte) 5);
+
+        private final byte level;
+
+        Index(byte level) {
+            this.level = level;
+        }
+
+        private AbstractSpatialIndex<?, LongEntityID, String> create(boolean spanning) {
+            return create(spanning, 100);
+        }
+
+        private AbstractSpatialIndex<?, LongEntityID, String> create(boolean spanning, int perNode) {
+            var ids = new SequentialLongIDGenerator();
+            var policy = spanning ? EntitySpanningPolicy.withSpanning() : new EntitySpanningPolicy();
+            return switch (this) {
+                case OCTREE -> new Octree<LongEntityID, String>(ids, perNode, (byte) 21, policy);
+                case SFC_ARRAY -> new SFCArrayIndex<LongEntityID, String>(ids, perNode, (byte) 21, policy);
+                case TETREE -> new Tetree<LongEntityID, String>(ids, perNode, (byte) 21, policy);
+                case PYRAMID -> new PyramidIndex<LongEntityID, String>(ids, perNode, (byte) 21, policy);
+                // a prism always spans
+                case PRISM -> new Prism<LongEntityID, String>(ids, 65_536, 21);
+            };
+        }
+    }
+
+    /** What an entity occupies: its box, or the point where it is. */
+    private record Extent(float loX, float loY, float loZ, float hiX, float hiY, float hiZ, boolean boxed) {
+
+        private boolean meets(float[] low, float[] high) {
+            return loX <= high[0] && hiX >= low[0] && loY <= high[1] && hiY >= low[1] && loZ <= high[2]
+            && hiZ >= low[2];
+        }
+
+        private boolean within(float[] low, float[] high) {
+            return loX >= low[0] && hiX <= high[0] && loY >= low[1] && hiY <= high[1] && loZ >= low[2]
+            && hiZ <= high[2];
+        }
+
+        private boolean meets(Spatial.Sphere sphere) {
+            var x = Math.max(0, Math.max(loX - sphere.centerX(), sphere.centerX() - hiX));
+            var y = Math.max(0, Math.max(loY - sphere.centerY(), sphere.centerY() - hiY));
+            var z = Math.max(0, Math.max(loZ - sphere.centerZ(), sphere.centerZ() - hiZ));
+            return x * x + y * y + z * z <= sphere.radius() * sphere.radius();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void regionQueriesFindABoxWhereverItReaches(Index kind) {
+        var missed = new TreeSet<String>();
+        for (var spanning : new boolean[] { false, true }) {
+            var random = new Random(0x8e9 + kind.ordinal());
+            var index = kind.create(spanning);
+            var extents = fill(index, kind.level, random, 2);
+            check(index, extents, random, (spanning ? "spanning " : "default ") + ": ", missed);
+        }
+        assertEquals(Set.of(), missed);
+    }
+
+    /** An index that has never held a box answers as before: the node union pass adds nothing. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void regionQueriesOfPointsAreUnchanged(Index kind) {
+        var random = new Random(0x61 + kind.ordinal());
+        var index = kind.create(false);
+        var extents = fill(index, kind.level, random, 0);
+        var missed = new TreeSet<String>();
+        check(index, extents, random, "points: ", missed);
+        assertEquals(Set.of(), missed);
+    }
+
+    /** A box changed where it is, and one an update moved, is found where it now reaches. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aResizedOrMovedBoxIsFoundWhereItNowReaches(Index kind) {
+        var u = kind == Index.PRISM ? 1024f : 2048f;
+        var missed = new TreeSet<String>();
+        for (var spanning : new boolean[] { false, true }) {
+            var mode = spanning ? "spanning " : "default ";
+            var index = kind.create(spanning, 8);
+            var id = new LongEntityID(1);
+            index.insert(id, new Point3f(10 * u, 10 * u, 10 * u), (byte) 8, "box",
+                         new EntityBounds(new Point3f(9 * u, 9 * u, 9 * u), new Point3f(11 * u, 11 * u, 11 * u)));
+
+            index.getEntityManager()
+                 .setEntityBounds(id, new EntityBounds(new Point3f(2 * u, 2 * u, 2 * u),
+                                                       new Point3f(18 * u, 18 * u, 18 * u)));
+            findsAtItsFarCorner(index, id, mode + "resized", missed);
+
+            index.updateEntity(id, new Point3f(30 * u, 30 * u, 10 * u), (byte) 8);
+            findsAtItsFarCorner(index, id, mode + "moved", missed);
+        }
+        assertEquals(Set.of(), missed);
+    }
+
+    /** A box in a cell that splits, under entities that fill it, is still found at its far side. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aBoxInASplitNodeIsFoundAtItsFarSide(Index kind) {
+        var missed = new TreeSet<String>();
+        for (var spanning : new boolean[] { false, true }) {
+            var index = kind.create(spanning, 3);
+            // a level 4 cell is 131072 wide, so the box is within one; the prism's world is 65536
+            var far = kind == Index.PRISM ? 30_000f : 100_000f;
+            var near = kind == Index.PRISM ? 2000f : 80_000f;
+            var level = (byte) (kind == Index.PRISM ? 1 : 4);
+            var id = new LongEntityID(1);
+            index.insert(id, new Point3f(5000, 5000, 5000), level, "box",
+                         new EntityBounds(new Point3f(1000, 1000, 1000), new Point3f(far, far, far)));
+            for (int i = 0; i < 7; i++) {
+                index.insert(new LongEntityID(2 + i), new Point3f((i & 1) != 0 ? near : 2000, (i & 2) != 0 ? near : 2000,
+                                                                  (i & 4) != 0 ? near : 2000), level, "p");
+            }
+            findsAtItsFarCorner(index, id, spanning ? "spanning" : "default", missed);
+        }
+        assertEquals(Set.of(), missed);
+    }
+
+    private static void findsAtItsFarCorner(AbstractSpatialIndex<?, LongEntityID, String> index, LongEntityID id,
+                                            String context, Set<String> missed) {
+        var max = index.getEntityManager().getEntityBounds(id).getMax();
+        var cube = new Spatial.Cube(max.x - 200, max.y - 200, max.z - 200, 100);
+        if (index.bounding(cube).noneMatch(node -> node.entityIds().contains(id))) {
+            missed.add(context + ": bounding");
+        }
+        if (!index.entitiesInRegion(cube).contains(id)) {
+            missed.add(context + ": entitiesInRegion");
+        }
+    }
+
+    private static Map<LongEntityID, Extent> fill(AbstractSpatialIndex<?, LongEntityID, String> index, byte level,
+                                                  Random random, int boxedEvery) {
+        var extents = new LinkedHashMap<LongEntityID, Extent>();
+        for (int i = 0; i < ENTITIES; i++) {
+            var p = new Point3f(2000 + random.nextFloat() * 60_000, 2000 + random.nextFloat() * 60_000,
+                                2000 + random.nextFloat() * 60_000);
+            var id = new LongEntityID(i);
+            if (boxedEvery > 0 && i % boxedEvery == 0) {
+                var half = 10 + random.nextFloat() * (i % 4 == 0 ? 100 : 1500);
+                var box = new EntityBounds(new Point3f(p.x - half, p.y - half, p.z - half),
+                                           new Point3f(p.x + half, p.y + half, p.z + half));
+                index.insert(id, p, level, "e", box);
+                extents.put(id, new Extent(box.getMinX(), box.getMinY(), box.getMinZ(), box.getMaxX(), box.getMaxY(),
+                                           box.getMaxZ(), true));
+            } else {
+                index.insert(id, p, level, "e");
+                extents.put(id, new Extent(p.x, p.y, p.z, p.x, p.y, p.z, false));
+            }
+        }
+        return extents;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <Key extends SpatialKey<Key>> void check(AbstractSpatialIndex<Key, LongEntityID, String> index,
+                                                            Map<LongEntityID, Extent> extents, Random random,
+                                                            String mode, Set<String> missed) {
+        var all = new ArrayList<>(extents.keySet());
+        for (int query = 0; query < 200; query++) {
+            // a small cube at a point of an entity's box, or a large one anywhere
+            var target = extents.get(all.get(random.nextInt(all.size())));
+            var low = query % 4 == 3 ? new float[] { 1000 + random.nextFloat() * 40_000,
+                                                     1000 + random.nextFloat() * 40_000,
+                                                     1000 + random.nextFloat() * 40_000 }
+                                     : new float[] { target.hiX - 1.5f, target.hiY - 1.5f, target.hiZ - 1.5f };
+            var edge = query % 4 == 3 ? 500 + random.nextFloat() * 20_000 : 3;
+            var high = new float[] { low[0] + edge, low[1] + edge, low[2] + edge };
+            var cube = new Spatial.Cube(low[0], low[1], low[2], edge);
+            var expected = extents.entrySet().stream().filter(e -> e.getValue().meets(low, high))
+                                  .map(Map.Entry::getKey).collect(Collectors.toSet());
+
+            if (!Set.copyOf(index.entitiesInRegion(cube)).equals(expected)) {
+                missed.add(mode + "entitiesInRegion");
+            }
+            if (!listed(index.bounding(cube).toList()).containsAll(expected)) {
+                missed.add(mode + "bounding a cube");
+            }
+            var box = new Spatial.aabb(low[0], low[1], low[2], high[0], high[1], high[2]);
+            if (!listed(index.bounding(box).toList()).containsAll(expected)) {
+                missed.add(mode + "bounding a box");
+            }
+            var sphere = new Spatial.Sphere(low[0] + edge / 2, low[1] + edge / 2, low[2] + edge / 2, edge);
+            var inSphere = extents.entrySet().stream().filter(e -> e.getValue().meets(sphere)).map(Map.Entry::getKey)
+                                  .collect(Collectors.toSet());
+            if (!listed(index.bounding(sphere).toList()).containsAll(inSphere)) {
+                missed.add(mode + "bounding a sphere");
+            }
+            checkBoundedBy(index, extents, random, mode, missed);
+            if ((Object) index instanceof SFCArrayIndex<?, ?> any) {
+                var sfc = (SFCArrayIndex<LongEntityID, String>) any;
+                var found = sfc.entitiesInRegionSFC(new VolumeBounds(low[0], low[1], low[2], high[0], high[1], high[2]),
+                                                    (byte) 10);
+                if (!Set.copyOf(found).equals(expected)) {
+                    missed.add(mode + "entitiesInRegionSFC");
+                }
+            }
+            if ((Object) index instanceof Tetree<?, ?> any) {
+                var tetree = (Tetree<LongEntityID, String>) any;
+                var found = tetree.boundingFiltered(
+                new Spatial.aabt.Box(low[0], low[1], low[2], high[0], high[1], high[2])).toList();
+                if (!found.stream().flatMap(n -> n.entityIds().stream()).collect(Collectors.toSet())
+                          .containsAll(expected)) {
+                    missed.add(mode + "boundingFiltered");
+                }
+            }
+        }
+    }
+
+    /** A node all of whose entities are inside the volume, one of them a box, is bounded by it, whatever its cell. */
+    private static <Key extends SpatialKey<Key>> void checkBoundedBy(AbstractSpatialIndex<Key, LongEntityID, String> index,
+                                                                     Map<LongEntityID, Extent> extents, Random random,
+                                                                     String mode, Set<String> missed) {
+        var low = new float[] { 1000 + random.nextFloat() * 30_000, 1000 + random.nextFloat() * 30_000,
+                                1000 + random.nextFloat() * 30_000 };
+        var edge = 20_000 + random.nextFloat() * 20_000;
+        var high = new float[] { low[0] + edge, low[1] + edge, low[2] + edge };
+        var cube = new Spatial.Cube(low[0], low[1], low[2], edge);
+        var returned = index.boundedBy(cube).collect(Collectors.toMap(SpatialIndex.SpatialNode::sfcIndex,
+                                                                      SpatialIndex.SpatialNode::entityIds));
+        var cells = new HashMap<Key, Boolean>();
+        index.nodes().forEach(node -> {
+            var ids = node.entityIds();
+            var allInside = !ids.isEmpty() && ids.stream().allMatch(id -> extents.get(id).within(low, high));
+            var anyBox = ids.stream().anyMatch(id -> extents.get(id).boxed);
+            if (allInside && anyBox && !returned.containsKey(node.sfcIndex())) {
+                missed.add(mode + "boundedBy");
+            }
+            cells.put(node.sfcIndex(), allInside);
+        });
+        assertTrue(cells.keySet().containsAll(returned.keySet()));
+    }
+
+    private static <Key extends SpatialKey<Key>> Set<LongEntityID> listed(
+    List<SpatialIndex.SpatialNode<Key, LongEntityID>> nodes) {
+        var ids = new HashSet<LongEntityID>();
+        nodes.forEach(node -> ids.addAll(node.entityIds()));
+        return ids;
+    }
+}

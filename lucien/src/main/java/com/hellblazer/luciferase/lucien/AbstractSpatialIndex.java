@@ -48,7 +48,9 @@ import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import com.hellblazer.luciferase.common.time.Clock;
@@ -289,8 +291,21 @@ implements SpatialIndex<Key, ID, Content>,
         lock.readLock().lock();
         try {
             // Must collect results inside lock to avoid concurrent modification
-            var results = spatialRangeQuery(bounds, false).filter(
-            entry -> isNodeContainedInVolume(entry.getKey(), volume)).map(
+            var contained = spatialRangeQuery(bounds, false).filter(
+            entry -> isNodeContainedInVolume(entry.getKey(), volume));
+            if (entityManager.mayHaveBoundedEntities()) {
+                // a box inside the volume may be filed in a cell that reaches out of it: take such a node when
+                // everything it lists is inside
+                var nodes = new TreeMap<Key, SpatialNodeImpl<ID>>();
+                contained.forEach(entry -> nodes.put(entry.getKey(), entry.getValue()));
+                forEachNodeReaching(box -> Spatial.containsBox(volume, box), (key, node) -> {
+                    if (node.getEntityIds().stream().allMatch(id -> isEntityInside(id, volume))) {
+                        nodes.put(key, node);
+                    }
+                });
+                contained = nodes.entrySet().stream();
+            }
+            var results = contained.map(
             entry -> new SpatialIndex.SpatialNode<Key, ID>(entry.getKey(),
                                                            new HashSet<>(entry.getValue().getEntityIds()))).toList();
             return results.stream();
@@ -311,8 +326,16 @@ implements SpatialIndex<Key, ID, Content>,
         lock.readLock().lock();
         try {
             // Must collect results inside lock to avoid concurrent modification
-            var results = boundingCandidates(bounds).filter(
-            entry -> isInBounding(entry.getKey(), entry.getValue(), volume, bounds)).map(
+            var meeting = boundingCandidates(bounds).filter(
+            entry -> isInBounding(entry.getKey(), entry.getValue(), volume, bounds));
+            if (entityManager.mayHaveBoundedEntities()) {
+                // and the nodes that list a box which meets the volume, whether or not the cell does
+                var nodes = new TreeMap<Key, SpatialNodeImpl<ID>>();
+                meeting.forEach(entry -> nodes.put(entry.getKey(), entry.getValue()));
+                forEachNodeReaching(box -> Spatial.meetsBox(volume, box), nodes::putIfAbsent);
+                meeting = nodes.entrySet().stream();
+            }
+            var results = meeting.map(
             entry -> new SpatialIndex.SpatialNode<Key, ID>(entry.getKey(),
                                                            new HashSet<>(entry.getValue().getEntityIds()))).toList();
             return results.stream();
@@ -496,24 +519,10 @@ implements SpatialIndex<Key, ID, Content>,
             // An entity a direct write moved is not in the nodes around its position; the filter below reads where it is
             uniqueEntities.addAll(entityManager.entitiesAwayFromNodes());
 
-            // IMPORTANT: For spanning entities, we also need to check ALL entities that have bounds
-            // This is because a spanning entity might be stored in nodes outside the query region
-            // but still have bounds that intersect with the query region
-            if (spanningPolicy.isSpanningEnabled()) {
-                // Check all entities with bounds
-                for (var entry : spatialIndex.entrySet()) {
-                    for (var entityId : entry.getValue().getEntityIds()) {
-                        if (!uniqueEntities.contains(entityId)) {
-                            var entityBounds = entityManager.getEntityBounds(entityId);
-                            if (entityBounds != null && entityBounds.intersectsCube(region.originX(), region.originY(),
-                                                                                    region.originZ(),
-                                                                                    region.extent())) {
-                                uniqueEntities.add(entityId);
-                            }
-                        }
-                    }
-                }
-            }
+            // A box may reach the region from a node whose cell does not
+            forEachNodeReaching(box -> box.intersectsCube(region.originX(), region.originY(), region.originZ(),
+                                                          region.extent()),
+                                (key, node) -> uniqueEntities.addAll(node.getEntityIds()));
 
             // Filter by exact intersection - check entity bounds vs query region
             return uniqueEntities.stream().filter(entityId -> {
@@ -1533,6 +1542,11 @@ implements SpatialIndex<Key, ID, Content>,
             // Find nodes in region
             var nodesInRegion = new ArrayList<>(
             spatialRangeQuery(bounds, true).map(Map.Entry::getKey).collect(Collectors.toList()));
+            if (entityManager.mayHaveBoundedEntities()) {
+                var keys = new TreeSet<>(nodesInRegion);
+                forEachNodeReaching(box -> Spatial.meetsBox(region, box), (key, node) -> keys.add(key));
+                nodesInRegion = new ArrayList<>(keys);
+            }
 
             visitor.beginTraversal(nodesInRegion.size(), -1);
 
@@ -2863,21 +2877,59 @@ implements SpatialIndex<Key, ID, Content>,
     /** Whether an entity of the node reaches into the closed box: its bounds, or with none its position. */
     protected boolean holdsAnyIn(SpatialNodeImpl<ID> node, VolumeBounds box) {
         for (var id : node.getEntityIds()) {
-            var bounds = entityManager.getEntityBounds(id);
-            if (bounds != null) {
-                if (bounds.getMinX() <= box.maxX() && bounds.getMaxX() >= box.minX() && bounds.getMinY() <= box.maxY()
-                && bounds.getMaxY() >= box.minY() && bounds.getMinZ() <= box.maxZ() && bounds.getMaxZ() >= box.minZ()) {
-                    return true;
-                }
-                continue;
-            }
-            var p = entityManager.getEntityPosition(id);
-            if (p != null && p.x >= box.minX() && p.x <= box.maxX() && p.y >= box.minY() && p.y <= box.maxY()
-            && p.z >= box.minZ() && p.z <= box.maxZ()) {
+            if (reachesInto(id, box)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Whether the entity reaches into the closed box: its bounds, or with none its position. */
+    protected boolean reachesInto(ID id, VolumeBounds box) {
+        var bounds = entityManager.getEntityBounds(id);
+        if (bounds != null) {
+            return bounds.getMinX() <= box.maxX() && bounds.getMaxX() >= box.minX() && bounds.getMinY() <= box.maxY()
+            && bounds.getMaxY() >= box.minY() && bounds.getMinZ() <= box.maxZ() && bounds.getMaxZ() >= box.minZ();
+        }
+        var p = entityManager.getEntityPosition(id);
+        return p != null && p.x >= box.minX() && p.x <= box.maxX() && p.y >= box.minY() && p.y <= box.maxY()
+        && p.z >= box.minZ() && p.z <= box.maxZ();
+    }
+
+    /** Whether the whole of the entity is in the volume: its bounds, or with none its position. */
+    private boolean isEntityInside(ID id, Spatial volume) {
+        var bounds = entityManager.getEntityBounds(id);
+        if (bounds != null) {
+            return Spatial.containsBox(volume, bounds);
+        }
+        var p = entityManager.getEntityPosition(id);
+        return p != null && Spatial.containsPoint(volume, p.x, p.y, p.z);
+    }
+
+    /**
+     * Call {@code found} with every node that lists an entity whose bounds {@code meets} accepts, wherever its cell is:
+     * a box may reach out of the cells it is filed in. A node is read only when {@code meets} accepts the union of its
+     * entities' bounds, so {@code meets} must accept a box that holds an accepted box. An index that has never held a
+     * bounded entity reads no node.
+     */
+    protected void forEachNodeReaching(Predicate<EntityBounds> meets, BiConsumer<Key, SpatialNodeImpl<ID>> found) {
+        if (!entityManager.mayHaveBoundedEntities()) {
+            return;
+        }
+        for (var entry : spatialIndex.entrySet()) {
+            var node = entry.getValue();
+            var union = node.boundsUnion(entityManager::getEntityBounds);
+            if (union == null || !meets.test(union)) {
+                continue;
+            }
+            for (var id : node.getEntityIds()) {
+                var bounds = entityManager.getEntityBounds(id);
+                if (bounds != null && meets.test(bounds)) {
+                    found.accept(entry.getKey(), node);
+                    break;
+                }
+            }
+        }
     }
 
     /** Whether the cell meets or touches the box. */
@@ -3635,6 +3687,17 @@ implements SpatialIndex<Key, ID, Content>,
             }
         } finally {
             lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Apply every move that DSOC has put off, so that the index holds each entity where it was last moved to. It does
+     * nothing on a thread that holds the index's read lock.
+     */
+    public void applyDeferredMoves() {
+        var controller = dsoc;
+        if (controller != null) {
+            controller.applyAllDeferred();
         }
     }
 

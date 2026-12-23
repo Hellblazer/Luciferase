@@ -585,6 +585,15 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         return entityDynamics.get(entityId);
     }
 
+    /** Give an entity the movement history it built up elsewhere. Nothing happens when there is no such entity. */
+    public void adoptDynamics(ID entityId, EntityDynamics dynamics) {
+        var entity = entities.get(entityId);
+        if (entity != null) {
+            entityDynamics.put(entityId, dynamics);
+            entity.setDynamics(dynamics);
+        }
+    }
+
     /**
      * Remove entity dynamics when entity is removed
      */

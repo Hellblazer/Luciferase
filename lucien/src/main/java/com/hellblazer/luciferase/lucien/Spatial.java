@@ -1,5 +1,7 @@
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.tetree.Tet;
 import javax.vecmath.Point3f;
 import javax.vecmath.Tuple3f;
 
@@ -80,6 +82,40 @@ public interface Spatial {
      * tetrahedron is in {@code double}; an {@link aabt} answers for itself. A volume of an unknown kind contains nothing,
      * and so does a flat tetrahedron.
      */
+    /**
+     * Whether the volume meets the closed box. A {@code Tetrahedron}, and an {@code aabt} that is not a {@code Tet}, are
+     * judged by their bounding box, which may say yes where the volume itself does not reach.
+     */
+    static boolean meetsBox(Spatial volume, EntityBounds box) {
+        var min = box.getMin();
+        var max = box.getMax();
+        return switch (volume) {
+            case Cube cube -> cube.intersects(min.x, min.y, min.z, max.x, max.y, max.z);
+            case Sphere sphere -> sphere.intersects(min.x, min.y, min.z, max.x, max.y, max.z);
+            case aabb other -> other.intersects(min.x, min.y, min.z, max.x, max.y, max.z);
+            case Parallelepiped other -> other.intersects(min.x, min.y, min.z, max.x, max.y, max.z);
+            case Tet tet -> tet.intersects(min.x, min.y, min.z, max.x, max.y, max.z);
+            default -> {
+                var around = VolumeBounds.from(volume);
+                yield around != null && around.minX() <= max.x && around.maxX() >= min.x && around.minY() <= max.y
+                && around.maxY() >= min.y && around.minZ() <= max.z && around.maxZ() >= min.z;
+            }
+        };
+    }
+
+    /** Whether the volume holds the whole of the box: every volume here is convex, so when it holds every corner. */
+    static boolean containsBox(Spatial volume, EntityBounds box) {
+        var min = box.getMin();
+        var max = box.getMax();
+        for (var corner = 0; corner < 8; corner++) {
+            if (!containsPoint(volume, (corner & 1) == 0 ? min.x : max.x, (corner & 2) == 0 ? min.y : max.y,
+                               (corner & 4) == 0 ? min.z : max.z)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static boolean containsPoint(Spatial volume, float x, float y, float z) {
         return switch (volume) {
             case Cube cube -> x >= cube.originX() && y >= cube.originY() && z >= cube.originZ()

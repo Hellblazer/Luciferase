@@ -5,6 +5,8 @@ import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Frustum3D;
 import com.hellblazer.luciferase.lucien.Ray3D;
 import com.hellblazer.luciferase.lucien.Spatial;
+import com.hellblazer.luciferase.lucien.collision.CollisionShape;
+import com.hellblazer.luciferase.lucien.collision.SphereShape;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
@@ -70,6 +72,115 @@ class AdaptiveForestQueryCompletenessTest {
             }
         }
         assertEquals(List.of(), missed);
+    }
+
+    /**
+     * A move between trees takes all of an entity: its box, which queries at a point of it must still answer, its
+     * collision shape and its velocity history.
+     */
+    @ParameterizedTest
+    @EnumSource(SubdivisionStrategy.class)
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    void boxedEntitiesKeepWhatTheyCarryThroughSplitsAndMerges(SubdivisionStrategy strategy) throws Exception {
+        var roots = new LinkedHashMap<String, Supplier<AbstractSpatialIndex>>();
+        roots.put("octree", () -> new Octree<LongEntityID, String>(new SequentialLongIDGenerator()));
+        roots.put("tetree", () -> new Tetree<LongEntityID, String>(new SequentialLongIDGenerator()));
+        var missed = new ArrayList<String>();
+        for (var rootType : roots.entrySet()) {
+            var forest = forest(strategy);
+            try {
+                var index = rootType.getValue().get();
+                var entities = fill(forest, index, 1024);
+                var boxes = new LinkedHashMap<LongEntityID, EntityBounds>();
+                var shapes = new LinkedHashMap<LongEntityID, CollisionShape>();
+                var random = new Random(0xb0c5);
+                var n = 0;
+                for (var entry : entities.entrySet()) {
+                    var p = entry.getValue();
+                    var id = entry.getKey();
+                    if (n % 3 == 0) {
+                        // filed again with a box that reaches well away from the position
+                        var half = 20 + random.nextFloat() * 180;
+                        var box = new EntityBounds(new Point3f(p.x - half, p.y - half, p.z - half),
+                                                   new Point3f(p.x + half, p.y + half, p.z + half));
+                        index.removeEntity(id);
+                        index.insert(id, p, (byte) 10, "e", box);
+                        boxes.put(id, box);
+                    } else if (n % 7 == 1) {
+                        var shape = new SphereShape(p, 30);
+                        index.setCollisionShape(id, shape);
+                        shapes.put(id, shape);
+                        boxes.put(id, index.getEntityBounds(id));
+                    }
+                    var dynamics = index.getEntityManager().getOrCreateDynamics(id);
+                    dynamics.updatePosition(p, 1_000);
+                    dynamics.updatePosition(p, 2_000);
+                    n++;
+                }
+                var context = rootType.getKey() + " root, ";
+                forest.checkAndAdapt();
+                assertTrue(forest.getTreeCount() > 1, context + "the tree must split");
+                checkCarried(forest, entities, boxes, shapes, context + "after a split", missed);
+                forest.checkAndAdapt();
+                checkCarried(forest, entities, boxes, shapes, context + "after a second split", missed);
+                mergeLeaves(forest);
+                checkCarried(forest, entities, boxes, shapes, context + "after a merge", missed);
+            } finally {
+                forest.shutdown();
+            }
+        }
+        assertEquals(List.of(), missed);
+    }
+
+    private static <Key extends com.hellblazer.luciferase.lucien.SpatialKey<Key>> void checkCarried(
+    AdaptiveForest<Key, LongEntityID, String> forest, Map<LongEntityID, Point3f> entities,
+    Map<LongEntityID, EntityBounds> boxes, Map<LongEntityID, CollisionShape> shapes, String context,
+    List<String> missed) {
+        var queries = new ForestSpatialQueries<>(forest);
+        int region = 0, ray = 0, bounds = 0, shape = 0, dynamics = 0;
+        try {
+            for (var id : entities.keySet()) {
+                var holders = forest.getAllTrees()
+                                    .stream()
+                                    .map(tree -> (AbstractSpatialIndex<Key, LongEntityID, String>) tree.getSpatialIndex())
+                                    .filter(index -> index.containsEntity(id))
+                                    .toList();
+                assertEquals(1, holders.size(), context + ": one tree holds " + id);
+                var holder = holders.getFirst();
+                var history = holder.getEntityManager().getDynamics(id);
+                if (history == null || history.getHistoryCount() != 2) {
+                    dynamics++;
+                }
+                if (shapes.containsKey(id) && holder.getCollisionShape(id) != shapes.get(id)) {
+                    shape++;
+                }
+                var box = boxes.get(id);
+                if (box == null) {
+                    continue;
+                }
+                var held = holder.getEntityBounds(id);
+                if (held == null || !held.getMin().equals(box.getMin()) || !held.getMax().equals(box.getMax())) {
+                    bounds++;
+                }
+                // a point of the box away from the position
+                var max = box.getMax();
+                var q = new Point3f(max.x - 0.5f, max.y - 0.5f, max.z - 0.5f);
+                if (!queries.findEntitiesInRegion(new Spatial.Cube(q.x - 0.25f, q.y - 0.25f, q.z - 0.25f, 0.5f))
+                            .contains(id)) {
+                    region++;
+                }
+                var along = new Ray3D(new Point3f(q.x, q.y, 0.25f), new Vector3f(0, 0, 1));
+                if (queries.rayIntersectAll(along).stream().noneMatch(hit -> hit.entityId().equals(id))) {
+                    ray++;
+                }
+            }
+        } finally {
+            queries.shutdown();
+        }
+        if (region + ray + bounds + shape + dynamics > 0) {
+            missed.add(context + ": region " + region + ", ray " + ray + ", bounds " + bounds + ", shape " + shape
+                       + ", dynamics " + dynamics);
+        }
     }
 
     private static <Key extends com.hellblazer.luciferase.lucien.SpatialKey<Key>> void check(

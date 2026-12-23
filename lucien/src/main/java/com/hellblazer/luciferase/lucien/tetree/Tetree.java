@@ -709,8 +709,15 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         lock.readLock().lock();
         try {
             // the scan over the AABB has already tested the root node as the root cube
-            var results = spatialRangeQuery(aabb, true).filter(
-            entry -> isRootCube(entry.getKey()) || Tet.tetrahedron(entry.getKey()).intersectsBound(queryBound)).map(entry -> new SpatialIndex.SpatialNode<TetreeKey<? extends TetreeKey<?>>, ID>(entry.getKey(),
+            var meeting = spatialRangeQuery(aabb, true).filter(
+            entry -> isRootCube(entry.getKey()) || Tet.tetrahedron(entry.getKey()).intersectsBound(queryBound));
+            if (entityManager.mayHaveBoundedEntities()) {
+                var nodes = new TreeMap<TetreeKey<? extends TetreeKey<?>>, SpatialNodeImpl<ID>>();
+                meeting.forEach(entry -> nodes.put(entry.getKey(), entry.getValue()));
+                forEachNodeReaching(box -> Spatial.meetsBox(queryBound, box), nodes::putIfAbsent);
+                meeting = nodes.entrySet().stream();
+            }
+            var results = meeting.map(entry -> new SpatialIndex.SpatialNode<TetreeKey<? extends TetreeKey<?>>, ID>(entry.getKey(),
                                                                                                 new HashSet<>(
                                                                                                 entry.getValue()
                                                                                                      .getEntityIds()))).toList();

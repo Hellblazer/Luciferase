@@ -1101,7 +1101,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
 
             for (int i = 0; i < childBounds.size(); i++) {
                 if (childBounds.get(i).containsPoint(position.x, position.y, position.z)) {
-                    assignEntityToChild(parentTree, entityId, position, childTrees.get(i));
+                    assignEntityToChild(parentTree, entityId, childTrees.get(i));
                     assigned = true;
                     break;
                 }
@@ -1112,7 +1112,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 orphanCount.incrementAndGet();
                 var nearestIdx = findNearestTetCentroid(position, childBounds);
                 var child = childTrees.get(nearestIdx);
-                assignEntityToChild(parentTree, entityId, position, child);
+                assignEntityToChild(parentTree, entityId, child);
                 // the child's tetrahedron does not hold it, so queries must find the child by the position itself
                 child.expandGlobalBounds(new EntityBounds(position, position));
             }
@@ -1155,27 +1155,57 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      *
      * @param parentTree the parent tree
      * @param entityId the entity ID
-     * @param position the entity position
      * @param childTree the child tree to assign to
      */
-    private void assignEntityToChild(TreeNode<Key, ID, Content> parentTree,
-                                      ID entityId, Point3f position,
-                                      TreeNode<Key, ID, Content> childTree) {
-        // Get entity content from parent index
-        var parentIndex = parentTree.getSpatialIndex();
-        var content = parentIndex.getEntity(entityId);
-        if (content != null) {
-            // Remove from parent and add to child
-            parentIndex.removeEntity(entityId);
+    private void assignEntityToChild(TreeNode<Key, ID, Content> parentTree, ID entityId,
+                                     TreeNode<Key, ID, Content> childTree) {
+        if (moveEntity(parentTree, entityId, childTree)) {
             trackEntityRemoval(parentTree.getTreeId(), entityId);
-            childTree.getSpatialIndex().insert(entityId, position, (byte)0, content);
-
-            // Update density tracking
-            trackEntityInsertion(childTree.getTreeId(), entityId, position);
         }
     }
 
-    
+    /**
+     * Move an entity from one tree's index to another's with all that it carries: its content, box, collision shape and
+     * movement history. A move that DSOC has put off is applied first, so that it is not lost. The entity goes where the
+     * source index holds it, and the target's global bounds grow to cover its box.
+     *
+     * @return false, having done nothing, when the source does not hold the entity
+     */
+    private boolean moveEntity(TreeNode<Key, ID, Content> source, ID entityId, TreeNode<Key, ID, Content> target) {
+        var from = source.getSpatialIndex();
+        from.applyDeferredMoves();
+        if (!from.containsEntity(entityId)) {
+            return false;
+        }
+        var position = from.getEntityPosition(entityId);
+        var content = from.getEntity(entityId);
+        var box = from.getEntityBounds(entityId);
+        var shape = from.getCollisionShape(entityId);
+        var dynamics = from.getEntityManager().getDynamics(entityId);
+        from.removeEntity(entityId);
+
+        var to = target.getSpatialIndex();
+        if (box == null) {
+            to.insert(entityId, position, (byte) 0, content);
+        } else {
+            to.insert(entityId, position, (byte) 0, content, box);
+        }
+        if (shape != null) {
+            to.setCollisionShape(entityId, shape);
+            // the shape's own box is not the entity's when the entity was given one after it
+            to.getEntityManager().setEntityBounds(entityId, box);
+        }
+        if (dynamics != null) {
+            to.getEntityManager().adoptDynamics(entityId, dynamics);
+        }
+        if (box != null) {
+            target.expandGlobalBounds(box);
+        }
+        trackEntityInsertion(target.getTreeId(), entityId, position);
+        return true;
+    }
+
+
     /**
      * Simple k-means clustering implementation
      */
@@ -1382,7 +1412,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                  parentRegion.entityCount.get(), parentTree.getTreeId(), childTrees.size());
         
         // For each entity in parent, determine which child it belongs to
-        var parentIndex = parentTree.getSpatialIndex();
         var redistributed = 0;
         
         for (Map.Entry<ID, Point3f> entry : parentRegion.entityPositions.entrySet()) {
@@ -1398,19 +1427,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 }
             }
             
-            if (targetChild != null) {
-                // Get entity content from parent
-                var content = parentIndex.getEntity(entityId);
-                if (content != null) {
-                    // Remove from parent and add to child
-                    parentIndex.removeEntity(entityId);
-                    trackEntityRemoval(parentTree.getTreeId(), entityId);
-                    targetChild.getSpatialIndex().insert(entityId, position, (byte)0, content);
-                    redistributed++;
-                    
-                    // Update density tracking
-                    trackEntityInsertion(targetChild.getTreeId(), entityId, position);
-                }
+            if (targetChild != null && moveEntity(parentTree, entityId, targetChild)) {
+                trackEntityRemoval(parentTree.getTreeId(), entityId);
+                redistributed++;
             }
         }
         
@@ -1434,23 +1453,13 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         }
         
         // Redistribute based on clustering
-        var parentIndex = parentTree.getSpatialIndex();
-        
         for (Map.Entry<ID, Point3f> entry : parentRegion.entityPositions.entrySet()) {
             var entityId = entry.getKey();
             var position = entry.getValue();
             
             var clusterIndex = positionToCluster.get(position);
-            if (clusterIndex != null) {
-                var targetChild = childOfCluster.get(clusterIndex);
-                var content = parentIndex.getEntity(entityId);
-                
-                if (content != null) {
-                    parentIndex.removeEntity(entityId);
-                    trackEntityRemoval(parentTree.getTreeId(), entityId);
-                    targetChild.getSpatialIndex().insert(entityId, position, (byte)0, content);
-                    trackEntityInsertion(targetChild.getTreeId(), entityId, position);
-                }
+            if (clusterIndex != null && moveEntity(parentTree, entityId, childOfCluster.get(clusterIndex))) {
+                trackEntityRemoval(parentTree.getTreeId(), entityId);
             }
         }
     }
@@ -1580,19 +1589,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             return;
         }
         
-        var sourceIndex = source.getSpatialIndex();
-        var targetIndex = target.getSpatialIndex();
-        
-        for (var entry : sourceRegion.entityPositions.entrySet()) {
-            var entityId = entry.getKey();
-            var position = entry.getValue();
-            var content = sourceIndex.getEntity(entityId);
-            
-            if (content != null) {
-                sourceIndex.removeEntity(entityId);
-                targetIndex.insert(entityId, position, (byte)0, content);
-                trackEntityInsertion(target.getTreeId(), entityId, position);
-            }
+        for (var entityId : sourceRegion.entityPositions.keySet()) {
+            moveEntity(source, entityId, target);
         }
     }
     

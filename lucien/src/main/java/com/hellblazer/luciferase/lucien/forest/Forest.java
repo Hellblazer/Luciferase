@@ -273,14 +273,15 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
     
     /**
-     * Find all entities whose position lies inside the given spatial region,
-     * aggregated across all trees in this forest.
+     * Find all entities in the given spatial region, aggregated across all trees in
+     * this forest: an entity with bounds whose box meets the region, as its tree's
+     * index answers, and an entity without whose position lies inside it.
      * <p>
      * Uses {@link com.hellblazer.luciferase.lucien.SpatialIndex#bounding(Spatial)}
      * for the node-level prune (cube, sphere, AABB, parallelepiped, tetrahedron
      * all dispatched correctly via {@code doesNodeIntersectVolume}), then
-     * post-filters each candidate entity by its actual position against the
-     * region's geometry. The previous implementation silently coerced every
+     * post-filters each candidate entity by its box, or with none its position,
+     * against the region's geometry. The previous implementation silently coerced every
      * non-cube region to {@code new Spatial.Cube(0, 0, 0, 1)} and returned
      * entities only from the unit cube at the origin regardless of the
      * caller's actual query (Luciferase-lgs).
@@ -291,7 +292,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * shapes fall back to AABB-of-region containment.
      *
      * @param region the spatial region to search
-     * @return distinct entity IDs whose positions lie inside {@code region}
+     * @return distinct entity IDs in {@code region}
      */
     public List<ID> findEntitiesInRegion(Spatial region) {
         var results = new ArrayList<ID>();
@@ -303,8 +304,10 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
             // Quick AABB-vs-AABB overlap check; if the tree has no explicit
             // global bounds (e.g. unbounded / not yet computed), skip the
-            // pre-filter and query the index directly.
-            if (bounds != null && !regionOverlapsBounds(region, bounds)) {
+            // pre-filter and query the index directly. A tree that has held a
+            // box is queried too: its global bounds need not cover the box.
+            if (bounds != null && !regionOverlapsBounds(region, bounds)
+            && !spatialIndex.getEntityManager().mayHaveBoundedEntities()) {
                 continue;
             }
 
@@ -313,8 +316,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
                     if (!seen.add(id)) {
                         continue;
                     }
-                    var position = spatialIndex.getEntityPosition(id);
-                    if (position != null && regionContainsPoint(region, position)) {
+                    if (isInRegion(spatialIndex, id, region)) {
                         results.add(id);
                     }
                 }
@@ -322,6 +324,16 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         }
 
         return results;
+    }
+
+    /** Whether the entity's box meets the region, or with no box its position is in it. */
+    private boolean isInRegion(AbstractSpatialIndex<Key, ID, Content> index, ID id, Spatial region) {
+        var box = index.getEntityBounds(id);
+        if (box != null) {
+            return Spatial.meetsBox(region, box);
+        }
+        var position = index.getEntityPosition(id);
+        return position != null && regionContainsPoint(region, position);
     }
 
     /**

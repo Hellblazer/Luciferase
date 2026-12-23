@@ -262,11 +262,20 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
 
         // An entity a direct write moved is not in the nodes around its position: test it on its own
         for (var entityId : entityManager.entitiesAwayFromNodes()) {
-            var entityPos = entityManager.getEntityPosition(entityId);
-            if (entityPos != null && seen.add(entityId) && bounds.contains(entityPos.x, entityPos.y, entityPos.z)) {
+            if (seen.add(entityId) && reachesInto(entityId, bounds)) {
                 result.add(entityId);
             }
         }
+        // and a box may reach the region from a node outside the intervals
+        forEachNodeReaching(box -> box.getMinX() <= bounds.maxX() && box.getMaxX() >= bounds.minX()
+        && box.getMinY() <= bounds.maxY() && box.getMaxY() >= bounds.minY() && box.getMinZ() <= bounds.maxZ()
+        && box.getMaxZ() >= bounds.minZ(), (key, node) -> {
+            for (var entityId : node.getEntityIds()) {
+                if (seen.add(entityId) && reachesInto(entityId, bounds)) {
+                    result.add(entityId);
+                }
+            }
+        });
 
         for (var interval : intervals) {
             // Use the sorted spatial index for efficient range query
@@ -275,12 +284,9 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
                 var node = entry.getValue();
                 if (node != null) {
                     for (var entityId : node.getEntityIds()) {
-                        if (seen.add(entityId)) {
-                            // Filter false positives: entity must actually intersect bounds
-                            var entityPos = entityManager.getEntityPosition(entityId);
-                            if (entityPos != null && bounds.contains(entityPos.x, entityPos.y, entityPos.z)) {
-                                result.add(entityId);
-                            }
+                        // Filter false positives: entity must actually intersect bounds
+                        if (seen.add(entityId) && reachesInto(entityId, bounds)) {
+                            result.add(entityId);
                         }
                     }
                 }
