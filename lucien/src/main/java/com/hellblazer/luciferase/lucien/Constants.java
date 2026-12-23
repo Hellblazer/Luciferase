@@ -109,6 +109,23 @@ public class Constants {
     public static final int MAX_COORD    = (1 << MortonCurve.MAX_REFINEMENT_LEVEL) - 1;
 
     /**
+     * The Morton code a key at {@code level} carries for the cell whose cell indices have the code given: keys hold the
+     * code of the cell's origin in coordinates, {@code cellsQ} intervals the code of its indices.
+     */
+    public static long mortonIndexOfCell(long cellIndexCode, byte level) {
+        return cellIndexCode << (3 * (getMaxRefinementLevel() - level));
+    }
+
+    /**
+     * The point of the coordinate domain, {@code [0, MAX_COORD]} on each axis, nearest to the one given. A query
+     * region may reach past the domain; its corners have no Morton code until they are brought back into it.
+     */
+    public static Point3f nearestInDomain(float x, float y, float z) {
+        return new Point3f(Math.max(0, Math.min(MAX_COORD, x)), Math.max(0, Math.min(MAX_COORD, y)),
+                           Math.max(0, Math.min(MAX_COORD, z)));
+    }
+
+    /**
      * Calculate the Morton index for a given point and level
      *
      * @param point the 3D point (must have non-negative coordinates)

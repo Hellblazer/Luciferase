@@ -565,8 +565,10 @@ public final class MortonKey implements SpatialKey<MortonKey> {
 
         var lowerBound = new MortonKey(minMortonCode, storageLevel);
 
-        long upperMortonCode = (maxMortonCode == Long.MAX_VALUE) ? Long.MAX_VALUE : maxMortonCode + 1;
-        var upperBound = new MortonKey(upperMortonCode, storageLevel);
+        // The upper bound is exclusive. The far corner cell of the domain has the largest code there is, so the bound
+        // after it is the first key of the next level: keys order by level before code.
+        var upperBound = maxMortonCode == Long.MAX_VALUE ? new MortonKey(0L, (byte) (storageLevel + 1))
+                                                         : new MortonKey(maxMortonCode + 1, storageLevel);
 
         return new SFCRange(lowerBound, upperBound);
     }

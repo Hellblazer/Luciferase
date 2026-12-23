@@ -536,6 +536,18 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
         );
     }
     
+    /**
+     * The node bounds, widened by a few ulps of the world size: a position is put in a prism by {@code float}
+     * arithmetic of its own, which can leave it that far outside the bounds computed here.
+     */
+    @Override
+    protected Spatial getKnnCellBounds(PrismKey index) {
+        var bounds = getBounds(index);
+        var margin = 4 * Math.ulp(worldSize);
+        return new Spatial.aabb(bounds[0] - margin, bounds[1] - margin, bounds[2] - margin, bounds[3] + margin,
+                                bounds[4] + margin, bounds[5] + margin);
+    }
+
     @Override
     protected Stream<PrismKey> getPlaneTraversalOrder(Plane3D plane) {
         // UNSUPPORTED for Prism (Luciferase-h9r0z): plane-vs-prism traversal is not implemented. Returning an empty

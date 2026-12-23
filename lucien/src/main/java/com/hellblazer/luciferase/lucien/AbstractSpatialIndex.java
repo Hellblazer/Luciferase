@@ -483,6 +483,9 @@ implements SpatialIndex<Key, ID, Content>,
                 }
             });
 
+            // An entity a direct write moved is not in the nodes around its position; the filter below reads where it is
+            uniqueEntities.addAll(entityManager.entitiesAwayFromNodes());
+
             // IMPORTANT: For spanning entities, we also need to check ALL entities that have bounds
             // This is because a spanning entity might be stored in nodes outside the query region
             // but still have bounds that intersect with the query region
@@ -2682,10 +2685,15 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * The manager of this index's entities, for sub-packages (e.g. {@code octree.OctreeBalancer}) and tests. A write
-     * through it drops what the index has cached of the entity, but it does not move the entity between nodes: after a
-     * direct {@code updateEntityPosition} or {@code removeEntity} the nodes still hold the id at its old place, so
-     * searches that walk the nodes around a point can miss the moved entity. Move and remove through the index.
+     * The manager of this index's entities, for sub-packages (e.g. {@code octree.OctreeBalancer}) and tests.
+     * <p>
+     * A write through it does not move the entity between nodes. After a direct {@code updateEntityPosition} the queries
+     * that read positions give answers for the new one, testing each such entity on its own: k-NN, the entity range
+     * queries, ray, frustum, plane and collision queries. The queries that answer from node membership still see the
+     * old place: {@code lookup}, the node queries ({@code bounding}, {@code boundedBy}), neighbor searches, visitors and
+     * the Prism region and layer searches. So each direct move adds to what those position queries examine, until the
+     * index moves or re-inserts the entity ({@code updateEntity}), which files it again: move through the index. Writes
+     * to an {@code Entity} object are not seen at all, and a direct {@code removeEntity} leaves the id in its nodes.
      */
     public EntityManager<Key, ID, Content> getEntityManager() {
         return entityManager;
@@ -2713,10 +2721,11 @@ implements SpatialIndex<Key, ID, Content>,
     private EntityBounds getCachedEntityBounds(ID entityId) {
         var bounds = entityCache.getBounds(entityId);
         if (bounds == null) {
+            var readAt = entityManager.modificationCount();
             bounds = entityManager.getEntityBounds(entityId);
             if (bounds != null) {
                 var position = entityManager.getEntityPosition(entityId);
-                entityCache.put(entityId, position, bounds);
+                entityCache.putUnlessChanged(entityId, position, bounds, entityManager::modificationCount, readAt);
             }
         }
         return bounds;
@@ -2728,10 +2737,11 @@ implements SpatialIndex<Key, ID, Content>,
     private Point3f getCachedEntityPosition(ID entityId) {
         var position = entityCache.getPosition(entityId);
         if (position == null) {
+            var readAt = entityManager.modificationCount();
             position = entityManager.getEntityPosition(entityId);
             if (position != null) {
                 var bounds = entityManager.getEntityBounds(entityId);
-                entityCache.put(entityId, position, bounds);
+                entityCache.putUnlessChanged(entityId, position, bounds, entityManager::modificationCount, readAt);
             }
         }
         return position;

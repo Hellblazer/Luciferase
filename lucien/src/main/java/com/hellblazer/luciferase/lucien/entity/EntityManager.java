@@ -128,8 +128,8 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     }
 
     /**
-     * Record that none of the cells holding the entity contains its position. The record lasts until the entity is
-     * created again, moved or removed.
+     * Record that the cells holding the entity may not contain its position, so queries that go by cells test it
+     * directly. The record lasts until the index files the entity again or moves it, or it is removed.
      */
     public void markAwayFromNodes(ID entityId) {
         awayFromNodes.add(entityId);
@@ -196,6 +196,17 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      */
     public Entity<Key, Content> createOrUpdateEntity(ID entityId, Content content, Point3f position,
                                                      EntityBounds bounds) {
+        var held = entities.get(entityId);
+        var moved = held != null && !held.getLocations().isEmpty() && !held.getPosition().equals(position);
+        var entity = fileEntity(entityId, content, position, bounds);
+        if (moved) {
+            markAwayFromNodes(entityId);
+        }
+        return entity;
+    }
+
+    /** {@link #createOrUpdateEntity} for the index, which files the entity in the nodes of the position it gives. */
+    Entity<Key, Content> fileEntity(ID entityId, Content content, Point3f position, EntityBounds bounds) {
         if (bounds != null) {
             anyBounds = true;
         }
@@ -251,18 +262,36 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * The next id of the generator that no entity of this manager has: an entity inserted under an id of the caller's
      * choosing is not replaced by a later insert that asks for a new one.
      *
-     * @throws IllegalStateException if the generator repeats an id that is taken
+     * @throws IllegalStateException if the generator yields no free id in one try more than there are ids taken
      */
     public ID generateEntityId() {
-        var id = idGenerator.generateID();
-        while (entities.containsKey(id)) {
-            var next = idGenerator.generateID();
-            if (next.equals(id)) {
-                throw new IllegalStateException("The id generator repeats " + id + ", which is taken");
-            }
-            id = next;
+        return freeId(Set.of());
+    }
+
+    /**
+     * {@code count} distinct ids that no entity of this manager has, in the order the generator gave them: for a batch,
+     * which numbers its entities before it stores any.
+     *
+     * @throws IllegalStateException as {@link #generateEntityId}
+     */
+    public List<ID> generateEntityIds(int count) {
+        var ids = new LinkedHashSet<ID>();
+        while (ids.size() < count) {
+            ids.add(freeId(ids));
         }
-        return id;
+        return new ArrayList<>(ids);
+    }
+
+    private ID freeId(Set<ID> reserved) {
+        var taken = (long) entities.size() + reserved.size();
+        for (var attempt = 0L; attempt <= taken; attempt++) {
+            var id = idGenerator.generateID();
+            if (!entities.containsKey(id) && !reserved.contains(id)) {
+                return id;
+            }
+        }
+        throw new IllegalStateException(
+        "The id generator repeats ids that are taken: no free id in " + (taken + 1) + " tries");
     }
 
     /**
@@ -425,24 +454,42 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     }
 
     /**
-     * Update an entity's position
+     * Update an entity's position. This writes the manager only: the nodes of an index still hold the entity at its old
+     * place, so it is recorded as away from them ({@link #entitiesAwayFromNodes}) until the index moves or re-inserts
+     * it. Bounds and collision shape are not moved with it.
      */
     public void updateEntityPosition(ID entityId, Point3f newPosition) {
         updateEntityPosition(entityId, newPosition, true);
     }
 
     /**
-     * Update an entity's position; {@code recordDynamics} says whether the update is also a sample for the entity's
-     * dynamics. It is not when the dynamics have the sample already: the move was deferred, and
+     * As {@link #updateEntityPosition(ID, Point3f)}; {@code recordDynamics} says whether the update is also a sample for
+     * the entity's dynamics. It is not when the dynamics have the sample already: the move was deferred, and
      * {@link #recordDynamicsSample} took it at the time of the update.
      */
     public void updateEntityPosition(ID entityId, Point3f newPosition, boolean recordDynamics) {
+        setPosition(entityId, newPosition, recordDynamics, true);
+    }
+
+    /**
+     * The position write of a move the index makes, which takes the entity out of its old nodes and files it in new
+     * ones: nothing is away.
+     */
+    void moveWithNodes(ID entityId, Point3f newPosition, boolean recordDynamics) {
+        setPosition(entityId, newPosition, recordDynamics, false);
+    }
+
+    private void setPosition(ID entityId, Point3f newPosition, boolean recordDynamics, boolean away) {
         var entity = entities.get(entityId);
         if (entity == null) {
             throw new IllegalArgumentException("Entity not found: " + entityId);
         }
         entity.setPosition(newPosition);
-        awayFromNodes.remove(entityId);
+        if (away) {
+            awayFromNodes.add(entityId);
+        } else {
+            awayFromNodes.remove(entityId);
+        }
         changed(entityId);
 
         if (recordDynamics) {

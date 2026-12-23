@@ -329,8 +329,9 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
     }
 
     /**
-     * The two root pyramids cover two thirds of the cube. A position in the rest is filed under the first child of the
-     * type-7 root, whose cube need not hold it, so that one cell cannot be pruned by distance.
+     * A position that no root pyramid's child takes, by shape or by cube, is one outside the domain. It is filed under
+     * the first child of the type-7 root, whose cube need not hold it, so that one cell cannot be pruned by distance.
+     * (A position inside the cube that neither root pyramid contains is filed by cube, which does hold it.)
      */
     @Override
     protected Spatial getKnnCellBounds(PyramidKey index) {

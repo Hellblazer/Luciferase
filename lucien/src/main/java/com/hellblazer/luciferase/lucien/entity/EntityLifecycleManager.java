@@ -175,11 +175,13 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             }
 
             // Cache miss - get from entity manager
+            var readAt = core.entityManager().modificationCount();
             var bounds = core.entityManager().getEntityBounds(entityId);
             if (bounds != null) {
                 // Update cache
                 var position = core.entityManager().getEntityPosition(entityId);
-                core.entityCache().put(entityId, position, bounds);
+                core.entityCache().putUnlessChanged(entityId, position, bounds,
+                                                    core.entityManager()::modificationCount, readAt);
             }
             return bounds;
         } finally {
@@ -201,11 +203,13 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             }
 
             // Cache miss - get from entity manager
+            var readAt = core.entityManager().modificationCount();
             var position = core.entityManager().getEntityPosition(entityId);
             if (position != null) {
                 // Update cache
                 var bounds = core.entityManager().getEntityBounds(entityId);
-                core.entityCache().put(entityId, position, bounds);
+                core.entityCache().putUnlessChanged(entityId, position, bounds,
+                                                    core.entityManager()::modificationCount, readAt);
             }
             return position == null ? null : new Point3f(position);
         } finally {
@@ -290,7 +294,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             callback.validateSpatialConstraints(position);
 
             // Create or update entity
-            core.entityManager().createOrUpdateEntity(entityId, content, position, bounds);
+            core.entityManager().fileEntity(entityId, content, position, bounds);
 
             // If spanning is enabled and entity has bounds, check for spanning
             if (host.spanningPolicy().isSpanningEnabled() && bounds != null) {
@@ -454,7 +458,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 // Generate ID and store entity
                 var entityId = core.entityManager().generateEntityId();
                 insertedIds.add(entityId);
-                core.entityManager().createOrUpdateEntity(entityId, content, center, entityBounds);
+                core.entityManager().fileEntity(entityId, content, center, entityBounds);
 
                 // Handle spanning if configured
                 var entitySize = Math.max(entityBounds.getMaxX() - entityBounds.getMinX(),
@@ -595,7 +599,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             delta.sub(newPosition, oldPosition);
 
             // Update entity position
-            core.entityManager().updateEntityPosition(entityId, newPosition, fresh);
+            core.entityManager().moveWithNodes(entityId, newPosition, fresh);
 
             // Invalidate cache
             core.entityCache().remove(entityId);
@@ -900,38 +904,30 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
     private void insertDirectEntities(List<BulkOperationProcessor.SfcEntity<Key, Content>> mortonEntities, byte level,
                                       List<ID> insertedIds) {
+        // Ids follow the order of the input, whatever order the entities are stored in
+        var ids = core.entityManager().generateEntityIds(mortonEntities.size());
         for (var entity : mortonEntities) {
-            var entityId = core.entityManager().generateEntityId();
-            insertedIds.add(entityId);
-            core.entityManager().createOrUpdateEntity(entityId, entity.content, entity.position, null);
+            var entityId = ids.get(entity.originalIndex);
+            core.entityManager().fileEntity(entityId, entity.content, entity.position, null);
             insertAtPosition(entityId, entity.position, level);
         }
+        insertedIds.addAll(ids);
     }
 
     private void insertGroupedEntities(List<BulkOperationProcessor.SfcEntity<Key, Content>> mortonEntities, byte level,
                                        List<ID> insertedIds) {
         var grouped = host.bulkProcessor().groupByNode(mortonEntities, level);
 
-        // Pre-generate IDs for better performance
-        var idsNeeded = mortonEntities.size();
-        var preGeneratedIds = ObjectPools.<ID>borrowArrayList(idsNeeded);
-        try {
-            for (int i = 0; i < idsNeeded; i++) {
-                preGeneratedIds.add(core.entityManager().generateEntityId());
+        // Ids follow the order of the input, whatever order the entities are stored in
+        var ids = core.entityManager().generateEntityIds(mortonEntities.size());
+        for (var entry : grouped.getGroups().entrySet()) {
+            for (var entity : entry.getValue()) {
+                var entityId = ids.get(entity.originalIndex);
+                core.entityManager().fileEntity(entityId, entity.content, entity.position, null);
+                insertAtPosition(entityId, entity.position, level);
             }
-
-            int idIndex = 0;
-            for (var entry : grouped.getGroups().entrySet()) {
-                for (var entity : entry.getValue()) {
-                    var entityId = preGeneratedIds.get(idIndex++);
-                    insertedIds.add(entityId);
-                    core.entityManager().createOrUpdateEntity(entityId, entity.content, entity.position, null);
-                    insertAtPosition(entityId, entity.position, level);
-                }
-            }
-        } finally {
-            ObjectPools.returnArrayList(preGeneratedIds);
         }
+        insertedIds.addAll(ids);
     }
 
     private void logBatchPerformance(int batchSize, long startTime) {
@@ -965,7 +961,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                      + "This can cause memory issues for large datasets. Consider using entityCount() instead of tracking individual IDs.");
             return Collections.emptyList();
         }
-        return buildResult.insertedIds;
+        return new ArrayList<>(buildResult.insertedIds);
     }
 
     /**

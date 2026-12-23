@@ -747,6 +747,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                 var explicitBounds = new ArrayList<EntityBounds>();
                 var positions = new ArrayList<Point3f>();
 
+                var away = core.entityManager().entitiesAwayFromNodes();
                 for (Key nodeIndex : frustumNodes) {
                     var node = core.spatialIndex().get(nodeIndex);
                     if (node == null || node.isEmpty()) {
@@ -764,6 +765,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                     for (ID entityId : node.getEntityIds()) {
                         if (anyDeferred && pendingFor(entityId) != null) {
                             continue; // tested at its new position below
+                        }
+                        if (away.contains(entityId)) {
+                            continue; // moved by a direct write: tested on its own below
                         }
                         var entityPos = callback.getCachedEntityPosition(entityId);
                         if (entityPos == null) {
@@ -819,6 +823,19 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                         }
                         testEntity(frame, entityId, content, positions.get(i), explicitBounds.get(i), frustum,
                                    cameraPosition, intersections);
+                    }
+                }
+
+                // Entities a direct write moved are not in the nodes around their positions
+                for (ID entityId : away) {
+                    if (anyDeferred && pendingFor(entityId) != null) {
+                        continue;
+                    }
+                    var entityPos = callback.getCachedEntityPosition(entityId);
+                    var content = core.entityManager().getEntityContent(entityId);
+                    if (entityPos != null && content != null && visitedEntities.add(entityId)) {
+                        testEntity(frame, entityId, content, entityPos, core.entityManager().getEntityBounds(entityId),
+                                   frustum, cameraPosition, intersections);
                     }
                 }
 

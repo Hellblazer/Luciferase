@@ -274,13 +274,12 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
             EntityBounds entityBounds = core.entityManager().getEntityBounds(entityId);
             float searchRadius = 0.1f; // Standard collision threshold for point entities
+            var checkedEntities = new HashSet<ID>();
+            checkedEntities.add(entityId);
 
             if (entityBounds != null) {
                 // For bounded entities, use the bounds for collision detection
                 var nodesToCheck = findNodesIntersectingBounds(entityBounds);
-                var checkedEntities = new HashSet<ID>();
-                checkedEntities.add(entityId);
-
                 for (var nodeIndex : nodesToCheck) {
                     SpatialNodeImpl<ID> node = core.spatialIndex().get(nodeIndex);
                     if (node == null || node.isEmpty()) {
@@ -302,9 +301,6 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
                                                              entityPos.y + searchRadius, entityPos.z + searchRadius);
 
                 // Find all nodes within the search bounds
-                var checkedEntities = new HashSet<ID>();
-                checkedEntities.add(entityId);
-
                 spatialRangeQuery(searchBounds, true).forEach(entry -> {
                     TetreeKey<? extends TetreeKey<?>> nodeIndex = entry.getKey();
                     SpatialNodeImpl<ID> node = entry.getValue();
@@ -320,6 +316,17 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
                         collision.ifPresent(collisions::add);
                     }
                 });
+            }
+
+            // Entities a direct write moved are not in the nodes around their positions, and if this entity is one, its
+            // nodes do not say where to look
+            var moved = core.entityManager().entitiesAwayFromNodes();
+            var others = entityBounds == null && moved.contains(entityId) ? core.entityManager().getAllEntityIds()
+                                                                          : moved;
+            for (ID otherId : others) {
+                if (checkedEntities.add(otherId)) {
+                    checkCollision(entityId, otherId).ifPresent(collisions::add);
+                }
             }
 
             Collections.sort(collisions);
@@ -929,10 +936,13 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             var collisions = new ArrayList<SpatialIndex.CollisionPair<ID, Content>>();
             var checkedPairs = new HashSet<UnorderedPair<ID>>();
 
-            var nodeList = boundingFiltered(queryBound).toList();
+            var groups = new ArrayList<Collection<ID>>();
+            boundingFiltered(queryBound).forEach(node -> groups.add(node.entityIds()));
+            // Entities a direct write moved are not in the nodes around their positions: one more group of candidates
+            groups.add(core.entityManager().entitiesAwayFromNodes());
 
-            for (int i = 0; i < nodeList.size(); i++) {
-                var nodeEntities = new ArrayList<>(nodeList.get(i).entityIds());
+            for (int i = 0; i < groups.size(); i++) {
+                var nodeEntities = new ArrayList<>(groups.get(i));
 
                 // Within-node pairs
                 for (int j = 0; j < nodeEntities.size(); j++) {
@@ -949,12 +959,12 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
                 }
 
                 // Cross-node pairs
-                for (int j = i + 1; j < nodeList.size(); j++) {
+                for (int j = i + 1; j < groups.size(); j++) {
                     for (ID id1 : nodeEntities) {
                         if (!isEntityInAabt(id1, queryBound)) {
                             continue;
                         }
-                        for (ID id2 : nodeList.get(j).entityIds()) {
+                        for (ID id2 : groups.get(j)) {
                             if (!isEntityInAabt(id2, queryBound)) {
                                 continue;
                             }

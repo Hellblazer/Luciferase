@@ -31,6 +31,7 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -136,6 +137,7 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
                 findBoundedEntityCollisions(collisions, checkedPairs);
                 findAdjacentNodeCollisions(collisions, checkedPairs);
                 findPointBoundedCollisions(collisions, checkedPairs);
+                findMovedPointCollisions(collisions, checkedPairs);
 
                 // Sort by penetration depth (deepest first)
                 Collections.sort(collisions);
@@ -174,6 +176,7 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
                 } else {
                     findPointEntityCollisions(entityId, locations, checkedEntities, collisions);
                 }
+                findCollisionsWithMoved(entityId, entityBounds, checkedEntities, collisions);
 
                 Collections.sort(collisions);
                 return new ArrayList<>(collisions);
@@ -221,6 +224,7 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
                     } else {
                         findPointEntityCollisions(entityId, locations, checkedEntities, collisions);
                     }
+                    findCollisionsWithMoved(entityId, entityBounds, checkedEntities, collisions);
 
                     Collections.sort(collisions);
                     return new ArrayList<>(collisions);
@@ -253,10 +257,14 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
 
             var nodesInRegion = callback.spatialRangeQuery(bounds, true);
             var nodeList = nodesInRegion.collect(Collectors.toList());
+            var groups = new ArrayList<Collection<ID>>(nodeList.size() + 1);
+            nodeList.forEach(entry -> groups.add(entry.getValue().getEntityIds()));
+            // Entities a direct write moved are not in the nodes around their positions: one more group of candidates
+            groups.add(core.entityManager().entitiesAwayFromNodes());
 
             // Check entities within and between nodes
-            for (int i = 0; i < nodeList.size(); i++) {
-                List<ID> nodeEntities = new ArrayList<>(nodeList.get(i).getValue().getEntityIds());
+            for (int i = 0; i < groups.size(); i++) {
+                List<ID> nodeEntities = new ArrayList<>(groups.get(i));
 
                 // Check within node
                 for (int j = 0; j < nodeEntities.size(); j++) {
@@ -275,13 +283,13 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
                 }
 
                 // Check between nodes
-                for (int j = i + 1; j < nodeList.size(); j++) {
+                for (int j = i + 1; j < groups.size(); j++) {
                     for (ID id1 : nodeEntities) {
                         if (!isEntityInRegion(id1, region)) {
                             continue;
                         }
 
-                        for (ID id2 : nodeList.get(j).getValue().getEntityIds()) {
+                        for (ID id2 : groups.get(j)) {
                             if (!isEntityInRegion(id2, region)) {
                                 continue;
                             }
@@ -562,6 +570,41 @@ public final class CollisionEngine<Key extends SpatialKey<Key>, ID extends Entit
                                                     result.contactManifold));
         }
         return Optional.empty();
+    }
+
+    // ===== Entities moved by a direct write =====
+
+    /**
+     * The nodes around a point entity's position do not say where it is when a direct write has moved it. Pair each
+     * such entity with every other.
+     */
+    private void findMovedPointCollisions(List<CollisionPair<ID, Content>> collisions,
+                                          Set<UnorderedPair<ID>> checkedPairs) {
+        for (var moved : core.entityManager().entitiesAwayFromNodes()) {
+            if (core.entityManager().getEntityBounds(moved) != null) {
+                continue; // an entity with bounds collides by its bounds, which a position write does not move
+            }
+            for (var other : core.entityManager().getAllEntityIds()) {
+                if (checkedPairs.add(new UnorderedPair<>(moved, other))) {
+                    checkAndAddCollision(moved, other, collisions);
+                }
+            }
+        }
+    }
+
+    /**
+     * The candidates of one entity that the node search cannot give: every entity, if it is a point moved by a direct
+     * write, and otherwise the entities so moved.
+     */
+    private void findCollisionsWithMoved(ID entityId, EntityBounds entityBounds, Set<ID> checkedEntities,
+                                         List<CollisionPair<ID, Content>> collisions) {
+        var moved = core.entityManager().entitiesAwayFromNodes();
+        var others = entityBounds == null && moved.contains(entityId) ? core.entityManager().getAllEntityIds() : moved;
+        for (var other : others) {
+            if (checkedEntities.add(other)) {
+                checkAndAddCollision(entityId, other, collisions);
+            }
+        }
     }
 
     // ===== Four-phase findAllCollisions sweep =====

@@ -256,6 +256,10 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
         }
     }
 
+    private static MortonKey storedKey(MortonKey cell) {
+        return new MortonKey(Constants.mortonIndexOfCell(cell.getMortonCode(), cell.getLevel()), cell.getLevel());
+    }
+
     // ===== Simplified Range Query Using cells(Q) =====
 
     /**
@@ -267,9 +271,17 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
         var result = new ArrayList<ID>();
         var seen = new HashSet<ID>();
 
+        // An entity a direct write moved is not in the nodes around its position: test it on its own
+        for (var entityId : entityManager.entitiesAwayFromNodes()) {
+            var entityPos = entityManager.getEntityPosition(entityId);
+            if (entityPos != null && seen.add(entityId) && bounds.contains(entityPos.x, entityPos.y, entityPos.z)) {
+                result.add(entityId);
+            }
+        }
+
         for (var interval : intervals) {
             // Use the sorted spatial index for efficient range query
-            var subMap = spatialIndex.subMap(interval.start(), true, interval.end(), true);
+            var subMap = spatialIndex.subMap(storedKey(interval.start()), true, storedKey(interval.end()), true);
             for (var entry : subMap.entrySet()) {
                 var node = entry.getValue();
                 if (node != null) {
@@ -403,7 +415,7 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
         var intervals = cellsQ(bounds, maxDepth);
 
         for (var interval : intervals) {
-            var subMap = spatialIndex.subMap(interval.start(), true, interval.end(), true);
+            var subMap = spatialIndex.subMap(storedKey(interval.start()), true, storedKey(interval.end()), true);
             for (var nodeKey : subMap.keySet()) {
                 if (spatialIndex.containsKey(nodeKey)) {
                     intersectingNodes.add(nodeKey);
@@ -577,8 +589,10 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
         var extendedCodes = new TreeSet<MortonKey>();
 
         for (byte level : storageLevels) {
-            var minMorton = calculateMortonCode(new Point3f(bounds.minX(), bounds.minY(), bounds.minZ()), level);
-            var maxMorton = calculateMortonCode(new Point3f(bounds.maxX(), bounds.maxY(), bounds.maxZ()), level);
+            var minMorton = calculateMortonCode(
+            Constants.nearestInDomain(bounds.minX(), bounds.minY(), bounds.minZ()), level);
+            var maxMorton = calculateMortonCode(
+            Constants.nearestInDomain(bounds.maxX(), bounds.maxY(), bounds.maxZ()), level);
 
             if (minMorton.compareTo(maxMorton) > 0) {
                 var temp = minMorton;

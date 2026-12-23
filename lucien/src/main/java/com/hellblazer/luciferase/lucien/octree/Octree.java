@@ -240,13 +240,17 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
     public List<MortonKeyInterval> cellsQ(VolumeBounds queryBounds, byte level) {
         var cellSize = Constants.lengthAtLevel(level);
 
-        // Compute integer bounds (grid cell coordinates)
+        // Compute integer bounds (grid cell coordinates), within the cells the level has
+        var maxCell = (1 << level) - 1;
         var minX = Math.max(0, (int) Math.floor(queryBounds.minX() / cellSize));
         var minY = Math.max(0, (int) Math.floor(queryBounds.minY() / cellSize));
         var minZ = Math.max(0, (int) Math.floor(queryBounds.minZ() / cellSize));
-        var maxX = Math.max(0, (int) Math.floor(queryBounds.maxX() / cellSize));
-        var maxY = Math.max(0, (int) Math.floor(queryBounds.maxY() / cellSize));
-        var maxZ = Math.max(0, (int) Math.floor(queryBounds.maxZ() / cellSize));
+        if (minX > maxCell || minY > maxCell || minZ > maxCell) {
+            return Collections.emptyList();
+        }
+        var maxX = Math.min(maxCell, Math.max(0, (int) Math.floor(queryBounds.maxX() / cellSize)));
+        var maxY = Math.min(maxCell, Math.max(0, (int) Math.floor(queryBounds.maxY() / cellSize)));
+        var maxZ = Math.min(maxCell, Math.max(0, (int) Math.floor(queryBounds.maxZ() / cellSize)));
 
         // Use unified LITMAX/BIGMIN algorithm
         var sfcIntervals = com.hellblazer.luciferase.lucien.sfc.LitmaxBigmin.computeIntervals(
@@ -262,6 +266,10 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         }
 
         return intervals;
+    }
+
+    private static MortonKey storedKey(MortonKey cell) {
+        return new MortonKey(Constants.mortonIndexOfCell(cell.getMortonCode(), cell.getLevel()), cell.getLevel());
     }
 
     /**
@@ -284,7 +292,7 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
 
         for (var interval : intervals) {
             // Use the sorted spatial index for efficient range query within each interval
-            var subMap = spatialIndex.subMap(interval.start(), true, interval.end(), true);
+            var subMap = spatialIndex.subMap(storedKey(interval.start()), true, storedKey(interval.end()), true);
             for (var entry : subMap.entrySet()) {
                 var nodeKey = entry.getKey();
                 // Verify the node actually intersects bounds (filter false positives from level differences)
@@ -766,8 +774,10 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         var extendedCodes = new TreeSet<MortonKey>();
 
         for (byte level : storageLevels) {
-            var minMorton = calculateMortonCode(new Point3f(bounds.minX(), bounds.minY(), bounds.minZ()), level);
-            var maxMorton = calculateMortonCode(new Point3f(bounds.maxX(), bounds.maxY(), bounds.maxZ()), level);
+            var minMorton = calculateMortonCode(
+            Constants.nearestInDomain(bounds.minX(), bounds.minY(), bounds.minZ()), level);
+            var maxMorton = calculateMortonCode(
+            Constants.nearestInDomain(bounds.maxX(), bounds.maxY(), bounds.maxZ()), level);
 
             // Ensure min <= max
             if (minMorton.compareTo(maxMorton) > 0) {

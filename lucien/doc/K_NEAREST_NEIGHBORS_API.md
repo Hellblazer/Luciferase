@@ -19,7 +19,7 @@ Declared in `SpatialIndex` and implemented in `AbstractSpatialIndex`, which take
 - The result is sorted by distance, closest first.
 - If `k <= 0`, the result is an empty list.
 - `maxDistance` limits the search radius. Entities farther than `maxDistance` are not returned, even when fewer than `k`
-  entities are found.
+  entities are found. A negative `maxDistance` throws `IllegalArgumentException`.
 - The query point is checked by `geometry.validateSpatialConstraints` before the search runs.
 
 ```java
@@ -56,8 +56,11 @@ bounded max-heap of size `k`, taken from `ObjectPools`.
    cells are visited in order of the distance from the query point to their boxes, until a box is farther than
    `maxDistance` or than the k-th candidate.
 
-An entity whose position is in none of the cells that hold it (a spanning entity stored by its bounds) is recorded by
-`EntityManager` and measured in every search.
+An entity whose position is in none of the cells that hold it is recorded by `EntityManager` and measured in every
+search: a spanning entity stored by its bounds, or one whose position was written through `getEntityManager()`, which
+does not move it between nodes. The entity range, ray, frustum, plane and collision queries test such an entity on its
+own too. Queries that answer from node membership do not see the new position until `updateEntity` files the entity
+again.
 
 ## Cache
 

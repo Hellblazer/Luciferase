@@ -129,7 +129,11 @@ public final class LitmaxBigmin {
 
             intervals.add(new SFCInterval(intervalStart, intervalEnd));
 
-            // Move past this interval
+            // Move past this interval. The far corner of the domain has the largest code there is, and one past it
+            // wraps to the smallest, which would start the walk over without end.
+            if (intervalEnd >= maxMorton) {
+                break;
+            }
             current = intervalEnd + 1;
         }
 

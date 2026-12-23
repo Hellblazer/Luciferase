@@ -298,7 +298,7 @@ implements KnnProvider<Key, ID> {
             if (propagateRangeFailures) {
                 throw e;
             }
-            log.warn("SFC range scan failed, scanning every node: {}", e.getMessage());
+            log.warn("SFC range scan failed, scanning every node", e);
             performNearestCellsKNN(queryPoint, k, maxDistance, candidates, addedToCandidates);
         }
     }
@@ -331,18 +331,20 @@ implements KnnProvider<Key, ID> {
         }
     }
 
-    private record Cell<ID extends EntityID>(double distance, SpatialNodeImpl<ID> node) implements Comparable<Cell<ID>> {
+    private record Cell<ID extends EntityID>(float distance, SpatialNodeImpl<ID> node) implements Comparable<Cell<ID>> {
         @Override
         public int compareTo(Cell<ID> other) {
-            return Double.compare(distance, other.distance);
+            return Float.compare(distance, other.distance);
         }
     }
 
     /**
-     * A lower bound on the distance from {@code point} to anything the cell holds: the distance to its box, less the
-     * rounding of the coordinates. Zero for a cell without a box.
+     * A lower bound on the distance from {@code point} to anything the cell holds: the distance to the nearest point of
+     * its box. It is computed by the same {@code float} arithmetic as entity distances, {@link Point3f#distance}, whose
+     * every step is monotonic in the coordinate differences, so it is never more than the distance computed for an
+     * entity in the box, not even by a rounding. Zero for a cell without a box.
      */
-    private static double distanceToCell(Spatial box, Point3f point) {
+    private static float distanceToCell(Spatial box, Point3f point) {
         if (box instanceof Spatial.Cube cube) {
             return distanceToBox(point, cube.originX(), cube.originY(), cube.originZ(), cube.originX() + cube.extent(),
                                  cube.originY() + cube.extent(), cube.originZ() + cube.extent());
@@ -354,13 +356,11 @@ implements KnnProvider<Key, ID> {
         return 0;
     }
 
-    private static double distanceToBox(Point3f point, float minX, float minY, float minZ, float maxX, float maxY,
-                                        float maxZ) {
-        double dx = Math.max(0, Math.max(minX - point.x, point.x - maxX));
-        double dy = Math.max(0, Math.max(minY - point.y, point.y - maxY));
-        double dz = Math.max(0, Math.max(minZ - point.z, point.z - maxZ));
-        var slack = 1e-3 * (maxX - minX) + 4 * Math.ulp(Math.max(maxX, Math.max(maxY, maxZ)));
-        return Math.max(0, Math.sqrt(dx * dx + dy * dy + dz * dz) - slack);
+    private static float distanceToBox(Point3f point, float minX, float minY, float minZ, float maxX, float maxY,
+                                       float maxZ) {
+        return point.distance(new Point3f(Math.max(minX, Math.min(maxX, point.x)),
+                                          Math.max(minY, Math.min(maxY, point.y)),
+                                          Math.max(minZ, Math.min(maxZ, point.z))));
     }
 
     // ---- Shared candidate accumulation ----------------------------------------------------------------------------

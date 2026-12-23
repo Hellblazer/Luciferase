@@ -327,7 +327,8 @@ implements AutoCloseable {
                 List<BulkOperationProcessor.SfcEntity<Key, Content>> partition = entities.subList(startIdx, endIdx);
                 if (!partition.isEmpty()) {
                     // Use the first entity's Morton code as partition key
-                    partitions.put(partition.get(0).sfcIndex, partition);
+                    // Two ranges can start in the same cell: they share a partition, not replace one another
+                    partitions.computeIfAbsent(partition.get(0).sfcIndex, _ -> new ArrayList<>()).addAll(partition);
                 }
             }
         }
@@ -364,22 +365,29 @@ implements AutoCloseable {
 
         ExecutorService executor = getExecutor();
 
-        var futures = partitionedEntities.entrySet().parallelStream().map(entry -> {
+        var regions = List.copyOf(partitionedEntities.entrySet());
+        var futures = regions.parallelStream().map(entry -> {
             var regionId = entry.getKey();
             List<BulkOperationProcessor.SfcEntity<Key, Content>> entities = entry.getValue();
 
             return executor.submit(() -> insertRegionEntities(regionId, entities, level));
         }).collect(Collectors.toList());
 
-        // Collect results
-        for (Future<List<ID>> future : futures) {
+        // Collect results, each id at the place its entity had in the input
+        var byInput = new ArrayList<ID>(Collections.<ID>nCopies(
+        regions.stream().mapToInt(entry -> entry.getValue().size()).sum(), null));
+        for (int region = 0; region < futures.size(); region++) {
             try {
-                List<ID> regionIds = future.get(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
-                allInsertedIds.addAll(regionIds);
+                List<ID> regionIds = futures.get(region).get(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
+                var entities = regions.get(region).getValue();
+                for (int i = 0; i < regionIds.size(); i++) {
+                    byInput.set(entities.get(i).originalIndex, regionIds.get(i));
+                }
             } catch (ExecutionException | TimeoutException e) {
                 errors.add(new RuntimeException("Region insertion failed", e));
             }
         }
+        byInput.stream().filter(Objects::nonNull).forEach(allInsertedIds::add);
     }
 
     /**

@@ -365,4 +365,27 @@ class SpatialIndexServiceTest {
         assertEquals(1, service.sessionEntityCount("live-session"),
                 "losing create must not reset the live entity counter");
     }
+
+    /** Each id of a bulk insert names the entity of its own request, whatever order the index stored them in. */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(IndexType.class)
+    void insertEntities_idsAreInRequestOrder(IndexType type) {
+        var service = new SpatialIndexService();
+        service.createIndex("bulk", new CreateIndexRequest(type, null, null));
+        // key order is not request order: far, near, middle
+        var s = type == IndexType.PRISM ? 1f : 1000f; // the Prism's world is the unit cube
+        var requests = List.of(new InsertEntityRequest(0.4f * s, 0.4f * s, 0.9f * s, Map.of("name", "far")),
+                               new InsertEntityRequest(0.01f * s, 0.01f * s, 0.01f * s, Map.of("name", "near")),
+                               new InsertEntityRequest(0.2f * s, 0.2f * s, 0.4f * s, Map.of("name", "middle")));
+
+        var inserted = service.insertEntities("bulk", requests);
+
+        var listed = service.listEntities("bulk", 0, 10).entities();
+        for (var reported : inserted) {
+            var held = listed.stream().filter(e -> e.entityId().equals(reported.entityId())).findFirst().orElseThrow();
+            assertEquals(reported.content(), held.content(), "content of " + reported.entityId());
+            assertEquals(reported.x(), held.x(), "x of " + reported.entityId());
+            assertEquals(reported.z(), held.z(), "z of " + reported.entityId());
+        }
+    }
 }

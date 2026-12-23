@@ -87,8 +87,9 @@ extends com.hellblazer.luciferase.lucien.SpatialIndexGeometry<ID>,
     /** The façade's maximum subdivision depth (constant for the lifetime of the index). */
     byte maxDepth();
     /**
-     * The box of the cell of {@code nodeIndex}, which holds the position of every entity the node holds, except the
-     * ones recorded as away from their nodes; {@code null} when the cell can hold positions anywhere.
+     * A box of the cell of {@code nodeIndex} that holds, boundary included, the position of every entity the node
+     * holds, except the ones recorded as away from their nodes; {@code null} when the cell can hold positions anywhere.
+     * k-NN skips a node whose box is farther than the k-th candidate, with no allowance of its own for rounding.
      */
     Spatial getKnnCellBounds(Key nodeIndex);
 

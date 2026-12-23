@@ -56,7 +56,7 @@ Each cell is the time relative to the fastest index for that row (1.00x is faste
 
 **2026-12-22: the K-NN rows of this comparison are invalid.** The Tetree of that code missed neighbours: in the
 benchmark's own setup its answers differed from a brute-force scan for 34, 32 and 20 of the 100 queries at 1,000,
-10,000 and 50,000 entities (checked 2026-12-22 on `main` before the fix; Octree and SFCArrayIndex were right there).
+10,000 and 50,000 entities (checked 2026-12-22 on `main` at 1dd01235, before the fix; Octree and SFCArrayIndex were right there).
 Iterations 2 to 5 of the benchmark were hits of the k-NN cache on the same 100 points, and that cache keyed answers by
 the level-15 cell of the query point, so a second point in a cell got the first one's answer. Both are fixed (the key
 is the exact point, and the ranges hold every cell within the distance). The k-NN rows, and "Tetree fastest at 50K

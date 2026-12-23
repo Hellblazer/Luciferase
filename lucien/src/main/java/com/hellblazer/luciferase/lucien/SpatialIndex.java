@@ -388,7 +388,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * @param positions the positions of entities to insert
      * @param contents  the contents to store (must be same length as positions)
      * @param level     the refinement level for all insertions
-     * @return list of generated entity IDs in the same order as inputs
+     * @return the generated entity IDs, the i-th for the i-th position. The list is empty when the batch goes to the
+     *         stack-based builder and its configuration has {@code trackInsertedIds} off
      */
     List<ID> insertBatch(List<Point3f> positions, List<Content> contents, byte level);
 
