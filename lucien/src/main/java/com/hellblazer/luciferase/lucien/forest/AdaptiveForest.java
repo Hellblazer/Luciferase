@@ -534,7 +534,14 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                                                        > adaptationConfig.maxEntitiesPerTree * 1.5)
                                      .map(region -> region.treeId)
                                      .toList();
-        overFull.forEach(this::considerSubdivision);
+        for (var treeId : overFull) {
+            try {
+                considerSubdivision(treeId);
+            } catch (RuntimeException | AssertionError e) {
+                // one tree that cannot split must not stop the others
+                log.error("Failed to subdivide tree {}", treeId, e);
+            }
+        }
     }
     
     /**
