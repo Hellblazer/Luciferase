@@ -23,6 +23,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -67,6 +68,13 @@ public final class WalLogReader {
     private static final Logger log = LoggerFactory.getLogger(WalLogReader.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * The type of the first line of a segment that compaction wrote: every segment before it, by rotation number, is
+     * replaced by it, whether or not it has been deleted yet. The rename that publishes the segment is then the whole
+     * change, and a crash on either side of it leaves one log, not a mix of two.
+     */
+    static final String REPLACES_EARLIER = "SEGMENTS_REPLACED";
+
     private final UUID nodeId;
     private final Path logDirectory;
 
@@ -108,7 +116,7 @@ public final class WalLogReader {
             // corruption, not an acceptable crash artifact (H1 — Luciferase-7wzml.211).
             boolean allowTornTail = (i == logFiles.size() - 1);
             var result = readLogFile(logFiles.get(i), allowTornTail);
-            events.addAll(result.events());
+            result.events().stream().filter(e -> !REPLACES_EARLIER.equals(e.get("type"))).forEach(events::add);
             totalCorrupt += result.skippedCorrupt();
         }
         return new WalReadResult(events, totalCorrupt);
@@ -158,7 +166,40 @@ public final class WalLogReader {
         } catch (IOException e) {
             return List.of();
         }
-        return logFiles;
+        return logFiles.subList(firstLiveSegment(logFiles), logFiles.size());
+    }
+
+    /**
+     * @param segments a node's segments in rotation order
+     * @return the index of the last one that replaces those before it, or 0
+     * @throws IOException if a segment cannot be read: guessing would replay what it replaced
+     */
+    static int firstLiveSegment(List<Path> segments) throws IOException {
+        for (int i = segments.size() - 1; i > 0; i--) {
+            if (replacesEarlier(segments.get(i))) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    private static boolean replacesEarlier(Path segment) throws IOException {
+        if (!Files.isRegularFile(segment)) {
+            return false;
+        }
+        // Bytes, not a reader: a reader decodes ahead of the line, into whatever a torn tail left.
+        try (var in = Files.newInputStream(segment)) {
+            var head = new String(in.readNBytes(128), StandardCharsets.UTF_8);
+            var end = head.indexOf('\n');
+            if (end < 0 || !head.substring(0, end).contains(REPLACES_EARLIER)) {
+                return false;
+            }
+            try {
+                return REPLACES_EARLIER.equals(MAPPER.readTree(head.substring(0, end)).path("type").asText());
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                return false;
+            }
+        }
     }
 
     private int rotationSuffix(Path path) {

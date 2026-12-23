@@ -21,75 +21,44 @@ import com.hellblazer.luciferase.portal.JavaFXTestBase;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Supplier;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Tests for MetricsOverlayController (T18-T19).
  * Validates animation timer lifecycle and metrics flow.
- *
- * NOTE: These tests are disabled by default due to JavaFX thread initialization
- * flakiness in test environments. Enable with ENABLE_JAVAFX_TESTS=true env var.
+ * <p>
+ * The timer's pulses run on the FX thread, so a test waits for them on its own thread: a wait
+ * on the FX thread would stop the pulses it is waiting for.
  *
  * @author hal.hildebrand
  */
 class MetricsOverlayControllerTest extends JavaFXTestBase {
 
-    private static final boolean JAVAFX_TESTS_ENABLED = "true".equals(System.getenv("ENABLE_JAVAFX_TESTS"));
+    /** Hang guard for a latch the animation timer counts down; an update is due every 500 ms. */
+    private static final long HANG_GUARD_SECONDS = 60;
 
     /**
      * T18: Test animation timer start - Updates on schedule.
      */
     @Test
     void testAnimationTimerStart() throws Exception {
-        if (!JAVAFX_TESTS_ENABLED) {
-            System.out.println("Skipping flaky JavaFX test (set ENABLE_JAVAFX_TESTS=true to enable)");
-            return;
-        }
+        var updates = new CountDownLatch(3);
+        var controller = new MetricsOverlayController(MetricsSnapshot::empty);
+        controller.setUpdateCallback(snapshot -> updates.countDown());
 
-        runOnFxThreadAndWait(() -> {
-            var updateCount = new AtomicInteger(0);
-            var latch = new CountDownLatch(3);  // Wait for 3 updates
-
-            // Create metrics source
-            Supplier<MetricsSnapshot> metricsSource = MetricsSnapshot::empty;
-
-            // Create controller with callback
-            var controller = new MetricsOverlayController(metricsSource);
-            controller.setUpdateCallback(snapshot -> {
-                updateCount.incrementAndGet();
-                latch.countDown();
-            });
-
-            // Start controller
-            controller.start();
+        runOnFxThreadAndWait(controller::start);
+        try {
             assertTrue(controller.isRunning(), "Controller should be running");
-
-            // Wait for updates (in a separate thread to avoid blocking FX thread)
-            new Thread(() -> {
-                try {
-                    boolean received = latch.await(2, TimeUnit.SECONDS);
-                    assertTrue(received, "Should receive at least 3 updates within 2 seconds");
-                    assertTrue(updateCount.get() >= 3, "Update count should be >= 3");
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            }).start();
-
-            // Give time for updates
-            try {
-                Thread.sleep(2100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-
-            // Stop controller
-            controller.stop();
-            assertFalse(controller.isRunning(), "Controller should be stopped");
-        });
+            assertTrue(updates.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Should receive 3 updates");
+        } finally {
+            runOnFxThreadAndWait(controller::stop);
+        }
+        assertFalse(controller.isRunning(), "Controller should be stopped");
     }
 
     /**
@@ -97,50 +66,22 @@ class MetricsOverlayControllerTest extends JavaFXTestBase {
      */
     @Test
     void testMetricsFlow() throws Exception {
-        if (!JAVAFX_TESTS_ENABLED) {
-            System.out.println("Skipping flaky JavaFX test (set ENABLE_JAVAFX_TESTS=true to enable)");
-            return;
-        }
-
-        runOnFxThreadAndWait(() -> {
-            var receivedSnapshot = new MetricsSnapshot[1];
-            var latch = new CountDownLatch(1);
-
-            // Create custom metrics source
-            var customSnapshot = MetricsSnapshot.empty();
-            Supplier<MetricsSnapshot> metricsSource = () -> customSnapshot;
-
-            // Create controller with callback
-            var controller = new MetricsOverlayController(metricsSource);
-            controller.setUpdateCallback(snapshot -> {
-                receivedSnapshot[0] = snapshot;
-                latch.countDown();
-            });
-
-            // Start and wait for first update
-            controller.start();
-
-            // Wait for update
-            new Thread(() -> {
-                try {
-                    boolean received = latch.await(2, TimeUnit.SECONDS);
-                    assertTrue(received, "Should receive metrics update");
-                    assertNotNull(receivedSnapshot[0], "Snapshot should be received");
-                    assertEquals(customSnapshot, receivedSnapshot[0], "Should receive same snapshot");
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            }).start();
-
-            // Give time for update
-            try {
-                Thread.sleep(2100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-
-            controller.stop();
+        var customSnapshot = MetricsSnapshot.empty();
+        var received = new AtomicReference<MetricsSnapshot>();
+        var update = new CountDownLatch(1);
+        var controller = new MetricsOverlayController(() -> customSnapshot);
+        controller.setUpdateCallback(snapshot -> {
+            received.set(snapshot);
+            update.countDown();
         });
+
+        runOnFxThreadAndWait(controller::start);
+        try {
+            assertTrue(update.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Should receive metrics update");
+        } finally {
+            runOnFxThreadAndWait(controller::stop);
+        }
+        assertSame(customSnapshot, received.get(), "Should receive the source's snapshot");
     }
 
     /**
@@ -148,11 +89,6 @@ class MetricsOverlayControllerTest extends JavaFXTestBase {
      */
     @Test
     void testControllerLifecycle() throws Exception {
-        if (!JAVAFX_TESTS_ENABLED) {
-            System.out.println("Skipping flaky JavaFX test (set ENABLE_JAVAFX_TESTS=true to enable)");
-            return;
-        }
-
         runOnFxThreadAndWait(() -> {
             var controller = new MetricsOverlayController(MetricsSnapshot::empty);
 
@@ -176,28 +112,64 @@ class MetricsOverlayControllerTest extends JavaFXTestBase {
     }
 
     /**
-     * Test null metrics source - Should not crash.
+     * Test stop - No update is delivered after it. A second controller on the same pulses measures the time: once it
+     * has delivered three more updates, more than two update periods have passed.
+     */
+    @Test
+    void testStopEndsTheUpdates() throws Exception {
+        var updates = new AtomicInteger();
+        var updated = new CountDownLatch(1);
+        var stopped = new MetricsOverlayController(MetricsSnapshot::empty);
+        stopped.setUpdateCallback(snapshot -> {
+            updates.incrementAndGet();
+            updated.countDown();
+        });
+        var witnessUpdates = new Semaphore(0);
+        var witness = new MetricsOverlayController(MetricsSnapshot::empty);
+        witness.setUpdateCallback(snapshot -> witnessUpdates.release());
+
+        runOnFxThreadAndWait(() -> {
+            stopped.start();
+            witness.start();
+        });
+        try {
+            assertTrue(updated.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Should update before the stop");
+            var atStop = new AtomicInteger();
+            runOnFxThreadAndWait(() -> {
+                stopped.stop();
+                atStop.set(updates.get());
+                witnessUpdates.drainPermits();
+            });
+
+            assertTrue(witnessUpdates.tryAcquire(3, HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Pulses should go on");
+            assertEquals(atStop.get(), updates.get(), "No update is delivered after stop");
+        } finally {
+            runOnFxThreadAndWait(() -> {
+                stopped.stop();
+                witness.stop();
+            });
+        }
+    }
+
+    /**
+     * Test a source that returns null - The callback is not called and the timer keeps polling.
      */
     @Test
     void testNullMetricsSource() throws Exception {
-        if (!JAVAFX_TESTS_ENABLED) {
-            System.out.println("Skipping flaky JavaFX test (set ENABLE_JAVAFX_TESTS=true to enable)");
-            return;
-        }
-
-        runOnFxThreadAndWait(() -> {
-            // Metrics source that returns null
-            var controller = new MetricsOverlayController(() -> null);
-            controller.setUpdateCallback(snapshot -> {
-                // Callback should handle null gracefully
-            });
-
-            // Should not crash
-            assertDoesNotThrow(() -> {
-                controller.start();
-                Thread.sleep(100);
-                controller.stop();
-            });
+        var polls = new CountDownLatch(2);
+        var callbacks = new AtomicInteger();
+        var controller = new MetricsOverlayController(() -> {
+            polls.countDown();
+            return null;
         });
+        controller.setUpdateCallback(snapshot -> callbacks.incrementAndGet());
+
+        runOnFxThreadAndWait(controller::start);
+        try {
+            assertTrue(polls.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Should poll the source again");
+        } finally {
+            runOnFxThreadAndWait(controller::stop);
+        }
+        assertEquals(0, callbacks.get(), "A null snapshot is not passed to the callback");
     }
 }
