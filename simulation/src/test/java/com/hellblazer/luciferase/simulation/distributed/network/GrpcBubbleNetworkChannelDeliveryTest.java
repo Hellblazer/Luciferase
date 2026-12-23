@@ -109,6 +109,49 @@ class GrpcBubbleNetworkChannelDeliveryTest {
         assertEquals(2, calls.get(), "Forgotten");
     }
 
+    /** The same entity leaving the same bubble again is another departure, not a retry of the first. */
+    @Test
+    void aLaterDepartureOfTheSameEntityIsDeliveredAgain() throws Exception {
+        var sender = channel();
+        var receiver = peerChannel(sender);
+        var stamps = new CopyOnWriteArrayList<Long>();
+        receiver.setEntityDepartureListener((source, arrived) -> stamps.add(arrived.getLamportClock()));
+        var entity = UUID.randomUUID();
+        var source = UUID.randomUUID();
+
+        for (long stamp = 1; stamp <= 2; stamp++) {
+            var departure = new EntityDepartureEvent(entity, source, peer, EntityMigrationState.MIGRATING_OUT, stamp);
+            assertTrue(answer(sender.sendEntityDepartureConfirmed(peer, departure)));
+        }
+
+        assertEquals(List.of(1L, 2L), stamps);
+    }
+
+    @Test
+    void departuresRefusedFromOnePeerAreReportedOncePerInterval() throws Exception {
+        var sender = channel();
+        var receiver = peerChannel(sender);
+        receiver.setClock(new TestClock(1_000L));
+        receiver.setEntityDepartureListener((source, arrived) -> {
+            throw new IllegalStateException("cannot take it");
+        });
+        var departure = departure();
+        var logged = capture();
+        try {
+            for (int i = 0; i < 3; i++) {
+                assertFalse(answer(sender.sendEntityDepartureConfirmed(peer, departure)));
+            }
+
+            assertEquals(1, errors(logged).stream().filter(line -> line.startsWith("Error dispatching")).count(),
+                         "" + errors(logged));
+            receiver.close();
+            assertTrue(errors(logged).contains("Departures from " + departure.getSourceBubbleId()
+                                               + ": 2 more not taken since the last report"), "" + errors(logged));
+        } finally {
+            release(logged);
+        }
+    }
+
     @Test
     void closeAnswersASendThePeerHasNotAnswered() throws Exception {
         var sender = channel();

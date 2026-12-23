@@ -271,6 +271,23 @@ class MigrationCommitAndTimeoutTest {
         assertEquals(0, migrator.getTotalDeferredEventsFlushed(), "They were dropped, not applied");
     }
 
+    /** A receiver takes two departures of one entity with one stamp for a departure and its retry. */
+    @Test
+    void aLaterDepartureOfTheSameEntityCarriesALaterStamp() {
+        var id = crossing();
+        tick(1);
+        var first = integration.getLastDepartureEvent();
+        assertTrue(fsm.transition(id, EntityMigrationState.ROLLBACK_OWNED).success);
+
+        tick(1);
+
+        var second = integration.getLastDepartureEvent();
+        assertEquals(id, second.getEntityId());
+        assertNotSame(first, second);
+        assertTrue(second.getLamportClock() > first.getLamportClock(),
+                   first.getLamportClock() + " then " + second.getLamportClock());
+    }
+
     @Test
     void anEntityThatKeepsFailingStopsBeingRetried() {
         var attempts = failEveryDispatch();

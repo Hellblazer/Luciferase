@@ -66,8 +66,9 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     /** An unreachable node is sent one departure per interval, so that it can show it is back. */
     static final long PROBE_INTERVAL_NS = TimeUnit.SECONDS.toNanos(1);
     /**
-     * Departures that do not get through are reported at most once per peer per interval at ERROR, and once at WARN.
-     * Lines about the retry itself failing are not held back.
+     * Departures that do not get through are reported at most once per peer per interval at ERROR, and once at WARN,
+     * and so are the departures of a peer that the listener here refuses. Lines about the retry itself failing are not
+     * held back.
      */
     static final long COMPLAINT_INTERVAL_NS = TimeUnit.SECONDS.toNanos(5);
     /** How long a departure that was taken is remembered: past the arrival of its last retry. */
@@ -87,13 +88,15 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     // Per-node consecutive terminal-failure counter for liveness gating (Luciferase-0frcy.99).
     final Map<UUID, java.util.concurrent.atomic.AtomicInteger> consecutiveFailures = new ConcurrentHashMap<>();
     private final Map<UUID, Throttle> probes = new ConcurrentHashMap<>();
-    // Errors and warnings apart: a warning must not keep the first error, which the scaling drivers look for, quiet
+    // Each kind apart: neither a warning nor a refusal here may keep the first failure to send, which the scaling
+    // drivers look for, quiet
     private final Map<UUID, Throttle> errors = new ConcurrentHashMap<>();
     private final Map<UUID, Throttle> warnings = new ConcurrentHashMap<>();
+    private final Map<UUID, Throttle> refusals = new ConcurrentHashMap<>();
     // Confirmed departures nobody has answered yet: close() answers them
     private final Set<CompletableFuture<Boolean>> pending = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
-    // Incoming departures taken or being taken, by source, entity and timestamp, which a retry repeats exactly
+    // Incoming departures taken or being taken, by source, entity and lamportClock, which a retry repeats exactly
     private final Map<String, CompletableFuture<Boolean>> arrivals = new ConcurrentHashMap<>();
     // The ones taken, oldest first, with when they may be forgotten
     private final Deque<Taken> takenArrivals = new ArrayDeque<>();
@@ -379,6 +382,14 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
         }
     }
 
+    private void refusalThrottled(UUID sourceId, UUID entityId, Exception cause) {
+        var held = refusals.computeIfAbsent(sourceId, k -> new Throttle()).pass(clock.nanoTime(), COMPLAINT_INTERVAL_NS);
+        if (held >= 0) {
+            var more = held == 0 ? "" : " (" + held + " more since the last report)";
+            log.error("Error dispatching EntityDepartureEvent of {} from {}" + more, entityId, sourceId, cause);
+        }
+    }
+
     /** Say how much was held back since the last report of each peer: nothing else will. */
     private void reportHeld() {
         errors.forEach((peerId, throttle) -> {
@@ -391,6 +402,12 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             var held = throttle.drain();
             if (held > 0) {
                 log.warn("Sending to {}: {} more warnings since the last report", peerId, held);
+            }
+        });
+        refusals.forEach((peerId, throttle) -> {
+            var held = throttle.drain();
+            if (held > 0) {
+                log.error("Departures from {}: {} more not taken since the last report", peerId, held);
             }
         });
     }
@@ -894,7 +911,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                             taken = true;
                         }
                     } catch (Exception e) {
-                        log.error("Error dispatching EntityDepartureEvent", e);
+                        refusalThrottled(sourceNodeId, UUID.fromString(request.getEntityId()), e);
                     } finally {
                         if (taken) {
                             synchronized (takenArrivals) {

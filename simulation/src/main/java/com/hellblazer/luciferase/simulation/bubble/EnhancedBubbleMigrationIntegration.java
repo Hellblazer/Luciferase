@@ -268,11 +268,10 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
      * @param targetBubble destination bubble
      */
     private void sendEntityDepartureEvent(UUID entityId, UUID targetBubble) {
-        // No Lamport clock source is wired into this bubble integration; use 0 rather than
-        // fabricate a timestamp. Cross-bubble ordering is handled by the transport layer when
-        // the channel is wired.
-        var event = new EntityDepartureEvent(entityId, bubble.id(), targetBubble,
-                EntityMigrationState.MIGRATING_OUT, 0L);
+        // A send is an event of the bubble's Lamport clock. The stamp is part of what tells a later departure of the
+        // same entity from a retry of this one, so no two may share it.
+        var event = new EntityDepartureEvent(entityId, bubble.id(), targetBubble, EntityMigrationState.MIGRATING_OUT,
+                                             bubble.getRealTimeController().getClockGenerator().tick());
         lastDepartureEvent = event;
         log.debug("EntityDepartureEvent sent for entity {} -> target {}", entityId, targetBubble);
     }
