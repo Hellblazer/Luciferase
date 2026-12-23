@@ -1090,10 +1090,11 @@ code reads. It no longer decides anything.
 |---|---|---|
 | Entity put in a batch | MIGRATING_OUT (frozen) | |
 | Move applied | DEPARTED | OWNED |
-| Moved back to the source by the log, or skipped with the source still the owner | ROLLBACK_OWNED, then OWNED | |
+| Moved back to the source by the log, or skipped with the source still the owner, if no later batch of the source names the entity | ROLLBACK_OWNED, then OWNED | |
 
-MIGRATING_IN loses its use between nodes. Timeouts and view changes no longer
-roll an entity back.
+The condition in the last row keeps an old batch that is skipped late from
+ending the freeze of a newer one. MIGRATING_IN loses its use between nodes.
+Timeouts and view changes no longer roll an entity back.
 
 #### How the requirements are met
 
@@ -1154,7 +1155,8 @@ New code is small and has one job each: an `OwnershipLog` interface (submit a
 batch; deliver applied batches in order) with a CHOAM implementation in main
 code and a scripted one in the test tree; the ownership and placement maps with
 their rules; the node's tick over a set of bubbles, which fills a batch and
-applies decided ones; and the operator's entry point.
+applies decided ones; the operator's entry point; and the bootstrap that starts
+a member process.
 
 #### Path 1
 
@@ -1370,10 +1372,9 @@ at the target, and both nodes run the entity for a moment.
 ## Implementation Plan
 
 Every phase lands in classes that exist, apart from the new pieces named under
-"Existing Infrastructure Audit" and the test harness of phase 3. All removals
-happen in phase 3. Phases 0 to 3 do not need the wiring in `NodeBootstrap`.
-Phases 1 and 2 do not depend on each other. Phase 3 needs both, and the owner's
-reading of phase 1's results.
+"Existing Infrastructure Audit". All removals happen in phase 3. Phases 0 to 3
+do not need the wiring in `NodeBootstrap`. Phases 1 and 2 do not depend on each
+other. Phase 3 needs both, and the owner's reading of phase 1's results.
 
 ### Prerequisites
 
@@ -1411,8 +1412,10 @@ and view tests run against the changing identifier.
 `${delos.version}`, next to the other Delos modules, and `simulation` without a
 version and with test scope. In this phase only tests use them, and
 `dependency:analyze` fails the build on a compile-scope dependency that only
-tests use, as on an unused one (`pom.xml:574-576`). Phase 3 changes the scope to
-compile together with the first main code that uses them.
+tests use, as on an unused one (`pom.xml:574-576`). `liquibase-core` enters the
+same way, for the identity on disk. Phase 3 changes the scope of all three to
+compile together with the first main code that uses them: the CHOAM
+implementation of `OwnershipLog`, and the bootstrap.
 
 An in-process cluster of four to seven CHOAM nodes joins the test tree. It is
 built like Delos's `TestCHOAM`: `LocalServer` routers, in-memory keys (but for
@@ -1436,12 +1439,22 @@ again.
 ### Phase 2: The ownership map
 
 The batch format, the ownership and placement maps, their rules, their
-checkpoint form and the scripted log. With them, as pure logic that takes the
-two maps and the node's undecided batches and returns a decision: whether the
-node runs an entity, whether an undecided move or removal freezes it, and what
-it may do before its first batch is applied. Phase 3 calls this logic and does
-not write its own. No CHOAM, no threads, no `DistributedBubbleNode`. The minimum
-viable validation passes at the end.
+checkpoint form and the scripted log. With them, as pure logic, two functions
+that phase 3 calls and does not write again:
+
+- *May the node run this entity, and if not, why?* An undecided move or removal,
+  a bubble placed elsewhere, another owner, or a first batch that is not applied
+  yet. Inputs: the node's identifier and whether its first batch is applied, the
+  two maps, the node's undecided batches, whether the node created the entity
+  since it started, and the cell of the bubble that holds the entity.
+- *What does the node submit now?* A new batch; an undecided one again, whose
+  submission ended while the map does not show it as applied; a withdrawal; or
+  an empty batch for a tombstone. Inputs: the same, with the crossings and
+  removals of the tick, the entities frozen for placement, which submissions
+  have ended, the members of the view, and the limit on undecided batches.
+
+No CHOAM, no threads, no `DistributedBubbleNode`. The minimum viable validation
+passes at the end. It loses submissions, so it needs the second function.
 
 ### Phase 3: The node
 
@@ -1453,13 +1466,13 @@ restorer that write and read them, and the listener that passes view changes to
 Then the node, in `DistributedBubbleNode`: a set of bubbles in place of the one
 it holds now, and the one tick described under "The node's tick". With it come
 the seed, bubbles built from the placement map, random entity identifiers, one
-batch per tick, submission until decided, the calls to the logic of phase 2, the
-refusal below four members, limits and counters, the operator's reassignment and
-the entry point that lists, reports and takes the command. The state machine
-follows the map. The suite runs against the scripted log, and a smaller one
-against the phase 1 cluster. In both, the crossings come from entity behaviour
-computed by that tick; no test of this phase puts a crossing into a batch by
-hand.
+batch per tick, the calls to the logic of phase 2 and the submission of what it
+returns, the refusal below four members, limits and counters, the operator's
+reassignment and the entry point that lists, reports and takes the command. The
+state machine follows the map. The suite runs against the scripted log, and a
+smaller one against the phase 1 cluster. In both, the crossings come from entity
+behaviour computed by that tick; no test of this phase puts a crossing into a
+batch by hand.
 
 Then the callers move. The multi-process integration tests
 (`simulation/src/integration-test`, 11 tests in five classes) start two or three
@@ -1467,32 +1480,32 @@ processes. A transfer needs four members, so on the new path they start four, of
 which some may host no bubbles; with fewer they would exercise only the refusal.
 The weekly floor of 11 executed tests stays.
 
-Those processes need a bootstrap harness, and it is a deliverable of this phase.
-The phase 1 cluster does not serve: it is one JVM. The harness gives each child
-process an identity on disk, which it reuses at a restart, the addresses of the
-other members on loopback ports chosen at run time, the list of genesis members
-with the padding members marked, and starts its Fireflies view and CHOAM over
-gRPC. It lives beside `MigrationTestNode` in `simulation/src/integration-test`.
-`TwoNodeExample` and `SimpleMigrationNode` start their processes the same way.
-`NodeBootstrap` does not change before phase 4, which moves what the harness
-showed to work into it.
+Those processes need a bootstrap, and it is a deliverable of this phase. The
+phase 1 cluster does not serve: it is one JVM. The bootstrap is a class in main
+code, next to the CHOAM implementation of `OwnershipLog`, because
+`TwoNodeExample` and `SimpleMigrationNode` are in `src/main` and cannot use one
+from the integration tests. It gives a process an identity on disk, which it
+reuses at a restart, the addresses of the other members, and the list of genesis
+members with the padding members marked, and starts its Fireflies view and CHOAM
+over gRPC. The integration tests choose loopback ports at run time and pass
+them in. `NodeBootstrap` does not change before phase 4, which calls this class.
 
 When all of that passes, R1 to R9 and R11 leave the tree (R1 as described under
 "Path 2"), and R10 if the owner has approved it by then.
 
 ### Phase 4: What `Luciferase-ut59r` must supply
 
-In `NodeBootstrap`: the Fireflies view and CHOAM on one router and one identity
-(CHOAM's genesis casts its member to `ControlledIdentifierMember`,
-`support/GenesisFormation.java:56`); that identity made at the first start and
-read from disk at every later one, with its keys, KERL and identifier in the
-node's directory; four or more members; which of them generate the genesis, and
-that a restarted one does not; view changes to CHOAM in the order that E6 finds;
-the address of each member; and the list of genesis members with the padding
-members marked, which the seed needs. A deployment on fewer than four machines
-adds padding members (D9). `NodeBootstrap` then starts the node of phase 3, its
-tick and the operator's entry point on a port from the deployment; none of the
-three is built in phase 4.
+In `NodeBootstrap`, through the bootstrap of phase 3: the Fireflies view and
+CHOAM on one router and one identity (CHOAM's genesis casts its member to
+`ControlledIdentifierMember`, `support/GenesisFormation.java:56`); that identity
+made at the first start and read from disk at every later one, with its keys,
+KERL and identifier in the node's directory; four or more members; which of them
+generate the genesis, and that a restarted one does not; view changes to CHOAM
+in the order that E6 finds; the address of each member; and the list of genesis
+members with the padding members marked, which the seed needs. A deployment on
+fewer than four machines adds padding members (D9). `NodeBootstrap` then starts
+the node of phase 3, its tick and the operator's entry point on a port from the
+deployment; none of the three is built in phase 4.
 
 ### After this plan
 
@@ -1888,12 +1901,12 @@ and is not tested.
 ### Scope Verification
 
 The minimum viable validation is in scope and is the exit of phase 2, which
-holds all the logic that it needs. It is not deferred to node wiring. In scope:
-the placement map, its seed and its change by a reassignment (proposed under
-D15), the node's tick, and the operator's entry point. Out of scope: every other
-change of placement, moving of whole bubbles, `BubbleMigrator` and its defects,
-ghost exchange between nodes, drift, durable entity stores, and splits and
-merges.
+holds all the logic that it needs, submitting again included. It is not deferred
+to node wiring. In scope: the placement map, its seed and its change by a
+reassignment (proposed under D15), the node's tick, and the operator's entry
+point. Out of scope: every other change of placement, moving of whole bubbles,
+`BubbleMigrator` and its defects, ghost exchange between nodes, drift, durable
+entity stores, and splits and merges.
 
 ### Cross-Cutting Concerns
 
@@ -1903,7 +1916,8 @@ merges.
   same field. A node that meets a value it does not know stops applying batches
   and proposing moves, and reports it.
 - **Build tool compatibility**: the enforcer passed; `dependency:analyze` needs
-  test scope in phase 1 and compile scope with the adapter in phase 3.
+  test scope in phase 1 and compile scope with the CHOAM `OwnershipLog` and the
+  bootstrap in phase 3.
 - **Licensing**: Delos is AGPL-3.0, as this project is. H2's licence is recorded
   in phase 1.
 - **Deployment model**: four or more members; one identity and one router for
