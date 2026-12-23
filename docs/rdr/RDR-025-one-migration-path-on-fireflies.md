@@ -678,8 +678,8 @@ it counts padding members like any other.
   lost node and its `source_run`. It is skipped if that run has changed, if the
   bubble is no longer placed on the lost node, or if the receiving node is a
   padding member or has no open run. These rules read no view; the command does,
-  before it submits. Every other change belongs to the RDR on bubble placement
-  (D12).
+  when it starts and again immediately before its first batch. Every other
+  change belongs to the RDR on bubble placement (D12).
 - *Lookup.* The node for a position is the one in the entry whose cell
   contains the position. A split refines a cell (RDR-018), so its bubbles stay
   on the node of the entry. Nothing here merges bubbles of two nodes.
@@ -931,7 +931,7 @@ does.
 | One member of four is silent | Decisions take about ten seconds until the membership changes (E2). Then three are left, and the path stops proposing (D9). What CHOAM does with batches already submitted is not known (E3); their entities stay frozen and are reported |
 | Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, except those already in an undecided batch or frozen for placement, which stay frozen. They are counted and reported. Whether the same log goes on once the members are back or the split is healed is not known (E3) |
 | The smaller side of a split | The same, for as long as it is cut off |
-| A node cannot apply a batch: applying it fails, or its `format` is unknown to the node | The node logs the reason, stops running every entity and exits. Fireflies removes it from the view, it is reported absent, and an operator can reassign its entities (D10). If every node fails on the same batch, all of them exit and the world ends |
+| A node cannot apply a batch: applying it fails, or its `format` is unknown to the node | The node logs the reason, stops running every entity and exits. Fireflies removes it from the view, it is reported absent, and an operator can reassign its entities (D10). If every node fails on the same batch, all of them exit and the world ends. One node on a build with a new `format` that joins makes every older node exit, when they meet its opening batch. A restart does not bring back a node that exited: it replays the same batch, unless a checkpoint covers it (inferred, not run). Recovery is a repaired build or, for a change of `format`, a new world |
 | Two processes are started on one identity directory | They would be one member twice: each opening batch closes the other's run, and both would run the same entities. The process holds a lock on a lock file in the directory while it runs (`FileChannel.tryLock`), and a second one on it does not start. A copy of the directory on another machine is not caught. Its sign is a node whose run is closed again and again, which is reported |
 | The log is lost while some nodes still run, because too few members stayed up; how many are too few is not known (E3) | Transfers end for this cluster. Each node goes on running what its last map gives it. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A restarted node never forms a genesis by itself |
 
@@ -969,11 +969,11 @@ allows. Both maps come back the same way, from the log or from the checkpoint.
 
 The node does not ask `CHOAM.active()` whether it has caught up. After a rejoin
 through a checkpoint that call turns true at the first reconfiguration block,
-possibly with later blocks still queued, and no call reports catch-up:
-`currentHeight()` is the height of the node's own head (Delos PR 117
-investigation, 2026-12-23, on Delos main `14642eae`; reported, not reproduced
-here). Phase 1 tests the rule above by comparing the node's height with the
-heights that other members report (A4).
+possibly with later blocks still queued (Delos PR 117 investigation, 2026-12-23,
+on Delos main `14642eae`; reported, not reproduced here). `currentHeight()` is
+the height of the node's own head (`CHOAM.java:431-434`, read at v0.5.1). Phase
+1 tests the rule above by comparing the node's height with the heights that
+other members report (A4).
 
 The log recovers less than a whole world. It gives back who owns each entity
 that ever changed nodes, and its state when it last changed. It does not give
@@ -1039,14 +1039,19 @@ The operator has to make sure that the lost node has stopped. A node that is cut
 off and still running goes on running its entities, and does not learn of the
 reassignment before it sees the log again. Until then two nodes run them. This
 is a way around "at most one owner", and the command says so before it does
-anything. It also reads the current Fireflies view when it starts. It refuses a
-lost node that is in the view, unless the request carries an explicit override
-apart from `confirm`, and it refuses a receiving node that is not in the view.
+anything. It also reads the current Fireflies view when it starts, and again
+immediately before it submits its first batch. At either check it refuses a lost
+node that is in the view, unless the request carries an explicit override apart
+from `confirm`, and it refuses a receiving node that is not in the view.
 
 A cluster of four that has lost one node has three members, and D9 applies to
 the reassignment too: it has to wait until a fourth member has joined. If that
-member is the lost node itself, nothing has to be reassigned. Whether the log
-then goes on is E3. A deployment that must not wait runs five or more members.
+member is the lost node itself, nothing has to be reassigned, and the second
+check refuses the command unless it carries the override. A node that exited on
+a batch that it cannot apply is not that member, because it exits again on the
+same batch (inferred, not run); its entities wait for another one. Whether the
+log then goes on is E3. A deployment that must not wait runs five or more
+members.
 
 #### The operator's entry point
 
@@ -1061,7 +1066,7 @@ under `viz` already serve HTTP with Javalin (`viz/BubbleBoundsServer`,
 |---|---|
 | `GET /api/ownership`, `/api/placement`, `/api/batches`, each with an optional identifier | The List, Info and Verify columns of "Day 2 Operations", from the maps and the undecided batches of the node that is asked. The digest of a map comes with the node's current height |
 | `GET /api/reports` | The counters of "Failure Modes" and the latest reports |
-| `POST /api/reassign`, with the lost node and the receiving node | What it would move, whether each of the two nodes is in the view, and the warning above. With `confirm` it starts the command, whose progress and end are in the reports, or refuses it as described above. A lost node that is in the view needs the override as well |
+| `POST /api/reassign`, with the lost node and the receiving node | What it would move, whether each of the two nodes is in the view, and the warning above. With `confirm` it starts the command, whose progress and end are in the reports, or refuses it, at the start or just before the first batch, as described above. A lost node that is in the view needs the override as well |
 
 - *Which node.* Any node answers for its reports and its undecided batches. The
   maps and a reassignment need a member that has applied its opening batch. It
@@ -1428,9 +1433,10 @@ at the target, and both nodes run the entity for a moment.
   merged nor released, repairs this for one checkpoint of lag; at two or more it
   stays. And a node that failed to join was seated on the next committee without
   a consensus key, after which no block was accepted, so one such node can stop
-  transfers for the whole world until a restart. **Mitigation**: none here.
-  Phase 1 shows whether 0.5.1 does the same (A4), and the repair belongs in
-  Delos, where the owner's decision is pending.
+  transfers for the whole world. **Mitigation**: A4, which holds phase 3 back
+  while the Delos version in use does either. The owner directed both repaired
+  in Delos; the work is in progress and unreleased (the session's report,
+  2026-12-23).
 - **Risk**: phase 1 finds behaviour that this design cannot live with.
   **Mitigation**: phase 3 waits for E1 to E6 and A4, and nothing is removed
   before.
@@ -1440,7 +1446,8 @@ at the target, and both nodes run the entity for a moment.
 - **Risk**: an executor that differs between nodes splits the map silently.
   **Mitigation**: the rules read no outside state; the map writes a digest that
   tests compare; the executor catches its own exceptions, and the node then
-  stops running every entity and exits (see "Failures").
+  stops running every entity and exits; a restart does not bring it back (see
+  "Failures").
 - **Risk**: CHOAM refuses to reconfigure when more than 85% of the heap is in
   use (`support/ReconfigurationCoordinator.java:92-95`, `:145-157`), and a large
   simulation can reach that. **Mitigation**: an alert below that level.
@@ -1461,12 +1468,15 @@ at the target, and both nodes run the entity for a moment.
   in the view, transfers refused for too few members, repeated entity
   identifiers, a run closed by another opening, a padding mark that disagrees
   with the placement. A node that exits because it cannot apply a batch says so
-  in its log output; the others report it as absent.
+  in its log output, again after each restart that meets the same batch; the
+  others report it as absent.
 - **Silent if done wrong**: a timer that gives a frozen entity back; an
   executor that reads the current view; a node that acts before its first batch
   is applied. The tests target all three.
 - **Recovery**: restart the node with an empty block store. Whether that is
-  enough after two of four have stopped is E3.
+  enough after two of four have stopped is E3. It does not recover a node that
+  exited on a batch that it cannot apply; that takes a repaired build or, for a
+  change of `format`, a new world.
 
 ## Implementation Plan
 
@@ -1535,7 +1545,8 @@ start before that. R10 goes back to him with the same report. If an answer
 contradicts the design, the RDR is revised first. That is the case if A4 fails:
 a node that rejoins without the whole decided state cannot be restarted safely,
 and the path is not built until Delos is repaired or the restart is designed
-again.
+again. For the two failures of a joining node that A4 names, it waits for a
+Delos release.
 
 ### Phase 2: The ownership map
 
@@ -1742,11 +1753,12 @@ or a time.
   never moved does not come back.
 - **Scenario**: the command is given at the entry point without `confirm`, with
   it, with a `Host` that is not loopback, with an `Origin`, with `confirm` for a
-  lost node that is in the view, the same with the override, and with `confirm`
-  for a receiving node that is not in the view. **Verify**: only the second and
-  the one with the override change a map, the others apart from the first are
-  refused, the first shows whether each node is in the view, and the end of the
-  command is in the reports.
+  lost node that is in the view, the same with the override, with `confirm` for
+  a receiving node that is not in the view, and with `confirm` in a cluster of
+  four whose lost node rejoins while the command waits for a fourth member.
+  **Verify**: only the second and the one with the override change a map, the
+  others apart from the first are refused, the first shows whether each node is
+  in the view, and the end of the command is in the reports.
 - **Scenario**: an operator reassigns the entities of a node that is cut off and
   still running. **Verify**: that node stops running them when it applies the
   block, and the maps are equal.
@@ -1953,7 +1965,10 @@ as described above, whatever E4 finds.
   whether the member joins and, if it does not, whether the others still accept
   blocks after the next reconfiguration. Both were reported to fail on Delos
   main (Delos PR 117 investigation, 2026-12-23), with "Insufficient BFT
-  validators: 3 remaining of 4"; not reproduced here.
+  validators: 3 remaining of 4"; not reproduced here. If phase 1 finds on the
+  Delos version in use that a node two or more checkpoints behind cannot rejoin,
+  or that a node that failed to join stops the others from accepting blocks, A4
+  fails, and phase 3 does not start until a Delos release repairs it.
 
 ### Required follow-up edits by the owner
 
@@ -1983,11 +1998,14 @@ This RDR does not edit these files, nor the bead.
   delivers no application messages.
 - `TECHNICAL_DECISION_MIGRATION_CONSENSUS_ARCHITECTURE.md`: status, replaced by
   this RDR.
-- Bead `Luciferase-ut59r`, rewritten when this RDR is accepted. Three things go:
+- Bead `Luciferase-ut59r`, rewritten when this RDR is accepted. Four things go:
   `OptimisticMigratorImpl` in item 1 (R5), "re-home on view change" in item 2
-  (D15), and the two-phase commit wiring in the notes of 2026-12-20 and
-  2026-12-22 (`CrossProcessMigration`, `IdempotencyStore`, the log participant),
-  which is the second path that D1 rules out.
+  (D15), the two-phase commit wiring in the notes of 2026-12-20 and 2026-12-22
+  (`CrossProcessMigration`, `IdempotencyStore`, the two-phase commit
+  participant), which is the second path that D1 rules out, and three items of
+  the note of 2026-12-23: sending the departure event over the channel,
+  `migration_id` on `EntityDepartureEvent`, `ViewSynchronyAck` and
+  `EntityRollbackEvent`, and the abort-confirm rule (R3, R6, R11).
 
 ## Finalization Gate
 
@@ -2024,9 +2042,15 @@ The owner has not ruled on these. Accepting the RDR accepts them.
     node restarts as a new world (D5).
 14. A reassignment is refused when the lost node is in the current Fireflies
     view, unless the request carries an explicit override, and when the
-    receiving node is not in it (D10).
-15. A node that cannot apply a batch stops running every entity and exits, and a
-    change of `format` needs a full stop and a new world.
+    receiving node is not in it. The command checks when it starts and again
+    immediately before its first batch (D10).
+15. A node that cannot apply a batch stops running every entity and exits. There
+    is no rolling upgrade: one node with a new `format` that joins makes every
+    older node exit, so a change of `format` is a full stop and a new world. A
+    restart does not recover a node that exited, unless a checkpoint covers the
+    batch (inferred, not run); it takes a repaired build or a new world. In a
+    cluster of four such a node cannot be the fourth member that its own
+    reassignment waits for.
 16. A node of phase 3 neither splits nor collapses its bubbles (D14).
 17. Two processes on copies of one identity directory are the second exception
     to "at most one owner", after a reassignment while the lost node still runs
@@ -2038,8 +2062,9 @@ The owner has not ruled on these. Accepting the RDR accepts them.
   as enough members stay up.
 - D3's "no entity lost" and in-memory stores: settled by D6.
 - D3's "at most one owner" and the reassignment of a lost node's entities:
-  settled by D10. The operator makes sure that the node has stopped, and the
-  command refuses one that is in the view unless he overrides that.
+  settled by D10. The operator makes sure that the node has stopped. The refusal
+  of a lost node that is in the view is choice 14, on which the owner has not
+  ruled.
 - The owner approved the removal of `MigrationLogPersistence` (R1) and held that
   of the two-phase commit classes (R10), which use it. So it is removed together
   with them, or stays if they stay.
@@ -2049,9 +2074,10 @@ The owner has not ruled on these. Accepting the RDR accepts them.
 ### Assumption Verification
 
 A1 is settled in phase 0, A3 and A4 in phase 1, before the path is built. If A1
-or A4 fails, phase 3 does not start and the RDR is revised. For A2 phase 1
-supplies the length of the pause, and phase 3 the picture. A5 limits the claims
-and is not tested.
+or A4 fails, phase 3 does not start and the RDR is revised; for a node that
+cannot rejoin, A4 says what phase 3 then waits for. For A2 phase 1 supplies the
+length of the pause, and phase 3 the picture. A5 limits the claims and is not
+tested.
 
 #### API Verification
 
@@ -2079,9 +2105,10 @@ entity stores, and splits and merges.
 
 - **Versioning**: a new proto file. All nodes of a cluster must run the same
   rules for applying a batch, so a change of the rules needs a new `format`
-  value, a full stop and a new world. The checkpoint carries the same field. A
-  node that meets a value it does not know stops running every entity and exits
-  (see "Failures").
+  value, a full stop and a new world. There is no rolling upgrade: one node with
+  a new value that joins makes every older node exit, when they meet its opening
+  batch. The checkpoint carries the same field. A node that meets a value it
+  does not know stops running every entity and exits (see "Failures").
 - **Build tool compatibility**: the enforcer passed; `dependency:analyze` needs
   test scope in phase 1 and compile scope with the CHOAM `OwnershipLog` and the
   bootstrap in phase 3.
