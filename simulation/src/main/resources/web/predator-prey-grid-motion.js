@@ -7,6 +7,10 @@
  * interpolates between two received positions; it never extrapolates. The playhead holds at the newest frame when frames
  * stop, and jumps only after a gap too long to play through.
  * <p>
+ * <b>Coming and going.</b> An entity appears when the playhead reaches the first frame that holds it, where it was then,
+ * and one that a frame no longer holds is drawn until the playhead reaches that frame: a prey is there until the hunter
+ * drawn beside it has reached it. After a restart of the timeline, what the new frame does not hold goes at once.
+ * <p>
  * <b>Clock.</b> The playhead follows a recovered clock, not the arrivals: each frame is due one frame interval after the
  * last, and an arrival only nudges that due time a little. The interval is the slope of arrival against tick over about
  * the last second, so frames that are batched, queued behind a busy page or jittered leave both almost unmoved. A stream
@@ -152,7 +156,8 @@ export function createEntityMotion(options = {}) {
     const typeOf = options.typeOf ?? ((entity) => entity.type || 'DEFAULT');
 
     const tracks = new Map();       // id -> track
-    let groups = new Map();         // type -> tracks in frame order
+    let groups = new Map();         // type -> tracks in the newest frame, in its order
+    let leaving = new Map();        // type -> tracks the newest frame has not, still ahead of the playhead
     let skipped = 0;
 
     // The frames: their place on the timeline (ticks, or frame counts when a frame has no tick), newest at `seq`.
@@ -302,8 +307,8 @@ export function createEntityMotion(options = {}) {
     /**
      * Takes a frame's entities ({id, x, y, z, type}) that arrived at `now` (ms), with the frame's tick number if it has
      * one and whatever else of the frame is to be drawn on the same clock ({@link attached}). A new entity starts at its
-     * position; one not in the frame is forgotten. An entry without an id or with a coordinate that is not a finite
-     * number is left out and counted by skipped().
+     * position; one not in the frame goes on being drawn until the playhead gets to the frame. An entry without an id or
+     * with a coordinate that is not a finite number is left out and counted by skipped().
      */
     function frame(entities, now, tick, attachment = null) {
         const hasTick = isNumber(tick);
@@ -342,7 +347,8 @@ export function createEntityMotion(options = {}) {
                 continue;
             }
             let track = tracks.get(entity.id);
-            if (track === undefined) {
+            if (track === undefined || track.gone >= 0) {
+                // New, or back after it had gone: it starts here, and is not on its way from anywhere.
                 track = createTrack(String(entity.id));
                 tracks.set(entity.id, track);
             } else if (track.serial === serial) {
@@ -351,22 +357,40 @@ export function createEntityMotion(options = {}) {
                 continue;
             }
             track.serial = serial;
+            track.seen = seq;
             track.history[3 * slot] = entity.x;
             track.history[3 * slot + 1] = entity.y;
             track.history[3 * slot + 2] = entity.z;
             const type = typeOf(entity);
-            let group = groups.get(type);
-            if (group === undefined) {
-                group = [];
-                groups.set(type, group);
-            }
-            group.push(track);
+            track.type = type;
+            add(groups, type, track);
         }
+        leaving = new Map();
         for (const [id, track] of tracks) {
-            if (track.serial !== serial) {
+            if (track.serial === serial) {
+                continue;
+            }
+            if (track.gone < 0) {
+                track.gone = seq;
+            }
+            // Nothing to wait for before the first render or after a restart, or for one that no earlier frame held, or
+            // once the history it would be drawn from has been written over.
+            if (restart || advancedAt === null || track.born >= track.gone || seq - track.gone >= HISTORY - 3
+                || (playhead !== null && playhead >= times[track.gone % HISTORY])) {
                 tracks.delete(id);
+            } else {
+                add(leaving, track.type, track);
             }
         }
+    }
+
+    function add(map, type, track) {
+        let group = map.get(type);
+        if (group === undefined) {
+            group = [];
+            map.set(type, group);
+        }
+        group.push(track);
     }
 
     function createTrack(id) {
@@ -377,7 +401,9 @@ export function createEntityMotion(options = {}) {
         state[FZ] = Math.cos(TWO_PI * random);
         state[UY] = 1;
         state[PHASE] = TWO_PI * random;
-        return { state, history: new Float64Array(3 * HISTORY), born: seq, serial: 0, step: 0 };
+        // born, seen, gone: the first and last frames that held it, and the first that did not (-1 while it is in the newest).
+        return { state, history: new Float64Array(3 * HISTORY), born: seq, seen: seq, gone: -1, type: '', serial: 0,
+                 step: 0 };
     }
 
     // The newest frame at or before `time`, as frame indices lo, hi and the fraction between them.
@@ -451,10 +477,10 @@ export function createEntityMotion(options = {}) {
     const work = new Float64Array(SCRATCH_SIZE);
 
     // A track's position between two frames, into the scratch array at `into`. A frame from before the track reads as
-    // its first.
+    // its first, and one from after it as its last.
     function read(track, lo, hi, a, into) {
-        const from = 3 * (Math.max(lo, track.born) % HISTORY);
-        const to = 3 * (Math.max(hi, track.born) % HISTORY);
+        const from = 3 * (Math.max(Math.min(lo, track.seen), track.born) % HISTORY);
+        const to = 3 * (Math.max(Math.min(hi, track.seen), track.born) % HISTORY);
         const history = track.history;
         work[into] = history[from] + (history[to] - history[from]) * a;
         work[into + 1] = history[from + 1] + (history[to + 1] - history[from + 1]) * a;
@@ -567,7 +593,8 @@ export function createEntityMotion(options = {}) {
         s[PZ] = work[POSITION + 2];
 
         const from = Math.max(backTime, first);
-        const seconds = (aheadTime - from) * (ticked ? secondsPerTick : msPerUnit / 1000);
+        const ahead = track.gone < 0 ? aheadTime : Math.min(aheadTime, times[track.seen % HISTORY]);
+        const seconds = (ahead - from) * (ticked ? secondsPerTick : msPerUnit / 1000);
         let vx = 0, vy = 0, vz = 0;
         if (seconds > 1e-9) {
             read(track, backLo, backHi, backA, BACK);
@@ -607,22 +634,26 @@ export function createEntityMotion(options = {}) {
     }
 
     /**
-     * Writes the entities of `type` as they are at `now`, in the order of the newest frame: for each, a column-major 4x4
+     * Writes the entities of `type` as they are at `now`, in the order of the newest frame and then those that have left
+     * it since the playhead: for each, a column-major 4x4
      * matrix into `matrices` (16 numbers: the body's +Z along its heading, +Y up, scaled by `scale`) and its body motion
      * into `swim` (3 numbers: tail-beat phase in radians, amplitude and bend as fractions of body length). An entity
      * that is not visible yet has scale 0. At most `max` are written. Returns how many.
      */
     function write(type, now, matrices, swim, scale, max = Infinity) {
         advance(now);
-        const group = groups.get(type);
-        if (group === undefined) {
-            return 0;
-        }
+        const group = groups.get(type), gone = leaving.get(type);
+        const present = group?.length ?? 0, all = present + (gone?.length ?? 0);
         const kind = species[type] ?? species.DEFAULT;
-        const n = Math.min(group.length, max);
         const bodyLength = kind.length * scale;
-        for (let i = 0; i < n; i++) {
-            const track = group[i];
+        let n = 0;
+        for (let k = 0; k < all && n < max; k++) {
+            const track = k < present ? group[k] : gone[k - present];
+            // The playhead has reached the frame that does not hold it.
+            if (k >= present && playhead !== null && playhead >= times[track.gone % HISTORY] - 1e-9) {
+                continue;
+            }
+            const i = n++;
             if (track.step !== step) {
                 update(track, kind, bodyLength);
             }
@@ -657,7 +688,7 @@ export function createEntityMotion(options = {}) {
     return {
         frame,
         write,
-        /** Entities of `type` in the newest frame. */
+        /** Entities of `type` in the newest frame (write() may draw more: those still on their way out). */
         count: (type) => groups.get(type)?.length ?? 0,
         /**
          * What is to be drawn beside the entities as of the last write(): {from, to, a}, the attachments of the two

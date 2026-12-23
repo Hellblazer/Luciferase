@@ -451,6 +451,7 @@ class PredatorPreyGridPageMotionTest {
 
     @Test
     void entitiesAreGroupedByTypeInFrameOrderAndGoneOnesAreForgotten() {
+        // Gone ones leave the count at once, and the drawing when the display reaches the frame without them.
         var frame = motion.getMember("frame");
         var render = page.eval("globalThis").getMember("render");
         frame.execute(page.eval("[{ id: 'a', x: 1, y: 0, z: 0, type: 'PREY' }, { id: 'p', x: 7, y: 0, z: 0, "
@@ -464,20 +465,68 @@ class PredatorPreyGridPageMotionTest {
         assertEquals(2, prey[1][X], 1e-6, "the instance index is the place in the group");
 
         frame.execute(page.eval("[{ id: 'a', x: 1, y: 0, z: 0, type: 'PREY' }]"), 50, 2);
-        assertEquals(1, rows(render.execute(motion, "PREY", 50)).length);
-        assertEquals(0, rows(render.execute(motion, "PREDATOR", 50)).length);
+        assertEquals(1, motion.getMember("count").execute("PREY").asInt());
+        assertEquals(0, motion.getMember("count").execute("PREDATOR").asInt());
+        assertEquals(2, rows(render.execute(motion, "PREY", 50)).length, "the display has not got there");
+        assertEquals(1, rows(render.execute(motion, "PREDATOR", 50)).length);
+        for (int now = 66; now <= 400; now += 16) {
+            render.execute(motion, "PREY", now);
+        }
+        assertEquals(1, rows(render.execute(motion, "PREY", 401)).length, "and now it has");
+        assertEquals(0, rows(render.execute(motion, "PREDATOR", 401)).length);
 
         // b comes back somewhere else: it is new, not on its way from where it was.
         frame.execute(page.eval("[{ id: 'a', x: 1, y: 0, z: 0, type: 'PREY' }, { id: 'b', x: 90, y: 0, z: 0, "
-                                + "type: 'PREY' }]"), 100, 4);
-        assertEquals(0, rows(render.execute(motion, "PREY", 100))[1][SIZE], "not shown until the display gets there");
-        for (int now = 116; now <= 600; now += 16) {
+                                + "type: 'PREY' }]"), 402, 18);
+        assertEquals(0, rows(render.execute(motion, "PREY", 402))[1][SIZE], "not shown until the display gets there");
+        for (int now = 416; now <= 900; now += 16) {
             var b = rows(render.execute(motion, "PREY", now))[1];
             if (b[SIZE] > 0) {
                 assertEquals(90, b[X], 1e-4, "at " + now);
             }
         }
-        assertTrue(rows(render.execute(motion, "PREY", 700))[1][SIZE] > 0);
+        assertTrue(rows(render.execute(motion, "PREY", 1000))[1][SIZE] > 0);
+    }
+
+    /** A prey taken is drawn until the display reaches the frame without it, not a frame longer, and never further. */
+    @Test
+    void anEntityThatIsGoneIsDrawnUntilTheDisplayReachesTheFrameWithoutIt() {
+        // b swims 1 unit a tick up to frame 19 (tick 38); frame 20 (tick 40) is the first without it.
+        var renders = play("{ frames: 60, entities: (k) => { const out = [{ id: 'a', x: k, y: 0, z: 0, type: 'PREY' }]; "
+                           + "if (k < 20) out.push({ id: 'b', x: 90, y: 2 * k, z: 0, type: 'PREY' }); return out; } }");
+        int drawnAfterItsFrameArrived = 0;
+        for (var r : renders) {
+            if (r.now() < 1500) {
+                continue;
+            }
+            if (r.head() < 40 - 1e-6) {
+                assertEquals(2, r.prey().length, "still drawn at tick " + r.head());
+                var b = r.prey()[1];
+                assertEquals(1, b[SIZE], 1e-6, "whole");
+                assertEquals(Math.min(38, r.head()), b[Y], 1e-3, "where it was at that tick, and held at its last place");
+                assertEquals(90, b[X], 1e-6);
+                if (r.now() >= 1000 + 50 * 20) {
+                    drawnAfterItsFrameArrived++;
+                }
+            } else {
+                assertEquals(1, r.prey().length, "gone at tick " + r.head());
+                assertEquals(r.head() / 2, r.prey()[0][X], 1e-3, "and the other is where it should be");
+            }
+        }
+        assertTrue(drawnAfterItsFrameArrived >= 3, "it outlived the frame that dropped it by the delay: "
+                                                   + drawnAfterItsFrameArrived);
+    }
+
+    @Test
+    void whatIsGoneWhenTheTimelineStartsAgainGoesAtOnce() {
+        var frame = motion.getMember("frame");
+        var render = page.eval("globalThis").getMember("render");
+        frame.execute(page.eval("[{ id: 'a', x: 1, y: 0, z: 0, type: 'PREY' }, { id: 'b', x: 2, y: 0, z: 0, type: 'PREY' }]"),
+                      0, 100);
+        assertEquals(2, rows(render.execute(motion, "PREY", 0)).length);
+        // A server started again counts from the beginning.
+        frame.execute(page.eval("[{ id: 'a', x: 1, y: 0, z: 0, type: 'PREY' }]"), 50, 2);
+        assertEquals(1, rows(render.execute(motion, "PREY", 50)).length);
     }
 
     @Test
