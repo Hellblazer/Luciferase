@@ -59,8 +59,8 @@ The owner decided the following on 2026-12-23.
 
 Later the same day he answered the questions that the previous version of this
 document left open. Those answers are D5 to D14, under "Decisions by the owner,
-2026-12-23". D15 followed the first gate round. Everything that is not in D1 to
-D15 is a proposal.
+2026-12-23". D15 and D16 followed the first gate round. Everything that is not
+in D1 to D16 is a proposal.
 
 Luciferase line numbers are for
 `simulation/src/main/java/com/hellblazer/luciferase/simulation` at commit
@@ -515,14 +515,15 @@ module defines it.
 | `view_id`, `tick` | The Fireflies view and the source's tick. For logs and reports; no rule reads them |
 | `moves` | A list of moves |
 | `removals` | A list of removals |
+| `seen` | The height of the last block that the node had applied when it filled the batch. Rule 5 reads it |
 
 A *move* holds the entity identifier, the *ownership version* the source
 believes is current, the source and target nodes, the target bubble as the
 placement map names it, and the entity's *snapshot*: position, velocity, type,
 sensing radius, the bucket it was added in and its behaviour memory (the fields
 of `TransactionState.SerializedSnapshot`, `:162-185`). A *removal* holds the
-entity identifier and version. A node submits it when an entity that is in the
-map leaves the world.
+entity identifier and version. The owner submits it when an entity that is in
+the map leaves the world.
 
 A move made by an operator's reassignment also holds `source_run`: the current
 run of the lost node, as the submitter's map shows it.
@@ -541,9 +542,11 @@ batch.
 #### The ownership map
 
 For each entity that was ever moved, the map holds the owning node, the bubble,
-the version, and the last snapshot from the log. For each node it holds the
-current run, which batches of that run have been applied, and the runs that are
-closed. Applying a batch follows fixed rules:
+the version, the node that created it, and the last snapshot from the log. For
+an entity that was removed it holds a *tombstone*: the identifier, the version,
+the creator and the height of the block with the removal. For each node it holds
+the current run, which batches of that run have been applied and their `seen`,
+and the runs that are closed. Applying a batch follows fixed rules:
 
 1. If the batch was applied before, or its run is closed, ignore it. If it opens
    a run, close the node's current run and make this one current. Any other
@@ -555,27 +558,40 @@ closed. Applying a batch follows fixed rules:
    bubble in the placement map, and a `source_run` in the move is still the
    source's current run, set the new owner and bubble, store the snapshot and
    add one to the version. If not, skip the move.
-3. For each removal, compare the same way, then delete the entry.
+3. For each removal, check that the version matches and that the batch comes
+   from the owner, then replace the entry by a tombstone with the version one
+   higher. A tombstone has no owner, so rule 2 skips every later move of the
+   entity.
 4. Record the batch as applied.
+5. Drop a tombstone when the current run of its creator has applied all its
+   batches up to one whose `seen` is at or above the height of the removal.
 
-The rules read only the two maps and the batch: no clock, no Fireflies view, no
-entity store. That keeps the maps equal, and it also keeps checkpoints equal.
-The committee signs the block that names a checkpoint, so every member has to
-write the same bytes; entries are written in sorted order.
+The rules read only the two maps, the batch and the height of its block: no
+clock, no Fireflies view, no entity store. That keeps the maps equal, and it
+also keeps checkpoints equal. The committee signs the block that names a
+checkpoint, so every member has to write the same bytes; entries are written in
+sorted order.
 
-The map holds the snapshot because of a node that joins through a checkpoint.
-It finds that it owns an entity whose batch is no longer in the log, and
-without a snapshot it could not run it. The map therefore grows with the number
-of living entities that have changed nodes, and shrinks with removals.
+The map holds the snapshot because of a node that joins through a checkpoint. It
+finds that it owns an entity whose batch is no longer in the log, and without a
+snapshot it could not run it. The map therefore grows with the number of living
+entities that have changed nodes, and shrinks when their tombstones are dropped.
 
-Rule 1 looks redundant next to the version. It is needed after a removal: the
-entity is no longer in the map, its version reads 0, and a repeated copy of its
-first move would bring it back. For the same reason a source does not propose an
-entity again, or its removal, after a withdrawal (see "Submitting until it is
-decided") while an earlier batch that names the entity is still undecided. The
-identifiers cost little, because a node repeats a batch until it is applied: the
-current run is one number and a few exceptions above it, and a closed run is one
-value.
+A tombstone keeps a late move from reviving the entity. Without an entry the
+version would read 0 again, and a move at version 0 would succeed. Only the
+creator ever proposes one, because every other node learned of the entity from a
+move that had been applied. That is why rule 5 looks at the creator alone. Once
+it is satisfied, each batch that the creator filled before it applied the
+removal has been applied or belongs to a closed run, and rule 1 ignores any
+repeat of it. A later batch does not name the entity. A creator that has nothing
+to send submits an empty batch when a tombstone of its entities waits for it. If
+the creator never comes back its tombstones stay. It creates nothing more, so
+their number does not grow.
+
+Rule 1 looks redundant next to the version. It is needed once a tombstone is
+dropped, against a repeated copy of the first move. The identifiers cost little,
+because a node repeats a batch until it is applied: the current run is one
+number and a few exceptions above it, and a closed run is one value.
 
 Closing runs covers a crash. A batch that a node submitted before it crashed can
 still be waiting in a committee member's queue when the node is back. The
@@ -629,8 +645,8 @@ local, and it gives the guarantee that matters:
 
 - **A node runs an entity only if its own map names it as owner, or the entity
   is not in the map and this node created it; only if none of its own undecided
-  batches holds a move of the entity at its current version; and only if the
-  placement map gives the entity's bubble to this node.**
+  batches holds a move or a removal of the entity at its current version; and
+  only if the placement map gives the entity's bubble to this node.**
 
 *Run* means that the node computes behaviour, moves the entity, or lets
 anything act on it. The source stops running the entity before it submits. The
@@ -648,6 +664,12 @@ The entity stands still at the source. It stays in the source's store, marked
 as *frozen*: its behaviour is not computed, its position does not change, and
 an effect on it (a predator catching it, a removal) is refused. The snapshot in
 the batch is then exactly the state that the target starts from.
+
+An undecided removal freezes the entity at its owner in the same way: the owner
+does not run it, and deletes it from its store when it applies the removal. If
+the removal is skipped, because an operator's reassignment came first, the
+entity belongs to its new owner. An entity that never moved is in no map and no
+batch, and leaves the world without the log.
 
 The alternative is to let the source run it until the source sees the decision.
 The target would start from a state about a second old, the entity would jump
@@ -719,7 +741,8 @@ cannot remove it from the simulation.
 #### Per tick: batching and back-pressure
 
 - A node submits at most one batch per tick, at the end of the apply phase. A
-  tick without crossings submits nothing.
+  tick without crossings and removals submits nothing, unless a tombstone waits
+  for the node (rule 5).
 - With a decision at 40 to 140 ticks, a node with crossings in every tick has
   that many batches undecided. A limit on undecided batches, set from the
   phase 1 measurement, keeps this bounded. At the limit a node stops proposing.
@@ -931,6 +954,7 @@ path adds.
 | The placement map | No record of it exists in either. Fireflies knows members and not bubbles, and the resolver in this repository computes an owner that hosting need not match (RDR-020, contract C3) |
 | Batch identifier | Repeats seen in the log, and nothing in `Producer.processTransactions` (`:302-332`) removes them |
 | Submitting again after a failed future | Losses seen; `Session.java:239-249` and `Producer.java:396-401` |
+| Tombstones | The map is this repository's own; CHOAM keeps no application state |
 | Ownership version | A batch that was proposed before another one was decided can come after it in the log |
 | Freezing the entity | The layer knows nothing of the simulation |
 | Runs, and the batch that opens one | A submission outlives its sender in a committee member's queue, and CHOAM's `active()` was true in a run while the node was at block 25 of more than 71 |
@@ -1122,7 +1146,8 @@ at the target, and both nodes run the entity for a moment.
 
 - One path, with no message between source and target.
 - Every node holds the map of all entities that ever changed nodes.
-- An entity that crosses between nodes stands still for a decision.
+- An entity that crosses between nodes stands still for a decision, and so does
+  one that changed nodes before and leaves the world.
 - The region of a node that left stands empty until the node is back or an
   operator acts.
 - Transfers need four members, and stop when a quorum is gone. Everything else
@@ -1237,8 +1262,8 @@ again.
 The batch format, the ownership and placement maps, their rules, their
 checkpoint form and the scripted log. With them, as pure logic that takes the
 two maps and the node's undecided batches and returns a decision: whether the
-node runs an entity, whether it holds a proposal back, and what it may do before
-its first batch is applied. Phase 3 calls this logic and does not write its own.
+node runs an entity, whether an undecided move or removal freezes it, and what
+it may do before its first batch is applied. Phase 3 calls this logic and does not write its own.
 No CHOAM, no threads, no `DistributedBubbleNode`. The minimum viable validation
 passes at the end.
 
@@ -1316,7 +1341,7 @@ Invariants, stated so that a test can check them after every step:
 - **I1**: at most one node runs an entity. The one exception is a reassignment
   while the lost node still runs (D10).
 - **I2**: an entity that was not removed is run by one node, or frozen at the
-  source of an undecided batch, or owned in the map by a node that has not
+  owner by an undecided batch, or owned in the map by a node that has not
   caught up or is absent, with its snapshot in the map.
 - **I3**: once nodes run and the log accepts submissions, every batch is applied
   or belongs to a closed run, and no entity stays frozen.
@@ -1340,7 +1365,21 @@ or a time.
   seeded loss, repetition and lag. **Verify**: all invariants; a failure prints
   its seed.
 - **Scenario**: a move is applied, the entity is removed, and the move comes out
-  of the log again. **Verify**: the entity does not return.
+  of the log again, before and after the tombstone is dropped. **Verify**: the
+  entity does not return.
+- **Scenario**: a removal is decided while a move of the same entity at a lower
+  version is undecided, and the move is decided afterwards. **Verify**: the move
+  is skipped, and the tombstone is still there when it comes.
+- **Scenario**: an operator reassigns an entity and its new owner removes it,
+  while a batch of the lost node that moves or removes it is still undecided.
+  **Verify**: that batch changes nothing, and one tombstone is in every map.
+- **Scenario**: a removal and a reassignment of the same entity are undecided
+  together. Both orders. **Verify**: with the removal first the entity is gone;
+  with the reassignment first the new owner runs it; no node runs it before the
+  first of the two is applied.
+- **Scenario**: entities are created, moved and removed for a long time, and one
+  creator stops for good. **Verify**: the tombstones of the others are dropped,
+  and those of the stopped creator do not grow in number.
 - **Scenario**: a future is cancelled and the batch is decided later. **Verify**:
   the entity stays frozen until then and is run by the target only.
 - **Scenario**: the target leaves while the batch is undecided, and the source
@@ -1355,8 +1394,8 @@ or a time.
   opens, and after. **Verify**: before, the target runs the entity; after, the
   batch is ignored and the source runs it.
 - **Scenario**: a withdrawal wins, the entity is moved on and removed, and the
-  first batch comes last. **Verify**: the source held the later proposals back
-  until the first batch was decided, and the entity does not return.
+  first batch comes last. **Verify**: the first batch meets the tombstone and is
+  skipped, and the entity does not return.
 - **Scenario**: the log stops deciding. **Verify**: entities that are not in a
   batch keep running, no new batch is made, and the counters rise.
 - **Scenario**: two or three members, and four members of which one leaves while
@@ -1461,6 +1500,9 @@ reported to him.
   not padding. A view change does not alter it. D12 stands: no bubble moves in
   this RDR. The one change of placement is an operator's reassignment, which
   gives the lost node's bubbles and entities to the receiving node (D10).
+- **D16. Removal.** "design in the three significants too". A removed entity
+  leaves a tombstone in the ownership map, and an undecided removal freezes the
+  entity at its owner. Rule 5 says when a tombstone is dropped.
 
 ### Established in phase 1
 
@@ -1593,7 +1635,8 @@ entity stores, and splits and merges.
 - **Incremental adoption**: no path is live; nothing has to be migrated.
 - **Secret/credential lifecycle**: member identities, as for Fireflies.
 - **Memory management**: the map grows with the entities that changed nodes and
-  shrinks with removals; the block store shrinks at checkpoints.
+  shrinks when tombstones are dropped (rule 5); the block store shrinks at
+  checkpoints.
 
 ## Revision History
 
