@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz;
 
+import com.hellblazer.luciferase.simulation.behavior.DemoScale;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
@@ -142,12 +143,22 @@ class PredatorPreyGridFreeFlockingTest {
         return all;
     }
 
-    /** The R_max the simulation reports is the one the demo's clearance rules are written against. */
+    /**
+     * The R_max the simulation reports is the one the demo's clearance rules are written against: the hunters' radius,
+     * which is the wide one only in a world whose smallest leaf has twice it in clearance.
+     */
     @Test
     void theSimulationReportsTheDemosRMax() {
         try (var sim = new PredatorPreyGridSimulation(groups(1L, 512f, 1, 5, SPREAD, 0, 1))) {
-            assertEquals(PredatorPreyGridSimulation.R_MAX, sim.maxSensingRadius());
+            assertEquals(45f, sim.maxSensingRadius(), "clearance 147.8 is not twice the wide radius");
         }
+        try (var sim = new PredatorPreyGridSimulation(groups(1L, 1024f, 1, 5, SPREAD, 0, 1))) {
+            assertEquals(DemoScale.HUNTER_SENSING, sim.maxSensingRadius(), "clearance 295.6 in the demo's world");
+            assertEquals(45f, sim.snapshotCellSide(), "and the index keeps cubes the size of the near radius");
+        }
+        assertEquals(45f, PredatorPreyGridSimulation.hunterSensingRadius(1024f, 2), "split twice it has 147.8");
+        assertEquals(DemoScale.HUNTER_SENSING, PredatorPreyGridSimulation.hunterSensingRadius(2048f, 2));
+        assertEquals(45f, PredatorPreyGridSimulation.hunterSensingRadius(128f, 1), "as before in a small world");
         assertFalse(PredatorPreyGridSimulation.cellsCanSplit(128f, 1), "at 128 the child's clearance is 36.9, under R_max");
         assertTrue(PredatorPreyGridSimulation.cellsCanSplit(256f, 1), "at 256 it is 73.9");
     }
@@ -156,16 +167,19 @@ class PredatorPreyGridFreeFlockingTest {
     // Spawn in loose groups
     // -----------------------------------------------------------------------------------------
 
-    /** Centres are inside the world and clear of the walls by 3 spread and by the prey's wall-avoidance margin; same seed, same centres. */
+    /** Centres are inside the world and clear of the walls by 3 spread and by the zone a prey turns away in; same seed, same centres. */
     @Test
     void groupCentresAreSeededInsideTheWorldAndClearOfTheWalls() {
         for (float world : new float[] { 256f, 512f, 1024f }) {
             for (float spread : new float[] { 0.01f, SPREAD, PredatorPreyGridSimulation.Config.MAX_GROUP_SPREAD }) {
-                float clear = Math.max(3 * spread * world, PredatorPreyGridSimulation.GROUP_WALL_CLEARANCE);
                 var config = groups(7L, world, 12, 5, spread, 0, 0);
                 List<Point3f> centres;
+                float clear;
                 try (var sim = new PredatorPreyGridSimulation(config)) {
                     centres = sim.groupCentres();
+                    clear = Math.max(3 * spread * world, sim.groupWallClearance());
+                    // The margin of 80 (a fifth of a narrow world) and 0.75 s of cruise: the prey's wall zone.
+                    assertEquals(Math.min(80f, 0.2f * world) + 0.75f * DemoScale.PREY_CRUISE, sim.groupWallClearance(), 1e-3f);
                 }
                 assertEquals(12, centres.size());
                 for (var c : centres) {
@@ -255,7 +269,7 @@ class PredatorPreyGridFreeFlockingTest {
     @Test
     void consecutiveSeedsPutTheirFirstGroupsAtUnrelatedCentres() {
         float world = 1024f;
-        float clear = Math.max(3 * SPREAD * world, PredatorPreyGridSimulation.GROUP_WALL_CLEARANCE);
+        float clear = Math.max(3 * SPREAD * world, 80f + 0.75f * DemoScale.PREY_CRUISE);
         float span = world - 2 * clear;
         float[] lo = { Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE };
         float[] hi = { -Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE };
@@ -317,7 +331,9 @@ class PredatorPreyGridFreeFlockingTest {
             var velocity = new Vector3f(record.velocity());
             // The demo's prey behaviour (PredatorPreyGridSimulation's constructor), written out again.
             var world = new WorldBounds(0f, 1024f);
-            var behaviour = new PreyBehavior(35.0f, 16.0f, 30.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world, new Random(config.seed() + 1));
+            var behaviour = new PreyBehavior(PredatorPreyGridSimulation.preySensingRadius(1024f, 1) / 1.2f, DemoScale.PREY_CRUISE,
+                                             DemoScale.PREY_BURST, DemoScale.PREY_THRUST, 1.0f, 1.0f, 1.0f, 1.0f, world,
+                                             new Random(config.seed() + 1));
             float dt = PredatorPreyGridSimulation.TICK_MS / 1000.0f;
             Perception.Source nothing = (centre, radius) -> List.of();
             float travelled = 0;

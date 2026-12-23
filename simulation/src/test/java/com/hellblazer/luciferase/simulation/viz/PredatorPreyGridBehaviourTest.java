@@ -8,6 +8,9 @@
  */
 package com.hellblazer.luciferase.simulation.viz;
 
+import com.hellblazer.luciferase.simulation.behavior.DemoScale;
+import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
+import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import org.junit.jupiter.api.Test;
@@ -15,6 +18,7 @@ import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Vector3f;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -36,9 +40,13 @@ class PredatorPreyGridBehaviourTest {
         new PredatorPreyGridSimulation.Config(5L, 256f, 2, 100, 0.05f, 60, 24, 60, 24, 10, 20, 1);
 
     /** The bounds the demo promises, per 50 ms tick: the turn in radians and the change of speed in units per second. */
-    private static final double PREY_TURN = 4.0 * 0.05, PREDATOR_TURN = 2.4 * 0.05;
-    private static final double PREY_SPEED_CHANGE = 0.6 * 4, PREDATOR_SPEED_CHANGE = 0.8 * 2;
-    private static final double PREY_TOP = 30, PREDATOR_TOP = 26;
+    private static final double PREY_TURN = PreyBehavior.TURN_RATE * 0.05,
+                                PREDATOR_TURN = PackHuntingBehavior.TURN_RATE * 0.05;
+    private static final double PREY_SPEED_CHANGE = DemoScale.PREY_THRUST * PreyBehavior.BURST_THRUST,
+                                PREDATOR_SPEED_CHANGE = DemoScale.HUNTER_THRUST * PackHuntingBehavior.CHASE_THRUST;
+    private static final double PREY_TOP = DemoScale.PREY_BURST, PREDATOR_TOP = DemoScale.HUNTER_BURST;
+    /** In a world this narrow a prey is struck by a hunter within this, and only then is it flung. */
+    private static final double STRUCK_WITHIN = 0.35 * PredatorPreyGridSimulation.NEAR_PREY_SENSING_RADIUS;
 
     private static Map<String, EntityRecord> records(PredatorPreyGridSimulation sim) {
         var byId = new TreeMap<String, EntityRecord>();
@@ -63,8 +71,13 @@ class PredatorPreyGridBehaviourTest {
                     Vector3f before = previous.get(r.id()).velocity(), after = r.velocity();
                     double speedBefore = before.length(), speed = after.length();
                     assertTrue(speed <= (prey ? PREY_TOP : PREDATOR_TOP) + 1e-3, "tick " + t + " speed " + speed);
-                    assertTrue(Math.abs(speed - speedBefore) <= (prey ? PREY_SPEED_CHANGE : PREDATOR_SPEED_CHANGE) + 1e-3,
-                               "tick " + t + " " + r.type() + " speed from " + speedBefore + " to " + speed);
+                    if (Math.abs(speed - speedBefore) > (prey ? PREY_SPEED_CHANGE : PREDATOR_SPEED_CHANGE) + 1e-3) {
+                        var at = previous.get(r.id()).position();
+                        boolean flung = prey && previous.values().stream()
+                                                        .anyMatch(o -> o.type() == EntityType.PREDATOR
+                                                                       && o.position().distance(at) < STRUCK_WITHIN);
+                        assertTrue(flung, "tick " + t + " " + r.type() + " speed from " + speedBefore + " to " + speed);
+                    }
                     if (speedBefore > 0.1 && speed > 0.1) {
                         var cross = new Vector3f();
                         cross.cross(before, after);
@@ -115,15 +128,25 @@ class PredatorPreyGridBehaviourTest {
         int ticks = 160;
         var result = OracleHarness.compare("a chase across bubbles", CROWDED, ticks);
         assertTrue(result.crossLeafObservations() > 1000, "entities sensed across faces: " + result);
-        int carried = 0;
+        int carried = 0, throughCollapse = 0;
         try (var sim = new PredatorPreyGridSimulation(CROWDED)) {
             var owner = new HashMap<String, UUID>();
+            var bubbleOf = new HashMap<String, UUID>();
+            int collapses = 0;
             for (int t = 0; t <= ticks; t++) {
+                boolean collapsed = sim.collapsesSucceeded() > collapses;
+                collapses = sim.collapsesSucceeded();
+                var live = new HashSet<UUID>();
+                sim.grid().getAllBubbles().forEach(b -> live.add(b.id()));
                 for (var bubble : sim.grid().getAllBubbles()) {
                     for (var r : bubble.getAllEntityRecords()) {
                         var was = owner.put(r.id(), bubble.id());
                         if (was != null && !was.equals(bubble.id()) && r.memory().target() != null) {
                             carried++;
+                            // Its old bubble is gone with the collapse that just ran.
+                            if (collapsed && !live.contains(was)) {
+                                throughCollapse++;
+                            }
                         }
                     }
                 }
@@ -131,5 +154,6 @@ class PredatorPreyGridBehaviourTest {
             }
         }
         assertTrue(carried >= 10, "hunters changed bubble with a target in mind: " + carried);
+        assertTrue(throughCollapse >= 1, "a collapse moved a hunter that had a target in mind: " + throughCollapse);
     }
 }

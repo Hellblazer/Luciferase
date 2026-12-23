@@ -18,7 +18,7 @@ import javax.vecmath.Vector3f;
  * changes speed no faster than its thrust, and turns away from a wall before it gets there (Luciferase-rfxk9).
  * <p>
  * A behaviour adds up a wanted heading and a wanted speed, and {@link #steer} returns what one step can reach. The
- * arithmetic uses only square roots, so it gives the same bits on every run.
+ * arithmetic is square roots and {@link StrictMath}, so it gives the same bits on every run.
  */
 final class Steering {
 
@@ -28,8 +28,18 @@ final class Steering {
      */
     static final float TURN_GAIN = 0.25f;
 
+    /**
+     * The widest angle, in radians, one step may turn however long it is. A step's limit is turn rate times time, and
+     * the tangent of an angle past a right angle is negative, which would turn the animal away from where it wants to
+     * go. A behaviour can be stepped with any positive time step.
+     */
+    static final float MAX_TURN_PER_STEP = 1.5f;
+
     /** Seconds of travel a wall is looked for ahead of the animal. */
-    private static final float WALL_LOOK_AHEAD = 0.75f;
+    static final float WALL_LOOK_AHEAD = 0.75f;
+
+    /** A wall margin is at most this fraction of the world's width, so a narrow world keeps a middle. */
+    static final float MARGIN_WORLD_FRACTION = 0.2f;
 
     /** The wanted-heading weight of a wall at zero distance; it outweighs every social urge and the flight from a predator. */
     private static final float WALL_WEIGHT = 8.0f;
@@ -43,7 +53,7 @@ final class Steering {
      * and an inward push grows with the square of the closeness, so the turn starts early and gently.
      */
     static void avoidWalls(Vector3f want, Point3f position, Vector3f velocity, WorldBounds world, float margin) {
-        float m = Math.min(margin, (world.max() - world.min()) * 0.2f);
+        float m = Math.min(margin, (world.max() - world.min()) * MARGIN_WORLD_FRACTION);
         want.x = axis(want.x, position.x, velocity.x, world, m);
         want.y = axis(want.y, position.y, velocity.y, world, m);
         want.z = axis(want.z, position.z, velocity.z, world, m);
@@ -68,6 +78,26 @@ final class Steering {
         return want;
     }
 
+    /**
+     * How far an animal at {@code position} can swim as it is heading before it meets a wall; very large when it is at
+     * rest.
+     */
+    static float roomAhead(Point3f position, Vector3f velocity, WorldBounds world) {
+        float speed = velocity.length();
+        if (speed <= 1e-4f) {
+            return Float.MAX_VALUE;
+        }
+        float room = Math.min(room(position.x, velocity.x / speed, world), room(position.y, velocity.y / speed, world));
+        return Math.min(room, room(position.z, velocity.z / speed, world));
+    }
+
+    private static float room(float p, float direction, WorldBounds world) {
+        if (Math.abs(direction) < 1e-4f) {
+            return Float.MAX_VALUE;
+        }
+        return Math.max(0f, ((direction > 0 ? world.max() : world.min()) - p) / direction);
+    }
+
     private static float closeness(float distance, float margin) {
         if (distance >= margin) {
             return 0f;
@@ -81,12 +111,14 @@ final class Steering {
      * @param velocity  the velocity at the start of the step; not modified
      * @param want      the wanted heading, any length; zero keeps the current heading
      * @param wantSpeed the wanted speed, at most {@code maxSpeed}
-     * @param tanTurn   the tangent of the largest angle the heading may turn in this step
+     * @param maxTurn   the largest angle, in radians, the heading may turn in this step (turn rate times time);
+     *                  no step turns more than {@link #MAX_TURN_PER_STEP}
      * @param thrust    the largest change of speed in this step
      * @param maxSpeed  the fastest the animal can go; a faster {@code velocity} is cut to it
      * @return a new vector
      */
-    static Vector3f steer(Vector3f velocity, Vector3f want, float wantSpeed, float tanTurn, float thrust, float maxSpeed) {
+    static Vector3f steer(Vector3f velocity, Vector3f want, float wantSpeed, float maxTurn, float thrust, float maxSpeed) {
+        float tanTurn = (float) StrictMath.tan(Math.min(maxTurn, MAX_TURN_PER_STEP));
         float speed = velocity.length();
         float wanted = want.length();
         float ux, uy, uz;

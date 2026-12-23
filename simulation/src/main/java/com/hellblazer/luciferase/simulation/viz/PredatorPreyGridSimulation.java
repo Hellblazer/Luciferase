@@ -13,6 +13,7 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
+import com.hellblazer.luciferase.simulation.behavior.DemoScale;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
@@ -141,12 +142,6 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private static final float      DELTA_TIME       = TICK_MS / 1000.0f;
     private static final float      SPAWN_MARGIN     = 2.0f;
     private static final float      POSITION_EPSILON = 0.01f;
-    /**
-     * The least distance from a wall at which a group centre is placed, in world units: the prey's own
-     * wall-avoidance zone is {@code 0.67 * 35 = 23.45} units wide, so a group starts outside it. A group with a wide spread
-     * is kept clear by three times its spread instead.
-     */
-    static final float              GROUP_WALL_CLEARANCE = 24.0f;
     private static final int        FAILED_SPLIT_RETRY_TICKS = 200;
 
     /**
@@ -156,11 +151,13 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * @param worldSize              edge of the world cube {@code [0,worldSize]^3}; it must be the cube edge
      *                               of a Tetree level (a power of two up to 2^20: 256, 512, 1024, and so
      *                               on) and at least {@code 2^maxRefinementLevels}, so that a leaf can be
-     *                               split that many times before level 21; any other value is refused. With
-     *                               the demo's behaviours (R_max 45, the pack hunters' radius) the world must
-     *                               also be at least 128: a smaller world has leaves whose clearance (edge over
-     *                               the square root of 3) is not above 45, and the simulation constructor fails
-     *                               with R_max and the clearance in the message (RDR-024 step 4)
+     *                               split that many times before level 21; any other value is refused. The pack
+     *                               hunters' radius, which is R_max, depends on it ({@code hunterSensingRadius}):
+     *                               100 in a world whose smallest possible leaf has a clearance (edge over the
+     *                               square root of 3) of 200 or more, 45 otherwise. The world must be at least
+     *                               128: a smaller one has leaves whose clearance is not above 45, and the
+     *                               simulation constructor fails with R_max and the clearance in the message
+     *                               (RDR-024 step 4)
      * @param groupCount             groups of prey, 0 to {@link #MAX_GROUPS}; each is a cloud of prey around a centre drawn
      *                               from the seed, at least {@code max(3 * groupSpread * worldSize, 24)} from every wall
      * @param preyPerGroup           prey spawned around each group centre
@@ -248,28 +245,50 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
          * 13 to 15 ms flat over 4,000 ticks).
          */
         public static Config defaults() {
-            return new Config(42L, 1024f, 12, 120, 0.05f, 489, 71, 330, 130, 20, 300, 1);
+            return new Config(42L, 1024f, 12, 120, 0.05f, 524, 36, 300, 170, 20, 300, 1);
         }
     }
 
     /**
-     * R_max of the demo's behaviours: the pack hunters' sensing radius, the largest (the prey's is 35). The behaviours below
-     * are built from it, and the simulation reports it as {@link #maxSensingRadius()}.
+     * R_max of the demo's behaviours, the largest radius any of them declares: what a pack hunter senses in a world with
+     * room for it. The prey see {@link DemoScale#PREY_SENSING} there.
      */
-    static final float R_MAX = 45.0f;
-
-    /** Speeds of the demo's animals, in world units per simulated second. */
-    static final float PREY_CRUISE_SPEED     = 16.0f;
-    static final float PREY_SPRINT_SPEED     = 30.0f;
-    static final float PREDATOR_CRUISE_SPEED = 12.0f;
-    static final float PREDATOR_CHASE_SPEED  = 26.0f;
+    static final float R_MAX = DemoScale.HUNTER_SENSING;
 
     /**
-     * True when a cell of a world of {@code worldSize} can be split {@code levels} times with a clearance above {@link #R_MAX}
-     * in the smallest leaf (RDR-024 step 4). Below it the simulation still runs, and every crowded leaf is refused a split.
+     * What a pack hunter senses in a world without that room, and the clearance above which a world's leaves can be split
+     * at all.
+     */
+    static final float NEAR_SENSING_RADIUS = 45.0f;
+
+    /** The prey's sensing radius in such a world. */
+    static final float NEAR_PREY_SENSING_RADIUS = 42.0f;
+
+    /** The prey's area of interest is its sensing radius over this ({@code PreyBehavior}'s detection factor). */
+    private static final float PREY_SENSING_PER_AOI = 1.2f;
+
+    /** The prey's sensing radius in a world of {@code worldSize} split {@code levels} times; wide where the hunters' is. */
+    static float preySensingRadius(float worldSize, int levels) {
+        return hunterSensingRadius(worldSize, levels) == R_MAX ? DemoScale.PREY_SENSING : NEAR_PREY_SENSING_RADIUS;
+    }
+
+    /**
+     * The pack hunters' sensing radius in a world of {@code worldSize} whose leaves may be split {@code levels} times:
+     * {@link #R_MAX} when the clearance of the smallest leaf that can make is at least twice that, so that the leaves'
+     * movement slack has as much room again, and {@link #NEAR_SENSING_RADIUS} otherwise. The demo's default world, 1024
+     * split once, has a clearance of 295.6. The simulation reports the radius as {@link #maxSensingRadius()}.
+     */
+    static float hunterSensingRadius(float worldSize, int levels) {
+        return Clearance.ofEdge(worldSize / (1 << levels)) >= 2 * R_MAX ? R_MAX : NEAR_SENSING_RADIUS;
+    }
+
+
+    /**
+     * True when a cell of a world of {@code worldSize} can be split {@code levels} times with a clearance above the
+     * sensing radius in the smallest leaf (RDR-024 step 4). Below it the simulation still runs, and every crowded leaf is refused a split.
      */
     static boolean cellsCanSplit(float worldSize, int levels) {
-        return Clearance.ofEdge(worldSize / (1 << levels)) > R_MAX;
+        return Clearance.ofEdge(worldSize / (1 << levels)) > NEAR_SENSING_RADIUS;
     }
 
     /** True when {@code size} is {@code 2^(21-L)} for a Tetree level {@code L} from 1 to 21. */
@@ -404,10 +423,13 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         // The behaviours do not depend on the grid or the executor, so R_max is known before the executor is built.
         // Prey cruise faster than hunters and sprint faster still; a hunter's chase speed beats the prey's sustained
         // flight, so a chase outlasting the burst closes.
-        preyBehavior = new PreyBehavior(35.0f, PREY_CRUISE_SPEED, PREY_SPRINT_SPEED, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world,
+        preyBehavior = new PreyBehavior(preySensingRadius(config.worldSize(), config.maxRefinementLevels())
+                                        / PREY_SENSING_PER_AOI, DemoScale.PREY_CRUISE, DemoScale.PREY_BURST,
+                                        DemoScale.PREY_THRUST, 1.0f, 1.0f, 1.0f, 1.0f, world,
                                         new Random(config.seed() + 1));
-        predatorBehavior = new PackHuntingBehavior(R_MAX, PREDATOR_CRUISE_SPEED, PREDATOR_CHASE_SPEED, 0.8f, world,
-                                                   new Random(config.seed() + 2));
+        predatorBehavior = new PackHuntingBehavior(hunterSensingRadius(config.worldSize(), config.maxRefinementLevels()),
+                                                   DemoScale.HUNTER_CRUISE, DemoScale.HUNTER_BURST,
+                                                   DemoScale.HUNTER_THRUST, world, new Random(config.seed() + 2));
         behaviorOf.put(EntityType.PREY, preyBehavior);
         behaviorOf.put(EntityType.PREDATOR, predatorBehavior);
 
@@ -611,8 +633,14 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      */
     public long advertsFromNonCandidates() { return advertsFromNonCandidates.get(); }
 
-    /** The cell side of the snapshot index: R_max, raised to {@link BubbleSnapshot#MIN_CELL_SIDE} when R_max is smaller. */
-    float snapshotCellSide() { return Math.max(maxSensingRadius, BubbleSnapshot.MIN_CELL_SIDE); }
+    /**
+     * The cell side of the snapshot index: R_max, but no more than {@link #NEAR_SENSING_RADIUS} (the prey, which are
+     * nearly all the queries, sense no further, and a cube wider than a query makes it test records it cannot return),
+     * and no less than {@link BubbleSnapshot#MIN_CELL_SIDE}.
+     */
+    float snapshotCellSide() {
+        return Math.max(Math.min(maxSensingRadius, NEAR_SENSING_RADIUS), BubbleSnapshot.MIN_CELL_SIDE);
+    }
 
     /** The behaviour bound to {@code type}. */
     EntityBehavior behaviorFor(EntityType type) { return behaviorOf.get(type); }
@@ -1126,11 +1154,20 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     // Spawn
     // ---------------------------------------------------------------------------------------------
 
+    /**
+     * The least distance from a wall at which a group centre is placed: the zone in which a prey turns away from a wall
+     * ({@link PreyBehavior#wallZone()}), so a group does not start by turning, and at most half the world. A group with
+     * a wide spread is kept clear by three times its spread instead.
+     */
+    float groupWallClearance() {
+        return Math.min(preyBehavior.wallZone(), 0.5f * (world.max() - world.min()));
+    }
+
     private void spawn() {
         float sigma = config.groupSpread() * config.worldSize();
         // A centre is at least 3 sigma from every wall (so the cloud is not cut by the clamp below) and outside the prey's
         // own wall-avoidance zone, and its three coordinates are drawn from the seeded stream, group by group.
-        float clear = Math.max(3 * sigma, GROUP_WALL_CLEARANCE);
+        float clear = Math.max(3 * sigma, groupWallClearance());
         float span = world.max() - world.min() - 2 * clear;
         // Centres have a stream of their own, seeded through a mixer: the first value of java.util.Random is nearly the same
         // for consecutive seeds, so seeds 1, 2, 3 would otherwise put their first groups at almost one x. The entities'

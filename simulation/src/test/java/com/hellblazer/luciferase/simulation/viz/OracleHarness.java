@@ -9,6 +9,7 @@
 package com.hellblazer.luciferase.simulation.viz;
 
 import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
+import com.hellblazer.luciferase.simulation.behavior.DemoScale;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
@@ -233,10 +234,14 @@ final class OracleHarness {
             this.worldMax = config.worldSize();
             var world = new WorldBounds(0f, config.worldSize());
             // The demo's parameters (PredatorPreyGridSimulation's constructor), written out again.
-            this.preyBehavior = new PreyBehavior(35.0f, 16.0f, 30.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world,
-                                                 new Random(config.seed() + 1));
-            this.predatorBehavior = new PackHuntingBehavior(45.0f, 12.0f, 26.0f, 0.8f, world,
-                                                            new Random(config.seed() + 2));
+            this.preyBehavior = new PreyBehavior(
+                PredatorPreyGridSimulation.preySensingRadius(config.worldSize(), config.maxRefinementLevels()) / 1.2f,
+                DemoScale.PREY_CRUISE, DemoScale.PREY_BURST, DemoScale.PREY_THRUST, 1.0f, 1.0f, 1.0f, 1.0f, world,
+                new Random(config.seed() + 1));
+            this.predatorBehavior = new PackHuntingBehavior(
+                PredatorPreyGridSimulation.hunterSensingRadius(config.worldSize(), config.maxRefinementLevels()),
+                DemoScale.HUNTER_CRUISE, DemoScale.HUNTER_BURST, DemoScale.HUNTER_THRUST, world,
+                new Random(config.seed() + 2));
             this.prey = new Recorder(wrap.apply(preyBehavior));
             this.predator = new Recorder(wrap.apply(predatorBehavior));
             var all = new ArrayList<Entity>();

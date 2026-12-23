@@ -546,6 +546,18 @@ public class EnhancedBubble implements AutoCloseable {
     }
 
     /**
+     * What {@code entityId} remembers from its last decision, or {@code null} when this bubble does not hold it.
+     */
+    public BehaviourMemory behaviourMemory(String entityId) {
+        return entityStore.memoryOf(entityId);
+    }
+
+    /** Replaces what {@code entityId} remembers, leaving it where it is; nothing when this bubble does not hold it. */
+    public void rememberBehaviour(String entityId, BehaviourMemory memory) {
+        entityStore.remember(entityId, memory);
+    }
+
+    /**
      * Query entities within a radius of a center point.
      *
      * @param center Center point

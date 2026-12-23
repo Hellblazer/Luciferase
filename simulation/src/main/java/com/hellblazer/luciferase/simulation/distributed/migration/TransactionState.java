@@ -18,7 +18,9 @@
 package com.hellblazer.luciferase.simulation.distributed.migration;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 
 import javax.vecmath.Point3d;
@@ -147,6 +149,12 @@ public record TransactionState(
      * @param type              {@link EntityType} name, or null
      * @param sensingRadius     Sensing radius, zero or positive
      * @param addedBucket       Simulation time the entity was first added
+     * @param memTarget         {@link BehaviourMemory#target()}; the four memory fields are written only for an
+     *                          entity that remembers something, and a record without them reads as
+     *                          {@link BehaviourMemory#NONE}
+     * @param memHeld           {@link BehaviourMemory#held()}
+     * @param memEffort         {@link BehaviourMemory#effort()}
+     * @param memRecovery       {@link BehaviourMemory#recovery()}
      */
     public record SerializedSnapshot(
         String entityId,
@@ -164,7 +172,11 @@ public record TransactionState(
         Float velZ,
         String type,
         float sensingRadius,
-        long addedBucket
+        long addedBucket,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String memTarget,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer memHeld,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer memEffort,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer memRecovery
     ) {
         @JsonCreator
         public SerializedSnapshot(
@@ -183,7 +195,11 @@ public record TransactionState(
             @JsonProperty("velZ") Float velZ,
             @JsonProperty("type") String type,
             @JsonProperty("sensingRadius") float sensingRadius,
-            @JsonProperty("addedBucket") long addedBucket
+            @JsonProperty("addedBucket") long addedBucket,
+            @JsonProperty("memTarget") String memTarget,
+            @JsonProperty("memHeld") Integer memHeld,
+            @JsonProperty("memEffort") Integer memEffort,
+            @JsonProperty("memRecovery") Integer memRecovery
         ) {
             this.entityId = entityId;
             this.authorityBubbleId = authorityBubbleId;
@@ -201,13 +217,17 @@ public record TransactionState(
             this.type = type;
             this.sensingRadius = sensingRadius;
             this.addedBucket = addedBucket;
+            this.memTarget = memTarget;
+            this.memHeld = memHeld;
+            this.memEffort = memEffort;
+            this.memRecovery = memRecovery;
         }
 
         /** An identity-only snapshot: no position, content or motion state. */
         public SerializedSnapshot(String entityId, UUID authorityBubbleId, long epoch, long version,
                                   long timestamp) {
             this(entityId, authorityBubbleId, epoch, version, timestamp, null, null, null, null, "NONE", null, null,
-                 null, null, 0f, 0L);
+                 null, null, 0f, 0L, null, null, null, null);
         }
 
         /**
@@ -230,6 +250,8 @@ public record TransactionState(
             } else {
                 kind = "UNSUPPORTED:" + content.getClass().getName();
             }
+            var memory = snapshot.memory();
+            boolean remembers = !memory.equals(BehaviourMemory.NONE);
             return new SerializedSnapshot(snapshot.entityId(), snapshot.authorityBubbleId(), snapshot.epoch(),
                                           snapshot.version(), snapshot.timestamp(),
                                           position == null ? null : position.x,
@@ -237,7 +259,9 @@ public record TransactionState(
                                           position == null ? null : position.z,
                                           text, kind, velocity.x, velocity.y, velocity.z,
                                           snapshot.type() == null ? null : snapshot.type().name(),
-                                          snapshot.sensingRadius(), snapshot.addedBucket());
+                                          snapshot.sensingRadius(), snapshot.addedBucket(), memory.target(),
+                                          remembers ? memory.held() : null, remembers ? memory.effort() : null,
+                                          remembers ? memory.recovery() : null);
         }
 
         /**
@@ -264,7 +288,10 @@ public record TransactionState(
             }
             var velocity = new Vector3f(velX == null ? 0f : velX, velY == null ? 0f : velY, velZ == null ? 0f : velZ);
             return new EntitySnapshot(entityId, new Point3d(posX, posY, posZ), rebuilt, authorityBubbleId, epoch,
-                                      version, timestamp, velocity, entityType, sensingRadius, addedBucket);
+                                      version, timestamp, velocity, entityType, sensingRadius, addedBucket,
+                                      new BehaviourMemory(memTarget, memHeld == null ? 0 : memHeld,
+                                                          memEffort == null ? 0 : memEffort,
+                                                          memRecovery == null ? 0 : memRecovery));
         }
     }
 }

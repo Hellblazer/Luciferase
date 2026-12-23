@@ -419,6 +419,32 @@ public class BubbleEntityStore {
         }
     }
 
+    /** What {@code entityId} remembers from its last decision, or {@code null} when this store does not hold it. */
+    public BehaviourMemory memoryOf(String entityId) {
+        mutationLock.lock();
+        try {
+            var internalId = idMapping.get(entityId);
+            var data = internalId == null ? null : spatialIndex.getEntity(internalId);
+            return data == null ? null : data.memory;
+        } finally {
+            mutationLock.unlock();
+        }
+    }
+
+    /** Replaces what {@code entityId} remembers, leaving it where it is; nothing when this store does not hold it. */
+    public void remember(String entityId, BehaviourMemory memory) {
+        mutationLock.lock();
+        try {
+            var internalId = idMapping.get(entityId);
+            var data = internalId == null ? null : spatialIndex.getEntity(internalId);
+            if (data != null) {
+                updateEntityPosition(entityId, data.position, null, memory);
+            }
+        } finally {
+            mutationLock.unlock();
+        }
+    }
+
     /**
      * Expose the mutation lock for cross-store atomic sequences (e.g. cross-bubble migration).
      * Callers must acquire multiple locks in a consistent order to avoid deadlock.

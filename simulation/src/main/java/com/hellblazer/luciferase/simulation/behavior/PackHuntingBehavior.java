@@ -14,31 +14,35 @@ import com.hellblazer.luciferase.simulation.entity.EntityType;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
 /**
- * Pack hunting behavior for coordinated predator attacks (Luciferase-rfxk9).
+ * Pack hunting behavior (Luciferase-rfxk9): each hunter decides for itself, from what it senses and remembers.
  * <p>
- * A hunter <b>commits to one prey</b> and keeps it in its {@link BehaviourMemory}, so the choice moves with it from
- * bubble to bubble. It takes a prey within the chase range, preferring one near, one ahead of it, a straggler, and,
- * with a pack, one near the pack. It gives a target up only when one of these holds:
+ * A hunter is faster in a straight line than its prey and turns far worse ({@link #TURN_RATE}). Distances are measured
+ * in prey body lengths ({@link DemoScale}).
  * <ul>
- *   <li><b>lost</b>: the prey is out of the hunter's area of interest;</li>
- *   <li><b>caught</b>: the hunter is within {@link #getStrikeDistance()} of it. Nothing is removed: the hunter
- *       breaks off and rests {@link #STRIKE_REST_TICKS} ticks;</li>
- *   <li><b>tired</b>: it has chased {@link #MAX_CHASE_TICKS} ticks without rest; it breaks off and rests
- *       {@link #REST_TICKS} ticks;</li>
- *   <li><b>a far better one</b>: after {@link #MIN_HOLD_TICKS} ticks, another prey is closer than
- *       {@link #SWITCH_FRACTION} of the target's distance.</li>
+ *   <li><b>Hunger</b> is state. A hunter that strikes is sated for {@link #SATED_TICKS} ticks and cruises; a hungry one
+ *       hunts. A hunter that chases for {@link #GIVE_UP_TICKS} ticks without a strike gives up and draws breath for
+ *       {@link #BREATHER_TICKS}.</li>
+ *   <li><b>Searching</b>, it heads for where the prey it senses are thickest, or holds its heading when it senses none,
+ *       and turns toward another hunter it sees giving chase.</li>
+ *   <li><b>Choosing</b>, it prefers a near prey with few others around it, the straggler and the edge of a school over
+ *       the middle, a little ahead of it, and one another hunter is already swimming at.</li>
+ *   <li><b>Committed</b>, it keeps that prey until it strikes, gives up, loses sight of it, or loses it in a school: a
+ *       target with {@link #CONFUSING_CROWD} others close around it cannot be picked out.</li>
+ *   <li><b>Flanking</b>: it aims to the side of the prey away from any other hunter making for the same one. No hunter
+ *       has a role; two on one prey each take their own side.</li>
+ *   <li><b>Burst</b>: it closes at a chase speed and sprints only within {@link #getBurstRange()}, on a stamina of
+ *       {@link #STAMINA_TICKS} ticks that comes back slowly.</li>
  * </ul>
- * A hunter <b>leads</b> its prey, aiming where the prey will be. Hunters within the pack radius of each other work
- * together: the one closest to the target leads and goes straight for the intercept, the others keep to the side
- * they are already on and close in from there. A hunter with no prey meanders and drifts toward its pack.
+ * A hunter whose perception has no memory goes for the nearest prey within the chase range each tick: it has nothing
+ * to hold a target, hunger or stamina in.
  * <p>
- * Every change of velocity is bounded by {@link #TURN_RATE} and by the thrust, and a wall turns the hunter before
- * it gets there ({@link Steering}). Prey turn tighter than hunters and sprint faster, and hunters keep a chase up
- * longer than a prey's burst lasts.
+ * It remembers ({@link BehaviourMemory}) its target, how long it has held it, the stamina it has spent (in thirds of
+ * a tick), and the ticks before it is hungry or rested again.
  *
  * @author hal.hildebrand
  */
@@ -46,8 +50,8 @@ public class PackHuntingBehavior implements EntityBehavior {
 
     // Default parameters
     private static final float DEFAULT_AOI_RADIUS = 45.0f;
-    private static final float DEFAULT_MAX_SPEED = 12.0f;      // Cruising speed
-    private static final float DEFAULT_PURSUIT_SPEED = 25.0f;  // Sprint during attack
+    private static final float DEFAULT_MAX_SPEED = 13.0f;      // Cruising speed
+    private static final float DEFAULT_PURSUIT_SPEED = 18.0f;  // Sprint during attack
     private static final float DEFAULT_MAX_FORCE = 0.8f;
 
     /**
@@ -58,66 +62,116 @@ public class PackHuntingBehavior implements EntityBehavior {
      */
     static final long DEFAULT_SEED = 0L;
 
-    /** The fastest a hunter turns, in radians per second: wider turns than its prey. */
-    public static final float TURN_RATE = 2.4f;
+    /** The fastest a hunter turns, in radians per second: far wider than its prey. */
+    public static final float TURN_RATE = 1.6f;
 
     /** Thrust in a chase, as a multiple of the cruising thrust. */
-    public static final float CHASE_THRUST = 2.0f;
+    public static final float CHASE_THRUST = 4.0f;
 
-    /** Ticks a hunter holds a target before it will trade it for a much closer one. */
-    public static final int MIN_HOLD_TICKS = 30;
+    /** Ticks a hunter stays with one prey before it can be lost in a school. */
+    public static final int COMMIT_TICKS = 20;
 
-    /** A prey closer than this fraction of the target's distance is worth trading for. */
-    public static final float SWITCH_FRACTION = 0.4f;
+    /** Ticks of chasing one prey after which a hunter gives it up. */
+    public static final int GIVE_UP_TICKS = 200;
 
-    /** Ticks of chasing after which a hunter is spent. */
-    public static final int MAX_CHASE_TICKS = 160;
+    /** Ticks a hunter that gave up draws breath. */
+    public static final int BREATHER_TICKS = 40;
 
-    /** Ticks a spent hunter rests. */
-    public static final int REST_TICKS = 100;
+    /** Ticks a hunter that has struck is sated. */
+    public static final int SATED_TICKS = 200;
 
-    /** Ticks a hunter rests after a strike. */
-    public static final int STRIKE_REST_TICKS = 80;
+    /** Ticks of sprint a fresh hunter has; a tick not sprinting gives back a third of one. */
+    public static final int STAMINA_TICKS = 40;
+
+    /** A target with at least this many other prey close around it, on all sides, is lost in them. */
+    public static final int CONFUSING_CROWD = 5;
 
     /**
-     * Pack formation radius (fraction of AOI).
-     * Predators within this distance coordinate as a pack.
+     * How one-sided a prey's company must be for it to be at the edge: the length of the mean direction to its
+     * companions. Under this they are on all sides of it.
      */
-    private static final float PACK_RADIUS_FACTOR = 0.4f;
+    private static final float SURROUNDED = 0.3f;
 
-    /** A new target must be this close (fraction of AOI); a target already held is kept out to the whole AOI. */
+    /** What being surrounded adds to a candidate's distance in the choice. */
+    private static final float SURROUNDED_PENALTY = 2.0f * DemoScale.BL;
+
+    /** How close to a candidate another prey must be to count as its company. */
+    private static final float COMPANY_RADIUS = 1.5f * DemoScale.BL;
+
+    /** What each of a candidate's companions adds to its distance in the choice, and how many count. */
+    private static final float COMPANY_PENALTY = 0.5f * DemoScale.BL;
+    private static final int COMPANY_CAP = 8;
+
+    /** A hunter chooses among this many of the nearest prey. */
+    private static final int CANDIDATES = 24;
+
+    /** What being dead ahead takes off a candidate's distance, and being swum at by another hunter. */
+    private static final float AHEAD_BONUS = 0.5f * DemoScale.BL;
+    private static final float JOIN_BONUS = 4.0f * DemoScale.BL;
+
+    /**
+     * How much better another hunter's quarry must be before a hunter leaves its own for it: the difference of the two
+     * choices' distances, everything counted.
+     */
+    private static final float JOIN_MARGIN = 2.0f * DemoScale.BL;
+
+    /** A new target must be this close (fraction of AOI); one already held is kept out to the whole AOI. */
     private static final float CHASE_RANGE_FACTOR = 0.95f;
 
-    /** A hunter this close to its target (fraction of AOI) has struck. */
-    private static final float STRIKE_FACTOR = 0.09f;
+    /** A hunter this close to its target has struck (and no more than this fraction of what it senses). */
+    private static final float STRIKE_DISTANCE = 0.75f * DemoScale.BL;
+    private static final float STRIKE_FRACTION = 0.3f;
 
-    /** The furthest a flanker stands off to its side (fraction of AOI). */
-    private static final float FLANKING_DISTANCE_FACTOR = 0.25f;
+    /** A hunter within this of its target sprints (and no more than this fraction of what it senses). */
+    private static final float BURST_RANGE = 3.0f * DemoScale.BL;
+    private static final float BURST_FRACTION = 0.5f;
 
-    /**
-     * Separation distance from pack members (fraction of AOI).
-     */
-    private static final float SEPARATION_RADIUS_FACTOR = 0.25f;
+    /** The furthest a flanker stands off to its side. */
+    private static final float FLANKING_DISTANCE = 1.5f * DemoScale.BL;
 
-    /** The fraction of a chase after which a tiring hunter starts to slow. */
-    private static final float TIRING_FROM = 0.75f;
+    /** Hunters closer than this push apart (a hunter is two body lengths long). */
+    private static final float SEPARATION_DISTANCE = 2.0f * DemoScale.BL;
+    private static final float SEPARATION_FRACTION = 0.25f;
 
-    /** Speed of a resting hunter, as a fraction of its cruising speed. */
-    private static final float REST_SPEED_FRACTION = 0.7f;
+    /** Other hunters within this (fraction of AOI) count as the pack. */
+    private static final float PACK_RADIUS_FACTOR = 1.0f;
+
+    /** A hunter closing on a prey goes this far up from cruise toward its sprint. */
+    private static final float CHASE_SPEED_FRACTION = 0.25f;
+
+    /** Speed of a sated or winded hunter, as a fraction of its cruising speed. */
+    private static final float REST_SPEED_FRACTION = 0.75f;
 
     /** The furthest ahead, in seconds, a hunter aims. */
-    private static final float MAX_LEAD_SECONDS = 1.0f;
+    private static final float MAX_LEAD_SECONDS = 0.6f;
 
     /** Ticks over which a hunter's idle meander changes. */
-    private static final int DRIFT_PERIOD_TICKS = 60;
+    private static final int DRIFT_PERIOD_TICKS = 80;
+
+    /** Weights of a searching hunter's wanted heading, against 1 for the heading it has. */
+    private static final float SEARCH_DRIFT_WEIGHT = 0.15f;
+    private static final float PREY_PULL = 1.0f;
+    private static final float CHASER_PULL = 1.0f;
+
+    /** The weak pull toward the other hunters in sight of a hunter that is not chasing, and how near it stops. */
+    private static final float PACK_PULL = 0.4f;
+    private static final float PACK_SPACING = 4.0f * DemoScale.BL;
+
+    /** A hunter swimming this many times faster than a cruise is chasing, and worth following. */
+    private static final float CHASING_SPEED_FACTOR = 1.2f;
+
+    /** How squarely a hunter must be swimming at a prey to count as making for it. */
+    private static final float MAKING_FOR = 0.5f;
 
     /** Distance from a wall at which a hunter starts to turn away. */
-    private static final float WALL_MARGIN = 80.0f;
+    private static final float WALL_MARGIN = 140.0f;
 
-    // How a candidate prey is scored, in world units: less is better
-    private static final float AHEAD_BONUS = 8.0f;
-    private static final float STRAGGLER_BONUS = 0.35f;
-    private static final float PACK_DISTANCE_WEIGHT = 0.5f;
+    /**
+     * Facing a wall, a hunter swims no faster than covers its room in {@code 1 / (TURN_RATE * WALL_TURN_SHARE)}
+     * seconds, and no slower than this fraction of its cruise.
+     */
+    private static final float WALL_TURN_SHARE = 0.6f;
+    private static final float WALL_SPEED_FRACTION = 0.4f;
 
     private final float aoiRadius;
     private final float maxSpeed;
@@ -126,8 +180,8 @@ public class PackHuntingBehavior implements EntityBehavior {
     private final float packRadius;
     private final float chaseRange;
     private final float strikeDistance;
+    private final float burstRange;
     private final float separationRadius;
-    private final float flankingDistance;
     private final WorldBounds worldBounds;
     private final Random random;
 
@@ -174,22 +228,29 @@ public class PackHuntingBehavior implements EntityBehavior {
         this.maxForce = maxForce;
         this.packRadius = aoiRadius * PACK_RADIUS_FACTOR;
         this.chaseRange = aoiRadius * CHASE_RANGE_FACTOR;
-        this.strikeDistance = aoiRadius * STRIKE_FACTOR;
-        this.separationRadius = aoiRadius * SEPARATION_RADIUS_FACTOR;
-        this.flankingDistance = aoiRadius * FLANKING_DISTANCE_FACTOR;
+        this.strikeDistance = Math.min(STRIKE_DISTANCE, STRIKE_FRACTION * aoiRadius);
+        this.burstRange = Math.min(BURST_RANGE, BURST_FRACTION * aoiRadius);
+        this.separationRadius = Math.min(SEPARATION_DISTANCE, SEPARATION_FRACTION * aoiRadius);
         this.worldBounds = worldBounds;
         this.random = random;
     }
 
     /**
-     * The five-argument path: the bubble's own entities, drawing from this behaviour's own {@link Random}, as it
-     * always did. The demo calls the perception overload instead.
+     * The five-argument path: the bubble's own entities, with no run seed and no tick, so an idle animal does not
+     * meander and the only random draws are from this behaviour's own {@link Random}. What the animal remembers is
+     * read from and written back to its record in {@code bubble}; for an entity the bubble does not hold there is
+     * no memory, and the behaviour does only what needs none.
      */
     @Override
     public Vector3f computeVelocity(String entityId, Point3f position, Vector3f velocity,
                                     EnhancedBubble bubble, float deltaTime) {
-        return computeVelocity(Perception.ownBubble(bubble, entityId, position, sensingRadius(), random), velocity,
-                               deltaTime);
+        var memory = bubble.behaviourMemory(entityId);
+        var perception = Perception.ownBubble(bubble, entityId, position, sensingRadius(), random, memory);
+        var next = computeVelocity(perception, velocity, deltaTime);
+        if (memory != null && !perception.remembered().equals(memory)) {
+            bubble.rememberBehaviour(entityId, perception.remembered());
+        }
+        return next;
     }
 
     @Override
@@ -198,14 +259,16 @@ public class PackHuntingBehavior implements EntityBehavior {
         var position = perception.position();
         var memory = perception.memory();
 
-        // Everything within the area of interest, in id order: a sum over it and a tie within it do not depend on
-        // the store. A hunter has to see all of it, or a target in a thick school would drop out of sight.
+        // Everything sensed, in id order: a sum over it and a tie within it do not depend on the store.
         var neighbors = perception.withinRadius(aoiRadius);
 
-        float packX = 0, packY = 0, packZ = 0;
         float sepX = 0, sepY = 0, sepZ = 0;
-        float preyX = 0, preyY = 0, preyZ = 0;
-        int pack = 0, prey = 0;
+        float towardPreyX = 0, towardPreyY = 0, towardPreyZ = 0;
+        float chaseX = 0, chaseY = 0, chaseZ = 0;
+        float packX = 0, packY = 0, packZ = 0;
+        float chasingSq = CHASING_SPEED_FACTOR * maxSpeed * CHASING_SPEED_FACTOR * maxSpeed;
+        var prey = new ArrayList<EnhancedBubble.EntityRecord>(neighbors.size());
+        var chasers = new ArrayList<EnhancedBubble.EntityRecord>(4);
         float nearestSq = Float.MAX_VALUE;
         EnhancedBubble.EntityRecord nearest = null;
         EnhancedBubble.EntityRecord held = null;
@@ -214,14 +277,17 @@ public class PackHuntingBehavior implements EntityBehavior {
             var content = other.content();
             var at = other.position();
             if (content == EntityType.PREY) {
-                prey++;
-                preyX += at.x;
-                preyY += at.y;
-                preyZ += at.z;
+                prey.add(other);
                 float distSq = position.distanceSquared(at);
                 if (distSq < nearestSq) {
                     nearestSq = distSq;
                     nearest = other;
+                }
+                if (distSq > 0) {
+                    float dist = (float) Math.sqrt(distSq);
+                    towardPreyX += (at.x - position.x) / dist;
+                    towardPreyY += (at.y - position.y) / dist;
+                    towardPreyZ += (at.z - position.z) / dist;
                 }
                 if (memory.target() != null && memory.target().equals(other.id())) {
                     held = other;
@@ -229,25 +295,32 @@ public class PackHuntingBehavior implements EntityBehavior {
             } else if (content == EntityType.PREDATOR && !other.id().equals(entityId)) {
                 float dx = position.x - at.x, dy = position.y - at.y, dz = position.z - at.z;
                 float distSq = dx * dx + dy * dy + dz * dz;
-                if (distSq < packRadius * packRadius) {
-                    pack++;
-                    packX += at.x;
-                    packY += at.y;
-                    packZ += at.z;
-                    if (distSq > 0 && distSq < separationRadius * separationRadius) {
-                        float dist = (float) Math.sqrt(distSq);
-                        float push = (separationRadius - dist) / (separationRadius * dist);
-                        sepX += dx * push;
-                        sepY += dy * push;
-                        sepZ += dz * push;
+                if (distSq > 0 && distSq < separationRadius * separationRadius) {
+                    float dist = (float) Math.sqrt(distSq);
+                    float push = (separationRadius - dist) / (separationRadius * dist);
+                    sepX += dx * push;
+                    sepY += dy * push;
+                    sepZ += dz * push;
+                }
+                if (distSq > PACK_SPACING * PACK_SPACING) {
+                    float k = 1.0f / (float) Math.sqrt(distSq);
+                    packX -= dx * k;
+                    packY -= dy * k;
+                    packZ -= dz * k;
+                }
+                var theirs = other.velocity();
+                if (distSq > 0 && distSq < packRadius * packRadius && theirs.lengthSquared() > chasingSq) {
+                    chasers.add(other);
+                    // Toward where the chasing hunter will be in a second.
+                    float tx = theirs.x - dx, ty = theirs.y - dy, tz = theirs.z - dz;
+                    float to = (float) Math.sqrt(tx * tx + ty * ty + tz * tz);
+                    if (to > 0) {
+                        chaseX += tx / to;
+                        chaseY += ty / to;
+                        chaseZ += tz / to;
                     }
                 }
             }
-        }
-        if (pack > 0) {
-            packX /= pack;
-            packY /= pack;
-            packZ /= pack;
         }
 
         float speed = velocity.length();
@@ -259,89 +332,63 @@ public class PackHuntingBehavior implements EntityBehavior {
         }
 
         // Which prey, if any.
-        int effort = memory.effort();
+        int spent = memory.effort();
         int recovery = memory.recovery();
         int heldTicks = memory.held();
         EnhancedBubble.EntityRecord target = null;
-        if (recovery > 0) {
+        if (!perception.hasMemory()) {
+            if (nearestSq < chaseRange * chaseRange) {
+                target = nearest;
+            }
+        } else if (recovery > 0) {
             recovery--;
-        } else if (effort >= MAX_CHASE_TICKS) {
-            recovery = REST_TICKS;
-            effort = 0;
         } else if (held != null && position.distanceSquared(held.position()) < strikeDistance * strikeDistance) {
-            recovery = STRIKE_REST_TICKS;
-            effort = 0;
-        } else {
-            if (held != null) {
-                target = held;
-                float heldSq = position.distanceSquared(held.position());
-                if (heldTicks >= MIN_HOLD_TICKS && nearest != held
-                    && nearestSq < SWITCH_FRACTION * SWITCH_FRACTION * heldSq) {
-                    target = nearest;
-                }
-            } else if (prey > 0) {
-                preyX /= prey;
-                preyY /= prey;
-                preyZ /= prey;
-                float best = Float.MAX_VALUE;
-                for (int i = 0, n = neighbors.size(); i < n; i++) {
-                    var other = neighbors.get(i);
-                    if (other.content() != EntityType.PREY) {
-                        continue;
-                    }
-                    var at = other.position();
-                    float dist = position.distance(at);
-                    if (dist >= chaseRange) {
-                        continue;
-                    }
-                    float score = dist - STRAGGLER_BONUS * distance(at, preyX, preyY, preyZ);
-                    if (dist > 0) {
-                        score -= AHEAD_BONUS * ((at.x - position.x) * headingX + (at.y - position.y) * headingY
-                                                + (at.z - position.z) * headingZ) / dist;
-                    }
-                    if (pack > 0) {
-                        score += PACK_DISTANCE_WEIGHT * distance(at, packX, packY, packZ);
-                    }
-                    if (score < best) {
-                        best = score;
-                        target = other;
-                    }
+            recovery = SATED_TICKS;
+        } else if (held != null && heldTicks >= GIVE_UP_TICKS) {
+            recovery = BREATHER_TICKS;
+        } else if (held != null && !(heldTicks >= COMMIT_TICKS && lostInTheCrowd(prey, position, held))) {
+            target = held;
+            if (heldTicks >= COMMIT_TICKS && !chasers.isEmpty()) {
+                // Another hunter in full chase: its quarry may now be the better one.
+                var other = choose(prey, position, headingX, headingY, headingZ, chasers, held);
+                if (other != null && headedFor(chasers, other.position()) > MAKING_FOR
+                    && score(prey, other, position, headingX, headingY, headingZ, chasers) + JOIN_MARGIN
+                       < score(prey, held, position, headingX, headingY, headingZ, chasers)) {
+                    target = other;
                 }
             }
+        } else {
+            target = choose(prey, position, headingX, headingY, headingZ, chasers, held);
         }
+        float range = target == null ? Float.MAX_VALUE : position.distance(target.position());
+        boolean sprinting = target != null && range < burstRange
+                            && (!perception.hasMemory() || spent + 3 <= 3 * STAMINA_TICKS);
         if (target != null) {
             heldTicks = target.id().equals(memory.target()) ? heldTicks + 1 : 1;
-            effort++;
         } else {
             heldTicks = 0;
-            effort = Math.max(0, effort - 1);
         }
-        perception.remember(BehaviourMemory.of(target == null ? null : target.id(), heldTicks, effort, recovery));
+        spent = sprinting ? spent + 3 : Math.max(0, spent - 1);
+        perception.remember(BehaviourMemory.of(target == null ? null : target.id(), heldTicks, spent, recovery));
 
-        var want = new Vector3f();
+        Vector3f want;
         float wantSpeed;
         float thrust = maxForce * (deltaTime / PreyBehavior.NOMINAL_TICK);
         if (target != null) {
-            want = aim(neighbors, entityId, position, target, pack);
-            want.scale(3.0f);
-            wantSpeed = pursuitSpeed;
-            float spent = (effort - TIRING_FROM * MAX_CHASE_TICKS) / ((1.0f - TIRING_FROM) * MAX_CHASE_TICKS);
-            if (spent > 0) {
-                wantSpeed -= Math.min(1.0f, spent) * (pursuitSpeed - maxSpeed);
-            }
+            want = aim(chasers, entityId, position, target);
+            wantSpeed = sprinting ? pursuitSpeed : maxSpeed + CHASE_SPEED_FRACTION * (pursuitSpeed - maxSpeed);
             thrust *= CHASE_THRUST;
         } else {
             want = perception.drift(DRIFT_PERIOD_TICKS);
-            want.scale(recovery > 0 ? 0.3f : 0.6f);
+            want.scale(SEARCH_DRIFT_WEIGHT);
             want.x += headingX;
             want.y += headingY;
             want.z += headingZ;
-            if (pack > 0) {
-                float k = 0.5f / packRadius;
-                want.x += (packX - position.x) * k;
-                want.y += (packY - position.y) * k;
-                want.z += (packZ - position.z) * k;
+            if (recovery == 0) {
+                add(want, towardPreyX, towardPreyY, towardPreyZ, PREY_PULL);
+                add(want, chaseX, chaseY, chaseZ, CHASER_PULL);
             }
+            add(want, packX, packY, packZ, PACK_PULL);
             wantSpeed = recovery > 0 ? maxSpeed * REST_SPEED_FRACTION : maxSpeed;
         }
         want.x += sepX;
@@ -349,6 +396,10 @@ public class PackHuntingBehavior implements EntityBehavior {
         want.z += sepZ;
 
         Steering.avoidWalls(want, position, velocity, worldBounds, WALL_MARGIN);
+        // It turns too wide to meet a wall at speed, so it goes no faster than it can still turn in the room it has.
+        wantSpeed = Math.min(wantSpeed, Math.max(WALL_SPEED_FRACTION * maxSpeed,
+                                                 Steering.roomAhead(position, velocity, worldBounds) * TURN_RATE
+                                                 * WALL_TURN_SHARE));
 
         if (speed <= 1e-4f && want.lengthSquared() < 1e-12f) {
             // At rest with nothing to go by: any direction.
@@ -356,73 +407,180 @@ public class PackHuntingBehavior implements EntityBehavior {
             want.set(stream.nextFloat() - 0.5f, stream.nextFloat() - 0.5f, stream.nextFloat() - 0.5f);
         }
 
-        return Steering.steer(velocity, want, wantSpeed, (float) StrictMath.tan(TURN_RATE * deltaTime), thrust,
-                              pursuitSpeed);
+        return Steering.steer(velocity, want, wantSpeed, TURN_RATE * deltaTime, thrust, pursuitSpeed);
+    }
+
+    /** Set in what {@link #company} returns when the company is on all sides. */
+    private static final int SURROUNDING = 1 << 16;
+
+    /**
+     * The other prey within {@link #COMPANY_RADIUS} of {@code of}: their number, counting no more than
+     * {@link #COMPANY_CAP}, with {@link #SURROUNDING} added when they are on all sides of it.
+     */
+    private static int company(List<EnhancedBubble.EntityRecord> prey, EnhancedBubble.EntityRecord of) {
+        var at = of.position();
+        float radiusSq = COMPANY_RADIUS * COMPANY_RADIUS;
+        float x = 0, y = 0, z = 0;
+        int n = 0;
+        for (int i = 0, size = prey.size(); i < size && n < COMPANY_CAP; i++) {
+            var other = prey.get(i);
+            float distSq = at.distanceSquared(other.position());
+            if (other != of && distSq < radiusSq && distSq > 0) {
+                float k = 1.0f / (float) Math.sqrt(distSq);
+                x += (other.position().x - at.x) * k;
+                y += (other.position().y - at.y) * k;
+                z += (other.position().z - at.z) * k;
+                n++;
+            }
+        }
+        boolean surrounding = n >= CONFUSING_CROWD && x * x + y * y + z * z < SURROUNDED * SURROUNDED * n * n;
+        return surrounding ? n | SURROUNDING : n;
+    }
+
+    /** A target surrounded by others cannot be picked out, unless the hunter is nearly on it. */
+    private boolean lostInTheCrowd(List<EnhancedBubble.EntityRecord> prey, Point3f position,
+                                   EnhancedBubble.EntityRecord held) {
+        return position.distanceSquared(held.position()) > 4 * strikeDistance * strikeDistance
+               && (company(prey, held) & SURROUNDING) != 0;
     }
 
     /**
-     * The unit heading a hunter takes after {@code target}: to where the prey will be when the hunter could reach it.
-     * A hunter that is not the closest of its pack to the target aims to the side of that point it is already on, by
-     * an offset that shrinks as it closes, so the pack comes in from several sides and still arrives.
+     * The prey to go after, or {@code null}: of the nearest {@link #CANDIDATES} within the chase range, the one with the
+     * least distance after its company, its bearing and other hunters are counted. {@code lost} is not chosen again this
+     * tick.
      */
-    private Vector3f aim(List<EnhancedBubble.EntityRecord> neighbors, String entityId, Point3f position,
-                         EnhancedBubble.EntityRecord target, int pack) {
+    private EnhancedBubble.EntityRecord choose(List<EnhancedBubble.EntityRecord> prey, Point3f position, float headingX,
+                                               float headingY, float headingZ,
+                                               List<EnhancedBubble.EntityRecord> chasers,
+                                               EnhancedBubble.EntityRecord lost) {
+        var candidates = new EnhancedBubble.EntityRecord[CANDIDATES];
+        var distances = new float[CANDIDATES];
+        int count = 0;
+        float reachSq = chaseRange * chaseRange;
+        for (int i = 0, n = prey.size(); i < n; i++) {
+            var other = prey.get(i);
+            float distSq = position.distanceSquared(other.position());
+            if (other == lost || distSq >= reachSq || (count == CANDIDATES && distSq >= distances[count - 1])) {
+                continue;
+            }
+            int slot = count < CANDIDATES ? count++ : count - 1;
+            while (slot > 0 && distances[slot - 1] > distSq) {
+                candidates[slot] = candidates[slot - 1];
+                distances[slot] = distances[slot - 1];
+                slot--;
+            }
+            candidates[slot] = other;
+            distances[slot] = distSq;
+        }
+        EnhancedBubble.EntityRecord best = null;
+        float least = Float.MAX_VALUE;
+        for (int i = 0; i < count; i++) {
+            var other = candidates[i];
+            float score = score(prey, other, position, headingX, headingY, headingZ, chasers);
+            if (score < least) {
+                least = score;
+                best = other;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * How a hunter rates {@code of} as quarry, lower the better: its distance, plus its company and more if that
+     * company is all round it, less if it is ahead, less if another hunter is swimming at it.
+     */
+    private static float score(List<EnhancedBubble.EntityRecord> prey, EnhancedBubble.EntityRecord of, Point3f position,
+                               float headingX, float headingY, float headingZ,
+                               List<EnhancedBubble.EntityRecord> chasers) {
+        var at = of.position();
+        float dist = position.distance(at);
+        var company = company(prey, of);
+        float score = dist + COMPANY_PENALTY * (company & (SURROUNDING - 1))
+                      + ((company & SURROUNDING) != 0 ? SURROUNDED_PENALTY : 0)
+                      - JOIN_BONUS * headedFor(chasers, at);
+        if (dist > 0) {
+            score -= AHEAD_BONUS * ((at.x - position.x) * headingX + (at.y - position.y) * headingY
+                                    + (at.z - position.z) * headingZ) / dist;
+        }
+        return score;
+    }
+
+    /**
+     * The unit heading a hunter takes after {@code target}: to where the prey will be when the hunter could reach it,
+     * and to the side of that point away from any other hunter making for the same prey, by an offset that shrinks as it
+     * closes. So two hunters on one prey come at it from different sides without either being told to.
+     */
+    private Vector3f aim(List<EnhancedBubble.EntityRecord> chasers, String entityId, Point3f position,
+                         EnhancedBubble.EntityRecord target) {
         var at = target.position();
         var theirs = target.velocity();
         float range = position.distance(at);
         float lead = Math.min(MAX_LEAD_SECONDS, range / pursuitSpeed);
-        float aimX = at.x + theirs.x * lead;
-        float aimY = at.y + theirs.y * lead;
-        float aimZ = at.z + theirs.z * lead;
+        var aim = new Point3f(at.x + theirs.x * lead, at.y + theirs.y * lead, at.z + theirs.z * lead);
 
-        if (pack > 0) {
-            // The leader is the member closest to the target; an exact tie goes to the lower id, so two hunters at
-            // the same distance cannot each rank the other as leader.
-            float best = position.distanceSquared(at);
-            String leaderId = entityId;
-            Point3f leader = null;
-            for (int i = 0, n = neighbors.size(); i < n; i++) {
-                var other = neighbors.get(i);
-                if (other.content() != EntityType.PREDATOR || other.id().equals(entityId)
-                    || position.distanceSquared(other.position()) >= packRadius * packRadius) {
+        var axis = new Vector3f(at.x - position.x, at.y - position.y, at.z - position.z);
+        if (range > 0 && !chasers.isEmpty()) {
+            axis.scale(1.0f / range);
+            var side = new Vector3f();
+            for (int i = 0, n = chasers.size(); i < n; i++) {
+                var other = chasers.get(i);
+                if (headedFor(other, at) < MAKING_FOR) {
                     continue;
                 }
-                float theirRange = other.position().distanceSquared(at);
-                if (theirRange < best || (theirRange == best && other.id().compareTo(leaderId) < 0)) {
-                    best = theirRange;
-                    leaderId = other.id();
-                    leader = other.position();
+                var from = other.position();
+                float x = position.x - from.x, y = position.y - from.y, z = position.z - from.z;
+                float along = x * axis.x + y * axis.y + z * axis.z;
+                x -= along * axis.x;
+                y -= along * axis.y;
+                z -= along * axis.z;
+                float length = (float) Math.sqrt(x * x + y * y + z * z);
+                if (length > 1e-3f) {
+                    side.x += x / length;
+                    side.y += y / length;
+                    side.z += z / length;
+                } else {
+                    // Dead ahead or astern of the other: neither side is the far one, so the ids settle it.
+                    side.add(flankDirection(axis, entityId.compareTo(other.id()) < 0, (float) (Math.PI / 2)));
                 }
             }
-            if (leader != null) {
-                var axis = new Vector3f(at.x - leader.x, at.y - leader.y, at.z - leader.z);
-                if (axis.lengthSquared() > 0) {
-                    axis.normalize();
-                    // This hunter's side of the leader's line of attack.
-                    var side = new Vector3f(position.x - leader.x, position.y - leader.y, position.z - leader.z);
-                    float along = side.dot(axis);
-                    side.x -= axis.x * along;
-                    side.y -= axis.y * along;
-                    side.z -= axis.z * along;
-                    if (side.lengthSquared() > 1e-6f) {
-                        side.normalize();
-                    } else {
-                        side = flankDirection(axis, true, (float) (Math.PI / 2));
-                    }
-                    float offset = Math.min(flankingDistance, 0.5f * range);
-                    aimX += side.x * offset;
-                    aimY += side.y * offset;
-                    aimZ += side.z * offset;
-                }
+            float length = side.length();
+            if (length > 1e-3f) {
+                aim.scaleAdd(Math.min(FLANKING_DISTANCE, 0.5f * range) / length, side, aim);
             }
         }
 
-        var want = new Vector3f(aimX - position.x, aimY - position.y, aimZ - position.z);
+        var want = new Vector3f(aim.x - position.x, aim.y - position.y, aim.z - position.z);
         float length = want.length();
         if (length > 0) {
             want.scale(1.0f / length);
         }
         return want;
+    }
+
+    /**
+     * How squarely {@code hunter} is swimming at {@code at}, from 0 to 1. A hunter cannot know what another is after;
+     * it can see where it is going.
+     */
+    private static float headedFor(EnhancedBubble.EntityRecord hunter, Point3f at) {
+        var from = hunter.position();
+        var v = hunter.velocity();
+        float dx = at.x - from.x, dy = at.y - from.y, dz = at.z - from.z;
+        float dot = dx * v.x + dy * v.y + dz * v.z;
+        if (dot <= 0) {
+            return 0;
+        }
+        float cosSq = dot * dot / ((dx * dx + dy * dy + dz * dz) * v.lengthSquared());
+        float fourth = cosSq * cosSq;
+        return fourth * fourth;
+    }
+
+    /** The most squarely any of {@code chasers} is swimming at {@code at}. */
+    private static float headedFor(List<EnhancedBubble.EntityRecord> chasers, Point3f at) {
+        float most = 0;
+        for (int i = 0, n = chasers.size(); i < n; i++) {
+            most = Math.max(most, headedFor(chasers.get(i), at));
+        }
+        return most;
     }
 
     /**
@@ -460,9 +618,15 @@ public class PackHuntingBehavior implements EntityBehavior {
         );
     }
 
-    private static float distance(Point3f a, float x, float y, float z) {
-        float dx = a.x - x, dy = a.y - y, dz = a.z - z;
-        return (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+    /** Adds the direction of {@code (x, y, z)} to {@code want} at {@code weight}; nothing for a zero sum. */
+    private static void add(Vector3f want, float x, float y, float z, float weight) {
+        float length = (float) Math.sqrt(x * x + y * y + z * z);
+        if (length > 1e-4f) {
+            float k = weight / length;
+            want.x += x * k;
+            want.y += y * k;
+            want.z += z * k;
+        }
     }
 
     @Override
@@ -493,6 +657,10 @@ public class PackHuntingBehavior implements EntityBehavior {
         return strikeDistance;
     }
 
+    /** A hunter within this of its target sprints. */
+    public float getBurstRange() {
+        return burstRange;
+    }
     /**
      * Get pack formation radius.
      */

@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.distributed.migration;
 
+import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 
 import javax.vecmath.Point3d;
@@ -31,9 +32,9 @@ import java.util.UUID;
  * Used in the ABORT phase to return entity to source bubble.
  * <p>
  * The snapshot carries the whole entity record, not only where the entity is: its velocity, type and sensing
- * radius, and the time it was first added, so a migration or a rollback puts the entity back as it was
- * (Luciferase-zzhsv). The seven-component constructor makes a snapshot of an entity that has none of these
- * (zero velocity, no type, radius zero, never added).
+ * radius, the time it was first added, and what its behaviour remembers, so a migration or a rollback puts the
+ * entity back as it was (Luciferase-zzhsv, Luciferase-rfxk9). The seven-component constructor makes a snapshot of an
+ * entity that has none of these (zero velocity, no type, radius zero, never added, nothing remembered).
  * <p>
  * Example usage:
  * <pre>
@@ -56,6 +57,8 @@ import java.util.UUID;
  * @param sensingRadius     The largest distance at which another entity can change this entity's next move;
  *                          zero or positive, NaN and negative are refused
  * @param addedBucket       Simulation time the entity was first added to a bubble; kept when it moves
+ * @param memory            What the entity's behaviour carries between ticks; {@code null} is
+ *                          {@link BehaviourMemory#NONE}
  * @author hal.hildebrand
  */
 public record EntitySnapshot(
@@ -69,7 +72,8 @@ public record EntitySnapshot(
     Vector3f velocity,
     EntityType type,
     float sensingRadius,
-    long addedBucket
+    long addedBucket,
+    BehaviourMemory memory
 ) {
 
     public EntitySnapshot {
@@ -77,6 +81,15 @@ public record EntitySnapshot(
             throw new IllegalArgumentException("sensingRadius must be zero or positive, got " + sensingRadius);
         }
         velocity = velocity == null ? new Vector3f() : new Vector3f(velocity);
+        memory = memory == null ? BehaviourMemory.NONE : memory;
+    }
+
+    /** A snapshot of an entity that remembers nothing. */
+    public EntitySnapshot(String entityId, Point3d position, Object content, UUID authorityBubbleId, long epoch,
+                          long version, long timestamp, Vector3f velocity, EntityType type, float sensingRadius,
+                          long addedBucket) {
+        this(entityId, position, content, authorityBubbleId, epoch, version, timestamp, velocity, type, sensingRadius,
+             addedBucket, BehaviourMemory.NONE);
     }
 
     /** A snapshot of an entity with zero velocity, no type, sensing radius zero and added at time zero. */
@@ -91,9 +104,9 @@ public record EntitySnapshot(
         return new Vector3f(velocity);
     }
 
-    /** True when the snapshot has a velocity, type, sensing radius or added time that the seven-component form cannot hold. */
+    /** True when the snapshot has a velocity, type, sensing radius, added time or memory that the seven-component form cannot hold. */
     public boolean hasMotionState() {
         return velocity.x != 0f || velocity.y != 0f || velocity.z != 0f || type != null || sensingRadius != 0f
-               || addedBucket != 0L;
+               || addedBucket != 0L || !memory.equals(BehaviourMemory.NONE);
     }
 }

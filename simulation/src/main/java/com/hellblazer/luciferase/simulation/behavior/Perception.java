@@ -13,7 +13,6 @@ import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -106,6 +105,7 @@ public final class Perception {
     private final boolean recordVelocities;
     private Random stream;
     private long runSeed;
+    private boolean remembers;
     private BehaviourMemory memory = BehaviourMemory.NONE;
     private BehaviourMemory remembered = BehaviourMemory.NONE;
 
@@ -167,9 +167,14 @@ public final class Perception {
     public static Perception of(Source source, String entityId, Point3f position, float sensingRadius, long tick,
                                 long seed, BehaviourMemory memory) {
         var perception = of(source, entityId, position, sensingRadius, tick, seed);
-        perception.memory = memory == null ? BehaviourMemory.NONE : memory;
-        perception.remembered = perception.memory;
+        perception.hold(memory == null ? BehaviourMemory.NONE : memory);
         return perception;
+    }
+
+    private void hold(BehaviourMemory held) {
+        remembers = true;
+        memory = held;
+        remembered = held;
     }
 
     /**
@@ -183,8 +188,8 @@ public final class Perception {
 
     /**
      * As {@link #ownBubble(EnhancedBubble, String, Point3f, float)}, with {@code stream} as the random stream. A
-     * behaviour that kept a shared {@link Random} for its five-argument method passes it here, so that path draws
-     * exactly as it always did.
+     * behaviour that keeps a shared {@link Random} for its five-argument method passes it here, and that is what
+     * {@link #random()} then returns.
      */
     public static Perception ownBubble(EnhancedBubble bubble, String entityId, Point3f position, float sensingRadius,
                                        Random stream) {
@@ -195,8 +200,29 @@ public final class Perception {
     }
 
     /**
-     * What the entity remembered when the tick began; {@link BehaviourMemory#NONE} for a perception built without
-     * one, which includes every {@link #ownBubble} perception.
+     * As {@link #ownBubble(EnhancedBubble, String, Point3f, float, Random)}, for an entity that remembers
+     * {@code memory}; {@code null} is an entity that remembers nothing ({@link #hasMemory()} is false).
+     */
+    public static Perception ownBubble(EnhancedBubble bubble, String entityId, Point3f position, float sensingRadius,
+                                       Random stream, BehaviourMemory memory) {
+        var perception = ownBubble(bubble, entityId, position, sensingRadius, stream);
+        if (memory != null) {
+            perception.hold(memory);
+        }
+        return perception;
+    }
+
+    /**
+     * Whether what the behaviour leaves with {@link #remember} comes back to it on the next tick. A behaviour whose
+     * perception has no memory starts nothing it would need a later tick to end.
+     */
+    public boolean hasMemory() {
+        return remembers;
+    }
+
+    /**
+     * What the entity remembered when the tick began; {@link BehaviourMemory#NONE} for a perception without
+     * memory.
      */
     public BehaviourMemory memory() {
         return memory;
@@ -215,19 +241,15 @@ public final class Perception {
     /**
      * A slowly changing random heading for the entity, each component in {@code [-1, 1]}: it eases from one random
      * value to the next over {@code periodTicks} ticks, so an idle animal meanders and does not twitch. It is a
-     * function of the run seed, the entity id and the tick only. On a perception with no seed it is drawn from the
-     * stream given to it, or is zero when there is none.
+     * function of the run seed, the entity id and the tick only. A perception with no seed has no tick to ease over,
+     * so there it is zero: a fresh draw on every call would be a twitch.
      */
     public Vector3f drift(int periodTicks) {
         if (!seeded) {
-            if (legacyStream == null) {
-                return new Vector3f();
-            }
-            return new Vector3f(2f * legacyStream.nextFloat() - 1f, 2f * legacyStream.nextFloat() - 1f,
-                                2f * legacyStream.nextFloat() - 1f);
+            return new Vector3f();
         }
         // Each entity starts its periods at its own offset, so they do not all turn at once.
-        long at = tick + Math.floorMod(fnv1a64(entityId), (long) periodTicks);
+        long at = tick + Math.floorMod(idSeed(entityId), (long) periodTicks);
         long period = at / periodTicks;
         float f = (at % periodTicks) / (float) periodTicks;
         float eased = f * f * (3f - 2f * f);
@@ -390,18 +412,17 @@ public final class Perception {
      */
     public static long streamSeed(long seed, String entityId, long tick) {
         long h = mix(seed ^ 0x9E3779B97F4A7C15L);
-        h = mix(h + fnv1a64(entityId));
+        h = mix(h + idSeed(entityId));
         return mix(h + tick * 0x9E3779B97F4A7C15L + 1L);
     }
 
-    /** 64-bit FNV-1a over the UTF-8 bytes of the id: stable across JVMs and runs, unlike an identity hash. */
-    private static long fnv1a64(String s) {
-        long h = 0xCBF29CE484222325L;
-        for (byte b : s.getBytes(StandardCharsets.UTF_8)) {
-            h ^= (b & 0xFFL);
-            h *= 0x100000001B3L;
-        }
-        return h;
+    /**
+     * The entity's own part of its seeds. {@link String#hashCode()} is fixed by the language specification, so it is
+     * the same in every JVM and run, and a {@code String} computes it once and keeps it: the id an entity's record
+     * carries is hashed once, however many draws are taken for it. Two ids that hash alike share their draws.
+     */
+    private static long idSeed(String s) {
+        return mix(s.hashCode());
     }
 
     /** The SplitMix64 finaliser. */

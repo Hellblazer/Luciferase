@@ -17,7 +17,9 @@
 
 package com.hellblazer.luciferase.simulation.distributed.migration;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hellblazer.luciferase.common.time.TestClock;
+import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.MutationLocks;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
@@ -28,6 +30,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import javax.vecmath.Point3d;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.UUID;
@@ -57,7 +60,8 @@ class LocalBubbleReferenceMigrationTest {
     private LocalBubbleReference  b;
 
     private final EnhancedBubble.EntityRecord original = new EnhancedBubble.EntityRecord(
-    ENTITY, new Point3f(1.5f, 2.5f, 3.5f), "payload", 42L, new Vector3f(0.5f, -1f, 2f), EntityType.PREDATOR, 7.5f);
+    ENTITY, new Point3f(1.5f, 2.5f, 3.5f), "payload", 42L, new Vector3f(0.5f, -1f, 2f), EntityType.PREDATOR, 7.5f,
+    new BehaviourMemory("prey-9", 12, 34, 5));
 
     @BeforeEach
     void setUp() {
@@ -85,6 +89,22 @@ class LocalBubbleReferenceMigrationTest {
         assertEquals(expected.velocity(), actual.velocity(), "velocity");
         assertEquals(expected.type(), actual.type(), "type");
         assertEquals(expected.sensingRadius(), actual.sensingRadius(), "sensing radius");
+        assertEquals(expected.memory(), actual.memory(), "what its behaviour remembers");
+    }
+
+    /** The migration log keeps the memory, writes nothing for an entity without one, and reads an older entry. */
+    @Test
+    void theMigrationLogKeepsWhatAnEntityRemembers() throws Exception {
+        var mapper = new ObjectMapper();
+        var written = mapper.writeValueAsString(TransactionState.SerializedSnapshot.from(a.getEntitySnapshot(ENTITY)));
+        var read = mapper.readValue(written, TransactionState.SerializedSnapshot.class).toEntitySnapshot();
+        assertEquals(original.memory(), read.memory());
+
+        var forgetful = new EntitySnapshot(ENTITY, new Point3d(1, 2, 3), "payload", UUID.randomUUID(), 1L, 1L, 1L);
+        var without = mapper.writeValueAsString(TransactionState.SerializedSnapshot.from(forgetful));
+        assertFalse(without.contains("mem"), "an entry for an entity that remembers nothing is as it was: " + without);
+        assertEquals(BehaviourMemory.NONE,
+                     mapper.readValue(without, TransactionState.SerializedSnapshot.class).toEntitySnapshot().memory());
     }
 
     private static EnhancedBubble.EntityRecord record(Bubble bubble, String id) {
