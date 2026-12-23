@@ -570,7 +570,7 @@
     "GLFW initialization failed",
     "GLFW initialization failed"
    ],
-   "decision": "proposed: needs a GL context and RUN_GPU_TESTS=true. The mesa-software-test job runs it that way as a best-effort, non-gating step (gpu-shader-validation.yml, 'Run ESVT GPU rendering test with Mesa'); the maven.yml jobs skip it."
+   "decision": "proposed: needs a GL 4.3 context and RUN_GPU_TESTS=true. The mesa-software-test job runs the whole class that way in a gating step (gpu-shader-validation.yml, 'Run ESVT GPU rendering test with Mesa', followed by a check that every test of the class executed); the maven.yml jobs skip it."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvt/gpu/ESVTGPUMemoryTest.java": {
    "annotations": 0,

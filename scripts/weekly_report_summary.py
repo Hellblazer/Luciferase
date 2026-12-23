@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Summarise one weekly test step from its JUnit XML reports and decide red or green.
+"""Summarise one test step from its JUnit XML reports and decide red or green.
 
-Used by .github/workflows/weekly-integration.yml, once per test step. Red (exit 1) when the
+Used by .github/workflows/weekly-integration.yml (once per test step) and by the ESVT step of
+gpu-shader-validation.yml. Red (exit 1) when the
 step verified too little (no test executed, any skipped, fewer executed than
 MIN_EXECUTED_TESTS, fewer report files than MIN_REPORT_FILES, a report that does not
 parse, a skipped or cancelled step, a failed step whose reports show no failing test),
@@ -57,7 +58,7 @@ executed = total - skipped
 if executed == 0:
     harness.append("no test executed")
 if skipped > 0:
-    harness.append(f"{skipped} test(s) skipped (check that CI=false reached the test JVM)")
+    harness.append(f"{skipped} test(s) skipped (an environment variable, condition or assumption turned them off)")
 if 0 < executed < min_executed:
     harness.append(f"only {executed} executed, floor is {min_executed}")
 if len(reports) < min_files:
@@ -91,7 +92,7 @@ if summary:
     with open(summary, "a") as out:
         out.write(text)
 if harness:
-    print(f"::error::weekly {label} harness verified too little; see job summary")
+    print(f"::error::{label} harness verified too little; see job summary")
 elif failed > 0 or outcome != "success":
-    print(f"::warning::weekly {label} tests failed; see job summary")
+    print(f"::warning::{label} tests failed; see job summary")
 sys.exit(1 if red else 0)
