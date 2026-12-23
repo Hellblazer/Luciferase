@@ -472,7 +472,8 @@ implements FrustumCullProvider<Key, ID, Content> {
             intersectionType = PlaneIntersection.IntersectionType.NEGATIVE_SIDE;
             resultDistance = maxDistance;
         }
-        // A box the plane crosses is at no distance from it, however far its nearest corner, which resultDistance tells of
+        // A box the plane crosses is kept however large resultDistance is: that is the distance of the nearer of its two
+        // extreme corners, not the box's distance from the plane, which is 0
         if (intersectionType != PlaneIntersection.IntersectionType.INTERSECTING
         && Math.abs(resultDistance) > tolerance) {
             return null;

@@ -160,10 +160,10 @@ An entity with bounds is filed in every prism its box reaches (spanning is on). 
 limit holds on the other indices when spanning is on. `lookup` at a point inside the box reports it at any level.
 
 Filing a box in every prism it reaches makes a bounded insert 3.5 to 4.8 times as slow as filing it in one prism, which
-is what the index did before and which lost the box to queries of the other prisms. Measured on a lab host with box
-half-widths of 1 to 1001 in a world of 65,536 at level 5, about 5.8 prisms per box: with every entity boxed, 0.5 to
-2.4 µs per insert at 10,000 entities and 0.6 to 2.1 µs at 100,000; with one entity in ten boxed, 0.4 to 0.6 µs and 0.5
-to 0.7 µs.
+is what the index did before and which lost the box to queries of the other prisms. Measured on the lab host hellmini
+(`lab-mac-m`) on 2026-12-23, each figure the median of 9 timed rounds after 3 warm-up rounds, with box half-widths of 1
+to 1001 in a world of 65,536 at level 5, about 5.8 prisms per box: with every entity boxed, 0.5 to 2.4 µs per insert at
+10,000 entities and 0.6 to 2.1 µs at 100,000; with one entity in ten boxed, 0.4 to 0.6 µs and 0.5 to 0.7 µs.
 
 `enclosing(Spatial)` returns the smallest occupied prism that holds the whole of the volume's bounding box, or `null`. A
 box across the diagonal of the world cube is in neither root prism, so none holds it.
@@ -216,8 +216,9 @@ of that world size, answer distances and points in them, and report no hit for a
 distance. Both are `float` tests of the prism alone: a ray in the plane of a face may go either way.
 
 `Prism`'s own ray queries do not use this class. They test each cell's box, widened by four ulps of the world size and
-by the point radius of 0.1, then each entity, and every entity with bounds. A test against the triangle would be tighter
-than the entity test, which hits a point from 0.1 away, and would drop hits.
+by the point radius of 0.1, and in an index that has held a bounded entity the union of the boxes of each cell's
+entities; then they test the entities of the cells the ray reaches by either. A test against the triangle would be
+tighter than the entity test, which hits a point from 0.1 away, and would drop hits.
 
 `IntersectionResult` has the fields `hit`, `tNear`, `tFar`, `nearPoint`, `farPoint`, `nearFace` and `farFace`.
 `intersectRayAABB` is a cheap bounding-box test to run before `intersectRayPrism`.

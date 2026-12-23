@@ -107,6 +107,11 @@ Accessors include `getStrategy()`, `isSpanningEnabled()`, `requiresBounds()` and
 
 The policy is given to the index at construction. Read `AbstractSpatialIndex` for the constructor that takes it.
 
+Spanning is off by default on `Octree`, `Tetree`, `SFCArrayIndex` and `PyramidIndex`: an entity with bounds is filed in
+the one cell of its position. `Prism` always spans. With spanning, one entity is filed in at most `getMaxSpanNodes()`
+cells, 1000 by default; a box that reaches more is filed in the cells of a coarser level. A query finds an entity by its
+box in either case.
+
 ## Forest entities
 
 `ForestEntityManager<Key, ID, Content>` (package `forest`) places entities into the trees of a `Forest`.

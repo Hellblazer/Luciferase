@@ -122,7 +122,8 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     /**
-     * Find all entities within a specified distance from a point.
+     * Find all entities within a specified distance from a point. The distance is to an entity's position, as in an
+     * index's k-nearest-neighbour search: an entity with bounds is not found by the nearness of its box.
      *
      * @param center the center point
      * @param radius the search radius

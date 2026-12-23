@@ -224,6 +224,10 @@ the world cube. Prism accepts points in the full cube `[0, worldSize)` on each a
 handle encoding and containment. Only the shallow pyramid-tet boundary is used by live locate and insert.
 Deep tet cross-shape topology is infrastructure only (RDR-012 D2). The design is in RDR-010 and RDR-012.
 
+`enclosing(Spatial)` answers by cube: the node is the one a point at the centre of the volume's bounding box is filed
+in, at the finest level whose cube holds the box. The pyramid or tetrahedron that key names need not hold the box,
+because the two root pyramids cover two thirds of the domain and the rest is filed by cube.
+
 ## Entity Management
 
 `EntityManager` (in `entity/`) owns entity lifecycle: storage by ID, positions and bounds, multi-location

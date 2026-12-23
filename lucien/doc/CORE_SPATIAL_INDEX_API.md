@@ -86,7 +86,7 @@ if (index.removeEntity(enemyId)) {
 
 | Method | Returns |
 | ------ | ------- |
-| `List<ID> entitiesInRegion(Spatial.Cube region)` | IDs of entities in an axis-aligned cube |
+| `List<ID> entitiesInRegion(Spatial.Cube region)` | IDs of entities in an axis-aligned cube: an entity with bounds whose box meets it, one without whose position is in it |
 | `Stream<SpatialNode<Key, ID>> bounding(Spatial volume)` | nodes that intersect the volume |
 | `Stream<SpatialNode<Key, ID>> boundedBy(Spatial volume)` | nodes wholly inside the volume |
 | `SpatialNode<Key, ID> enclosing(Spatial volume)` | smallest occupied node whose cell holds the volume's bounding box, or `null` |
@@ -96,8 +96,22 @@ if (index.removeEntity(enemyId)) {
 `Spatial` is an interface with the records `Spatial.Cube(float originX, float originY, float originZ, float extent)` and
 `Spatial.Sphere(float centerX, float centerY, float centerZ, float radius)`.
 
-On `Octree` and `SFCArrayIndex`, `bounding` tests a cube (which a node must overlap) and a sphere exactly. Any other
-volume is tested by its bounding box, and a node that only touches the box is included.
+`bounding` returns the nodes whose cell meets the volume, and also every node that lists an entity with bounds whose box
+meets it, wherever that node's cell is: a box may reach out of the cells it is filed in. `boundedBy` returns the nodes
+whose cell lies inside the volume, and also every node that lists an entity with bounds whose box lies inside it, when
+everything the node lists does.
+
+The cell test differs between the indices. On `Octree` and `SFCArrayIndex`, a cell that a `Spatial.Cube` only touches is
+not reported for the cell alone, only when an entity in it reaches the cube; a sphere is tested exactly, and any other
+volume by its bounding box, touching included. `Tetree`, `PyramidIndex` and `Prism` report every cell the query touches:
+`Tetree` tests the tetrahedron against the volume's bounding box, `PyramidIndex` a tetrahedron the same way and a
+pyramid cell by its cube, and `Prism` the prism's bounding box.
+
+For `enclosing(Spatial)` a `PyramidIndex` cell is its cube, as it is to most of that index's queries: the two root
+pyramids cover two thirds of the domain, and a position in the rest is filed by cube. The node asked for is the one a
+point at the centre of the volume's bounding box is filed in, at the finest level whose cube holds the box, so the
+pyramid or tetrahedron that key names need not itself hold it. Where the box is flat on a face, the cell below the face
+is asked too, on every index.
 
 ```java
 List<ID> room = index.entitiesInRegion(new Spatial.Cube(0, 0, 0, 10));

@@ -117,8 +117,22 @@ back to the ray's origin, and against the ray's direction for a hit at the origi
   cell and leaves out a cell the ray misses together with all the cells in it. The other indices, and an Octree with a
   box in it, test every node.
 
-No benchmark of ray queries is in the tree at this date, so this document gives no timings. Figures for the
-other index operations are in [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md).
+Measured on the lab host hellmini (`lab-mac-m`) on 2026-12-23, `main` at `8c71d396` and the tree that made this change
+run in turn three times in one job. Each figure is the median of the three passes, and a pass is the median of 9 timed
+rounds of 100 `rayIntersectAll` calls after 3 warm-up rounds, with Java assertions off. Entities are random points in a
+cube of side 60,000, filed at level 10 (`Prism` level 5, world size 65,536); the boxed rows give one entity in ten a box
+of half-width 1 to 1001. Each ray starts at a random point moved to z = 0 and points at another random point of the cube.
+
+| Microseconds per ray | Octree main | Octree | Tetree main | Tetree | Prism main | Prism |
+|----------------------|------------:|-------:|------------:|-------:|-----------:|------:|
+| 10,000 points | 87 | 26 | 666 | 242 | 203 | 99 |
+| 100,000 points | 328 | 65 | 5391 | 2000 | 1693 | 871 |
+| 10,000, one in ten boxed | 85 | 105 | 669 | 274 | 246 | 188 |
+| 100,000, one in ten boxed | 319 | 431 | 5586 | 2255 | 2255 | 1289 |
+
+With boxes, `main` returns fewer of them: 4.36 hits per ray on `Octree` and 2.84 on `Tetree` at 100,000 entities, against
+5.67 for all three indices here. The passes of one row differ by up to 1.7 times. No benchmark of ray queries is in the
+tree; figures for the other index operations are in [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md).
 
 ## Usage patterns
 

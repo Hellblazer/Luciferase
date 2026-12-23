@@ -123,8 +123,9 @@ Counts are test methods in each file, taken 2026-12-23. This is not a pass count
 |------------|---------|--------|
 | `TetrahedralBoundsPartitionTest` | 4 | the six tetrahedra of a box and their children partition it |
 | `TetrahedralSubdivisionForestTest` | 30 | bounds, both split paths, redistribution, cascade |
-| `AdaptiveForestSubdivisionTest` | 7 | no entity is lost to a split |
-| `AdaptiveForestQueryCompletenessTest` | 1, over every strategy | queries find every entity after splits and merges |
+| `AdaptiveForestSubdivisionTest` | 11 | no entity is lost to a split |
+| `AdaptiveForestRootRegionTest` | 4 | the region a root tree covers, with and without bounds of its own |
+| `AdaptiveForestQueryCompletenessTest` | 2, over every strategy | queries find every entity, boxed or not, after splits and merges, and it keeps its box, shape and velocity history |
 | `HierarchyNavigationForestTest` | 15 | parent and child links, navigation, queries, the split guard |
 | `ForestTumblerBridgeTest` | 8 | events, listeners, server assignment |
 | `TetrahedralForestE2ETest` | 9 | end-to-end path |

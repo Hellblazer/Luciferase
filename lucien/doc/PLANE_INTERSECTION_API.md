@@ -82,7 +82,9 @@ Which entities are reported, each once:
   plane is reported.
 - The side queries report every entity of their side.
 
-`distanceFromPlane` of an entity whose box crosses the plane is that of the box's nearest corner.
+`distanceFromPlane` of an entity whose box crosses the plane is not 0, and not the distance of the box's nearest corner:
+it is the signed distance of whichever of its two extreme corners, the farthest behind the plane and the farthest in
+front, is nearer to it.
 
 Example:
 
