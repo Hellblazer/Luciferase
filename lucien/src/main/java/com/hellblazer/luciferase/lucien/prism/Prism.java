@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.prism;
 
+import com.hellblazer.luciferase.lucien.cull.CullGeometry;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Ray3D;
 import com.hellblazer.luciferase.lucien.Frustum3D;
@@ -29,7 +30,6 @@ import com.hellblazer.luciferase.lucien.entity.EntityManager;
 import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.balancing.NoOpTreeBalancer;
 import com.hellblazer.luciferase.lucien.balancing.TreeBalancer;
-import com.hellblazer.luciferase.lucien.geometry.AABBIntersector;
 import com.hellblazer.luciferase.lucien.visitor.TreeVisitor;
 
 import java.util.*;
@@ -168,19 +168,9 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     
     @Override
     protected boolean doesRayIntersectNode(PrismKey prismKey, Ray3D ray) {
-        // Get prism bounds for initial AABB test
-        var bounds = getCellBoundsWithMargin(prismKey);
-        
-        // Quick AABB rejection test
-        if (!AABBIntersector.intersectsRay(bounds, ray)) {
-            return false;
-        }
-        
-        // The box, not the prism (PrismRayIntersector). This answers for the cell; the entity queries grow it by the point
-        // radius (Culler), since a point is hit from outside its cell
-        return true;
+        return getRayNodeIntersectionDistance(prismKey, ray) < Float.MAX_VALUE;
     }
-    
+
     @Override
     protected boolean doesFrustumIntersectNode(PrismKey prismKey, Frustum3D frustum) {
         // Get prism bounds
@@ -280,21 +270,26 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
     }
     
     
+    /**
+     * The distance at which the ray enters the cell's box, as {@link #getKnnCellBounds} gives it, grown by the
+     * point-hit radius. The box, not the prism. Every ray asks this of every node, so no array is made for it.
+     */
     @Override
     protected float getRayNodeIntersectionDistance(PrismKey nodeIndex, Ray3D ray) {
-        // Get prism bounds
-        var bounds = getCellBoundsWithMargin(nodeIndex);
-        
-        // Compute AABB intersection
-        float[] tValues = AABBIntersector.computeRayAABBIntersection(bounds, ray);
-        
-        if (tValues == null) {
-            return Float.POSITIVE_INFINITY;
-        }
-        
-        // The distance at which the ray enters the box, 0 when it starts inside. The exit distance would order this cell
-        // after cells farther along the ray and stop a nearest-hit search before it.
-        return tValues[1] >= 0 ? Math.max(0, tValues[0]) : Float.POSITIVE_INFINITY;
+        var triangle = nodeIndex.getTriangle();
+        var line = nodeIndex.getLine();
+        var scale = 1.0f / (1 << triangle.getLevel());
+        var x = triangle.getX() * scale;
+        var y = triangle.getY() * scale;
+        // the second root prism is the first with x and y exchanged
+        var minX = triangle.getHalf() == 1 ? y : x;
+        var minY = triangle.getHalf() == 1 ? x : y;
+        var zScale = 1.0f / (1 << line.getLevel());
+        var minZ = line.getZ() * zScale;
+        var margin = 4 * Math.ulp(worldSize);
+        return CullGeometry.rayEntry(ray, minX * worldSize - margin, minY * worldSize - margin,
+                                     minZ * worldSize - margin, (minX + scale) * worldSize + margin,
+                                     (minY + scale) * worldSize + margin, (minZ + zScale) * worldSize + margin);
     }
     
     protected PrismKey getParentIndex(PrismKey childKey) {
@@ -591,29 +586,6 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
             var point = new Point3f(centroid[0] * worldSize, centroid[1] * worldSize, centroid[2] * worldSize);
             return new Near(entry.getKey(), Math.abs(plane.distanceToPoint(point)));
         }).sorted((a, b) -> Float.compare(a.distance(), b.distance())).map(Near::key);
-    }
-    
-    @Override
-    protected Stream<PrismKey> getRayTraversalOrder(Ray3D ray) {
-        // The occupied cells the ray meets, nearest first, in world coordinates.
-        return spatialIndex.keySet().stream()
-            .filter(key -> doesRayIntersectNode(key, ray))
-            .map(key -> new RayIntersection(key, getRayNodeIntersectionDistance(key, ray)))
-            .sorted((a, b) -> Float.compare(a.t, b.t))
-            .map(intersection -> intersection.key);
-    }
-    
-    /**
-     * Helper class for ray intersection sorting.
-     */
-    private static class RayIntersection {
-        final PrismKey key;
-        final float t;
-        
-        RayIntersection(PrismKey key, float t) {
-            this.key = key;
-            this.t = t;
-        }
     }
     
     /**

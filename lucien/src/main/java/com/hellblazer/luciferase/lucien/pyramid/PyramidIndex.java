@@ -5,6 +5,7 @@
  */
 package com.hellblazer.luciferase.lucien.pyramid;
 
+import com.hellblazer.luciferase.lucien.cull.CullGeometry;
 import com.hellblazer.luciferase.lucien.*;
 import com.hellblazer.luciferase.lucien.entity.*;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
@@ -636,47 +637,15 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
             return 0;
         }
         var cube = (Spatial.Cube) getNodeBounds(nodeIndex);
-        var distance = SpatialDistanceCalculator.rayIntersectsAABB(ray, cube.originX(), cube.originY(), cube.originZ(),
-                                                                   cube.originX() + cube.extent(),
-                                                                   cube.originY() + cube.extent(),
-                                                                   cube.originZ() + cube.extent());
-        return distance >= 0 ? distance : Float.MAX_VALUE;
+        return CullGeometry.rayEntry(ray, cube.originX(), cube.originY(), cube.originZ(),
+                                     cube.originX() + cube.extent(), cube.originY() + cube.extent(),
+                                     cube.originZ() + cube.extent());
     }
 
-    /**
-     * Stream all non-empty pyramid nodes in the spatial index ordered by ascending ray-entry
-     * parameter (front-to-back). Only nodes that the ray actually intersects are included.
-     *
-     * <p>Implementation mirrors {@code Octree.getRayTraversalOrder}: iterate all populated nodes,
-     * test ray intersection, record entry distance, sort ascending. SFC ordering (PyramidKey natural
-     * order) is used as a stable tiebreak.
-     *
-     * @param ray the query ray
-     * @return stream of {@link PyramidKey} values ordered by entry distance
-     */
+    /** The traversal every index has ({@link AbstractSpatialIndex#getRayTraversalOrder}). */
     @Override
     protected Stream<PyramidKey> getRayTraversalOrder(Ray3D ray) {
-        record NodeDist(PyramidKey key, float dist) implements Comparable<NodeDist> {
-            @Override
-            public int compareTo(NodeDist o) {
-                int c = Float.compare(dist, o.dist);
-                return c != 0 ? c : key.compareTo(o.key);
-            }
-        }
-        var entries = new ArrayList<NodeDist>();
-        for (var entry : spatialIndex.entrySet()) {
-            var node = entry.getValue();
-            if (node == null || node.isEmpty()) continue;
-            var key = entry.getKey();
-            if (doesRayIntersectNode(key, ray)) {
-                float dist = getRayNodeIntersectionDistance(key, ray);
-                if (dist <= ray.maxDistance()) {
-                    entries.add(new NodeDist(key, dist));
-                }
-            }
-        }
-        Collections.sort(entries);
-        return entries.stream().map(NodeDist::key);
+        return super.getRayTraversalOrder(ray);
     }
 
     /**

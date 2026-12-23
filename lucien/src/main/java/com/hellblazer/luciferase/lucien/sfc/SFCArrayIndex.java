@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.sfc;
 
 import com.hellblazer.luciferase.geometry.MortonCurve;
+import com.hellblazer.luciferase.lucien.cull.CullGeometry;
 import com.hellblazer.luciferase.lucien.*;
 import com.hellblazer.luciferase.lucien.balancing.NoOpTreeBalancer;
 import com.hellblazer.luciferase.lucien.balancing.TreeBalancer;
@@ -406,13 +407,7 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
 
     @Override
     protected boolean doesRayIntersectNode(MortonKey nodeIndex, Ray3D ray) {
-        var coords = MortonCurve.decode(nodeIndex.getMortonCode());
-        var level = nodeIndex.getLevel();
-        var cellSize = Constants.lengthAtLevel(level);
-
-        return SpatialDistanceCalculator.rayIntersectsAABB(ray, coords[0], coords[1], coords[2],
-                                                           coords[0] + cellSize, coords[1] + cellSize,
-                                                           coords[2] + cellSize) >= 0;
+        return getRayNodeIntersectionDistance(nodeIndex, ray) < Float.MAX_VALUE;
     }
 
     @Override
@@ -479,26 +474,9 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
     @Override
     protected float getRayNodeIntersectionDistance(MortonKey nodeIndex, Ray3D ray) {
         var coords = MortonCurve.decode(nodeIndex.getMortonCode());
-        var level = nodeIndex.getLevel();
-        var cellSize = Constants.lengthAtLevel(level);
-
-        var distance = SpatialDistanceCalculator.rayIntersectsAABB(ray, coords[0], coords[1], coords[2],
-                                                                   coords[0] + cellSize, coords[1] + cellSize,
-                                                                   coords[2] + cellSize);
-
-        return distance >= 0 ? distance : Float.MAX_VALUE;
-    }
-
-    @Override
-    protected Stream<MortonKey> getRayTraversalOrder(Ray3D ray) {
-        // Collect and sort nodes by ray intersection distance
-        return spatialIndex.keySet().stream()
-            .filter(nodeIndex -> doesRayIntersectNode(nodeIndex, ray))
-            .filter(nodeIndex -> {
-                var distance = getRayNodeIntersectionDistance(nodeIndex, ray);
-                return distance >= 0 && distance <= ray.maxDistance();
-            })
-            .sorted(Comparator.comparing(nodeIndex -> getRayNodeIntersectionDistance(nodeIndex, ray)));
+        var cellSize = Constants.lengthAtLevel(nodeIndex.getLevel());
+        return CullGeometry.rayEntry(ray, coords[0], coords[1], coords[2], coords[0] + cellSize, coords[1] + cellSize,
+                                     coords[2] + cellSize);
     }
 
     @Override

@@ -297,7 +297,7 @@ implements FrustumCullProvider<Key, ID, Content> {
             RayIntersection<ID, Content> closest = null;
             var closestDistance = Float.MAX_VALUE;
             for (var reached : nodesNear(ray)) {
-                if (reached.distance() > closestDistance) {
+                if (closest != null && callback.getRayReachDistance(reached.key(), ray) > closestDistance) {
                     break;
                 }
                 for (ID entityId : reached.node().getEntityIds()) {
@@ -511,10 +511,7 @@ implements FrustumCullProvider<Key, ID, Content> {
     /** The distance a point may be from a plane it is on. */
     private static final float ON_PLANE = 1e-6f;
 
-    /** The distance a point may be from a ray that hits it. */
-    private static final float POINT_RADIUS = 0.1f;
-
-    private record NodeReach<N>(N node, float distance) {
+    private record RayNode<K, N>(K key, N node) {
     }
 
     /**
@@ -528,58 +525,16 @@ implements FrustumCullProvider<Key, ID, Content> {
         core.entityManager().entitiesAwayFromNodes().forEach(test);
     }
 
-    /**
-     * The occupied nodes that may hold an entity the ray hits, nearest first: those of the index's ray traversal, and
-     * those its cell test rejects that the ray comes near all the same ({@link #entryDistance}). The distance of a node
-     * is one no entity of it is hit before.
-     */
-    private List<NodeReach<SpatialNodeImpl<ID>>> nodesNear(Ray3D ray) {
-        var bounded = core.entityManager().mayHaveBoundedEntities();
-        var near = new ArrayList<NodeReach<SpatialNodeImpl<ID>>>();
-        var traversed = new HashSet<Key>();
+    /** The index's ray traversal: the occupied nodes that may hold an entity the ray hits, nearest first. */
+    private List<RayNode<Key, SpatialNodeImpl<ID>>> nodesNear(Ray3D ray) {
+        var near = new ArrayList<RayNode<Key, SpatialNodeImpl<ID>>>();
         callback.getRayTraversalOrder(ray).forEach(key -> {
             var node = core.spatialIndex().get(key);
-            if (node != null && !node.isEmpty() && traversed.add(key)) {
-                var distance = entryDistance(ray, key, node, bounded);
-                near.add(new NodeReach<>(node, distance >= 0 ? distance
-                                                             : callback.getRayNodeIntersectionDistance(key, ray)));
+            if (node != null && !node.isEmpty()) {
+                near.add(new RayNode<>(key, node));
             }
         });
-        for (var entry : core.spatialIndex().entrySet()) {
-            var node = entry.getValue();
-            if (node == null || node.isEmpty() || traversed.contains(entry.getKey())) {
-                continue;
-            }
-            var distance = entryDistance(ray, entry.getKey(), node, bounded);
-            if (distance >= 0 && ray.isWithinDistance(distance)) {
-                near.add(new NodeReach<>(node, distance));
-            }
-        }
-        near.sort(java.util.Comparator.comparingDouble(NodeReach::distance));
         return near;
-    }
-
-    /**
-     * The distance at which the ray comes near the node, or -1 when it never does. It is near the node's cell grown by
-     * the point radius, since a point is hit from that far outside its cell, and near the union of the bounds of the
-     * node's entities, since a box is not limited to the cell it is filed in. An index that has never held a box skips
-     * the union.
-     */
-    private float entryDistance(Ray3D ray, Key key, SpatialNodeImpl<ID> node, boolean bounded) {
-        var cell = distanceNear(ray, node.cellBox(key, callback::getCellBox));
-        if (!bounded) {
-            return cell;
-        }
-        var union = node.boundsUnion(core.entityManager()::getEntityBounds);
-        if (union == null) {
-            return cell;
-        }
-        var box = distanceNear(ray, union.getMinX(), union.getMinY(), union.getMinZ(), union.getMaxX(), union.getMaxY(),
-                               union.getMaxZ());
-        if (cell < 0) {
-            return box;
-        }
-        return box < 0 ? cell : Math.min(cell, box);
     }
 
     /**
@@ -662,48 +617,6 @@ implements FrustumCullProvider<Key, ID, Content> {
         return Math.abs(centre) <= radius + tolerance + slack;
     }
 
-    /**
-     * The distance at which the ray comes into the cell's box grown by the point radius, 0 when it starts there, or -1
-     * when it never does. A node with no box is at distance 0.
-     */
-    private static float distanceNear(Ray3D ray, Spatial cell) {
-        return switch (cell) {
-            case Spatial.Cube cube -> distanceNear(ray, cube.originX(), cube.originY(), cube.originZ(),
-                                                   cube.originX() + cube.extent(), cube.originY() + cube.extent(),
-                                                   cube.originZ() + cube.extent());
-            case Spatial.aabb box -> distanceNear(ray, box.originX(), box.originY(), box.originZ(), box.extentX(),
-                                                  box.extentY(), box.extentZ());
-            case null, default -> 0;
-        };
-    }
-
-    private static float distanceNear(Ray3D ray, float minX, float minY, float minZ, float maxX, float maxY,
-                                      float maxZ) {
-        double[] origin = { ray.origin().x, ray.origin().y, ray.origin().z };
-        double[] direction = { ray.direction().x, ray.direction().y, ray.direction().z };
-        double[] low = { minX, minY, minZ };
-        double[] high = { maxX, maxY, maxZ };
-        double enter = 0;
-        double leave = Double.POSITIVE_INFINITY;
-        for (int i = 0; i < 3; i++) {
-            // the point test is float arithmetic, so allow it a few ulps of the coordinates
-            var reach = POINT_RADIUS + 4 * Math.ulp((float) high[i]);
-            var from = low[i] - reach - origin[i];
-            var to = high[i] + reach - origin[i];
-            if (direction[i] == 0) {
-                if (from > 0 || to < 0) {
-                    return -1;
-                }
-                continue;
-            }
-            var t1 = from / direction[i];
-            var t2 = to / direction[i];
-            enter = Math.max(enter, Math.min(t1, t2));
-            leave = Math.min(leave, Math.max(t1, t2));
-        }
-        return enter <= leave ? (float) enter : -1;
-    }
-
     /** Back towards the ray's origin, or against its direction for a hit at the origin. */
     private static Vector3f normalAt(Ray3D ray, Point3f hit) {
         var normal = new Vector3f();
@@ -720,7 +633,7 @@ implements FrustumCullProvider<Key, ID, Content> {
         if (bounds != null) {
             return rayAABBIntersection(ray, bounds);
         }
-        return raySphereIntersection(ray, entityPos, POINT_RADIUS);
+        return raySphereIntersection(ray, entityPos, CullGeometry.POINT_HIT_RADIUS);
     }
 
     private float rayAABBIntersection(Ray3D ray, EntityBounds bounds) {

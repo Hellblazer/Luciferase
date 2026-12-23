@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.tetree;
 
 import com.hellblazer.luciferase.geometry.MortonCurve;
+import com.hellblazer.luciferase.lucien.cull.CullGeometry;
 import com.hellblazer.luciferase.lucien.*;
 import com.hellblazer.luciferase.lucien.balancing.TreeBalancer;
 import com.hellblazer.luciferase.lucien.entity.*;
@@ -55,7 +56,6 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     private TetreeNeighborFinder neighborFinder;
 
     // Ray traversal instance (lazily initialized)
-    private TetreeSFCRayTraversal<ID, Content> rayTraversal;
     
     // Performance optimization flags
     private boolean useLazyEvaluation = false;
@@ -1331,10 +1331,7 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     @Override
     protected boolean doesRayIntersectNode(TetreeKey<? extends TetreeKey<?>> nodeIndex, Ray3D ray) {
-        if (isRootCube(nodeIndex)) {
-            return rayRootCubeDistance(ray) >= 0;
-        }
-        return TetrahedralGeometry.rayIntersectsTetrahedron(ray, nodeIndex).intersects;
+        return getRayNodeIntersectionDistance(nodeIndex, ray) < Float.MAX_VALUE;
     }
 
     @Override
@@ -1536,20 +1533,28 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         });
     }
 
+    /**
+     * The order of the offsets from the anchor that makes each tetrahedron type of its cube, the order
+     * {@link Tet#contains12DOP} tests: {a, b, c} is offset a &ge; offset b &ge; offset c, with x, y, z numbered 0 to 2.
+     */
+    private static final int[][] TYPE_ORDER = { { 0, 2, 1 }, { 0, 1, 2 }, { 1, 0, 2 }, { 1, 2, 0 }, { 2, 1, 0 },
+                                                { 2, 0, 1 } };
+
+    /**
+     * The distance at which the ray enters the node's tetrahedron grown by the point-hit radius. The level 0 node is the
+     * root cube.
+     */
     @Override
     protected float getRayNodeIntersectionDistance(TetreeKey<? extends TetreeKey<?>> nodeIndex, Ray3D ray) {
-        if (isRootCube(nodeIndex)) {
-            var distance = rayRootCubeDistance(ray);
-            return distance >= 0 ? distance : Float.MAX_VALUE;
-        }
-        var intersection = TetrahedralGeometry.rayIntersectsTetrahedron(ray, nodeIndex);
-        return intersection.intersects ? intersection.distance : Float.MAX_VALUE;
+        var tet = Tet.tetrahedron(nodeIndex);
+        var edge = tet.length();
+        return CullGeometry.rayEntry(ray, tet.x(), tet.y(), tet.z(), tet.x() + edge, tet.y() + edge, tet.z() + edge,
+                                     isRootCube(nodeIndex) ? null : TYPE_ORDER[tet.type()]);
     }
 
     @Override
     public Stream<TetreeKey<? extends TetreeKey<?>>> getRayTraversalOrder(Ray3D ray) {
-        // Use the optimized TetreeSFCRayTraversal implementation
-        return getRayTraversal().traverseRay(ray);
+        return super.getRayTraversalOrder(ray);
     }
 
     /**
@@ -2307,18 +2312,6 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     // ===== Tree Balancing Implementation =====
 
-    // ===== Ray Intersection Implementation =====
-
-    /**
-     * Get the ray traversal instance, creating it if necessary
-     */
-    private TetreeSFCRayTraversal<ID, Content> getRayTraversal() {
-        if (rayTraversal == null) {
-            rayTraversal = new TetreeSFCRayTraversal<>(this);
-        }
-        return rayTraversal;
-    }
-
     // ===== LITMAX/BIGMIN Grid-Based Range Query Optimization =====
 
     /**
@@ -2723,11 +2716,6 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             return maxX >= 0 && maxY >= 0 && maxZ >= 0 && minX <= edge && minY <= edge && minZ <= edge;
         }
         return Tet.tetrahedron(nodeIndex).intersects12DOP(minX, minY, minZ, maxX, maxY, maxZ);
-    }
-
-    private static float rayRootCubeDistance(Ray3D ray) {
-        var edge = Constants.lengthAtLevel((byte) 0);
-        return SpatialDistanceCalculator.rayIntersectsAABB(ray, 0, 0, 0, edge, edge, edge);
     }
 
     private static Point3i[] rootCubeCorners() {

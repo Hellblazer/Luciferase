@@ -1775,13 +1775,8 @@ implements SpatialIndex<Key, ID, Content>,
         }
 
         @Override
-        public boolean doesRayIntersectNode(Key nodeIndex, Ray3D ray) {
-            return AbstractSpatialIndex.this.doesRayIntersectNode(nodeIndex, ray);
-        }
-
-        @Override
-        public float getRayNodeIntersectionDistance(Key nodeIndex, Ray3D ray) {
-            return AbstractSpatialIndex.this.getRayNodeIntersectionDistance(nodeIndex, ray);
+        public float getRayReachDistance(Key nodeIndex, Ray3D ray) {
+            return AbstractSpatialIndex.this.getRayReachDistance(nodeIndex, ray);
         }
 
         @Override
@@ -2186,11 +2181,12 @@ implements SpatialIndex<Key, ID, Content>,
     // ===== Collision Detection Implementation =====
 
     /**
-     * Test if a ray intersects with a node
+     * Whether the ray meets the node's cell grown by the point-hit radius
+     * ({@link CullGeometry#POINT_HIT_RADIUS}).
      *
      * @param nodeIndex the node's spatial index
      * @param ray       the ray to test
-     * @return true if the ray intersects the node
+     * @return true if the ray comes near the node's cell
      */
     protected abstract boolean doesRayIntersectNode(Key nodeIndex, Ray3D ray);
 
@@ -2407,21 +2403,71 @@ implements SpatialIndex<Key, ID, Content>,
     protected abstract Stream<Key> getPlaneTraversalOrder(Plane3D plane);
 
     /**
-     * Get the distance from ray origin to node intersection
+     * The distance at which the ray enters the node's cell grown by the point-hit radius
+     * ({@link CullGeometry#rayEntry}). Every ray query asks this of the nodes it looks at.
      *
      * @param nodeIndex the node's spatial index
      * @param ray       the ray to test
-     * @return distance to node entry point, or Float.MAX_VALUE if no intersection
+     * @return the entry distance, or Float.MAX_VALUE if the ray does not come near the cell
      */
     protected abstract float getRayNodeIntersectionDistance(Key nodeIndex, Ray3D ray);
 
     /**
-     * Get nodes that should be traversed for ray intersection, ordered by distance
+     * The occupied nodes that may hold an entity the ray hits, nearest first, each once, in one pass over the index. A
+     * node is one of them when the ray comes near its cell ({@link #getRayNodeIntersectionDistance}) or, for an index
+     * that has held a bounded entity, the union of the bounds of its entities: a box is not limited to the cell it is
+     * filed in. An index that has never held one reads no node and computes no union.
      *
      * @param ray the ray to test
-     * @return stream of node indices ordered by ray intersection distance
+     * @return stream of node indices ordered by the distance before which the ray hits nothing in them
      */
-    protected abstract Stream<Key> getRayTraversalOrder(Ray3D ray);
+    protected Stream<Key> getRayTraversalOrder(Ray3D ray) {
+        var near = new ArrayList<RayReach<Key>>();
+        if (entityManager.mayHaveBoundedEntities()) {
+            for (var entry : spatialIndex.entrySet()) {
+                addIfNear(near, entry.getKey(), rayReach(entry.getKey(), entry.getValue(), ray), ray);
+            }
+        } else {
+            for (var key : spatialIndex.keySet()) {
+                addIfNear(near, key, getRayNodeIntersectionDistance(key, ray), ray);
+            }
+        }
+        return nearestFirst(near);
+    }
+
+    /** A node and the distance before which a ray hits none of its entities. */
+    protected record RayReach<K>(K key, float distance) {
+    }
+
+    /** Add the node to those the ray comes near, when {@code distance} is within the ray's length. */
+    protected static <K> void addIfNear(List<RayReach<K>> near, K key, float distance, Ray3D ray) {
+        if (distance < Float.MAX_VALUE && distance <= ray.maxDistance()) {
+            near.add(new RayReach<>(key, distance));
+        }
+    }
+
+    /** The keys of the nodes, nearest first. */
+    protected static <K> Stream<K> nearestFirst(List<RayReach<K>> near) {
+        near.sort((a, b) -> Float.compare(a.distance(), b.distance()));
+        return near.stream().map(RayReach::key);
+    }
+
+    /** The distance before which the ray hits no entity of the node, or Float.MAX_VALUE if it hits none. */
+    protected float getRayReachDistance(Key nodeIndex, Ray3D ray) {
+        var node = entityManager.mayHaveBoundedEntities() ? spatialIndex.get(nodeIndex) : null;
+        return node == null ? getRayNodeIntersectionDistance(nodeIndex, ray) : rayReach(nodeIndex, node, ray);
+    }
+
+    /** The nearer of the ray's entry into the node's cell and into the union of the bounds of the node's entities. */
+    private float rayReach(Key nodeIndex, SpatialNodeImpl<ID> node, Ray3D ray) {
+        var cell = getRayNodeIntersectionDistance(nodeIndex, ray);
+        var union = node.boundsUnion(entityManager::getEntityBounds);
+        if (union == null) {
+            return cell;
+        }
+        return Math.min(cell, CullGeometry.rayEntry(ray, union.getMinX(), union.getMinY(), union.getMinZ(),
+                                                    union.getMaxX(), union.getMaxY(), union.getMaxZ()));
+    }
 
     /**
      * Get root nodes for traversal: the nodes with no ancestor in the index (found by walking {@code parent()}), in

@@ -9,11 +9,16 @@ import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.prism.Prism;
+import com.hellblazer.luciferase.lucien.prism.PrismKey;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
+import com.hellblazer.luciferase.lucien.pyramid.PyramidKey;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
+import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -23,14 +28,16 @@ import javax.vecmath.Vector3f;
 import java.util.Collection;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What a ray or plane query reads: the nodes near it, and those holding a box that reaches it, not the whole index. Node
- * visits are counted by the nodes the index makes, each of which counts the reads of its entity list, and entity visits by
- * the index's read of each entity's position.
+ * visits are counted by the nodes the index makes, each of which counts the reads of its entity list and of the union of
+ * its bounds; entity visits by the index's read of each entity's position; and a ray's box tests by the index's ray
+ * hooks.
  *
  * @author hal.hildebrand
  */
@@ -39,6 +46,21 @@ class QueryReachTest {
 
     /** The entities are in [0, SPAN) along each axis, inside the prism index's world of 65536. */
     private static final float SPAN = 60_000;
+
+    /** What the queries of an index did. */
+    private static final class Counts {
+        private final AtomicInteger reads    = new AtomicInteger();
+        private final AtomicInteger unions   = new AtomicInteger();
+        private final AtomicInteger tried    = new AtomicInteger();
+        private final AtomicInteger boxTests = new AtomicInteger();
+
+        private void reset() {
+            reads.set(0);
+            unions.set(0);
+            tried.set(0);
+            boxTests.set(0);
+        }
+    }
 
     enum Index {
         OCTREE(10), TETREE(10), SFC_ARRAY(10), PYRAMID(10), PRISM(5);
@@ -50,83 +72,116 @@ class QueryReachTest {
             this.level = (byte) level;
         }
 
-        /**
-         * An index, without spanning in the cube indices, that adds to {@code reads} when a node is read and to
-         * {@code tried} for each entity a query tries.
-         */
-        AbstractSpatialIndex<?, LongEntityID, String> create(AtomicInteger reads, AtomicInteger tried) {
+        /** An index, without spanning in the cube indices, that counts into {@code counts}. */
+        AbstractSpatialIndex<?, LongEntityID, String> create(Counts counts) {
             var ids = new SequentialLongIDGenerator();
             var none = new EntitySpanningPolicy();
             return switch (this) {
                 case OCTREE -> new Octree<LongEntityID, String>(ids, 100, (byte) 21, none) {
                     @Override
                     protected SpatialNodeImpl<LongEntityID> createNode() {
-                        return counted(reads);
+                        return counted(counts);
                     }
 
                     @Override
                     protected Point3f getCachedEntityPosition(LongEntityID entityId) {
-                        tried.incrementAndGet();
+                        counts.tried.incrementAndGet();
                         return super.getCachedEntityPosition(entityId);
+                    }
+
+                    @Override
+                    protected float getRayCellDistance(int x, int y, int z, int size, Ray3D ray) {
+                        counts.boxTests.incrementAndGet();
+                        return super.getRayCellDistance(x, y, z, size, ray);
                     }
                 };
                 case TETREE -> new Tetree<LongEntityID, String>(ids, 100, (byte) 21, none) {
                     @Override
                     protected SpatialNodeImpl<LongEntityID> createNode() {
-                        return counted(reads);
+                        return counted(counts);
                     }
 
                     @Override
                     protected Point3f getCachedEntityPosition(LongEntityID entityId) {
-                        tried.incrementAndGet();
+                        counts.tried.incrementAndGet();
                         return super.getCachedEntityPosition(entityId);
+                    }
+
+                    @Override
+                    protected float getRayNodeIntersectionDistance(TetreeKey<? extends TetreeKey<?>> node, Ray3D ray) {
+                        counts.boxTests.incrementAndGet();
+                        return super.getRayNodeIntersectionDistance(node, ray);
                     }
                 };
                 case SFC_ARRAY -> new SFCArrayIndex<LongEntityID, String>(ids, 100, (byte) 21, none) {
                     @Override
                     protected SpatialNodeImpl<LongEntityID> createNode() {
-                        return counted(reads);
+                        return counted(counts);
                     }
 
                     @Override
                     protected Point3f getCachedEntityPosition(LongEntityID entityId) {
-                        tried.incrementAndGet();
+                        counts.tried.incrementAndGet();
                         return super.getCachedEntityPosition(entityId);
+                    }
+
+                    @Override
+                    protected float getRayNodeIntersectionDistance(MortonKey node, Ray3D ray) {
+                        counts.boxTests.incrementAndGet();
+                        return super.getRayNodeIntersectionDistance(node, ray);
                     }
                 };
                 case PYRAMID -> new PyramidIndex<LongEntityID, String>(ids, 100, (byte) 21, none) {
                     @Override
                     protected SpatialNodeImpl<LongEntityID> createNode() {
-                        return counted(reads);
+                        return counted(counts);
                     }
 
                     @Override
                     protected Point3f getCachedEntityPosition(LongEntityID entityId) {
-                        tried.incrementAndGet();
+                        counts.tried.incrementAndGet();
                         return super.getCachedEntityPosition(entityId);
+                    }
+
+                    @Override
+                    protected float getRayNodeIntersectionDistance(PyramidKey node, Ray3D ray) {
+                        counts.boxTests.incrementAndGet();
+                        return super.getRayNodeIntersectionDistance(node, ray);
                     }
                 };
                 case PRISM -> new Prism<LongEntityID, String>(ids, 65_536, 21) {
                     @Override
                     protected SpatialNodeImpl<LongEntityID> createNode() {
-                        return counted(reads);
+                        return counted(counts);
                     }
 
                     @Override
                     protected Point3f getCachedEntityPosition(LongEntityID entityId) {
-                        tried.incrementAndGet();
+                        counts.tried.incrementAndGet();
                         return super.getCachedEntityPosition(entityId);
+                    }
+
+                    @Override
+                    protected float getRayNodeIntersectionDistance(PrismKey node, Ray3D ray) {
+                        counts.boxTests.incrementAndGet();
+                        return super.getRayNodeIntersectionDistance(node, ray);
                     }
                 };
             };
         }
 
-        private static SpatialNodeImpl<LongEntityID> counted(AtomicInteger reads) {
+        private static SpatialNodeImpl<LongEntityID> counted(Counts counts) {
             return new SpatialNodeImpl<>(100) {
                 @Override
                 public Collection<LongEntityID> getEntityIds() {
-                    reads.incrementAndGet();
+                    counts.reads.incrementAndGet();
                     return super.getEntityIds();
+                }
+
+                @Override
+                public EntityBounds boundsUnion(Function<LongEntityID, EntityBounds> boundsOf) {
+                    counts.unions.incrementAndGet();
+                    return super.boundsUnion(boundsOf);
                 }
             };
         }
@@ -136,9 +191,8 @@ class QueryReachTest {
     @ParameterizedTest
     @EnumSource(Index.class)
     void aQueryFarFromMostOfTheIndexReadsFewNodes(Index kind) {
-        var reads = new AtomicInteger();
-        var tried = new AtomicInteger();
-        var index = kind.create(reads, tried);
+        var counts = new Counts();
+        var index = kind.create(counts);
         var random = new Random(0x5eed);
         for (int i = 0; i < 4000; i++) {
             var p = new Point3f(random.nextFloat() * SPAN, random.nextFloat() * SPAN, random.nextFloat() * SPAN);
@@ -161,37 +215,95 @@ class QueryReachTest {
 
         var ray = new Ray3D(new Point3f(100, 100, 0), new Vector3f(0, 0, 1));
         var entities = index.entityCount();
-        reads.set(0);
-        tried.set(0);
+        counts.reset();
         var hits = index.rayIntersectAll(ray);
-        var rayReads = reads.get();
-        var rayTried = tried.get();
+        var rayReads = counts.reads.get();
+        var rayTried = counts.tried.get();
         // the pyramid index's coarse tetrahedral cells hold many entities each
         var most = entities / (kind == Index.PYRAMID ? 6 : 20);
         assertTrue(rayTried < most, "the ray tried " + rayTried + " of " + entities + " entities");
         assertTrue(hits.stream().anyMatch(h -> h.entityId().equals(reaching)), "the box the ray reaches");
         assertTrue(rayReads < nodes / 10, "the ray read " + rayReads + " of " + nodes + " nodes");
 
-        reads.set(0);
+        counts.reset();
         var first = index.rayIntersectFirst(ray);
-        assertTrue(first.isPresent() && reads.get() < nodes / 10, "the first hit read " + reads.get());
+        assertTrue(first.isPresent() && counts.reads.get() < nodes / 10, "the first hit read " + counts.reads.get());
 
-        reads.set(0);
-        tried.set(0);
+        counts.reset();
         var cut = index.planeIntersectAll(Plane3D.parallelToYZ(100));
-        var planeReads = reads.get();
-        var planeTried = tried.get();
+        var planeReads = counts.reads.get();
+        var planeTried = counts.tried.get();
         assertTrue(planeTried < entities / (kind == Index.PYRAMID ? 2 : 5),
                    "the plane tried " + planeTried + " of " + entities + " entities");
         assertTrue(cut.stream().anyMatch(h -> h.entityId().equals(reaching)), "the box the plane cuts");
         assertTrue(planeReads < nodes / 5, "the plane read " + planeReads + " of " + nodes + " nodes");
     }
 
+    /**
+     * One pass: a ray tests each node's box once. With a box in the index it reads each node's union once; with none it
+     * reads no union at all.
+     */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aRayTestsEachNodeAtMostOnceAndReadsNoUnionWithoutABox(Index kind) {
+        var counts = new Counts();
+        var index = kind.create(counts);
+        var random = new Random(0x10ad);
+        for (int i = 0; i < 2000; i++) {
+            var p = new Point3f(random.nextFloat() * SPAN, random.nextFloat() * SPAN, random.nextFloat() * SPAN);
+            index.insert(new LongEntityID(i), p, kind.level, "e" + i);
+        }
+        var target = index.getEntityManager().getEntityPosition(new LongEntityID(7));
+        var direction = new Vector3f(target.x - 100, target.y - 100, target.z);
+        var ray = new Ray3D(new Point3f(100, 100, 0), direction);
+
+        var nodes = (int) index.nodes().count();
+        counts.reset();
+        assertTrue(index.rayIntersectAll(ray).stream().anyMatch(h -> h.entityId().equals(new LongEntityID(7))));
+        assertEquals(0, counts.unions.get(), "unions read without a box");
+        assertTrue(counts.boxTests.get() <= nodes || kind == Index.OCTREE,
+                   "box tests " + counts.boxTests.get() + " of " + nodes + " nodes");
+
+        index.insert(new LongEntityID(5000), new Point3f(30_000, 30_000, 30_000), kind.level, "box",
+                     new EntityBounds(new Point3f(29_000, 29_000, 29_000), new Point3f(31_000, 31_000, 31_000)));
+        nodes = (int) index.nodes().count();
+        counts.reset();
+        index.rayIntersectAll(ray);
+        assertEquals(nodes, counts.boxTests.get(), "a box in the index: each node's cell tested once");
+        assertEquals(nodes, counts.unions.get(), "and its union read once");
+    }
+
+    /** An Octree that holds no box searches from its root cell down, so a ray tests only the cells on its way. */
+    @Test
+    void aFarRayTestsASmallPartOfAPointsOnlyOctree() {
+        var counts = new Counts();
+        var index = Index.OCTREE.create(counts);
+        var random = new Random(0xfa12);
+        for (int i = 0; i < 40_000; i++) {
+            var p = new Point3f(random.nextFloat() * SPAN, random.nextFloat() * SPAN, random.nextFloat() * SPAN);
+            index.insert(new LongEntityID(i), p, Index.OCTREE.level, "e" + i);
+        }
+        var target = new LongEntityID(50_000);
+        index.insert(target, new Point3f(100, 100, 30_000), Index.OCTREE.level, "on the ray");
+        var nodes = index.nodes().count();
+        assertTrue(nodes > 15_000, "nodes: " + nodes);
+
+        var ray = new Ray3D(new Point3f(100, 100, 0), new Vector3f(0, 0, 1));
+        counts.reset();
+        var hits = index.rayIntersectAll(ray);
+
+        assertTrue(hits.stream().anyMatch(h -> h.entityId().equals(target)), "the entity on the ray");
+        assertTrue(counts.boxTests.get() > 0 && counts.boxTests.get() < nodes / 20,
+                   "box tests " + counts.boxTests.get() + " of " + nodes + " nodes");
+        assertTrue(counts.reads.get() < nodes / 100, "nodes read: " + counts.reads.get());
+        assertEquals(0, counts.unions.get());
+    }
+
     /** A node's union of bounds follows an entity whose box changes where it is. */
     @ParameterizedTest
     @EnumSource(Index.class)
     void aBoxGrownInPlaceIsReachedByTheNextQuery(Index kind) {
-        var index = kind.create(new AtomicInteger(), new AtomicInteger());
+        var index = kind.create(new Counts());
         var id = new LongEntityID(1);
         var position = new Point3f(30_000, 30_000, 30_000);
         index.insert(id, position, kind.level, "box",
