@@ -37,7 +37,8 @@ class PreySnapshotVelocityTest {
 
     private static final WorldBounds WORLD = new WorldBounds(0f, 512f);
     private static final Point3f AT = new Point3f(250f, 250f, 250f);
-    private static final Point3f NEIGHBOUR_AT = new Point3f(260f, 250f, 250f);
+    /** Further off than prey push each other apart, and near enough that their headings are matched. */
+    private static final Point3f NEIGHBOUR_AT = new Point3f(270f, 250f, 250f);
     /** Fast enough that neither the minimum speed nor the speed limit rescales the result. */
     private static final Vector3f CRUISING = new Vector3f(10f, 0f, 0f);
 

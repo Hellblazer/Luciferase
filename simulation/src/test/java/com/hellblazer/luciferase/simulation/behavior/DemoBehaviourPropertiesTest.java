@@ -335,7 +335,7 @@ class DemoBehaviourPropertiesTest {
                 threatened += reach(shadowed.prey(), 6);
             }
         }
-        assertTrue(threatened < 0.93 * calmly, "six nearest, shadowed " + threatened / 100 + " against " + calmly / 100);
+        assertTrue(threatened < 0.8 * calmly, "six nearest, shadowed " + threatened / 100 + " against " + calmly / 100);
     }
 
     /** A hunter, and the prey it first takes, ahead of it. */
@@ -769,25 +769,18 @@ class DemoBehaviourPropertiesTest {
     }
 
     @Test
-    void twoHuntersOnOnePreyCloseFromDifferentSides() {
+    void twoHuntersOnOnePreySwingOutToTheirOwnSides() {
         var sea = new Sea();
-        var a = sea.add("hunter-a", EntityType.PREDATOR, new Point3f(400, 490, 512), new Vector3f(36, 0, 0));
-        var b = sea.add("hunter-b", EntityType.PREDATOR, new Point3f(400, 534, 512), new Vector3f(36, 0, 0));
-        var prey = sea.add("prey", EntityType.PREY, new Point3f(510, 512, 512), new Vector3f(31, 0, 0));
-        double widest = 0;
-        for (int t = 1; t <= 80; t++) {
-            var at = new Point3f(prey.at);
+        // Either side of the prey's course, too far apart to jostle: straight at it, each would turn inward.
+        var a = sea.add("hunter-a", EntityType.PREDATOR, new Point3f(500, 488, 512), new Vector3f(36, 0, 0));
+        var b = sea.add("hunter-b", EntityType.PREDATOR, new Point3f(500, 536, 512), new Vector3f(36, 0, 0));
+        sea.add("prey", EntityType.PREY, new Point3f(620, 512, 512), new Vector3f(31, 0, 0));
+        for (int t = 1; t <= 20; t++) {
             sea.step();
-            // The prey swims on regardless, so only what the hunters do shapes the approach.
-            prey.velocity.set(31, 0, 0);
-            prey.at.set(at.x + 31 * DT, at.y, at.z);
-            var toA = new Vector3f(a.at.x - prey.at.x, a.at.y - prey.at.y, a.at.z - prey.at.z);
-            var toB = new Vector3f(b.at.x - prey.at.x, b.at.y - prey.at.y, b.at.z - prey.at.z);
-            double between = Math.toDegrees(toA.angle(toB));
-            if (a.memory.target() != null && b.memory.target() != null) {
-                widest = Math.max(widest, between);
-            }
         }
-        assertTrue(widest > 40, "the angle between the two hunters, seen from the prey, reached " + widest);
+        assertEquals("prey", a.memory.target());
+        assertEquals("prey", b.memory.target());
+        assertTrue(a.velocity.y < -0.5f, "the one below swings further below: " + a.velocity);
+        assertTrue(b.velocity.y > 0.5f, "the one above swings further above: " + b.velocity);
     }
 }

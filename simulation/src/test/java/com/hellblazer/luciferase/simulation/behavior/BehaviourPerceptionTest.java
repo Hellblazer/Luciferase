@@ -9,6 +9,7 @@
 package com.hellblazer.luciferase.simulation.behavior;
 
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,7 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -276,38 +278,39 @@ class BehaviourPerceptionTest {
                            "its five-argument method still works");
     }
 
-    // ---- Pack roles ---------------------------------------------------------------------------------------------------
+    // ---- Pack flanking ------------------------------------------------------------------------------------------------
 
     /**
-     * Two hunters at exactly the same distance from the prey: the lower id leads. Alone with the prey a hunter
-     * pursues directly, which is what a leader does, so the leader's velocity equals its velocity without the
-     * other hunter and the follower's does not. Before the tie-break each ranked the other first, so neither led.
+     * Two hunters placed alike on either side of a prey, both in full chase: neither leads. Each swings out to its own
+     * side of the one it would take alone, and the two velocities are mirror images, so nothing but where they are
+     * decides it.
      */
     @Test
-    void hunterAtTheSameDistanceFromPreyAsAnotherLeadsOnTheLowerId() {
+    void twoHuntersPlacedAlikeFlankAlikeAndNeitherLeads() {
         var prey = new Point3f(250f, 250f, 250f);
         var a = new Point3f(242.5f, 250f, 270f);
         var b = new Point3f(257.5f, 250f, 270f);
-        var heading = new Vector3f(0f, 0f, -10f);
+        var heading = new Vector3f(0f, 0f, -17f);
 
-        var both = bubble();
-        both.addEntity("prey", prey, EntityType.PREY);
-        both.addEntity("a", a, EntityType.PREDATOR);
-        both.addEntity("b", b, EntityType.PREDATOR);
-        var aAlone = bubble();
-        aAlone.addEntity("prey", prey, EntityType.PREY);
-        aAlone.addEntity("a", a, EntityType.PREDATOR);
-        var bAlone = bubble();
-        bAlone.addEntity("prey", prey, EntityType.PREY);
-        bAlone.addEntity("b", b, EntityType.PREDATOR);
+        var records = List.of(chasing("a", a, heading), chasing("b", b, heading),
+                              new EntityRecord("prey", prey, EntityType.PREY, 0L, new Vector3f(), EntityType.PREY, 42f));
+        Perception.Source both = (centre, radius) -> new ArrayList<>(records);
+        Perception.Source aAlone = (centre, radius) -> new ArrayList<>(List.of(records.get(0), records.get(2)));
+        Perception.Source bAlone = (centre, radius) -> new ArrayList<>(List.of(records.get(1), records.get(2)));
 
         var pack = pack();
-        var lead = pack.computeVelocity(Perception.of(both, "a", a, 45f, 1L, 1L), new Vector3f(heading), 0.05f);
-        var follow = pack.computeVelocity(Perception.of(both, "b", b, 45f, 1L, 1L), new Vector3f(heading), 0.05f);
-        var leadAlone = pack.computeVelocity(Perception.of(aAlone, "a", a, 45f, 1L, 1L), new Vector3f(heading), 0.05f);
-        var followAlone = pack.computeVelocity(Perception.of(bAlone, "b", b, 45f, 1L, 1L), new Vector3f(heading), 0.05f);
+        var left = pack.computeVelocity(Perception.of(both, "a", a, 45f, 1L, 1L), new Vector3f(heading), 0.05f);
+        var right = pack.computeVelocity(Perception.of(both, "b", b, 45f, 1L, 1L), new Vector3f(heading), 0.05f);
+        var leftAlone = pack.computeVelocity(Perception.of(aAlone, "a", a, 45f, 1L, 1L), new Vector3f(heading), 0.05f);
+        var rightAlone = pack.computeVelocity(Perception.of(bAlone, "b", b, 45f, 1L, 1L), new Vector3f(heading), 0.05f);
 
-        assertEquals(leadAlone, lead, "the lower id leads: it pursues the prey directly");
-        assertNotEquals(followAlone, follow, "the higher id flanks: it does not pursue directly");
+        assertTrue(left.x < leftAlone.x, "the one on the left swings further left: " + left + " " + leftAlone);
+        assertTrue(right.x > rightAlone.x, "the one on the right further right: " + right + " " + rightAlone);
+        assertEquals(left.x, -right.x, 1e-4f);
+        assertEquals(left.z, right.z, 1e-4f);
+    }
+
+    private static EntityRecord chasing(String id, Point3f at, Vector3f velocity) {
+        return new EntityRecord(id, at, EntityType.PREDATOR, 0L, new Vector3f(velocity), EntityType.PREDATOR, 45f);
     }
 }
