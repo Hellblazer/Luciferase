@@ -475,7 +475,14 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         // Determine which child each entity belongs to
         for (var entityId : parentEntities) {
             var entityPos = entityManager.getEntityPosition(entityId);
-            if (entityPos != null) {
+            var bounds = entityManager.getEntityBounds(entityId);
+            if (bounds != null && (entityManager.getEntitySpanCount(entityId) > 1 || entityPos == null
+            || !parentMorton.equals(calculateMortonCode(entityPos, parentLevel)))) {
+                // filed here for its box, not its position: it goes to every child the box meets
+                for (var child : childrenMeeting(parentMorton, bounds)) {
+                    childEntityMap.computeIfAbsent(child, k -> new ArrayList<>()).add(entityId);
+                }
+            } else if (entityPos != null) {
                 // Calculate which child this entity belongs to at the finer level
                 var childMorton = calculateMortonCode(entityPos, childLevel);
                 childEntityMap.computeIfAbsent(childMorton, k -> new ArrayList<>()).add(entityId);
@@ -542,20 +549,45 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
         // Find all nodes that the entity's bounds intersect
         var intersectingNodes = findIntersectingNodes(bounds, level);
-
-        // Add entity to all intersecting nodes
-        for (var mortonCode : intersectingNodes) {
-            var node = spatialIndex.computeIfAbsent(mortonCode, k -> {
-                // mortonCode is already added to spatialIndex above
-                return nodePool.acquire();
-            });
-
-            node.addEntity(entityId);
-            entityManager.addEntityLocation(entityId, mortonCode);
-
-            // Note: We don't trigger subdivision for spanning entities
-            // to avoid cascading subdivisions
+        if (intersectingNodes.isEmpty()) {
+            super.insertWithSpanning(entityId, bounds, level); // wholly outside: filed at its position
+            return;
         }
+
+        for (var mortonCode : intersectingNodes) {
+            fileSpanning(entityId, bounds, mortonCode);
+        }
+    }
+
+    /**
+     * File a spanning entity in the cell, or, when the cell is split, in the cells below it that its box meets: a split
+     * node's part of space is asked of its children. We don't split for spanning entities, to avoid cascading splits.
+     */
+    private void fileSpanning(ID entityId, EntityBounds bounds, MortonKey key) {
+        var node = spatialIndex.computeIfAbsent(key, k -> nodePool.acquire());
+        if (node.hasChildren()) {
+            childrenMeeting(key, bounds).forEach(child -> fileSpanning(entityId, bounds, child));
+            return;
+        }
+        node.addEntity(entityId);
+        entityManager.addEntityLocation(entityId, key);
+    }
+
+    /** The children of the cell that the box meets. */
+    private List<MortonKey> childrenMeeting(MortonKey parent, EntityBounds bounds) {
+        var origin = MortonCurve.decode(parent.getMortonCode());
+        var childLevel = (byte) (parent.getLevel() + 1);
+        var size = Constants.lengthAtLevel(childLevel);
+        var children = new ArrayList<MortonKey>(8);
+        for (var i = 0; i < 8; i++) {
+            var x = origin[0] + ((i & 1) != 0 ? size : 0);
+            var y = origin[1] + ((i & 2) != 0 ? size : 0);
+            var z = origin[2] + ((i & 4) != 0 ? size : 0);
+            if (bounds.intersectsCube(x, y, z, size)) {
+                children.add(calculateMortonCode(new Point3f(x, y, z), childLevel));
+            }
+        }
+        return children;
     }
 
     @Override
@@ -690,13 +722,15 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         var cellSize = Constants.lengthAtLevel(level);
 
         // Calculate the range of grid cells that might intersect
-        var minX = (int) Math.floor(bounds.getMinX() / cellSize);
-        var minY = (int) Math.floor(bounds.getMinY() / cellSize);
-        var minZ = (int) Math.floor(bounds.getMinZ() / cellSize);
+        // an entity's box may reach out of the coordinates the index covers: the cells are those inside them
+        var last = Constants.MAX_COORD / cellSize;
+        var minX = Math.max(0, (int) Math.floor(bounds.getMinX() / cellSize));
+        var minY = Math.max(0, (int) Math.floor(bounds.getMinY() / cellSize));
+        var minZ = Math.max(0, (int) Math.floor(bounds.getMinZ() / cellSize));
 
-        var maxX = (int) Math.floor(bounds.getMaxX() / cellSize);
-        var maxY = (int) Math.floor(bounds.getMaxY() / cellSize);
-        var maxZ = (int) Math.floor(bounds.getMaxZ() / cellSize);
+        var maxX = Math.min(last, (int) Math.floor(bounds.getMaxX() / cellSize));
+        var maxY = Math.min(last, (int) Math.floor(bounds.getMaxY() / cellSize));
+        var maxZ = Math.min(last, (int) Math.floor(bounds.getMaxZ() / cellSize));
 
         // Check each potential cell
         for (var x = minX; x <= maxX; x++) {

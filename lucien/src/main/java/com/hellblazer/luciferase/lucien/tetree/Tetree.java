@@ -1693,7 +1693,16 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         // Determine which child tetrahedron each entity belongs to
         for (ID entityId : parentEntities) {
             Point3f entityPos = entityManager.getEntityPosition(entityId);
-            if (entityPos != null) {
+            var bounds = entityManager.getEntityBounds(entityId);
+            if (bounds != null && (entityManager.getEntitySpanCount(entityId) > 1 || entityPos == null
+            || !parentTetIndex.equals(calculateSpatialIndex(entityPos, parentLevel)))) {
+                // filed here for its box, not its position: it goes to every child the box meets
+                for (int i = 0; i < children.length; i++) {
+                    if (tetrahedronIntersectsBounds(children[i], bounds)) {
+                        childEntityMap.computeIfAbsent(childIndices[i], k -> new ArrayList<>()).add(entityId);
+                    }
+                }
+            } else if (entityPos != null) {
                 childEntityMap.computeIfAbsent(childContaining(children, childIndices, entityPos, childLevel),
                                                k -> new ArrayList<>()).add(entityId);
             }
@@ -1817,19 +1826,29 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         // Find all tetrahedra at the given level that intersect with the bounds
         Set<TetreeKey<? extends TetreeKey<?>>> intersectingTets = findIntersectingTetrahedra(bounds, level);
 
-        // Add entity to all intersecting tetrahedra
-        for (TetreeKey<? extends TetreeKey<?>> tetIndex : intersectingTets) {
-            SpatialNodeImpl<ID> node = spatialIndex.computeIfAbsent(tetIndex, k -> {
-                // tetIndex is already added to spatialIndex above
-                return createNode();
-            });
-
-            node.addEntity(entityId);
-            entityManager.addEntityLocation(entityId, tetIndex);
-
-            // Note: We don't trigger subdivision for spanning entities
-            // to avoid cascading subdivisions across multiple tetrahedra
+        if (intersectingTets.isEmpty()) {
+            super.insertWithSpanning(entityId, bounds, level); // wholly outside: filed at its position
+            return;
         }
+
+        for (TetreeKey<? extends TetreeKey<?>> tetIndex : intersectingTets) {
+            fileSpanning(entityId, bounds, tetIndex);
+        }
+    }
+
+    /**
+     * File a spanning entity in the cell, or, when the cell is split, in the cells below it that its box meets: a split
+     * node's part of space is asked of its children. We don't split for spanning entities, to avoid cascading splits.
+     */
+    private void fileSpanning(ID entityId, EntityBounds bounds, TetreeKey<? extends TetreeKey<?>> tetIndex) {
+        SpatialNodeImpl<ID> node = spatialIndex.computeIfAbsent(tetIndex, k -> createNode());
+        if (node.hasChildren()) {
+            childCells(Tet.tetrahedron(tetIndex)).stream().filter(child -> tetrahedronIntersectsBounds(child, bounds))
+                                                          .forEach(child -> fileSpanning(entityId, bounds, child.tmIndex()));
+            return;
+        }
+        node.addEntity(entityId);
+        entityManager.addEntityLocation(entityId, tetIndex);
     }
     
     /**
@@ -1858,6 +1877,15 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             log.debug("  z range: {} to {}", minZ, maxZ);
         }
         
+        // an entity's box may reach out of the coordinates the index covers: the cubes are those inside them
+        var last = Constants.MAX_COORD / cellSize * cellSize;
+        minX = Math.max(0, minX);
+        minY = Math.max(0, minY);
+        minZ = Math.max(0, minZ);
+        maxX = Math.min(last, maxX);
+        maxY = Math.min(last, maxY);
+        maxZ = Math.min(last, maxZ);
+
         // Check each cube that might contain intersecting tetrahedra
         for (int x = minX; x <= maxX; x += cellSize) {
             for (int y = minY; y <= maxY; y += cellSize) {

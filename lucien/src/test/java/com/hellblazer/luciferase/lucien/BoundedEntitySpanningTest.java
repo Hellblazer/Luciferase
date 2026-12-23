@@ -48,13 +48,18 @@ class BoundedEntitySpanningTest {
         }
 
         AbstractSpatialIndex<?, LongEntityID, String> create() {
+            return create(100);
+        }
+
+        /** An index whose nodes hold {@code perNode} entities before they split, where they do. */
+        AbstractSpatialIndex<?, LongEntityID, String> create(int perNode) {
             var ids = new SequentialLongIDGenerator();
             var spanning = com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy.withSpanning();
             return switch (this) {
-                case OCTREE -> new Octree<LongEntityID, String>(ids, 100, (byte) 21, spanning);
-                case TETREE -> new Tetree<LongEntityID, String>(ids, 100, (byte) 21, spanning);
-                case SFC_ARRAY -> new SFCArrayIndex<LongEntityID, String>(ids, 100, (byte) 21, spanning);
-                case PYRAMID -> new PyramidIndex<LongEntityID, String>(ids, 100, (byte) 21, spanning);
+                case OCTREE -> new Octree<LongEntityID, String>(ids, perNode, (byte) 21, spanning);
+                case TETREE -> new Tetree<LongEntityID, String>(ids, perNode, (byte) 21, spanning);
+                case SFC_ARRAY -> new SFCArrayIndex<LongEntityID, String>(ids, perNode, (byte) 21, spanning);
+                case PYRAMID -> new PyramidIndex<LongEntityID, String>(ids, perNode, (byte) 21, spanning);
                 case PRISM -> new Prism<LongEntityID, String>(ids, WORLD, 21);
             };
         }
@@ -88,10 +93,9 @@ class BoundedEntitySpanningTest {
         if (index.findCollisions(point).stream().noneMatch(pair -> pair.involves(box))) {
             missing.add("collision");
         }
-        // Prism does not implement plane queries (Luciferase-h9r0z)
-        if (kind != Index.PRISM && index.planeIntersectAll(Plane3D.parallelToYZ(29_500))
-                                       .stream()
-                                       .noneMatch(hit -> hit.entityId().equals(box))) {
+        if (index.planeIntersectAll(Plane3D.parallelToYZ(29_500))
+                 .stream()
+                 .noneMatch(hit -> hit.entityId().equals(box))) {
             missing.add("plane");
         }
         if (!index.lookup(far, level).contains(box)) {
@@ -105,11 +109,90 @@ class BoundedEntitySpanningTest {
 
         // filed in several cells, it is still one entity
         assertEquals(1, index.rayIntersectAll(ray).stream().filter(hit -> hit.entityId().equals(box)).count(), "ray");
+        assertEquals(1, index.planeIntersectAll(Plane3D.parallelToYZ(29_500))
+                             .stream()
+                             .filter(hit -> hit.entityId().equals(box))
+                             .count(), "plane");
         assertEquals(1, index.kNearestNeighbors(position, 5, Float.MAX_VALUE).stream().filter(box::equals).count(),
                      "neighbours");
         assertEquals(1, index.entitiesInRegion(new Spatial.Cube(0, 0, 0, 40_000)).stream().filter(box::equals).count(),
                      "region");
         assertEquals(1, index.findAllCollisions().stream().filter(pair -> pair.involves(box)).count(), "collisions");
+    }
+
+    /** Whatever cell a position inside the box is filed in, that cell lists the box. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aLookupAnywhereInTheBoxFindsIt(Index kind) {
+        var random = new Random(0x5eed);
+        var top = kind == Index.PRISM ? WORLD : (float) Constants.MAX_COORD;
+        var missed = 0;
+        for (int i = 0; i < 12; i++) {
+            var index = kind.create();
+            var id = new LongEntityID(i);
+            var min = new float[3];
+            var max = new float[3];
+            for (int axis = 0; axis < 3; axis++) {
+                min[axis] = random.nextFloat() * (top - 20_000);
+                max[axis] = min[axis] + 2500 + random.nextFloat() * 10_000;
+            }
+            var bounds = new EntityBounds(new Point3f(min[0], min[1], min[2]), new Point3f(max[0], max[1], max[2]));
+            index.insert(id, bounds.getCenter(), kind.level, "box", bounds);
+            for (int probe = 0; probe < 400; probe++) {
+                var inside = new Point3f(min[0] + random.nextFloat() * (max[0] - min[0]),
+                                         min[1] + random.nextFloat() * (max[1] - min[1]),
+                                         min[2] + random.nextFloat() * (max[2] - min[2]));
+                if (!index.lookup(inside, kind.level).contains(id)) {
+                    missed++;
+                }
+            }
+        }
+        assertEquals(0, missed, "positions of the box whose cell does not list it, of 4800");
+    }
+
+    /** A box may reach out of the coordinates the index covers: the part inside is filed, the entity is found. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aBoxReachingOutOfTheDomainIsStoredAndFound(Index kind) {
+        var index = kind.create();
+        var top = kind == Index.PRISM ? WORLD : (float) Constants.MAX_COORD;
+        var low = new LongEntityID(1);
+        index.insert(low, new Point3f(1000, 1000, 1000), kind.level, "low",
+                     new EntityBounds(new Point3f(-3000, -3000, -3000), new Point3f(5000, 2000, 2000)));
+        var high = new LongEntityID(2);
+        index.insert(high, new Point3f(top - 1000, top - 1000, top - 1000), kind.level, "high",
+                     new EntityBounds(new Point3f(top - 5000, top - 2000, top - 2000),
+                                      new Point3f(top + 3000, top + 3000, top + 3000)));
+
+        assertTrue(index.getEntitySpanCount(low) > 1 && index.getEntitySpanCount(high) > 1, "filed in several cells");
+        assertTrue(index.lookup(new Point3f(4500, 1000, 1000), kind.level).contains(low), "far part of the low box");
+        assertTrue(index.lookup(new Point3f(top - 4500, top - 1000, top - 1000), kind.level).contains(high),
+                   "far part of the high box");
+    }
+
+    /** Splitting a node an entity is filed in beside others leaves the node's part of its box listing it. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aSplitNodeKeepsTheBoxesThatReachIt(Index kind) {
+        var index = kind.create(2);
+        var box = new LongEntityID(1000);
+        var level = kind.level;
+        index.insert(box, new Point3f(1500, 1500, 1200), level, "box",
+                     new EntityBounds(new Point3f(1000, 1000, 1000), new Point3f(30_000, 3000, 1500)));
+        var far = new Point3f(29_500, 2000, 1200);
+        for (int i = 0; i < 12; i++) {
+            index.insert(new LongEntityID(i), new Point3f(29_450 + i * 9, 1990 + i * 2, 1190 + i), level, "p");
+        }
+
+        assertTrue(index.lookup(far, level).contains(box), "lookup where the node split");
+        assertTrue(index.bounding(new Spatial.Cube(29_400, 1900, 1100, 200))
+                        .anyMatch(node -> node.entityIds().contains(box)), "bounding where the node split");
+
+        // and a box that arrives after the split
+        var late = new LongEntityID(1001);
+        index.insert(late, new Point3f(1500, 1500, 1200), level, "late",
+                     new EntityBounds(new Point3f(1000, 1000, 1000), new Point3f(30_000, 3000, 1500)));
+        assertTrue(index.lookup(far, level).contains(late), "lookup of a box inserted after the split");
     }
 
     /**
