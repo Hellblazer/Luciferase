@@ -117,7 +117,7 @@ back to the ray's origin, and against the ray's direction for a hit at the origi
   cell and leaves out a cell the ray misses together with all the cells in it. The other indices, and an Octree with a
   box in it, test every node.
 
-Measured on the lab host hellmini (`lab-mac-m`) on 2026-12-23, `main` at `8c71d396` and the tree that made this change
+Measured on the lab host hellmini (`lab-mac-m`) on 2026-12-23, `main` at `14acc1b8` and the tree that made this change
 run in turn three times in one job. Each figure is the median of the three passes, and a pass is the median of 9 timed
 rounds of 100 `rayIntersectAll` calls after 3 warm-up rounds, with Java assertions off. Entities are random points in a
 cube of side 60,000, filed at level 10 (`Prism` level 5, world size 65,536); the boxed rows give one entity in ten a box
@@ -125,14 +125,51 @@ of half-width 1 to 1001. Each ray starts at a random point moved to z = 0 and po
 
 | Microseconds per ray | Octree main | Octree | Tetree main | Tetree | Prism main | Prism |
 |----------------------|------------:|-------:|------------:|-------:|-----------:|------:|
-| 10,000 points | 87 | 26 | 666 | 242 | 203 | 99 |
-| 100,000 points | 328 | 65 | 5391 | 2000 | 1693 | 871 |
-| 10,000, one in ten boxed | 85 | 105 | 669 | 274 | 246 | 188 |
-| 100,000, one in ten boxed | 319 | 431 | 5586 | 2255 | 2255 | 1289 |
+| 10,000 points | 99 | 21 | 593 | 240 | 144 | 118 |
+| 100,000 points | 241 | 57 | 4582 | 2013 | 1736 | 925 |
+| 10,000, one in ten boxed | 115 | 103 | 656 | 265 | 173 | 185 |
+| 100,000, one in ten boxed | 342 | 443 | 4607 | 2233 | 2217 | 1336 |
 
 With boxes, `main` returns fewer of them: 4.36 hits per ray on `Octree` and 2.84 on `Tetree` at 100,000 entities, against
-5.67 for all three indices here. The passes of one row differ by up to 1.7 times. No benchmark of ray queries is in the
+5.67 for all three indices here. The passes of one row differ by up to 2 times. No benchmark of ray queries is in the
 tree; figures for the other index operations are in [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md).
+
+### Region and cull queries
+
+The same job, host, entities and method, with 20 calls in a round. A region is a cube of side 3000 with its corner at a
+random point. A cull is `frustumCullVisible` with a 12 degree perspective frustum looking along z at such a point from
+30,000 away. Each cell is `main` then the changed tree.
+
+| Query and index | 10,000 points | 100,000 points | 10,000, one in ten boxed | 100,000, one in ten boxed |
+|-----------------|--------------:|---------------:|-------------------------:|--------------------------:|
+| `entitiesInRegion`, µs, `Octree` | 216 / 219 | 665 / 947 | 174 / 212 | 678 / 578 |
+| `entitiesInRegion`, µs, `Tetree` | 467 / 441 | 1661 / 1694 | 261 / 327 | 1682 / 2127 |
+| `entitiesInRegion`, µs, `SFCArrayIndex` | 164 / 162 | 655 / 668 | 152 / 240 | 652 / 710 |
+| `entitiesInRegion`, µs, `PyramidIndex` | 345 / 328 | 1500 / 1464 | 238 / 372 | 1456 / 1581 |
+| `entitiesInRegion`, µs, `Prism` | 1211 / 1102 | 6637 / 4513 | 1125 / 1385 | 6838 / 5432 |
+| `bounding`, µs, `Octree` | 133 / 189 | 189 / 399 | 146 / 191 | 398 / 323 |
+| `bounding`, µs, `Tetree` | 214 / 222 | 1653 / 1696 | 197 / 246 | 1691 / 2011 |
+| `bounding`, µs, `SFCArrayIndex` | 147 / 140 | 390 / 379 | 133 / 244 | 386 / 445 |
+| `bounding`, µs, `PyramidIndex` | 221 / 233 | 1281 / 1259 | 205 / 235 | 1243 / 1327 |
+| `bounding`, µs, `Prism` | 853 / 870 | 4622 / 4494 | 870 / 1300 | 4575 / 5433 |
+| cull, ms, `Octree` | 2.89 / 2.78 | 11.3 / 10.9 | 3.12 / 3.06 | 14.3 / 14.0 |
+| cull, ms, `Tetree` | 8.76 / 8.75 | 85.2 / 86.4 | 9.10 / 9.07 | 95.1 / 95.4 |
+| cull, ms, `SFCArrayIndex` | 2.84 / 2.96 | 11.3 / 11.6 | 2.97 / 3.12 | 14.1 / 16.2 |
+| cull, ms, `PyramidIndex` | 3.13 / 3.21 | 16.2 / 18.4 | 3.37 / 3.24 | 20.1 / 20.0 |
+| cull, ms, `Prism` | 0.28 / 0.26 | 1.06 / 1.01 | 0.44 / 0.35 | 2.52 / 3.83 |
+
+Read the table with these in mind.
+
+- `main` did not find everything. Its `PyramidIndex` culls returned nothing on point entities and 103 of 160 on the
+  10,000 boxed population, and with boxes its `entitiesInRegion` returned a little less on `Octree`, `Tetree`,
+  `SFCArrayIndex` and `PyramidIndex`. A higher time here is partly the price of the answer.
+- With one in ten boxed, `entitiesInRegion` takes 1.2 to 1.6 times `main`'s time at 10,000 entities on all five
+  indices. At 100,000 it takes 1.3 times on `Tetree`, 1.1 on `SFCArrayIndex` and `PyramidIndex`, and less than `main`
+  on `Octree` and `Prism`. `bounding` takes up to 1.8 times (`SFCArrayIndex` at 10,000; `Prism` 1.5), and a `Prism` cull
+  at 100,000 takes 1.5 times, where a box is now filed in several prisms.
+- The three passes of a row differ by less than 2 times in most rows and by up to 6 times in a few. `bounding` on
+  `Octree` with point entities falls into two groups, near 190 and near 400 µs, on `main` as well as here, so its two
+  figures without boxes do not show a difference between the trees.
 
 ## Usage patterns
 

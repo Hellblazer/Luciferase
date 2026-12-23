@@ -1,7 +1,7 @@
 # DSOC (dynamic scene occlusion culling): measured status
 
-**Last Updated**: 2026-12-20
-**Status**: Current (Luciferase-8znoq.71)
+**Last Updated**: 2026-12-23
+**Status**: Current (Luciferase-8znoq.71; cull shares re-read under Luciferase-yzrg0)
 
 This replaces the July 2025 status page, whose "2.0x speedup", "1.5x to 4x improvement by scene size" and "TBV
 activation: active when moving entities present" claims are not borne out by anything in the tree. What follows is what
@@ -80,12 +80,15 @@ Share of the hidden entity-frames DSOC culls, against the dense oracle (seed 0):
 
 | Scene | Octree | Tetree | Prism |
 | ----- | -----: | -----: | ----: |
-| slabs, arc camera | 69.9% (2628 of 3757) | 72.0% | 68.5% |
-| walls, arc camera | 94.3% (10279 of 10899) | 95.0% | 94.4% |
+| slabs, arc camera | 70.0% (2631 of 3757) | 72.0% | 68.0% (2556 of 3757) |
+| walls, arc camera | 94.4% (10286 of 10899) | 95.0% | 93.8% (10228 of 10899) |
 | slabs, orbiting rolling camera | 45.1% (564 of 1250) | 47.0% | 46.2% (577 of 1250) |
 | camera inside | 39.3% (157 of 400) | 39.0% (156 of 400) | 39.3% (157 of 400) |
 | near-plane slabs (near plane 0.001, every other slab across it), camera inside | 25.6% (20 of 78) | 25.6% | 25.6% (20 of 78) |
-| moving entities, deferred moves | 67.2% | 65.8% | 63.9% |
+| moving entities, deferred moves | 67.4% | 65.8% | 63.8% |
+
+The table is what `DsocOcclusionCorrectnessTest` printed on 2026-12-23. `Prism` now files a box in up to 16 prisms; the
+paragraphs below compare earlier figures with each other, as measured then.
 
 Two things moved these figures since the figures at PR 412, and they are separate. The standard cull used to miss visible
 entities (below), which changed what is in the result and so the count of hidden entity-frames. And `Prism`'s walk was in

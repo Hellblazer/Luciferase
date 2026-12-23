@@ -155,15 +155,30 @@ Frustum queries are `frustumCullVisible(Frustum3D, Point3f)`, `frustumCullInside
 `frustumCullWithinDistance`, all declared on `AbstractSpatialIndex`. Ray queries are described in
 [Ray intersection](#ray-intersection).
 
-An entity with bounds is filed in every prism its box reaches (spanning is on). One entity spans at most the policy's
-`getMaxSpanNodes()` prisms, 1000 by default: a box reaching more is filed in the prisms of a coarser level. The same
-limit holds on the other indices when spanning is on. `lookup` at a point inside the box reports it at any level.
+An entity with bounds is filed in every prism its box reaches (spanning is on), at the level asked for. One entity takes
+at most 16 prisms (`Prism.MOST_PRISMS_PER_BOX`), fewer if the policy's `getMaxSpanNodes()` is lower: a box reaching more
+is filed at the finest coarser level at which it does not. Sixteen is two cells along each axis and two prisms to a
+square, so under the default policy the limit never files a box coarser than the finest level whose cells are as wide as
+it. `lookup` at a point inside the box reports it at any level. The other indices, with spanning on, take up to
+`getMaxSpanNodes()` cells, 1000 by default.
 
-Filing a box in every prism it reaches makes a bounded insert 3.5 to 4.8 times as slow as filing it in one prism, which
-is what the index did before and which lost the box to queries of the other prisms. Measured on the lab host hellmini
-(`lab-mac-m`) on 2026-12-23, each figure the median of 9 timed rounds after 3 warm-up rounds, with box half-widths of 1
-to 1001 in a world of 65,536 at level 5, about 5.8 prisms per box: with every entity boxed, 0.5 to 2.4 µs per insert at
-10,000 entities and 0.6 to 2.1 µs at 100,000; with one entity in ten boxed, 0.4 to 0.6 µs and 0.5 to 0.7 µs.
+The cost of this was measured on the lab host hellmini (`lab-mac-m`) on 2026-12-23, `main` at `14acc1b8`, which filed a
+box in one prism and so lost it to queries of the other prisms, and the tree that made this change, run in turn three
+times in one job. Each figure is the median of the three passes, and a pass is the median of 9 timed rounds after 3
+warm-up rounds, with Java assertions off.
+
+| Microseconds per insert, box half-widths 1 to 1001, world 65,536, level 5 | `main` | now |
+|----------------------------------------------------------------------------|-------:|----:|
+| 10,000 entities, every one boxed | 0.74 | 2.36 |
+| 100,000 entities, every one boxed | 0.63 | 2.23 |
+| 10,000 entities, one in ten boxed | 0.44 | 0.66 |
+| 100,000 entities, one in ten boxed | 0.51 | 0.68 |
+
+A query's cost goes with the number of occupied prisms, so boxes much wider than the cells asked for cost the most. With
+400 boxed entities in a world of 1, inserted at level 10 with half-widths 0.003 to 0.01 (a level 10 cell is about 0.001
+wide, so each box is filed at a coarser level, in up to 16 prisms), one `frustumCullVisible` of all of them took 0.07 ms
+on `main` and 0.59 ms now, and one `entitiesInRegion` that finds 26 of them 0.024 ms and 0.43 ms. Region and cull times
+at world 65,536 are in [Ray intersection](RAY_INTERSECTION_API.md#region-and-cull-queries).
 
 `enclosing(Spatial)` returns the smallest occupied prism that holds the whole of the volume's bounding box, or `null`. A
 box across the diagonal of the world cube is in neither root prism, so none holds it.
