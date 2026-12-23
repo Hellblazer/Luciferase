@@ -137,7 +137,7 @@ bug fix named in D12 changes the last two.) No other node can read either.
 |---|---|---|
 | RDR-018 (implemented) | A bubble's region is a tetrahedral cell of the partition; split refines a cell and collapse is the inverse | Uses it: the cell that contains an entity decides which bubble should own it |
 | RDR-019 (closed) | A write-ahead log per node, replayed at start; compaction prunes completed departure and commit pairs | Entity transfers no longer write to it. RDR-019 is not edited |
-| RDR-020 (implemented) | For an entity migration the source is the local member and the target is `owner(bubble)`, computed by a hash over the active view; the committee approves migrations and topology changes | Uses the ownership function once, to seed the placement of bubbles on nodes; the target node is read from the placement (proposed under D15). D4 replaces the vote for entity transfers. Splits and merges keep the vote until their own RDR moves them to CHOAM (D14) |
+| RDR-020 (implemented) | For an entity migration the source is the local member and the target is `owner(bubble)`, computed by a hash over the active view; the committee approves migrations and topology changes | Uses the ownership function once, to seed the placement of bubbles on nodes; the target node is read from the placement (proposed under D15). That replaces part (b) of its contract C3, re-homing on a view change. D4 replaces the vote for entity transfers. Splits and merges keep the vote until their own RDR moves them to CHOAM (D14) |
 | RDR-021 (implemented) | The fault subsystem is composed at node start, with no recovery strategy registered | Not changed |
 | RDR-022 (implemented) | The ownership resolver is composed at node start; it has no consumer | Becomes its first consumer: the resolver seeds the placement (proposed under D15) |
 | RDR-023 (implemented) | gRPC with mutual TLS | Not changed. CHOAM talks through Delos's own router, the one Fireflies uses |
@@ -1580,18 +1580,20 @@ owner's approval (`CLAUDE.md`, "CI/CD").
 
 ### Phase 4: What `Luciferase-ut59r` must supply
 
-In `NodeBootstrap`, through the bootstrap of phase 3: the Fireflies view and
-CHOAM on one router and one identity (CHOAM's genesis casts its member to
-`ControlledIdentifierMember`, `support/GenesisFormation.java:56`); that identity
-made at the first start and read from disk at every later one, with its keys,
-KERL and identifier in the node's directory; four or more members; the inputs
-that say whether a start forms a new world or joins one, whether the world has a
-log and whether the node is a padding member; view changes to CHOAM in the order
-that E6 finds; the address of each member; and the list of genesis members with
-the padding members marked, which the seed needs. A deployment on fewer than
-four machines adds padding members (D9). `NodeBootstrap` then starts the node of
-phase 3, its tick and the operator's entry point on a port from the deployment;
-none of the three is built in phase 4.
+The bead is rewritten first (see "Required follow-up edits by the owner"). It
+then supplies, in `NodeBootstrap` and through the bootstrap of phase 3: the
+Fireflies view and CHOAM on one router and one identity (CHOAM's genesis casts
+its member to `ControlledIdentifierMember`, `support/GenesisFormation.java:56`);
+that identity made at the first start and read from disk at every later one,
+with its keys, KERL and identifier in the node's directory; four or more
+members; the inputs that say whether a start forms a new world or joins one,
+whether the world has a log and whether the node is a padding member; view
+changes to CHOAM in the order that E6 finds; the address of each member; and the
+list of genesis members with the padding members marked, which the seed needs. A
+deployment on fewer than four machines adds padding members (D9).
+`NodeBootstrap` then starts the node of phase 3, its tick and the operator's
+entry point on a port from the deployment; none of the three is built in phase
+4.
 
 ### After this plan
 
@@ -1913,7 +1915,7 @@ as described above, whatever E4 finds.
 
 ### Required follow-up edits by the owner
 
-This RDR does not edit these files.
+This RDR does not edit these files, nor the bead.
 
 - ADR_001:76-77, proposed wording: "RE-ADD entity to source from snapshot. This
   applies only when both bubbles are in this process. There the total timeout
@@ -1924,6 +1926,8 @@ This RDR does not edit these files.
   (D11). If the owner approves R10 after phase 1, the note says that the section
   describes retired code.
 - ADR_001:207: the same limit on the sentence about the 300 ms total.
+- RDR-020:232-238 (contract C3), a note: part (b), re-homing on a view change,
+  is replaced by the placement map (RDR-025, D15).
 - ADR_001:130 (vote, then two-phase commit) and RDR-020, for entity transfers:
   "Replaced by a CHOAM decision (RDR-025, D4). The vote remains for splits and
   merges until a separate RDR moves them to CHOAM (RDR-025, D14)."
@@ -1937,6 +1941,11 @@ This RDR does not edit these files.
   delivers no application messages.
 - `TECHNICAL_DECISION_MIGRATION_CONSENSUS_ARCHITECTURE.md`: status, replaced by
   this RDR.
+- Bead `Luciferase-ut59r`, rewritten when this RDR is accepted. Three things go:
+  `OptimisticMigratorImpl` in item 1 (R5), "re-home on view change" in item 2
+  (D15), and the two-phase commit wiring in the notes of 2026-12-20 and
+  2026-12-22 (`CrossProcessMigration`, `IdempotencyStore`, the log participant),
+  which is the second path that D1 rules out.
 
 ## Finalization Gate
 
@@ -1946,7 +1955,8 @@ The owner has not ruled on these. Accepting the RDR accepts them.
 
 1. The placement map is seeded once, by the resolver, without the padding
    members, and the first seed in the log wins (D15).
-2. A view change does not alter placement (D15).
+2. A view change does not alter placement (D15). This replaces part (b) of
+   RDR-020's contract C3, which re-homes bubbles on a view change.
 3. An operator's reassignment moves the lost node's bubbles as well as its
    entities. It is the one change of placement here (D10, D12, D15).
 4. A removed entity leaves a tombstone, an undecided removal freezes it, and
