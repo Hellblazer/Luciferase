@@ -16,7 +16,6 @@
  */
 package com.hellblazer.luciferase.lucien.tetree;
 
-import com.hellblazer.luciferase.geometry.MortonCurve;
 import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
@@ -208,20 +207,33 @@ public class RangeHandle {
     }
     
     /**
-     * Estimate the size of this range without iterating.
+     * Estimate the number of tetrahedra in this range without iterating: six for each cell of the level that the closed
+     * bounds meet, a cell they only touch included, and one for the root at level 0. It is never less than
+     * {@link #count()}, and for intersecting tetrahedra never more than six times it.
      *
-     * @return An estimate of the number of tetrahedra
+     * @return the estimate; {@code Long.MAX_VALUE} when it is that or more
      */
     public long estimateSize() {
-        // Calculate based on volume and level
-        int tetLength = (1 << (MortonCurve.MAX_REFINEMENT_LEVEL - level));
-        
-        long xCells = (long) Math.ceil((bounds.maxX() - bounds.minX()) / tetLength);
-        long yCells = (long) Math.ceil((bounds.maxY() - bounds.minY()) / tetLength);
-        long zCells = (long) Math.ceil((bounds.maxZ() - bounds.minZ()) / tetLength);
-        
-        // Each cell has 6 tetrahedra
-        return xCells * yCells * zCells * 6;
+        var cell = (double) Constants.lengthAtLevel(level);
+        var last = (1L << level) - 1;
+        var cells = cellsMet(bounds.minX(), bounds.maxX(), cell, last);
+        var y = cellsMet(bounds.minY(), bounds.maxY(), cell, last);
+        var z = cellsMet(bounds.minZ(), bounds.maxZ(), cell, last);
+        if (level == 0) {
+            return cells * y * z;
+        }
+        for (var factor : new long[] { y, z, 6 }) {
+            cells = factor != 0 && cells > Long.MAX_VALUE / factor ? Long.MAX_VALUE : cells * factor;
+        }
+        return cells;
+    }
+
+    /** How many of the cells 0 to {@code last} along an axis the closed interval meets. */
+    private static long cellsMet(float min, float max, double cell, long last) {
+        // a cell is closed, so one that ends where the interval starts meets it
+        var from = Math.max(0, (long) Math.ceil(min / cell) - 1);
+        var to = Math.min(last, (long) Math.floor(max / cell));
+        return Math.max(0, to - from + 1);
     }
     
     /**
