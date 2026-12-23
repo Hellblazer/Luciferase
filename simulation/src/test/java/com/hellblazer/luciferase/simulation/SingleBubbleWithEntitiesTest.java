@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.animation.VolumeAnimator;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.RealTimeController;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -167,12 +169,19 @@ class SingleBubbleWithEntitiesTest {
      * Test: Controller independence (multiple bubbles).
      *
      * Two controllers run side by side; each keeps its own clocks, and stopping one leaves the other running.
+     * Each also honours its own tick rate, checked on the configured period and on the ticks it delivers for one
+     * simulated second, neither of which depends on the host's scheduler.
      */
     @Test
     @Timeout(60)
     void testMultipleBubbleIndependence() throws InterruptedException {
-        var controller1 = new RealTimeController(UUID.randomUUID(), "bubble-1", 1000);
-        var controller2 = new RealTimeController(UUID.randomUUID(), "bubble-2", 500);
+        var controller1 = new SteppedController("bubble-1", 1000);
+        var controller2 = new SteppedController("bubble-2", 500);
+        assertEquals(1_000_000L, controller1.periodNs(), "1000 Hz");
+        assertEquals(2_000_000L, controller2.periodNs(), "500 Hz");
+        // the ticks due within the second, then the one after which the loop first waits
+        assertEquals(1001, new SteppedController("fast", 1000).ticksInOneSimulatedSecond(), "1000 Hz");
+        assertEquals(501, new SteppedController("slow", 500).ticksInOneSimulatedSecond(), "500 Hz");
 
         try {
             controller1.start();
@@ -221,6 +230,49 @@ class SingleBubbleWithEntitiesTest {
         var ratio = (double) time1 / time2;
         assertTrue(ratio >= 1.5 && ratio <= 2.5,
                  String.format("Expected ~2x ratio for tick rates 1000:500, got %.2f", ratio));
+    }
+
+    /** A controller whose tick period can be read and whose loop can be run over simulated time. */
+    private static final class SteppedController extends RealTimeController {
+        SteppedController(String name, int tickRate) {
+            super(UUID.randomUUID(), name, tickRate);
+        }
+
+        long periodNs() {
+            return tickPeriodNs;
+        }
+
+        /**
+         * Run the tick loop against a clock that reads one second past the start. The loop ticks without waiting
+         * while its deadline is behind the clock; the clock leaves the tick thread interrupted, so the first wait
+         * ends the loop. No real time passes.
+         */
+        long ticksInOneSimulatedSecond() throws InterruptedException {
+            var reads = new AtomicInteger();
+            setClock(new Clock() {
+                @Override
+                public long currentTimeMillis() {
+                    return 0;
+                }
+
+                @Override
+                public long nanoTime() {
+                    if (reads.getAndIncrement() == 0) {
+                        return 0;
+                    }
+                    Thread.currentThread().interrupt();
+                    return TimeUnit.SECONDS.toNanos(1);
+                }
+            });
+            start();
+            try {
+                tickThread.join(10_000);
+                assertFalse(tickThread.isAlive(), getName() + " did not reach a wait");
+                return getSimulationTime();
+            } finally {
+                stop();
+            }
+        }
     }
 
     /** Wait until the running controller has delivered {@code ticks} more ticks. */

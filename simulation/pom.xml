@@ -16,9 +16,11 @@
     <properties>
         <sim.agent.jar>_sim-agent.jar</sim.agent.jar>
         <!-- Surefire forks of this module's tests, the four ci-batch profiles included. It follows
-             test.forks (the root pom's 15, or -Dtest.forks, which maven.yml passes as 4). maven.yml
-             does not set this property, so a pull request can try another count for the simulation
-             batches by changing the value here (Luciferase-8znoq.90). -->
+             test.forks: the root pom's 15, or -Dtest.forks, which maven.yml and weekly-performance.yml
+             pass as 4 and a local build may set lower. maven.yml does not set this property, so a pull
+             request can try another count for the simulation batches by changing the value here. Do not
+             merge such a value: a literal here overrides -Dtest.forks for this module
+             (Luciferase-8znoq.90). -->
         <simulation.forkCount>${test.forks}</simulation.forkCount>
     </properties>
 
