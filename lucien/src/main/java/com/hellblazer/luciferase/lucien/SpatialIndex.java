@@ -112,10 +112,10 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     // ===== Entity Management =====
 
     /**
-     * Find the minimum enclosing node for a volume
+     * The smallest occupied node whose cell holds the whole of the volume's bounding box.
      *
      * @param volume the volume to enclose
-     * @return the minimum enclosing node, or null if not found
+     * @return the node of the finest level whose cell holds the box, or null if no occupied node's cell does
      */
     SpatialNode<Key, ID> enclosing(Spatial volume);
 

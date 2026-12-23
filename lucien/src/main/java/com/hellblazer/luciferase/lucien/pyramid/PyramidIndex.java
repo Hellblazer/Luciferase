@@ -110,22 +110,93 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
         return new SpatialIndex.SpatialNode<>(key, new java.util.HashSet<>());
     }
 
+    /**
+     * The cells do not overlap but the locate descent only approximates a pyramid's shape, so the cells that hold the box
+     * are followed down from the two root pyramids by their exact shapes. A tetrahedron is as far as an inserted key
+     * goes, so its children are not looked at.
+     */
     @Override
     public SpatialIndex.SpatialNode<PyramidKey, ID> enclosing(Spatial volume) {
-        var bounds = getVolumeBounds(volume);
-        if (bounds == null) {
+        var box = getVolumeBounds(volume);
+        if (box == null) {
             return null;
         }
-        var level = findMinimumContainingLevel(bounds);
-        var centerPoint = new Point3f((bounds.minX() + bounds.maxX()) / 2f,
-                                      (bounds.minY() + bounds.maxY()) / 2f,
-                                      (bounds.minZ() + bounds.maxZ()) / 2f);
-        var key = calculateSpatialIndex(centerPoint, level);
-        var node = spatialIndex.get(key);
-        if (node != null && !node.isEmpty()) {
-            return new SpatialIndex.SpatialNode<>(key, new java.util.HashSet<>(node.getEntityIds()));
+        var edge = Constants.lengthAtLevel((byte) 0);
+        if (box.minX() < 0 || box.minY() < 0 || box.minZ() < 0 || box.maxX() > edge || box.maxY() > edge
+        || box.maxZ() > edge) {
+            return null;
         }
-        return null;
+        var finest = findMinimumContainingLevel(box);
+        var found = new ArrayList<PyramidKey>(1);
+        var coordBits = new int[finest + 1];
+        var typeBits = new int[finest + 1];
+        for (var type : new byte[] { Pyramid.TYPE_6, Pyramid.TYPE_7 }) {
+            findFinestHolding(new Pyramid(0, 0, 0, (byte) 0, type), box, coordBits, typeBits, found);
+        }
+        var key = found.isEmpty() ? PyramidKey.getRoot() : found.get(0);
+        var node = spatialIndex.get(key);
+        if (node == null || node.isEmpty()) {
+            return null;
+        }
+        return new SpatialIndex.SpatialNode<>(key, new java.util.HashSet<>(node.getEntityIds()));
+    }
+
+    /**
+     * Leave in {@code found} the key of the finest occupied cell under {@code parent} that holds the box, if it is finer
+     * than the one there. {@code coordBits} and {@code typeBits} hold the path to {@code parent} and are as long as the
+     * finest level looked at.
+     */
+    private void findFinestHolding(Pyramid parent, VolumeBounds box, int[] coordBits, int[] typeBits,
+                                   ArrayList<PyramidKey> found) {
+        var level = parent.level() + 1;
+        if (level >= coordBits.length) {
+            return;
+        }
+        var row = parent.type() - Pyramid.TYPE_6;
+        for (int i = 0; i < TetreeConnectivity.CHILDREN_PER_PYRAMID; i++) {
+            var child = parent.child(i);
+            if (!(child instanceof Pyramid p ? holds(p, box) : holds((Tet) child, box))) {
+                continue;
+            }
+            coordBits[level] = TetreeConnectivity.PYRAMID_PARENT_TO_CHILD_CID[row][i];
+            typeBits[level] = TetreeConnectivity.PYRAMID_PARENT_TO_CHILD_TYPE[row][i];
+            var key = PyramidKey.fromLevels((byte) level, coordBits, typeBits);
+            var node = spatialIndex.get(key);
+            if (node != null && !node.isEmpty() && (found.isEmpty() || found.get(0).getLevel() < level)) {
+                found.clear();
+                found.add(key);
+            }
+            if (child instanceof Pyramid p) {
+                findFinestHolding(p, box, coordBits, typeBits, found);
+            }
+        }
+    }
+
+    /**
+     * Whether the pyramid holds the box. From its anchor, type 6 is 0 &le; z &le; x, y &le; length and type 7 is
+     * 0 &le; x, y &le; z &le; length.
+     */
+    private static boolean holds(Pyramid pyramid, VolumeBounds box) {
+        var length = pyramid.length();
+        double lowX = box.minX() - (double) pyramid.x(), highX = box.maxX() - (double) pyramid.x();
+        double lowY = box.minY() - (double) pyramid.y(), highY = box.maxY() - (double) pyramid.y();
+        double lowZ = box.minZ() - (double) pyramid.z(), highZ = box.maxZ() - (double) pyramid.z();
+        if (pyramid.type() == Pyramid.TYPE_6) {
+            return lowZ >= 0 && highX <= length && highY <= length && highZ <= lowX && highZ <= lowY;
+        }
+        return lowX >= 0 && lowY >= 0 && highZ <= length && highX <= lowZ && highY <= lowZ;
+    }
+
+    /** Whether the tetrahedron holds the box: it is convex, so when it holds every corner. */
+    private static boolean holds(Tet tet, VolumeBounds box) {
+        for (int corner = 0; corner < 8; corner++) {
+            if (!tet.contains12DOP((corner & 1) == 0 ? box.minX() : box.maxX(),
+                                   (corner & 2) == 0 ? box.minY() : box.maxY(),
+                                   (corner & 4) == 0 ? box.minZ() : box.maxZ())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // ===== Abstract geometry methods — Phase-C spatial-index + node-bounds cluster =====

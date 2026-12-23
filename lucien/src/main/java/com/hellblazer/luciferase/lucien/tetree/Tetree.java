@@ -98,20 +98,26 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             return null;
         }
 
-        // Find the minimum level that can contain the volume
-        byte level = findMinimumContainingLevel(bounds);
+        return finestOccupiedHolding(bounds, Tetree::cellHolds);
+    }
 
-        // Find a tetrahedron at that level that contains the volume
-        var centerPoint = new Point3f((bounds.minX() + bounds.maxX()) / 2, (bounds.minY() + bounds.maxY()) / 2,
-                                      (bounds.minZ() + bounds.maxZ()) / 2);
-
-        var tet = locate(centerPoint, level);
-        var key = tet.tmIndex();
-        SpatialNodeImpl<ID> node = spatialIndex.get(key);
-        if (node != null && !node.isEmpty()) {
-            return new SpatialIndex.SpatialNode<>(key, new HashSet<>(node.getEntityIds()));
+    /**
+     * Whether the node's tetrahedron holds the whole of the box: it is convex, so when it holds every corner. The level 0
+     * node is the root cube, which holds any box inside the domain.
+     */
+    private static boolean cellHolds(TetreeKey<?> key, VolumeBounds box) {
+        if (isRootCube(key)) {
+            return true;
         }
-        return null;
+        var tet = Tet.tetrahedron(key);
+        for (int corner = 0; corner < 8; corner++) {
+            if (!tet.contains12DOP((corner & 1) == 0 ? box.minX() : box.maxX(),
+                                   (corner & 2) == 0 ? box.minY() : box.maxY(),
+                                   (corner & 4) == 0 ? box.minZ() : box.maxZ())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override

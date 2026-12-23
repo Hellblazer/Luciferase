@@ -111,19 +111,7 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
         if (bounds == null) {
             return null;
         }
-
-        var level = findMinimumContainingLevel(bounds);
-        var midX = (bounds.minX() + bounds.maxX()) / 2.0f;
-        var midY = (bounds.minY() + bounds.maxY()) / 2.0f;
-        var midZ = (bounds.minZ() + bounds.maxZ()) / 2.0f;
-        var center = new Point3f(midX, midY, midZ);
-
-        var mortonIndex = new MortonKey(Constants.calculateMortonIndex(center, level), level);
-        var node = spatialIndex.get(mortonIndex);
-        if (node != null && !node.isEmpty()) {
-            return new SpatialIndex.SpatialNode<>(mortonIndex, new HashSet<>(node.getEntityIds()));
-        }
-        return null;
+        return finestOccupiedHolding(bounds, (key, box) -> cubeHolds((Spatial.Cube) getNodeBounds(key), box));
     }
 
     // ===== cells(Q) Algorithm - Core Innovation =====

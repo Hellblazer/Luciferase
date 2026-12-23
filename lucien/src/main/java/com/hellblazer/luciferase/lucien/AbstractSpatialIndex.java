@@ -48,6 +48,7 @@ import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.BiPredicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import com.hellblazer.luciferase.common.time.Clock;
@@ -2219,18 +2220,54 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * Find minimum containing level for bounds
+     * The finest level, up to the index's depth, whose cells are at least as wide as the bounds in every axis: no finer
+     * cell can hold them. 0 when even the root cell is narrower.
      */
     protected byte findMinimumContainingLevel(VolumeBounds bounds) {
         var maxExtent = bounds.maxExtent();
-
-        // Find the level where cell size >= maxExtent
-        for (var level = (byte) 0; level <= maxDepth; level++) {
+        for (var level = maxDepth; level > 0; level--) {
             if (getCellSizeAtLevel(level) >= maxExtent) {
                 return level;
             }
         }
-        return maxDepth;
+        return 0;
+    }
+
+    /**
+     * The finest occupied node whose cell holds the box, for an index whose cells of one level do not overlap: from the
+     * finest level that can hold the box up to the root, only the cell at the box's centre can.
+     *
+     * @param box   the bounds to hold
+     * @param holds whether the node's cell holds the whole of the box
+     * @return the node, or null when the box leaves the domain or no occupied node's cell holds it
+     */
+    protected SpatialIndex.SpatialNode<Key, ID> finestOccupiedHolding(VolumeBounds box,
+                                                                     BiPredicate<Key, VolumeBounds> holds) {
+        var size = getCellSizeAtLevel((byte) 0);
+        if (box.minX() < 0 || box.minY() < 0 || box.minZ() < 0 || box.maxX() > size || box.maxY() > size
+        || box.maxZ() > size) {
+            return null;
+        }
+        // a flat box on the far face of the domain has its centre there, which is in no cell
+        var last = Math.nextDown(size);
+        var centre = new Point3f(Math.min((box.minX() + box.maxX()) / 2, last),
+                                 Math.min((box.minY() + box.maxY()) / 2, last),
+                                 Math.min((box.minZ() + box.maxZ()) / 2, last));
+        for (int level = findMinimumContainingLevel(box); level >= 0; level--) {
+            var key = calculateSpatialIndex(centre, (byte) level);
+            var node = spatialIndex.get(key);
+            if (node != null && !node.isEmpty() && holds.test(key, box)) {
+                return new SpatialIndex.SpatialNode<>(key, new HashSet<>(node.getEntityIds()));
+            }
+        }
+        return null;
+    }
+
+    /** Whether the cube holds the whole of the box. */
+    protected static boolean cubeHolds(Spatial.Cube cube, VolumeBounds box) {
+        return box.minX() >= cube.originX() && box.minY() >= cube.originY() && box.minZ() >= cube.originZ()
+        && box.maxX() <= cube.originX() + cube.extent() && box.maxY() <= cube.originY() + cube.extent()
+        && box.maxZ() <= cube.originZ() + cube.extent();
     }
 
     /**
