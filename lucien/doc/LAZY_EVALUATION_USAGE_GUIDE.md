@@ -12,7 +12,7 @@ The tetree package has lazy ways to walk large sets of TetreeKey values without 
 
 ### 1. LazyRangeIterator
 
-`LazyRangeIterator` is a public class that implements `Iterator<TetreeKey<? extends TetreeKey<?>>>`. It walks the keys from a start tetrahedron to an end tetrahedron, both at the same level. Its state is a fixed set of fields (start, end, level, current tetrahedron and a flag), so its memory does not grow with the number of keys. The constructor throws `IllegalArgumentException` if the two tetrahedra are at different levels.
+`LazyRangeIterator` is a public class that implements `Iterator<TetreeKey<? extends TetreeKey<?>>>`. It gives the keys from a start tetrahedron to an end tetrahedron, both at the same level and both included, in `TetreeKey.compareTo` order, by descent from the six root tetrahedra. It holds the two ends' ancestors and at most a few cells per level, so its memory does not grow with the number of keys. The constructor throws `IllegalArgumentException` if the two tetrahedra are at different levels.
 
 ```java
 byte level = 10;
@@ -29,7 +29,9 @@ while (iterator.hasNext()) {
 }
 ```
 
-`estimateSize()` returns the number of keys in the range without walking it.
+`estimateSize()` returns the number of keys still to come without walking them, or `Long.MAX_VALUE` when there are that many or more.
+
+`LazySFCRangeStream.stream(handle)` gives the keys of a `RangeHandle` one at a time, and `streamMultiple(handles)` gives the keys of several handles, each once.
 
 ### 2. RangeHandle
 
@@ -152,9 +154,11 @@ RangeHandle[] parts = handle.split(4);
 Arrays.stream(parts).parallel().forEach(part -> part.stream().forEach(this::processKey));
 ```
 
+Parts of a range of intersecting tetrahedra share those a cut goes through; `LazySFCRangeStream.streamMultiple` gives each once.
+
 ## Memory
 
-- `LazyRangeIterator` keeps a fixed set of fields. Its memory does not depend on the number of keys in the range.
+- `LazyRangeIterator` holds a few cells per level. Its memory does not depend on the number of keys in the range.
 - Collecting a stream into a `List` costs memory in proportion to the number of keys.
 
 The tree contains no benchmark for these classes, so the tree does not record a speed or memory figure for them. Measure a workload before you choose a strategy.

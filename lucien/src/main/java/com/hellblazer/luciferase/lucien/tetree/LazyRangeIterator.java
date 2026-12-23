@@ -16,26 +16,35 @@
  */
 package com.hellblazer.luciferase.lucien.tetree;
 
-import com.hellblazer.luciferase.geometry.MortonCurve;
 
+import java.math.BigInteger;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Iterator;
+import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 
 /**
- * A lazy iterator that generates TetreeKeys on-demand for a spatial range.
- * This avoids materializing all keys in memory and supports early termination.
+ * The keys from one tetrahedron of a level to another, in the order of {@link TetreeKey#compareTo}, one at a time and
+ * without building them beforehand. The walk is a descent from the six root tetrahedra that takes each cell's children
+ * in key order and leaves out the subtrees outside the range, so its memory does not grow with the range.
  *
  * @author hal.hildebrand
  */
 public class LazyRangeIterator implements Iterator<TetreeKey<? extends TetreeKey<?>>> {
-    
-    private final Tet startTet;
-    private final Tet endTet;
-    private final byte level;
-    private Tet currentTet;
-    private boolean hasNext;
-    
+
+    private static final Comparator<Tet> BY_KEY  = (a, b) -> compare(a.tmIndex(), b.tmIndex());
+    private static final BigInteger      CEILING = BigInteger.valueOf(Long.MAX_VALUE);
+
+    private final ArrayDeque<Tet> pending = new ArrayDeque<>();
+    private final Tet[]           from;
+    private final Tet[]           to;
+    private final byte            level;
+    private       Tet             following;
+    private       long            remaining;
+
     /**
      * Create a lazy range iterator.
      *
@@ -45,109 +54,119 @@ public class LazyRangeIterator implements Iterator<TetreeKey<? extends TetreeKey
     public LazyRangeIterator(Tet startTet, Tet endTet) {
         Objects.requireNonNull(startTet, "Start tetrahedron cannot be null");
         Objects.requireNonNull(endTet, "End tetrahedron cannot be null");
-        
+
         if (startTet.l != endTet.l) {
             throw new IllegalArgumentException("Start and end tetrahedra must be at the same level");
         }
-        
-        this.startTet = startTet;
-        this.endTet = endTet;
+
         this.level = startTet.l;
-        this.currentTet = startTet;
-        this.hasNext = true;
-        
-        // Check if range is valid
-        if (startTet.tmIndex().compareTo(endTet.tmIndex()) > 0) {
-            this.hasNext = false;
+        this.from = lineage(startTet);
+        this.to = lineage(endTet);
+        if (compare(startTet.tmIndex(), endTet.tmIndex()) > 0) {
+            return;
         }
+        if (level == 0) {
+            following = startTet;
+            remaining = 1;
+            return;
+        }
+        var count = rank(to).subtract(rank(from)).add(BigInteger.ONE);
+        remaining = count.min(CEILING).longValue();
+        push(levelOne());
+        following = descend();
     }
-    
+
     @Override
     public boolean hasNext() {
-        return hasNext;
+        return following != null;
     }
-    
+
     @Override
     public TetreeKey<? extends TetreeKey<?>> next() {
-        if (!hasNext) {
+        if (following == null) {
             throw new NoSuchElementException("No more elements in range");
         }
-        
-        TetreeKey<? extends TetreeKey<?>> result = currentTet.tmIndex();
-        
-        // Check if we've reached the end
-        if (currentTet.equals(endTet)) {
-            hasNext = false;
-        } else {
-            // Advance to next tetrahedron in SFC order
-            currentTet = findNextTet(currentTet);
-            if (currentTet == null || currentTet.tmIndex().compareTo(endTet.tmIndex()) > 0) {
-                hasNext = false;
-            }
+        var result = following.tmIndex();
+        following = descend();
+        if (remaining != Long.MAX_VALUE) {
+            remaining--;
         }
-        
         return result;
     }
-    
+
     /**
-     * Find the next tetrahedron in SFC order at the same level.
-     * This uses the spatial structure to navigate without computing all intermediate keys.
-     */
-    private Tet findNextTet(Tet current) {
-        // Strategy: Use the tetrahedral grid structure to find the next cell
-        // We iterate through the 6 types at the current position, then move to the next grid cell
-        
-        if (current.type < 5) {
-            // Next type at same position
-            return new Tet(current.x, current.y, current.z, current.l, (byte)(current.type + 1));
-        }
-        
-        // Need to move to next grid cell
-        int cellSize = current.length();
-        int maxCoord = (1 << MortonCurve.MAX_REFINEMENT_LEVEL);
-        
-        // Try next cell in X direction
-        if (current.x + cellSize < maxCoord) {
-            return new Tet(current.x + cellSize, current.y, current.z, current.l, (byte)0);
-        }
-        
-        // Wrap X, increment Y
-        if (current.y + cellSize < maxCoord) {
-            return new Tet(0, current.y + cellSize, current.z, current.l, (byte)0);
-        }
-        
-        // Wrap X and Y, increment Z
-        if (current.z + cellSize < maxCoord) {
-            return new Tet(0, 0, current.z + cellSize, current.l, (byte)0);
-        }
-        
-        // Reached end of space at this level
-        return null;
-    }
-    
-    /**
-     * Estimate the number of elements in this range without iterating.
-     * This is an approximation based on grid positions.
+     * The number of keys still to come, without walking them; {@code Long.MAX_VALUE} when there are that many or more.
      */
     public long estimateSize() {
-        if (!hasNext) {
-            return 0;
+        return remaining;
+    }
+
+    /** The next tetrahedron of the range's level, or null when there is none. */
+    private Tet descend() {
+        for (var tet = pending.pollLast(); tet != null; tet = pending.pollLast()) {
+            var key = tet.tmIndex();
+            if (compare(key, from[tet.l - 1].tmIndex()) < 0 || compare(key, to[tet.l - 1].tmIndex()) > 0) {
+                continue;
+            }
+            if (tet.l == level) {
+                return tet;
+            }
+            push(children(tet));
         }
-        
-        int cellSize = startTet.length();
-        
-        // Calculate grid coordinates
-        long startX = startTet.x / cellSize;
-        long startY = startTet.y / cellSize;
-        long startZ = startTet.z / cellSize;
-        long endX = endTet.x / cellSize;
-        long endY = endTet.y / cellSize;
-        long endZ = endTet.z / cellSize;
-        
-        // Estimate based on grid cells
-        long cellCount = ((endX - startX + 1) * (endY - startY + 1) * (endZ - startZ + 1));
-        
-        // Each cell has 6 tetrahedra
-        return cellCount * 6;
+        return null;
+    }
+
+    /** The last pushed is the first taken. */
+    private void push(List<Tet> ascending) {
+        for (var i = ascending.size() - 1; i >= 0; i--) {
+            pending.addLast(ascending.get(i));
+        }
+    }
+
+    private static List<Tet> children(Tet tet) {
+        var children = new ArrayList<Tet>(TetreeConnectivity.CHILDREN_PER_TET);
+        for (var child = 0; child < TetreeConnectivity.CHILDREN_PER_TET; child++) {
+            children.add(tet.child(child));
+        }
+        children.sort(BY_KEY);
+        return children;
+    }
+
+    /** The children of the six roots. */
+    private static List<Tet> levelOne() {
+        var tets = new ArrayList<Tet>();
+        for (var type = 0; type < 6; type++) {
+            tets.addAll(children(Tet.rootTetrahedron((byte) type)));
+        }
+        tets.sort(BY_KEY);
+        return tets;
+    }
+
+    /** The tetrahedron's ancestors from level 1 down to itself. */
+    private static Tet[] lineage(Tet tet) {
+        var lineage = new Tet[tet.l];
+        for (var i = tet.l - 1; i >= 0; i--) {
+            lineage[i] = i == tet.l - 1 ? tet : lineage[i + 1].parent();
+        }
+        return lineage;
+    }
+
+    /** How many tetrahedra of its level come before the one this lineage ends in. */
+    private static BigInteger rank(Tet[] lineage) {
+        var rank = BigInteger.ZERO;
+        for (var i = 0; i < lineage.length; i++) {
+            var siblings = i == 0 ? levelOne() : children(lineage[i - 1]);
+            var index = 0;
+            while (compare(siblings.get(index).tmIndex(), lineage[i].tmIndex()) != 0) {
+                index++;
+            }
+            rank = rank.shiftLeft(3).add(BigInteger.valueOf(index));
+        }
+        return rank;
+    }
+
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    private static int compare(TetreeKey a, TetreeKey b) {
+        return a.compareTo(b);
     }
 }
