@@ -312,7 +312,7 @@ implements SpatialIndex<Key, ID, Content>,
         try {
             // Must collect results inside lock to avoid concurrent modification
             var results = boundingCandidates(bounds).filter(
-            entry -> doesNodeIntersectVolume(entry.getKey(), volume)).map(
+            entry -> isInBounding(entry.getKey(), entry.getValue(), volume, bounds)).map(
             entry -> new SpatialIndex.SpatialNode<Key, ID>(entry.getKey(),
                                                            new HashSet<>(entry.getValue().getEntityIds()))).toList();
             return results.stream();
@@ -2854,6 +2854,31 @@ implements SpatialIndex<Key, ID, Content>,
      */
     protected Stream<Map.Entry<Key, SpatialNodeImpl<ID>>> boundingCandidates(VolumeBounds box) {
         return spatialRangeQuery(box, true);
+    }
+
+    /** Whether {@link #bounding} reports the node, one of its candidates, for the volume, given the volume's box. */
+    protected boolean isInBounding(Key key, SpatialNodeImpl<ID> node, Spatial volume, VolumeBounds box) {
+        return doesNodeIntersectVolume(key, volume);
+    }
+
+    /** Whether an entity of the node reaches into the closed box: its bounds, or with none its position. */
+    protected boolean holdsAnyIn(SpatialNodeImpl<ID> node, VolumeBounds box) {
+        for (var id : node.getEntityIds()) {
+            var bounds = entityManager.getEntityBounds(id);
+            if (bounds != null) {
+                if (bounds.getMinX() <= box.maxX() && bounds.getMaxX() >= box.minX() && bounds.getMinY() <= box.maxY()
+                && bounds.getMaxY() >= box.minY() && bounds.getMinZ() <= box.maxZ() && bounds.getMaxZ() >= box.minZ()) {
+                    return true;
+                }
+                continue;
+            }
+            var p = entityManager.getEntityPosition(id);
+            if (p != null && p.x >= box.minX() && p.x <= box.maxX() && p.y >= box.minY() && p.y <= box.maxY()
+            && p.z >= box.minZ() && p.z <= box.maxZ()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Whether the cell meets or touches the box. */

@@ -488,6 +488,13 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
         }
     }
 
+    /** A query cube takes the cells it overlaps, and those it only touches that hold something in it. */
+    @Override
+    protected boolean isInBounding(MortonKey key, SpatialNodeImpl<ID> node, Spatial volume, VolumeBounds box) {
+        return super.isInBounding(key, node, volume, box)
+        || volume instanceof Spatial.Cube && isCubeMeeting((Spatial.Cube) getNodeBounds(key), box) && holdsAnyIn(node, box);
+    }
+
     @Override
     protected boolean isNodeContainedInVolume(MortonKey mortonIndex, Spatial volume) {
         var nodeBounds = getNodeBounds(mortonIndex);
