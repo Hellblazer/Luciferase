@@ -2341,23 +2341,37 @@ public class Tet implements Spatial.aabt, HybridElement {
         || bounds.minZ() > cube) {
             return Stream.empty();
         }
-        return StreamSupport.stream(new KeysMeeting(bounds, tested), false);
+        return StreamSupport.stream(new KeysMeeting(bounds, 0, Constants.getMaxRefinementLevel(), tested), false);
+    }
+
+    /** As {@link #keysMeeting(VolumeBounds)}, the keys of one level only. */
+    static Stream<TetreeKey<?>> keysMeeting(VolumeBounds bounds, byte level) {
+        var cube = Constants.lengthAtLevel((byte) 0);
+        if (bounds.maxX() < 0 || bounds.maxY() < 0 || bounds.maxZ() < 0 || bounds.minX() > cube || bounds.minY() > cube
+        || bounds.minZ() > cube) {
+            return Stream.empty();
+        }
+        return StreamSupport.stream(new KeysMeeting(bounds, level, level, tet -> {
+        }), false);
     }
 
     /**
-     * One depth-first descent for each level. A spliterator of its own, because a stream of nested {@code flatMap}s
-     * holds a whole inner stream at once when it is read one element at a time.
+     * One depth-first descent for each level from the first to the last. A spliterator of its own, because a stream of
+     * nested {@code flatMap}s holds a whole inner stream at once when it is read one element at a time.
      */
     private static final class KeysMeeting extends Spliterators.AbstractSpliterator<TetreeKey<?>> {
         private final VolumeBounds    bounds;
         private final Consumer<Tet>   tested;
         private final ArrayDeque<Tet> pending = new ArrayDeque<>();
-        private       int             level   = -1;
+        private final int             last;
+        private       int             level;
 
-        private KeysMeeting(VolumeBounds bounds, Consumer<Tet> tested) {
+        private KeysMeeting(VolumeBounds bounds, int first, int last, Consumer<Tet> tested) {
             super(Long.MAX_VALUE, Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.NONNULL);
             this.bounds = bounds;
             this.tested = tested;
+            this.level = first - 1;
+            this.last = last;
         }
 
         @Override
@@ -2365,7 +2379,7 @@ public class Tet implements Spatial.aabt, HybridElement {
             while (true) {
                 var tet = pending.pollLast();
                 if (tet == null) {
-                    if (level == Constants.getMaxRefinementLevel()) {
+                    if (level == last) {
                         return false;
                     }
                     level++;

@@ -17,12 +17,11 @@
 package com.hellblazer.luciferase.lucien.tetree;
 
 import com.hellblazer.luciferase.geometry.MortonCurve;
+import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
 
-import java.util.ArrayList;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Objects;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
@@ -43,15 +42,19 @@ public class RangeHandle {
     /**
      * Create a range handle for the given spatial bounds.
      *
-     * @param rootTet The root tetrahedron context
+     * @param rootTet The root tetrahedron context; the query is over the whole domain whichever it is
      * @param bounds The spatial bounds of the range
      * @param includeIntersecting Whether to include intersecting tetrahedra
-     * @param level The target level for the query
+     * @param level The level of the tetrahedra, 0 to 21
+     * @throws IllegalArgumentException if the level is out of that range
      */
     public RangeHandle(Tet rootTet, VolumeBounds bounds, boolean includeIntersecting, byte level) {
         this.rootTet = Objects.requireNonNull(rootTet, "Root tetrahedron cannot be null");
         this.bounds = Objects.requireNonNull(bounds, "Bounds cannot be null");
         this.includeIntersecting = includeIntersecting;
+        if (level < 0 || level > Constants.getMaxRefinementLevel()) {
+            throw new IllegalArgumentException("Level out of range: " + level);
+        }
         this.level = level;
     }
     
@@ -103,7 +106,7 @@ public class RangeHandle {
     }
     
     /**
-     * Get the first tetrahedron in SFC order from this range.
+     * Get the first tetrahedron of {@link #stream()}.
      *
      * @return The first key, or null if range is empty
      */
@@ -112,106 +115,31 @@ public class RangeHandle {
     }
     
     /**
-     * Get a lazy stream of all tetrahedra in this range.
+     * The tetrahedra of this handle's level, over the whole domain, that meet the bounds, or with
+     * {@code includeIntersecting} false those that lie inside them. Both are closed: a tetrahedron that touches the
+     * bounds meets them. At level 0 the root's key stands for the whole cube.
      *
-     * @return A lazy stream of TetreeKeys
+     * @return a lazy stream of their keys, depth first from the root tetrahedra, which is not SFC order
      */
     public Stream<TetreeKey<? extends TetreeKey<?>>> stream() {
-        // Create a simple bounding box volume for the query
-        var volume = new BoundingBox(bounds);
-        
-        // Use the public boundedBy method for contained tetrahedra
-        // or create a custom implementation for intersecting ones
-        if (includeIntersecting) {
-            // For intersecting, we need to implement custom logic
-            // since there's no public intersecting method that returns a stream
-            return streamIntersecting();
-        } else {
-            return rootTet.boundedBy(volume);
-        }
+        Stream<TetreeKey<? extends TetreeKey<?>>> meeting = Tet.keysMeeting(bounds, level).map(key -> key);
+        return includeIntersecting ? meeting : meeting.filter(this::isInside);
     }
-    
-    /**
-     * Stream tetrahedra that intersect the bounds.
-     */
-    private Stream<TetreeKey<? extends TetreeKey<?>>> streamIntersecting() {
-        // Simple implementation: check all tetrahedra at the target level
-        // In practice, this would use spatial indexing for efficiency
-        int cellSize = (1 << (MortonCurve.MAX_REFINEMENT_LEVEL - level));
-        
-        List<TetreeKey<? extends TetreeKey<?>>> results = new ArrayList<>();
-        
-        // Iterate through grid cells that could intersect
-        for (int x = (int)(bounds.minX() / cellSize) * cellSize; 
-             x <= bounds.maxX(); 
-             x += cellSize) {
-            for (int y = (int)(bounds.minY() / cellSize) * cellSize; 
-                 y <= bounds.maxY(); 
-                 y += cellSize) {
-                for (int z = (int)(bounds.minZ() / cellSize) * cellSize; 
-                     z <= bounds.maxZ(); 
-                     z += cellSize) {
-                    // Check all 6 tetrahedra in this cell
-                    for (byte type = 0; type < 6; type++) {
-                        var tet = new Tet(x, y, z, level, type);
-                        if (tetrahedronIntersectsBounds(tet)) {
-                            results.add(tet.tmIndex());
-                        }
-                    }
-                }
+
+    private boolean isInside(TetreeKey<?> key) {
+        if (key.getLevel() == 0) {
+            var top = Constants.lengthAtLevel((byte) 0);
+            return bounds.minX() <= 0 && bounds.minY() <= 0 && bounds.minZ() <= 0 && bounds.maxX() >= top
+            && bounds.maxY() >= top && bounds.maxZ() >= top;
+        }
+        // a tetrahedron is in the box when its vertices are
+        for (var v : Tet.tetrahedron(key).coordinates()) {
+            if (v.x < bounds.minX() || v.x > bounds.maxX() || v.y < bounds.minY() || v.y > bounds.maxY()
+            || v.z < bounds.minZ() || v.z > bounds.maxZ()) {
+                return false;
             }
         }
-        
-        return results.stream();
-    }
-    
-    /**
-     * Check if a tetrahedron intersects the bounds.
-     */
-    private boolean tetrahedronIntersectsBounds(Tet tet) {
-        // Simple AABB check for now
-        var vertices = tet.coordinates();
-        
-        // Check if any vertex is inside bounds
-        for (var v : vertices) {
-            if (v.x >= bounds.minX() && v.x <= bounds.maxX() &&
-                v.y >= bounds.minY() && v.y <= bounds.maxY() &&
-                v.z >= bounds.minZ() && v.z <= bounds.maxZ()) {
-                return true;
-            }
-        }
-        
-        // More sophisticated intersection tests would go here
-        return false;
-    }
-    
-    /**
-     * Simple bounding box implementation of Spatial interface.
-     */
-    private static class BoundingBox implements Spatial {
-        private final VolumeBounds bounds;
-        
-        BoundingBox(VolumeBounds bounds) {
-            this.bounds = bounds;
-        }
-        
-        @Override
-        public boolean containedBy(Spatial.aabt bounds) {
-            // Check if this bounding box is completely contained within the given aabt bounds
-            var vb = bounds.toVolumeBounds();
-            return this.bounds.minX() >= vb.minX() && this.bounds.maxX() <= vb.maxX()
-                   && this.bounds.minY() >= vb.minY() && this.bounds.maxY() <= vb.maxY()
-                   && this.bounds.minZ() >= vb.minZ() && this.bounds.maxZ() <= vb.maxZ();
-        }
-        
-        @Override
-        public boolean intersects(float originX, float originY, float originZ, 
-                                 float extentX, float extentY, float extentZ) {
-            // AABB intersection test
-            return !(bounds.maxX() < originX || bounds.minX() > extentX ||
-                    bounds.maxY() < originY || bounds.minY() > extentY ||
-                    bounds.maxZ() < originZ || bounds.minZ() > extentZ);
-        }
+        return true;
     }
     
     /**
@@ -224,7 +152,9 @@ public class RangeHandle {
     }
     
     /**
-     * Split this range handle into multiple handles for parallel processing.
+     * Split this range handle into multiple handles for parallel processing, by cutting the bounds across their
+     * longest side. With intersecting tetrahedra the parts together meet what the whole meets, and a tetrahedron at a
+     * cut is met by both its sides. Without them, a tetrahedron that crosses a cut is in neither part.
      *
      * @param parts The number of parts to split into
      * @return An array of range handles
@@ -248,8 +178,8 @@ public class RangeHandle {
             for (int i = 0; i < parts; i++) {
                 float minX = bounds.minX() + i * step;
                 float maxX = (i == parts - 1) ? bounds.maxX() : bounds.minX() + (i + 1) * step;
-                var subBounds = new VolumeBounds(minX, maxX, bounds.minY(), bounds.maxY(), 
-                                               bounds.minZ(), bounds.maxZ());
+                var subBounds = new VolumeBounds(minX, bounds.minY(), bounds.minZ(), maxX, bounds.maxY(),
+                                               bounds.maxZ());
                 handles[i] = new RangeHandle(rootTet, subBounds, includeIntersecting, level);
             }
         } else if (yRange >= zRange) {
@@ -258,8 +188,8 @@ public class RangeHandle {
             for (int i = 0; i < parts; i++) {
                 float minY = bounds.minY() + i * step;
                 float maxY = (i == parts - 1) ? bounds.maxY() : bounds.minY() + (i + 1) * step;
-                var subBounds = new VolumeBounds(bounds.minX(), bounds.maxX(), minY, maxY,
-                                               bounds.minZ(), bounds.maxZ());
+                var subBounds = new VolumeBounds(bounds.minX(), minY, bounds.minZ(), bounds.maxX(), maxY,
+                                               bounds.maxZ());
                 handles[i] = new RangeHandle(rootTet, subBounds, includeIntersecting, level);
             }
         } else {
@@ -268,8 +198,8 @@ public class RangeHandle {
             for (int i = 0; i < parts; i++) {
                 float minZ = bounds.minZ() + i * step;
                 float maxZ = (i == parts - 1) ? bounds.maxZ() : bounds.minZ() + (i + 1) * step;
-                var subBounds = new VolumeBounds(bounds.minX(), bounds.maxX(), bounds.minY(), bounds.maxY(),
-                                               minZ, maxZ);
+                var subBounds = new VolumeBounds(bounds.minX(), bounds.minY(), minZ, bounds.maxX(), bounds.maxY(),
+                                               maxZ);
                 handles[i] = new RangeHandle(rootTet, subBounds, includeIntersecting, level);
             }
         }

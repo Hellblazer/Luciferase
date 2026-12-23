@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * <p>Test organisation:
  * <ol>
  *   <li>Callsites 1-6 – {@code containedBy(aabt)} for each concrete {@link Spatial} implementor</li>
- *   <li>Callsite 7  – {@code RangeHandle.BoundingBox.containedBy} (tested indirectly)</li>
+ *   <li>Callsite 7  – a {@code RangeHandle} query of contained tetrahedra</li>
  *   <li>Callsite 8  – {@code VolumeBounds.from(aabt)} switch branch</li>
  *   <li>Callsite 9  – {@code Spatial.default intersects(aabt)}</li>
  *   <li>Simplex stubs – {@code containedBy} and {@code intersects} currently return false unconditionally</li>
@@ -216,8 +216,7 @@ public class SealedInterfaceMigrationTest {
     }
 
     // -----------------------------------------------------------------------
-    // Callsite 7 – RangeHandle.BoundingBox.containedBy(aabt)
-    // Tested indirectly: a range query with includeIntersecting=false uses BoundingBox.containedBy
+    // Callsite 7 – a RangeHandle query with includeIntersecting=false; RangeHandleTest checks what it returns
     // -----------------------------------------------------------------------
 
     @Test
@@ -226,7 +225,6 @@ public class SealedInterfaceMigrationTest {
         var rootTet = new Tet(0, 0, 0, (byte) 0, (byte) 0);
         var bounds = new VolumeBounds(100f, 100f, 100f, 200f, 200f, 200f);
         var handle = new RangeHandle(rootTet, bounds, false, (byte) 10);
-        // The stream call exercises BoundingBox.containedBy(aabt) via Tet.boundedBy
         assertNotNull(handle.stream(), "RangeHandle stream should not be null");
         // We cannot assert count because boundedBy depends on actual tet distribution,
         // but we verify no exception is thrown
