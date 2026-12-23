@@ -110,9 +110,9 @@ jobs:
           REPORT_LABEL: javafx
           REPORT_GLOB: portal/target/surefire-reports/TEST-*.xml
           FAIL_ON_TEST_FAILURE: 'true'
-          EXACT_EXECUTED_TESTS: '42'
-          MIN_EXECUTED_TESTS: '42'
-          MIN_REPORT_FILES: '10'
+          EXACT_EXECUTED_TESTS: '49'
+          MIN_EXECUTED_TESTS: '49'
+          MIN_REPORT_FILES: '12'
         run: python3 -I scripts/weekly_report_summary.py
 
       - name: Upload the reports and the log

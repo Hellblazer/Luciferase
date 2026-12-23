@@ -18,7 +18,7 @@ Every entry has a `decision` that says why the test may stay out of CI. It start
 
 ## The `javafx` tag
 
-A `@Tag("javafx")` is not one of the gates above and is not in the inventory: `maven.yml` excludes the tag from portal, and `.github/workflows/weekly-javafx.yml` runs those tests weekly on hellmini with the native toolkit. The portal entries of the inventory (`@RequiresJavaFX`, `@DisabledIfEnvironmentVariable(named = "CI")`) are not tagged, so that job does not run them.
+A `@Tag("javafx")` is not one of the gates above and is not in the inventory: `maven.yml` excludes the tag from portal, and `.github/workflows/weekly-javafx.yml` runs those tests weekly on hellmini with the native toolkit. `ViewportControllerTest` and `MetricsIntegrationTest` are tagged and also in the inventory: that job's `CI: 'false'` lifts their `@DisabledIfEnvironmentVariable(named = "CI")`, which still holds everywhere `CI=true`, the weekly performance run included.
 
 ## Inventory and its check
 

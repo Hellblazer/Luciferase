@@ -28,7 +28,9 @@ import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.testfx.framework.junit5.ApplicationExtension;
 import org.testfx.framework.junit5.Start;
+import org.testfx.util.WaitForAsyncUtils;
 
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -45,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
+@Tag("javafx")
 @ExtendWith(ApplicationExtension.class)
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
         disabledReason = "Requires JavaFX display not available in CI")
@@ -53,6 +56,20 @@ class MetricsIntegrationTest {
     private TestMetricsSource metricsSource;
     private ViewportController controller;
     private Scene scene;
+
+    /** Hang guard for the FX thread and for the overlay's 500 ms update; not a performance bound. */
+    private static final long HANG_GUARD_SECONDS = 60;
+
+    /** Runs on the FX thread and returns the result; what it throws there is thrown here. */
+    private static <T> T onFx(Callable<T> call) throws Exception {
+        return WaitForAsyncUtils.asyncFx(call).get(HANG_GUARD_SECONDS, TimeUnit.SECONDS);
+    }
+
+    /** Waits until the condition, evaluated on the FX thread, holds. */
+    private static void awaitOnFx(String what, Callable<Boolean> condition) {
+        assertDoesNotThrow(() -> WaitForAsyncUtils.waitFor(HANG_GUARD_SECONDS, TimeUnit.SECONDS,
+                                                           () -> onFx(condition)), what);
+    }
 
     /**
      * Test metrics source that simulates a renderer collecting metrics.
@@ -107,29 +124,19 @@ class MetricsIntegrationTest {
      * Simulates render loop recording metrics and verifies they reach the overlay.
      */
     @Test
-    void testMetricsCollectionDuringRender() throws InterruptedException {
+    void testMetricsCollectionDuringRender() throws Exception {
         // Given: Controller is started
-        var startLatch = new CountDownLatch(1);
-        Platform.runLater(() -> {
-            controller.start();
-            startLatch.countDown();
-        });
-        assertTrue(startLatch.await(2, TimeUnit.SECONDS), "Controller should start");
+        WaitForAsyncUtils.asyncFx(controller::start).get(HANG_GUARD_SECONDS, TimeUnit.SECONDS);
 
         // When: Simulating render loop recording metrics
         for (int i = 0; i < 5; i++) {
             metricsSource.recordFrame(10);  // 10 dispatches per frame
-            Thread.sleep(2);  // Small delay between frames
         }
 
-        // Then: Snapshot should contain recorded metrics
-        var snapshot = metricsSource.get();
-        assertNotNull(snapshot, "Snapshot should not be null");
-        assertTrue(snapshot.avgFrameTimeMs() > 0, "Frame time should be recorded");
-        assertEquals(50, snapshot.dispatch().totalDispatches(), "Should have 5 frames * 10 dispatches");
-
-        // Verify overlay exists and is wired
-        assertNotNull(controller.getOverlay(), "Overlay should exist");
+        // Then: The overlay comes to show all five frames' dispatches
+        var stats = controller.getOverlay().getStats();
+        awaitOnFx("The overlay never showed 5 frames * 10 dispatches",
+                  () -> stats.getCurrentMetrics() != null && stats.getCurrentMetrics().totalDispatches() == 50);
         assertTrue(controller.isRunning(), "Controller should be running");
     }
 
@@ -138,32 +145,22 @@ class MetricsIntegrationTest {
      * Verifies that overlay components are updated with metrics data.
      */
     @Test
-    void testOverlayDisplaysMetrics() throws InterruptedException {
-        // Given: Controller is started and metrics are recorded
-        var startLatch = new CountDownLatch(1);
-        Platform.runLater(() -> {
-            controller.start();
-            startLatch.countDown();
-        });
-
-        assertTrue(startLatch.await(2, TimeUnit.SECONDS), "Setup should complete");
-
-        // Record some metrics
+    void testOverlayDisplaysMetrics() throws Exception {
+        // Given: Metrics are recorded and the controller is started
         metricsSource.recordFrame(10);
+        WaitForAsyncUtils.asyncFx(controller::start).get(HANG_GUARD_SECONDS, TimeUnit.SECONDS);
 
-        // When: Waiting for overlay update cycle (500ms + buffer)
-        Thread.sleep(700);
-
-        // Then: Overlay should be displaying metrics
+        // When: The overlay has had an update
         var overlay = controller.getOverlay();
-        assertNotNull(overlay, "Overlay should exist");
-        assertTrue(overlay.isVisible(), "Overlay should be visible");
+        awaitOnFx("The overlay never showed any metrics", () -> overlay.getStats().getCurrentMetrics() != null);
 
-        // Verify child components exist
-        assertNotNull(overlay.getHeatmap(), "Heatmap should exist");
-        assertNotNull(overlay.getStats(), "Stats should exist");
-        assertNotNull(overlay.getFrameTime(), "Frame time should exist");
-        assertNotNull(overlay.getMemory(), "Memory should exist");
+        // Then: Each component shows the source's figures
+        var expected = metricsSource.get();
+        assertEquals(expected.dispatch(), onFx(() -> overlay.getStats().getCurrentMetrics()), "Dispatch figures");
+        assertEquals(expected.coherence(), onFx(() -> overlay.getHeatmap().getCurrentSnapshot()), "Coherence");
+        assertEquals(50.0, onFx(() -> overlay.getMemory().getCurrentUsagePercent()), 0.01, "512 MB of 1 GB used");
+        assertEquals(60.0, onFx(() -> overlay.getFrameTime().getCurrentFPS()), 0.5, "Frame rate");
+        assertTrue(overlay.isVisible(), "Overlay should be visible");
     }
 
     /**
@@ -192,7 +189,7 @@ class MetricsIntegrationTest {
             controller.start();
             startLatch.countDown();
         });
-        assertTrue(startLatch.await(2, TimeUnit.SECONDS), "Controller should start");
+        assertTrue(startLatch.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Controller should start");
 
         // When: Measuring metrics updates overhead. Warm up first (JIT + first-touch), then take the
         // MEDIAN of several timed batches. Median (not min) is the honest deflaker for a regression
@@ -261,7 +258,7 @@ class MetricsIntegrationTest {
             controller.start();
             startLatch.countDown();
         });
-        assertTrue(startLatch.await(2, TimeUnit.SECONDS), "Controller should start");
+        assertTrue(startLatch.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Controller should start");
 
         // When: Measuring overlay update performance (warm up, then several timed batches on the FX thread)
         var snapshot = metricsSource.get();
@@ -285,7 +282,7 @@ class MetricsIntegrationTest {
             updateLatch.countDown();
         });
 
-        assertTrue(updateLatch.await(3, TimeUnit.SECONDS), "Updates should complete");
+        assertTrue(updateLatch.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Updates should complete");
 
         var medianPerUpdateMs = median(avgPerUpdateSamples);
 

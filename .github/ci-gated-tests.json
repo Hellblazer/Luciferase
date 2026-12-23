@@ -84,17 +84,6 @@
    ],
    "decision": "accepted: needs the full JavaFX toolkit. The portal CI command runs under xvfb and excludes the javafx tag as unreliable there (maven.yml), and JavaFXTestCondition disables on CI. The portal tests that can run headless carry no gate. (owner, 2026-12-22)"
   },
-  "portal/src/test/java/com/hellblazer/luciferase/portal/mesh/explorer/CellViewsTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 0,
-   "enabled_if_env": 0,
-   "requires_javafx": 1,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [],
-   "decision": "accepted: needs the full JavaFX toolkit. The portal CI command runs under xvfb and excludes the javafx tag as unreliable there (maven.yml), and JavaFXTestCondition disables on CI. The portal tests that can run headless carry no gate. (owner, 2026-12-22)"
-  },
   "portal/src/test/java/com/hellblazer/luciferase/portal/mesh/explorer/JavaFXTestCondition.java": {
    "annotations": 0,
    "env_reads": 3,
@@ -105,28 +94,6 @@
    "conditions": 0,
    "reasons": [],
    "decision": "accepted: helper class; it implements the gate that other tests use, and holds no tests of its own. (owner, 2026-12-22)"
-  },
-  "portal/src/test/java/com/hellblazer/luciferase/portal/mesh/explorer/ScalingStrategyTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 0,
-   "enabled_if_env": 0,
-   "requires_javafx": 1,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [],
-   "decision": "accepted: needs the full JavaFX toolkit. The portal CI command runs under xvfb and excludes the javafx tag as unreliable there (maven.yml), and JavaFXTestCondition disables on CI. The portal tests that can run headless carry no gate. (owner, 2026-12-22)"
-  },
-  "portal/src/test/java/com/hellblazer/luciferase/portal/mesh/spatial/ScaledCellViewsTest.java": {
-   "annotations": 0,
-   "env_reads": 0,
-   "disabled": 0,
-   "enabled_if_env": 0,
-   "requires_javafx": 1,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [],
-   "decision": "accepted: needs the full JavaFX toolkit. The portal CI command runs under xvfb and excludes the javafx tag as unreliable there (maven.yml), and JavaFXTestCondition disables on CI. The portal tests that can run headless carry no gate. (owner, 2026-12-22)"
   },
   "portal/src/test/java/com/hellblazer/luciferase/portal/overlay/MetricsIntegrationTest.java": {
    "annotations": 1,
