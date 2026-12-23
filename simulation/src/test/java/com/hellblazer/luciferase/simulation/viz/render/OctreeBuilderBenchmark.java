@@ -2,6 +2,7 @@ package com.hellblazer.luciferase.simulation.viz.render;
 
 import com.hellblazer.luciferase.esvo.core.OctreeBuilder;
 import com.hellblazer.luciferase.geometry.Point3i;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,6 +38,7 @@ class OctreeBuilderBenchmark {
     private static final double P99_GATE_MS = 200.0;
 
     @Test
+    @Tag("performance") // p50 and p99 latency gates
     void testOctreeBuilderPerformance() {
         log.info("=== Day 0: OctreeBuilder Performance Benchmark ===");
         log.info("Testing {} voxel counts × {} resolutions × {} iterations",

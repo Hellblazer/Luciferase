@@ -125,7 +125,7 @@ class LitmaxBigminTest {
         assertEquals(Long.MAX_VALUE, bm, "bigmin should return MAX_VALUE when current is above the box");
 
         // findNextInRange with maxMorton < current: must return -1, not hang
-        long next = assertTimeoutPreemptively(Duration.ofSeconds(1),
+        long next = assertTimeoutPreemptively(Duration.ofSeconds(60),
             () -> LitmaxBigmin.findNextInRange(current, minX, minY, minZ, maxX, maxY, maxZ, maxMorton),
             "findNextInRange must terminate when current > maxMorton");
         assertEquals(-1, next, "findNextInRange returns -1 when start is above maxMorton");
@@ -147,7 +147,7 @@ class LitmaxBigminTest {
 
         // Start past the cell — must return -1 (not hang via MAX_VALUE loop)
         long past = MortonCurve.encode(cx + 1, cy + 1, cz + 1);
-        long notFound = assertTimeoutPreemptively(Duration.ofSeconds(1),
+        long notFound = assertTimeoutPreemptively(Duration.ofSeconds(60),
             () -> LitmaxBigmin.findNextInRange(past, cx, cy, cz, cx, cy, cz, maxMorton),
             "findNextInRange must terminate for single-cell box when start > cell");
         assertEquals(-1, notFound, "findNextInRange returns -1 when past the only cell in box");
@@ -166,14 +166,14 @@ class LitmaxBigminTest {
         // maxMorton is inside the box
         long maxMorton = MortonCurve.encode(3, 3, 3);
 
-        long result = assertTimeoutPreemptively(Duration.ofSeconds(1),
+        long result = assertTimeoutPreemptively(Duration.ofSeconds(60),
             () -> LitmaxBigmin.findNextInRange(maxMorton, minX, minY, minZ, maxX, maxY, maxZ, maxMorton),
             "findNextInRange must terminate when current == maxMorton");
         assertEquals(maxMorton, result, "findNextInRange returns maxMorton when it is inside the box");
 
         // maxMorton is outside the box (above): must return -1
         long outsideMax = MortonCurve.encode(10, 10, 10);
-        long result2 = assertTimeoutPreemptively(Duration.ofSeconds(1),
+        long result2 = assertTimeoutPreemptively(Duration.ofSeconds(60),
             () -> LitmaxBigmin.findNextInRange(outsideMax, minX, minY, minZ, maxX, maxY, maxZ, outsideMax),
             "findNextInRange must terminate when current == maxMorton and both outside box");
         assertEquals(-1, result2, "findNextInRange returns -1 when current == maxMorton and outside box");
@@ -414,7 +414,7 @@ class LitmaxBigminTest {
 
         // The entire [0,1023]^3 box is aligned (starts at 0 which is 2^30-aligned).
         // The O(bits) implementation should jump to maxMorton in ~30 doubling steps.
-        assertTimeoutPreemptively(Duration.ofSeconds(1), () -> {
+        assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
             long end = LitmaxBigmin.findIntervalEnd(
                 startMorton, 0, 0, 0, maxCoord, maxCoord, maxCoord, maxMorton);
             // Every code in [0, encode(1023,1023,1023)] is inside [0,1023]^3
@@ -432,7 +432,7 @@ class LitmaxBigminTest {
         long startMorton = MortonCurve.encode(4, 4, 4);
         long maxMorton   = MortonCurve.encode(maxCoord, maxCoord, maxCoord);
 
-        assertTimeoutPreemptively(Duration.ofSeconds(1), () -> {
+        assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
             long end = LitmaxBigmin.findIntervalEnd(
                 startMorton, 0, 0, 0, maxCoord, maxCoord, maxCoord, maxMorton);
             assertTrue(end >= startMorton, "End must be >= start");

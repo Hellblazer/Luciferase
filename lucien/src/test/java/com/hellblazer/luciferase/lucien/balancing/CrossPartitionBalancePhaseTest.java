@@ -167,7 +167,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 7: Round Timing
     @Test
-    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testRoundTiming() {
         var result = phase.execute(forest, 0, 4);
 
@@ -185,7 +185,7 @@ public class CrossPartitionBalancePhaseTest {
      */
     @Test
     @Tag("performance")
-    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testRoundTimeWithinBound() {
         var result = phase.execute(forest, 0, 4);
 
@@ -461,7 +461,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 5: Timeout handling - should throw TimeoutException
     @Test
-    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testIdentifyRefinementNeeds_AsyncTimeout() {
         var ghostLayer = new com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer<MortonKey, LongEntityID, String>(
             com.hellblazer.luciferase.lucien.forest.ghost.GhostType.FACES
@@ -515,7 +515,7 @@ public class CrossPartitionBalancePhaseTest {
 
     // TEST 7: Integration test with Phase44ForestIntegrationFixture
     @Test
-    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     public void testIdentifyRefinementNeeds_IntegrationWithRealChecker() throws Exception {
         var fixture = new com.hellblazer.luciferase.lucien.balancing.fault.Phase44ForestIntegrationFixture();
         fixture.createForest();

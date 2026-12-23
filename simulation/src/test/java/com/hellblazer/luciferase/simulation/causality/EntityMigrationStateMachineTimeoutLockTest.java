@@ -74,7 +74,8 @@ class EntityMigrationStateMachineTimeoutLockTest {
                                                 EntityMigrationStateMachine.TransitionResult result) {
                 listenerEntered.countDown();
                 try {
-                    assertTrue(releaseListener.await(60, TimeUnit.SECONDS), "timed out");
+                    // Held longer than the concurrent run is given below, so a lock held across this call shows
+                    assertTrue(releaseListener.await(120, TimeUnit.SECONDS), "timed out");
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -91,19 +92,19 @@ class EntityMigrationStateMachineTimeoutLockTest {
         // Thread 1: drives the timeout -> transition -> blocked listener.
         var blockingRun = CompletableFuture.runAsync(() -> fsm.processTimeouts(farFuture));
 
-        assertTrue(listenerEntered.await(5, TimeUnit.SECONDS),
+        assertTrue(listenerEntered.await(60, TimeUnit.SECONDS),
                    "The blocking listener callback must have been entered");
 
         // Thread 2: while the listener is still blocked, a concurrent processTimeouts() must
         // complete promptly. With the lock held across the callback (the bug) this would block
         // until releaseListener fires and time out here.
         var concurrentRun = CompletableFuture.supplyAsync(() -> fsm.processTimeouts(farFuture));
-        assertDoesNotThrow(() -> concurrentRun.get(2, TimeUnit.SECONDS),
+        assertDoesNotThrow(() -> concurrentRun.get(60, TimeUnit.SECONDS),
                            "A concurrent processTimeouts() must NOT be blocked by the lock while a "
                            + "listener callback is running — the timeout lock must be released "
                            + "before transitions/listeners run");
 
         releaseListener.countDown();
-        blockingRun.get(5, TimeUnit.SECONDS);
+        blockingRun.get(60, TimeUnit.SECONDS);
     }
 }

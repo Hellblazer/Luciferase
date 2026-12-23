@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p><b>Infinite-loop safety:</b> every test calls track() only when
  * {@code running} is {@code false} (i.e., the stop guard is active). The
  * {@code if (running)} check at the end prevents re-entry, so none of these
- * tests can loop unboundedly. A 5-second @Timeout is added as a belt-and-
+ * tests can loop unboundedly. A 60-second @Timeout is added as a belt-and-
  * suspenders safety net.
  *
  * @author hal.hildebrand

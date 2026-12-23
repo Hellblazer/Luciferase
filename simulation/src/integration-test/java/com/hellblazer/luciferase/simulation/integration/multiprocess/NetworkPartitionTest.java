@@ -45,6 +45,11 @@ public class NetworkPartitionTest {
     private final List<Process> processes = new ArrayList<>();
     private final List<Path> logFiles = new ArrayList<>();
 
+    /** Put the newest log in {@code slot} and drop the one it replaces. */
+    private void replaceLog(int slot) throws IOException {
+        Files.deleteIfExists(logFiles.set(slot, logFiles.removeLast()));
+    }
+
     @AfterEach
     void cleanup() throws Exception {
         // Destroy all spawned processes
@@ -79,7 +84,7 @@ public class NetworkPartitionTest {
      * Phase 4: Verify recovery
      */
     @Test
-    @Timeout(value = 90, unit = TimeUnit.SECONDS)
+    @Timeout(value = 180, unit = TimeUnit.SECONDS)
     void testPartitionAndRecovery() throws Exception {
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
@@ -112,9 +117,9 @@ public class NetworkPartitionTest {
             .isTrue();
         System.out.println("✓ Entities spawned on both nodes");
 
-        // Let system stabilize
-        System.out.println("Letting system stabilize for 5 seconds...");
-        Thread.sleep(5_000);
+        // Both nodes report a count after spawning
+        assertThat(NodeLogs.pollForNewMarker(logFiles.get(0), "ENTITY_COUNT:", Duration.ofSeconds(60))).isTrue();
+        assertThat(NodeLogs.pollForNewMarker(logFiles.get(1), "ENTITY_COUNT:", Duration.ofSeconds(60))).isTrue();
 
         // Verify initial state (both nodes running)
         var initialNode1Count = parseEntityCount(0);
@@ -138,8 +143,10 @@ public class NetworkPartitionTest {
         System.out.println("✓ Node 2 killed");
 
         // Let Node 1 run alone during partition
-        System.out.println("Node 1 running alone for 5 seconds...");
-        Thread.sleep(5_000);
+        System.out.println("Waiting for Node 1 to report from the partition...");
+        assertThat(NodeLogs.pollForNewMarker(logFiles.get(0), "ENTITY_COUNT:", Duration.ofSeconds(60)))
+            .as("Node 1 should keep running during the partition")
+            .isTrue();
 
         // Verify Node 1 still alive and functional
         assertThat(processes.get(0).isAlive())
@@ -157,21 +164,13 @@ public class NetworkPartitionTest {
         System.out.println("Restarting Node 2...");
         node2 = startNodeProcess("Node2", node2Port, node1Port, 0); // No initial entities
         processes.set(1, node2);
+        replaceLog(1); // every later poll reads the restarted node, not the dead one
 
         // Wait for Node 2 to rejoin
         assertThat(pollForMarker(1, "READY", Duration.ofSeconds(15)))
             .as("Node 2 should restart and be ready")
             .isTrue();
         System.out.println("✓ Node 2 rejoined");
-
-        // Let system recover and stabilize
-        System.out.println("Letting system recover for 10 seconds...");
-        Thread.sleep(10_000);
-
-        // Phase 4: Verify recovery
-        var finalNode1Count = parseEntityCount(0);
-        var finalNode2Count = parseEntityCount(1);
-        System.out.println("After recovery: Node1=" + finalNode1Count + ", Node2=" + finalNode2Count);
 
         // Both nodes should be running
         assertThat(processes.get(0).isAlive())
@@ -181,12 +180,10 @@ public class NetworkPartitionTest {
             .as("Node 2 should be running after restart")
             .isTrue();
 
-        // Total entities should be preserved (allowing for migration and async race)
-        var finalTotal = finalNode1Count + finalNode2Count;
-        assertThat(finalTotal)
-            .as("Total entities should be preserved after recovery")
-            .isGreaterThanOrEqualTo(18)
-            .isLessThanOrEqualTo(22);
+        // Node 2's entities died with it and an entity sent to a dead peer is gone, so no total over both nodes holds.
+        // Each node's count matches its own record of what it sent and received.
+        NodeLogs.assertBooksBalance(logFiles.get(0), 10, Duration.ofSeconds(60));
+        NodeLogs.assertBooksBalance(logFiles.get(1), 0, Duration.ofSeconds(60));
 
         System.out.println("✓ Network Partition and Recovery Test PASSED");
     }

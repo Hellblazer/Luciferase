@@ -46,6 +46,11 @@ public class ThreeProcessTopologyTest {
     private final List<Process> processes = new ArrayList<>();
     private final List<Path> logFiles = new ArrayList<>();
 
+    /** Put the newest log in {@code slot} and drop the one it replaces. */
+    private void replaceLog(int slot) throws IOException {
+        Files.deleteIfExists(logFiles.set(slot, logFiles.removeLast()));
+    }
+
     @AfterEach
     void cleanup() throws Exception {
         // Destroy all spawned processes
@@ -188,6 +193,7 @@ public class ThreeProcessTopologyTest {
         System.out.println("Reconnecting Node 3...");
         node3 = startNodeProcess("Node3", node3Port, new int[]{node1Port, node2Port}, 0);
         processes.set(2, node3); // Replace old process
+        replaceLog(2);
 
         // Wait for Node 3 to rejoin
         assertThat(pollForMarker(2, "READY", Duration.ofSeconds(15)))

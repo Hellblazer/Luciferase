@@ -18,6 +18,7 @@
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.*;
@@ -44,35 +45,41 @@ class Phase42BarrierTimeoutTest {
     }
 
     /**
-     * Test 1: Barrier timeout detected within expected time.
+     * Test 1: Barrier timeout detected.
      *
      * Uses direct CyclicBarrier.await(timeout, unit) which throws
      * TimeoutException natively - no CompletableFuture wrapper needed.
+     * The time it takes is {@link #timeoutOccursWithinTheExpectedWindow()}.
      */
     @Test
     void testTimeoutDetection() throws Exception {
-        long timeoutMs = 100;
-
         // Only 1 partition reaches barrier (need 3 for success)
-        long startTime = System.currentTimeMillis();
+        boolean completed = registry.barrier(100, TimeUnit.MILLISECONDS);
 
-        boolean completed = registry.barrier(timeoutMs, TimeUnit.MILLISECONDS);
-
-        long elapsedMs = System.currentTimeMillis() - startTime;
-
-        // Verify timeout occurred
         assertThat(completed)
             .as("Barrier should timeout when not all partitions arrive")
             .isFalse();
+    }
 
-        // Verify timing (allow 50ms tolerance for scheduling jitter)
+    /**
+     * Wall-clock window of the timeout in {@link #testTimeoutDetection()}.
+     */
+    @Test
+    @Tag("performance")
+    void timeoutOccursWithinTheExpectedWindow() throws Exception {
+        long timeoutMs = 100;
+        long start = System.nanoTime();
+
+        assertThat(registry.barrier(timeoutMs, TimeUnit.MILLISECONDS)).isFalse();
+
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000;
         assertThat(elapsedMs)
             .as("Timeout should occur within expected time window")
             .isBetween(timeoutMs - 50, timeoutMs + 50);
     }
 
     /**
-     * Test 2: No thread leak after timeout.
+     * Test 2: No thread left waiting after timeout.
      *
      * Critical requirement from Issue #4: CompletableFuture.get(timeout)
      * can leave threads blocked on barrier.await(). Direct barrier.await(timeout)
@@ -80,18 +87,25 @@ class Phase42BarrierTimeoutTest {
      */
     @Test
     void testNoThreadLeak() throws Exception {
+        boolean completed = registry.barrier(50, TimeUnit.MILLISECONDS);
+
+        assertThat(completed).isFalse();
+        assertThat(registry.waiting())
+            .as("No thread should be left waiting on the barrier after its timeout")
+            .isZero();
+    }
+
+    /**
+     * The same requirement seen from the JVM's thread count, which other work in the fork also moves.
+     */
+    @Test
+    @Tag("performance")
+    void threadCountDoesNotGrowAcrossATimeout() throws Exception {
         int initialThreadCount = Thread.activeCount();
 
-        // Trigger timeout
-        boolean completed = registry.barrier(50, TimeUnit.MILLISECONDS);
-        assertThat(completed).isFalse();
+        assertThat(registry.barrier(50, TimeUnit.MILLISECONDS)).isFalse();
 
-        // Give threads time to clean up
-        Thread.sleep(200);
-
-        int finalThreadCount = Thread.activeCount();
-
-        assertThat(finalThreadCount)
+        assertThat(Thread.activeCount())
             .as("No threads should leak after barrier timeout")
             .isLessThanOrEqualTo(initialThreadCount + 1); // Allow +1 for test overhead
     }
@@ -125,7 +139,7 @@ class Phase42BarrierTimeoutTest {
                     allReady.countDown();
                     allReady.await(); // Wait for all threads ready
 
-                    boolean result = registry.barrier(1000, TimeUnit.MILLISECONDS);
+                    boolean result = registry.barrier(60, TimeUnit.SECONDS);
                     if (result) {
                         latch.countDown();
                     }
@@ -136,7 +150,7 @@ class Phase42BarrierTimeoutTest {
         }
 
         // Wait for all threads to complete
-        boolean completed = latch.await(2, TimeUnit.SECONDS);
+        boolean completed = latch.await(60, TimeUnit.SECONDS);
 
         assertThat(completed)
             .as("After timeout recovery, barrier should work normally")
@@ -179,6 +193,11 @@ class Phase42BarrierTimeoutTest {
             } catch (BrokenBarrierException e) {
                 throw new InterruptedException("Barrier broken: " + e.getMessage());
             }
+        }
+
+        /** Parties blocked on the barrier now. */
+        public int waiting() {
+            return coordinationBarrier.getNumberWaiting();
         }
 
         /**

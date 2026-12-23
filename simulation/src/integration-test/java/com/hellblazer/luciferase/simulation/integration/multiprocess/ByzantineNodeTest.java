@@ -46,6 +46,11 @@ public class ByzantineNodeTest {
     private final List<Process> processes = new ArrayList<>();
     private final List<Path> logFiles = new ArrayList<>();
 
+    /** Put the newest log in {@code slot} and drop the one it replaces. */
+    private void replaceLog(int slot) throws IOException {
+        Files.deleteIfExists(logFiles.set(slot, logFiles.removeLast()));
+    }
+
     @AfterEach
     void cleanup() throws Exception {
         // Destroy all spawned processes
@@ -187,6 +192,7 @@ public class ByzantineNodeTest {
                 processes.add(node2);
             } else {
                 processes.set(1, node2);
+                replaceLog(1);
             }
 
             // Let it run briefly
@@ -215,14 +221,8 @@ public class ByzantineNodeTest {
             .as("Node 1 should remain stable through erratic peer behavior")
             .isTrue();
 
-        var finalCount = parseEntityCount(0);
-        System.out.println("Final Node1 count: " + finalCount);
-
-        // Node 1 should maintain reasonable entity count
-        assertThat(finalCount)
-            .as("Node 1 should maintain entities through erratic peer")
-            .isGreaterThanOrEqualTo(15)
-            .isLessThanOrEqualTo(30);
+        // Entities Node 1 sends to a dead peer are gone, so its count is checked against its own record
+        NodeLogs.assertBooksBalance(logFiles.get(0), 20, Duration.ofSeconds(60));
 
         System.out.println("✓ Erratic Node Behavior Test PASSED");
     }

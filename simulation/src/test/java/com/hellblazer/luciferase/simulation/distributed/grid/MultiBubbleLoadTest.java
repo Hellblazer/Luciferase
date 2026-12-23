@@ -584,23 +584,33 @@ class MultiBubbleLoadTest {
     // ========== Test 12: Large Grid (5x5 = 25 bubbles) ==========
 
     @Test
-    void testLargeGrid5x5() throws InterruptedException {
-        log.info("Test 12: Large Grid - 5x5 (25 bubbles)");
-
+    void testLargeGrid5x5() {
         var config = GridConfiguration.square(5, 100f);
         simulation = new GridMultiBubbleSimulation(config, 500, WorldBounds.DEFAULT);
-
         assertEquals(25, config.bubbleCount());
+        var initial = positionsById();
+        assertEquals(500, initial.size());
 
-        simulation.start();
-        waitForTicks(500, 25000);
+        for (int i = 0; i < 500; i++) {
+            simulation.tick();
+        }
 
-        var samples = collectTickTimeSamples(100);
-        simulation.stop();
+        assertEquals(500, simulation.getTickCount(), "every tick of the 25-bubble grid completes");
+        assertEquals(0, simulation.getTickFailureCount(), "no tick failed");
+        assertEquals(0, simulation.getEntityUpdateFailureCount(), "no entity update failed");
+        var after = positionsById();
+        assertEquals(initial.keySet(), after.keySet(), "the same 500 entities");
+        assertTrue(after.entrySet().stream().anyMatch(e -> !e.getValue().equals(initial.get(e.getKey()))),
+                   "the ticks move entities");
+    }
 
-        assertEquals(100, samples.size(), "The 25-bubble grid should keep ticking");
-
-        log.info("Test 12 passed: 5x5 grid (25 bubbles)");
+    private Map<String, javax.vecmath.Point3f> positionsById() {
+        var positions = new HashMap<String, javax.vecmath.Point3f>();
+        for (var entity : simulation.getRealEntities()) {
+            assertNull(positions.put(entity.id(), new javax.vecmath.Point3f(entity.position())),
+                       "entity listed twice: " + entity.id());
+        }
+        return positions;
     }
 
     /**
