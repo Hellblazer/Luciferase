@@ -545,17 +545,29 @@ class BucketSchedulerEventDrivenTest {
 
     /**
      * shutdown() does not stop the controller under a poll that is still in flight: Prime-Mover would then throw on the
-     * poll's thread ({@code Devi.java:678}).
+     * poll's thread ({@code Devi.java:678}). Once the poll is over, it does.
      */
     @Test
     void shutdownLeavesTheControllerToAPollStillInFlight() throws Exception {
+        var stops = new AtomicInteger();
+        controller = new RealTimeController("EventDrivenTest") {
+            @Override
+            public void stop() {
+                stops.incrementAndGet();
+                super.stop();
+            }
+        };
         var poll = startWithAHeldPoll();
         scheduler.setStopWaitForTesting(Duration.ofMillis(1));
 
         scheduler.shutdown(); // gives up: the poll is held
+        assertThat(stops).as("no controller is stopped under a poll in flight").hasValue(0);
         poll.release.countDown();
-
         assertThat(poll.thread.get().join(HANG_GUARD)).isTrue();
+        scheduler.setStopWaitForTesting(HANG_GUARD);
+        scheduler.shutdown();
+
+        assertThat(stops).hasValue(1);
         assertThat(uncaught).isEmpty();
     }
 
