@@ -11,7 +11,6 @@ import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.TetreeConnectivity;
 
 import javax.vecmath.Point3f;
-import javax.vecmath.Point3i;
 import javax.vecmath.Tuple3i;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
@@ -642,99 +641,43 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
 
     // ===== Abstract geometry methods — Phase-D ray/plane traversal cluster =====
 
-    // Möller-Trumbore epsilon (matches TetrahedralGeometry.EPSILON)
-    private static final float MT_EPSILON = 1e-6f;
-
     /**
-     * Test whether {@code ray} intersects the pyramid node identified by {@code nodeIndex}.
-     *
-     * <p>The pyramid has 5 faces: f0–f3 are triangular, f4 is the quadrilateral base.
-     * <ul>
-     *   <li>f0–f3: tested individually via Möller-Trumbore ray-triangle intersection.</li>
-     *   <li>f4 (quad base): split along the <em>fixed diagonal c[0]→c[3]</em> into two triangles
-     *       (c[0],c[1],c[3]) and (c[0],c[2],c[3]).  This split is consistent with
-     *       {@link Pyramid#coordinates()} corner ordering for both TYPE-6 and TYPE-7:
-     *       c[0] is the (low-x,low-y) base corner and c[3] is the (high-x,high-y) base corner
-     *       in both types, so the diagonal is geometrically well-defined and cannot leave a gap
-     *       or produce an overlap between the two triangles.</li>
-     * </ul>
-     *
-     * <p>A naïve single-triangle test for f4 would miss a ray entering through the half of the
-     * quad not covered by that triangle (the known-hard f4 case from the bead spec).
+     * Test whether {@code ray} meets the node's cell.
+     * <p>
+     * The test is on the cell's cube, not on the pyramid or tetrahedron in it, as
+     * {@link #doesFrustumIntersectNode}: a position in the part of the domain that neither root pyramid covers is filed
+     * by cube, so the shape need not hold the entities of its cell. The cell of {@link #UNOWNED_CELL} is always met,
+     * since its cube need not hold them either.
      *
      * @param nodeIndex the PyramidKey of the node to test
      * @param ray       the query ray
-     * @return {@code true} if the ray intersects any face of the pyramid
+     * @return {@code true} if the ray meets the cell within its maximum distance
      */
     @Override
     protected boolean doesRayIntersectNode(PyramidKey nodeIndex, Ray3D ray) {
-        var pyramid = pyramidFromKey(nodeIndex);
-        if (pyramid == null) {
-            return false;
-        }
-        Point3i[] c = pyramid.coordinates();
-        // Convert to float for MT arithmetic
-        var v0 = new Point3f(c[0].x, c[0].y, c[0].z);
-        var v1 = new Point3f(c[1].x, c[1].y, c[1].z);
-        var v2 = new Point3f(c[2].x, c[2].y, c[2].z);
-        var v3 = new Point3f(c[3].x, c[3].y, c[3].z);
-        var v4 = new Point3f(c[4].x, c[4].y, c[4].z); // apex
-
-        // 4 triangular faces (f0–f3). For a TYPE-6 pyramid with base c[0..3] and apex c[4]:
-        //   f0: c[0], c[1], c[4]
-        //   f1: c[1], c[3], c[4]
-        //   f2: c[3], c[2], c[4]
-        //   f3: c[2], c[0], c[4]
-        if (rayTriangleIntersects(ray, v0, v1, v4)) return true;
-        if (rayTriangleIntersects(ray, v1, v3, v4)) return true;
-        if (rayTriangleIntersects(ray, v3, v2, v4)) return true;
-        if (rayTriangleIntersects(ray, v2, v0, v4)) return true;
-
-        // f4: quad base split along fixed diagonal c[0]→c[3].
-        // Triangle 1: (c[0], c[1], c[3])
-        // Triangle 2: (c[0], c[2], c[3])
-        // Diagonal c[0]→c[3] is the same geometric seam for both TYPE-6 and TYPE-7.
-        if (rayTriangleIntersects(ray, v0, v1, v3)) return true;
-        if (rayTriangleIntersects(ray, v0, v2, v3)) return true;
-
-        return false;
+        return getRayNodeIntersectionDistance(nodeIndex, ray) < Float.MAX_VALUE;
     }
 
     /**
-     * Return the entry parameter {@code t} along {@code ray} at which the ray first enters
-     * the pyramid node, or {@code Float.MAX_VALUE} if the ray does not intersect.
-     *
-     * <p>Scans all 6 triangle faces (including both f4 triangles from the fixed-diagonal split),
-     * and returns the minimum positive {@code t} among face hits.
+     * The distance along {@code ray} at which it enters the node's cube, 0 when it starts inside, or
+     * {@link Float#MAX_VALUE} when it does not meet it. The cell of {@link #UNOWNED_CELL} is at distance 0: its
+     * entities may be anywhere along the ray.
      *
      * @param nodeIndex the PyramidKey of the node
      * @param ray       the query ray
-     * @return minimum entry {@code t}, or {@link Float#MAX_VALUE} if no intersection
+     * @return the entry distance, or {@link Float#MAX_VALUE} if no intersection
      */
     @Override
     protected float getRayNodeIntersectionDistance(PyramidKey nodeIndex, Ray3D ray) {
-        var pyramid = pyramidFromKey(nodeIndex);
-        if (pyramid == null) {
-            return Float.MAX_VALUE;
+        if (nodeIndex.equals(UNOWNED_CELL)) {
+            return 0;
         }
-        Point3i[] c = pyramid.coordinates();
-        var v0 = new Point3f(c[0].x, c[0].y, c[0].z);
-        var v1 = new Point3f(c[1].x, c[1].y, c[1].z);
-        var v2 = new Point3f(c[2].x, c[2].y, c[2].z);
-        var v3 = new Point3f(c[3].x, c[3].y, c[3].z);
-        var v4 = new Point3f(c[4].x, c[4].y, c[4].z);
-
-        float minT = Float.MAX_VALUE;
-        float t;
-        t = rayTriangleT(ray, v0, v1, v4); if (t >= 0 && t < minT) minT = t;
-        t = rayTriangleT(ray, v1, v3, v4); if (t >= 0 && t < minT) minT = t;
-        t = rayTriangleT(ray, v3, v2, v4); if (t >= 0 && t < minT) minT = t;
-        t = rayTriangleT(ray, v2, v0, v4); if (t >= 0 && t < minT) minT = t;
-        // f4 quad base — fixed diagonal c[0]→c[3]
-        t = rayTriangleT(ray, v0, v1, v3); if (t >= 0 && t < minT) minT = t;
-        t = rayTriangleT(ray, v0, v2, v3); if (t >= 0 && t < minT) minT = t;
-
-        return minT;
+        var cube = (Spatial.Cube) getNodeBounds(nodeIndex);
+        var distance = SpatialDistanceCalculator.rayIntersectsAABB(ray, cube.originX(), cube.originY(), cube.originZ(),
+                                                                   cube.originX() + cube.extent(),
+                                                                   cube.originY() + cube.extent(),
+                                                                   cube.originZ() + cube.extent());
+        return distance >= 0 ? distance : Float.MAX_VALUE;
     }
 
     /**
@@ -774,41 +717,16 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
     }
 
     /**
-     * Test whether the given {@code plane} intersects the pyramid node identified by {@code nodeIndex}.
-     *
-     * <p>Classifies all 5 vertices of the pyramid against the plane using the signed-distance formula
-     * {@code a*x + b*y + c*z + d}. If there exist at least one vertex with strictly positive distance
-     * and at least one with strictly negative distance, the plane intersects the pyramid interior.
-     * Vertices exactly on the plane (signed distance within {@link #MT_EPSILON}) are treated as
-     * coplanar and do not by themselves constitute a mixed-sign pair; they do not prevent detection
-     * when the remaining vertices are split.
-     *
-     * <p>This is the 5-vertex extension of the standard 4-vertex tet approach used by
-     * {@code TetrahedralGeometry.planeIntersectsTetrahedron}.
+     * Test whether {@code plane} cuts or touches the node's cube. The cube and not the shape in it, and the cell of
+     * {@link #UNOWNED_CELL} always, as {@link #doesRayIntersectNode}.
      *
      * @param nodeIndex the PyramidKey of the node to test
      * @param plane     the query plane
-     * @return {@code true} if the plane cuts through the pyramid interior
+     * @return {@code true} if the plane meets the cell
      */
     @Override
     protected boolean doesPlaneIntersectNode(PyramidKey nodeIndex, Plane3D plane) {
-        var pyramid = pyramidFromKey(nodeIndex);
-        if (pyramid == null) {
-            return false;
-        }
-        Point3i[] c = pyramid.coordinates();
-        boolean hasPositive = false;
-        boolean hasNegative = false;
-        for (var vi : c) {
-            float dist = plane.distanceToPoint(new Point3f(vi.x, vi.y, vi.z));
-            if (dist > MT_EPSILON) {
-                hasPositive = true;
-            } else if (dist < -MT_EPSILON) {
-                hasNegative = true;
-            }
-            if (hasPositive && hasNegative) return true; // early exit
-        }
-        return false;
+        return nodeIndex.equals(UNOWNED_CELL) || plane.intersectsCube((Spatial.Cube) getNodeBounds(nodeIndex));
     }
 
     /**
@@ -937,48 +855,6 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
             currentEl = next;
         }
         return currentEl;
-    }
-
-    /**
-     * Möller-Trumbore ray-triangle intersection: returns {@code true} if the ray hits the
-     * triangle (v0, v1, v2) within (MT_EPSILON, ray.maxDistance()].
-     */
-    private static boolean rayTriangleIntersects(Ray3D ray, Point3f v0, Point3f v1, Point3f v2) {
-        return rayTriangleT(ray, v0, v1, v2) >= 0f;
-    }
-
-    /**
-     * Möller-Trumbore ray-triangle intersection: returns the parameter {@code t} at which the ray
-     * hits the triangle (v0, v1, v2), or {@code -1} if there is no intersection within
-     * (MT_EPSILON, ray.maxDistance()].
-     */
-    private static float rayTriangleT(Ray3D ray, Point3f v0, Point3f v1, Point3f v2) {
-        float e1x = v1.x - v0.x, e1y = v1.y - v0.y, e1z = v1.z - v0.z;
-        float e2x = v2.x - v0.x, e2y = v2.y - v0.y, e2z = v2.z - v0.z;
-
-        // h = direction × edge2
-        float hx = ray.direction().y * e2z - ray.direction().z * e2y;
-        float hy = ray.direction().z * e2x - ray.direction().x * e2z;
-        float hz = ray.direction().x * e2y - ray.direction().y * e2x;
-
-        float a = e1x * hx + e1y * hy + e1z * hz;
-        if (a > -MT_EPSILON && a < MT_EPSILON) return -1f; // parallel
-
-        float f = 1.0f / a;
-        float sx = ray.origin().x - v0.x, sy = ray.origin().y - v0.y, sz = ray.origin().z - v0.z;
-        float u = f * (sx * hx + sy * hy + sz * hz);
-        if (u < 0f || u > 1f) return -1f;
-
-        // q = s × edge1
-        float qx = sy * e1z - sz * e1y;
-        float qy = sz * e1x - sx * e1z;
-        float qz = sx * e1y - sy * e1x;
-        float v = f * (ray.direction().x * qx + ray.direction().y * qy + ray.direction().z * qz);
-        if (v < 0f || u + v > 1f) return -1f;
-
-        float t = f * (e2x * qx + e2y * qy + e2z * qz);
-        if (t > MT_EPSILON && t <= ray.maxDistance()) return t;
-        return -1f;
     }
 
     /**
