@@ -226,10 +226,9 @@ public final class NodeBootstrap {
         manager.registerInfrastructure(new BubbleMigratorAdapter(migrator));
         // Defense for the over-budget case: the coordinator's per-component stop timeout does not
         // cancel a still-running drain, so the persistence layer may be reached while migrations
-        // are alive. The gate makes that safe — the WAL is checkpoint-truncated ONLY when the
+        // are alive. The gate makes that safe — a clean stop compacts the WAL ONLY when the
         // migration executor has fully terminated; otherwise it is closed crash-safe and retained,
-        // so an interrupted migration's half-bracket recovers as MIGRATING_OUT instead of being
-        // silently truncated away.
+        // so nothing is rewritten while a migration may still be writing to it.
         pmAdapter.setCleanShutdownGate(migrator::isTerminated);
         log.info("Migration durability wired: BubbleMigrator → {} (lifecycle Layer 1, clean-shutdown gated)",
                  pmAdapter.name());

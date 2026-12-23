@@ -215,18 +215,20 @@ class NodeBootstrapMigratorLifecycleTest {
 
     /**
      * Inversion: with the gate holding (migrator fully terminated), clean shutdown keeps the
-     * P3 gate-O1 semantics — checkpoint + truncate, nothing to recover.
+     * P3 gate-O1 semantics — checkpoint + truncate, nothing to recover from a completed move. (A departure that no
+     * commit or abort closed is kept: {@code BubbleMigratorWalFaultTest}.)
      */
     @Test
     void cleanShutdownGateStillTruncates(@TempDir Path base) throws Exception {
         var memberId = DigestAlgorithm.DEFAULT.random();
         var nodeId = NodeBootstrap.resolveNodeId(memberId);
         var walDir = NodeBootstrap.walDir(base, nodeId);
-        var inFlight = UUID.randomUUID();
+        var moved = UUID.randomUUID();
 
         var pmAdapter = NodeBootstrap.persistenceAdapter(nodeId, walDir, freshFsm());
         pmAdapter.start().join();
-        pmAdapter.getPersistenceManager().logEntityDeparture(inFlight, UUID.randomUUID(), UUID.randomUUID());
+        pmAdapter.getPersistenceManager().logEntityDeparture(moved, UUID.randomUUID(), UUID.randomUUID());
+        pmAdapter.getPersistenceManager().logMigrationCommit(moved);
 
         pmAdapter.setCleanShutdownGate(() -> true);
         pmAdapter.stop().join();
@@ -235,8 +237,8 @@ class NodeBootstrapMigratorLifecycleTest {
         var pmAdapter2 = NodeBootstrap.persistenceAdapter(nodeId, walDir, fsm2);
         pmAdapter2.start().join();
         try {
-            assertNotEquals(EntityMigrationState.MIGRATING_OUT, fsm2.getState(inFlight.toString()),
-                            "clean shutdown must checkpoint-truncate (gate O1 semantics preserved)");
+            assertNull(fsm2.getState(moved.toString()),
+                       "clean shutdown must checkpoint-truncate (gate O1 semantics preserved)");
         } finally {
             pmAdapter2.stop().join();
         }
