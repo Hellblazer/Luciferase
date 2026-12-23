@@ -23,6 +23,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -521,6 +522,37 @@ class DemoBehaviourPropertiesTest {
         assertEquals("shared", follower.memory.target());
     }
 
+    /** Leaving one prey for another goes on with the same chase: it does not start the give-up time again. */
+    @Test
+    void aHunterThatChangesQuarryStillGivesUpWhenItsChaseHasRunItsTime() {
+        var sea = new Sea();
+        var follower = sea.add("hunter-b", EntityType.PREDATOR, new Point3f(500, 512, 512), new Vector3f(36, 0, 0));
+        sea.add("own", EntityType.PREY, new Point3f(590, 530, 512), new Vector3f(31, 0, 0));
+        int chasing = 0;
+        for (int t = 1; t <= ticks(PackHuntingBehavior.SWITCH_SECONDS) + 1; t++) {
+            stepKeeping(sea, follower, "own", 90, 20, 0);
+            chasing += follower.memory.target() != null ? 1 : 0;
+        }
+        var at = follower.at;
+        sea.add("shared", EntityType.PREY, new Point3f(at.x + 90, at.y - 30, at.z), new Vector3f(31, 0, 0));
+        var leader = sea.add("hunter-a", EntityType.PREDATOR, new Point3f(at.x + 20, at.y - 30, at.z),
+                             new Vector3f(DemoScale.HUNTER_BURST, 0, 0));
+        leader.memory = new BehaviourMemory("shared", ticks(PackHuntingBehavior.COMMIT_SECONDS), 0, 0);
+        sea.step();
+        assertEquals("shared", follower.memory.target(), "it has changed quarry");
+        chasing++;
+        sea.animals.remove(leader);
+        sea.animals.removeIf(a -> a.id.equals("own"));
+        int limit = ticks(PackHuntingBehavior.GIVE_UP_SECONDS);
+        for (int t = 1; t <= limit && follower.memory.target() != null; t++) {
+            stepKeeping(sea, follower, "shared", 90, -30, 0);
+            chasing += follower.memory.target() != null ? 1 : 0;
+        }
+        assertNull(follower.memory.target(), "it gave up");
+        assertEquals(limit, chasing, "after the time of one chase, counted over both quarries");
+        assertTrue(follower.memory.recovery() > 0, "and draws breath");
+    }
+
     @Test
     void aHunterAimsAheadOfAPreyCrossingItsPath() {
         var sea = new Sea();
@@ -649,8 +681,9 @@ class DemoBehaviourPropertiesTest {
     void twoPreyClosingHeadOnSteerApartBeforeTheyMeet() {
         var sea = new Sea(OPEN_WATER);
         float c = DemoScale.PREY_CRUISE;
-        var a = preyAt(sea, "prey-a", -0.7f * BL, 0, 0, c, 0, 0);
-        var b = preyAt(sea, "prey-b", 0.7f * BL, 0.05f * BL, 0, -c, 0, 0);
+        // A body length apart and closing at twice a cruise: matching headings alone lets them within a quarter of one.
+        var a = preyAt(sea, "prey-a", -0.5f * BL, 0, 0, c, 0, 0);
+        var b = preyAt(sea, "prey-b", 0.5f * BL, 0.05f * BL, 0, -c, 0, 0);
         float nearest = Float.MAX_VALUE;
         for (int t = 1; t <= 40; t++) {
             sea.step();
@@ -729,6 +762,97 @@ class DemoBehaviourPropertiesTest {
         assertTrue(Math.atan2(velocity.x, velocity.y) > 0.17, "it turns in toward its neighbour at once: " + velocity);
     }
 
+    /** A prey beside a fast neighbour, with a hunter lying still behind them; its burst ticks after one step. */
+    private static int heardFromNeighbourHeading(float vx, float vy) {
+        var sea = new Sea(OPEN_WATER);
+        var lead = sea.add("prey-a", EntityType.PREY, new Point3f(BL, 0, 0), new Vector3f(vx, vy, 0));
+        var hearer = sea.add("prey-b", EntityType.PREY, new Point3f(), new Vector3f(DemoScale.PREY_CRUISE, 0, 0));
+        var shark = sea.add("zz-shark", EntityType.PREDATOR, new Point3f(-3 * BL, 0, 0), new Vector3f());
+        shark.memory = new BehaviourMemory(null, 0, 0, 100_000);
+        lead.memory = new BehaviourMemory(null, 0, ticks(PreyBehavior.BURST_SECONDS), 0);
+        sea.step();
+        return hearer.memory.effort();
+    }
+
+    /** Only a neighbour fleeing the hunter passes an alarm on: one going toward it, or across, does not. */
+    @Test
+    void aFastNeighbourThatIsNotFleeingTheHunterPassesNothingOn() {
+        assertTrue(heardFromNeighbourHeading(DemoScale.PREY_BURST, 0) > 0, "fleeing: it is heard");
+        assertEquals(0, heardFromNeighbourHeading(-DemoScale.PREY_BURST, 0), "toward the hunter");
+        assertEquals(0, heardFromNeighbourHeading(0, DemoScale.PREY_BURST), "across the line from the hunter");
+    }
+
+    /**
+     * A prey's burst ticks after one step with a hunter 30 units off, swimming at a hunter's burst at {@code degrees}
+     * from the line to it.
+     */
+    private static int chargedAt(double degrees) {
+        var sea = new Sea(OPEN_WATER);
+        var prey = sea.add("prey", EntityType.PREY, new Point3f(), new Vector3f(0, DemoScale.PREY_CRUISE, 0));
+        var velocity = new Vector3f((float) Math.cos(Math.toRadians(degrees)) * DemoScale.HUNTER_BURST,
+                                    (float) Math.sin(Math.toRadians(degrees)) * DemoScale.HUNTER_BURST, 0);
+        var shark = sea.add("zz-shark", EntityType.PREDATOR, new Point3f(-30, 0, 0), velocity);
+        shark.memory = new BehaviourMemory(null, 0, 0, 100_000);
+        sea.step();
+        return prey.memory.effort();
+    }
+
+    /**
+     * A charge is a hunter coming at the prey: more than 60 degrees off the line to it is not one, although it still
+     * closes on the prey faster than the charge speed.
+     */
+    @Test
+    void aHunterFastButNotHeadingAtAPreySetsOffNoBurst() {
+        float closing = (float) Math.cos(Math.toRadians(65)) * DemoScale.HUNTER_BURST;
+        assertTrue(closing > new Sea().prey.getChargeSpeed(), "the scene closes faster than a charge: " + closing);
+        assertTrue(chargedAt(40) > 0, "40 degrees off is a charge");
+        assertEquals(0, chargedAt(65), "65 degrees off is not");
+    }
+
+    /** Each hunter's appetite is its own, from half to one and a half, and it sets how long a strike sates it. */
+    @Test
+    void huntersAreSatedForTimesSetByTheirOwnAppetites() {
+        float least = Float.MAX_VALUE, most = 0;
+        for (int i = 0; i < 200; i++) {
+            float appetite = PackHuntingBehavior.appetite("hunter-" + i);
+            least = Math.min(least, appetite);
+            most = Math.max(most, appetite);
+        }
+        assertTrue(least >= 0.5f && least < 0.6f, "the least of 200: " + least);
+        assertTrue(most <= 1.5f && most > 1.4f, "the most of 200: " + most);
+
+        var sated = new HashSet<Integer>();
+        for (var id : new String[] { "hunter-a", "hunter-b", "hunter-c", "hunter-d" }) {
+            var sea = new Sea();
+            var hunter = sea.add(id, EntityType.PREDATOR, new Point3f(500, 512, 512), new Vector3f(36, 0, 0));
+            sea.add("first", EntityType.PREY, new Point3f(580, 512, 512), new Vector3f(31, 0, 0));
+            sea.step();
+            stepKeeping(sea, hunter, "first", 8, 0, 0);
+            sated.add(hunter.memory.recovery());
+        }
+        assertEquals(4, sated.size(), "four hunters, four times: " + sated);
+    }
+
+    /** The turn a step takes toward the wanted heading is set by its length, so a second turns as much at any step. */
+    @Test
+    void aSecondTakesOutAsMuchOfAHeadingErrorAtAnyStep() {
+        assertEquals(Steering.TURN_GAIN, Steering.turnGain(0.05f), 1e-6f);
+        assertEquals(1 - 0.75f * 0.75f, Steering.turnGain(0.1f), 1e-6f);
+        float coarse = errorAfter(0.2f, 0.05f), fine = errorAfter(0.2f, 0.01f);
+        assertTrue(coarse < 0.05f, "it does turn: " + coarse);
+        assertEquals(coarse, fine, 0.2f * coarse, "in 0.2 s, at 10 ms steps as at 50 ms steps");
+    }
+
+    /** The heading error in radians {@code seconds} after starting 0.1 rad off, steered at steps of {@code dt}. */
+    private static float errorAfter(float seconds, float dt) {
+        var velocity = new Vector3f(10, 0, 0);
+        var want = new Vector3f((float) Math.cos(0.1), (float) Math.sin(0.1), 0);
+        for (int t = 0; t < Math.round(seconds / dt); t++) {
+            velocity = Steering.steer(velocity, want, 10, 1f, Steering.turnGain(dt), 1, 10);
+        }
+        return velocity.angle(want);
+    }
+
     private static double spacing(List<Animal> prey) {
         var nearest = new double[prey.size()];
         for (int i = 0; i < nearest.length; i++) {
@@ -786,10 +910,20 @@ class DemoBehaviourPropertiesTest {
         var bursts = new HashMap<String, Integer>();
         var bursting = new HashSet<String>();
         bursting.add(first.id);
-        double front = 0;
+        // How many hand-ons it took each prey to hear of it: none for the one that bolted, one for those it was heard by.
+        var hops = new HashMap<String, Integer>();
+        hops.put(first.id, 0);
+        double front = 0, furthest = 0, speedToFurthest = 0;
+        int mostHops = 0;
         for (int t = 1; t <= 200; t++) {
             shark.at.set(lair);
             shark.velocity.set(0, 0, 0);
+            // Who could be heard as the step began: those that had the alarm and were fast enough to pass it on.
+            var audible = sea.prey().stream()
+                             .filter(a -> hops.containsKey(a.id) && a.velocity.length() > sea.prey.getAlarmSpeed())
+                             .map(a -> Map.entry(a.id, new Point3f(a.at))).toList();
+            var was = new HashMap<String, Point3f>();
+            sea.prey().forEach(a -> was.put(a.id, new Point3f(a.at)));
             sea.step();
             int now = 0;
             for (var a : sea.prey()) {
@@ -797,7 +931,17 @@ class DemoBehaviourPropertiesTest {
                     now++;
                     if (bursting.add(a.id)) {
                         bursts.merge(a.id, 1, Integer::sum);
-                        front = Math.max(front, offset.get(a.id) / (t * DT));
+                        double travelled = offset.get(a.id) / (t * DT);
+                        front = Math.max(front, travelled);
+                        if (offset.get(a.id) > furthest) {
+                            furthest = offset.get(a.id);
+                            speedToFurthest = travelled;
+                        }
+                        int hop = audible.stream()
+                                           .filter(n -> n.getValue().distance(was.get(a.id)) <= sea.prey.getAlarmRadius())
+                                           .mapToInt(n -> hops.get(n.getKey()) + 1).min().orElseThrow();
+                        hops.put(a.id, hop);
+                        mostHops = Math.max(mostHops, hop);
                     }
                 } else {
                     bursting.remove(a.id);
@@ -809,6 +953,12 @@ class DemoBehaviourPropertiesTest {
         }
         assertTrue(bursts.size() >= 4, "prey the alarm reached: " + bursts.size());
         assertTrue(front > DemoScale.HUNTER_CRUISE, "units per second the alarm travelled: " + front);
+        // Past what the one that bolted could tell by itself: handed on by one that had it from another, to a prey
+        // further off than one hand-on reaches, and faster than a hunter cruises all the way there.
+        assertTrue(mostHops >= 2, "hand-ons to the last that heard: " + mostHops + " " + hops);
+        assertTrue(furthest > 1.5 * sea.prey.getAlarmRadius(), "the furthest prey reached was " + furthest + " off");
+        assertTrue(speedToFurthest > DemoScale.HUNTER_CRUISE,
+                   "units per second to the furthest prey reached: " + speedToFurthest);
         assertTrue(bursts.values().stream().allMatch(n -> n == 1), "none burst twice: " + bursts);
     }
 

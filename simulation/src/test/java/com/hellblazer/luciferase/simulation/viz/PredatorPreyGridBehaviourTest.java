@@ -17,11 +17,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Vector3f;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -124,28 +127,55 @@ class PredatorPreyGridBehaviourTest {
         }
     }
 
-    /**
-     * A short check, on every run, that the demo's world still splits and collapses its bubbles at about the rate it
-     * does: one seed of the default configuration. The four splits of the first hundred ticks are the spawned groups
-     * being too big for one bubble; what follows is the animals' doing, 8 events by tick 1,300 when this was written,
-     * and half that rate fails. {@link PredatorPreyGridOracleLongTest} holds the whole rate against main's, over four
-     * seeds, under the long profile.
-     */
-    @Test
-    @Timeout(value = 180, unit = TimeUnit.SECONDS)
-    void theDemosBubblesStillSplitAndCollapse() {
-        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulation.Config.defaults())) {
+    /** Splits after the first hundred ticks, and collapses, of one seed of the default configuration. */
+    private static int[] events(long seed, int ticks) {
+        var d = PredatorPreyGridSimulation.Config.defaults();
+        var config = new PredatorPreyGridSimulation.Config(seed, d.worldSize(), d.groupCount(), d.preyPerGroup(),
+                                                           d.groupSpread(), d.scatteredPrey(), d.predators(),
+                                                           d.splitThreshold(), d.collapseThreshold(),
+                                                           d.topologyCheckInterval(), d.minAgeTicks(),
+                                                           d.maxRefinementLevels());
+        try (var sim = new PredatorPreyGridSimulation(config)) {
             for (int t = 1; t <= 100; t++) {
                 sim.tick();
             }
             int spawned = sim.splitsSucceeded();
-            for (int t = 101; t <= 1300; t++) {
+            for (int t = 101; t <= ticks; t++) {
                 sim.tick();
             }
-            int splits = sim.splitsSucceeded() - spawned, collapses = sim.collapsesSucceeded();
-            var counted = "splits " + splits + " after the first 100 ticks, collapses " + collapses;
-            assertTrue(collapses >= 3 && splits + collapses >= 6, counted);
+            return new int[] { sim.splitsSucceeded() - spawned, sim.collapsesSucceeded() };
         }
+    }
+
+    /**
+     * A short check, on every run, that the demo's world still splits and collapses its bubbles at about the rate it
+     * does: the default configuration with seeds 42, 1 and 2, to tick 1,300, each on a thread of its own (a run is
+     * single-threaded and shares nothing with another). The splits of the first hundred ticks are the spawned groups
+     * being too big for one bubble; what follows is the animals' doing. One seed gives from 2 to 8 events, too few to
+     * judge a rate by; the three together gave 11 splits and 10 collapses when this was written, so the floors, 12
+     * events of which 6 are collapses, leave room for a change that reshuffles the run and fail a rate that has
+     * halved (10 events, 5 collapses). {@link PredatorPreyGridOracleLongTest} holds the whole rate against main's,
+     * over four seeds, under the long profile.
+     */
+    @Test
+    @Timeout(value = 180, unit = TimeUnit.SECONDS)
+    void theDemosBubblesStillSplitAndCollapse() throws Exception {
+        int splits = 0, collapses = 0;
+        var counted = new StringBuilder();
+        try (var pool = Executors.newFixedThreadPool(3)) {
+            var runs = new ArrayList<Future<int[]>>();
+            for (long seed : new long[] { 42L, 1L, 2L }) {
+                runs.add(pool.submit(() -> events(seed, 1300)));
+            }
+            for (var run : runs) {
+                var one = run.get();
+                splits += one[0];
+                collapses += one[1];
+                counted.append(" [splits ").append(one[0]).append(", collapses ").append(one[1]).append(']');
+            }
+        }
+        assertTrue(collapses >= 6 && splits + collapses >= 12,
+                   "splits " + splits + " after the first 100 ticks, collapses " + collapses + ", by seed:" + counted);
     }
 
     @Test

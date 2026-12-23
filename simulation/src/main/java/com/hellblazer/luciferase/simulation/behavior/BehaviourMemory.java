@@ -22,11 +22,18 @@ package com.hellblazer.luciferase.simulation.behavior;
  *                 start of its own or none
  * @param effort   a hunter's ticks of chasing not yet rested off; a prey's ticks of startle burst left
  * @param recovery ticks before a hunter may hunt again, or a prey may burst again
+ * @param chase    a hunter's ticks on the chase it is in, which leaving one prey for another does not start again;
+ *                 0 when it has no target
  */
-public record BehaviourMemory(String target, int held, int effort, int recovery) {
+public record BehaviourMemory(String target, int held, int effort, int recovery, int chase) {
 
     /** Nothing remembered: what a new entity has. */
     public static final BehaviourMemory NONE = new BehaviourMemory(null, 0, 0, 0);
+
+    /** A memory of no chase in progress. */
+    public BehaviourMemory(String target, int held, int effort, int recovery) {
+        this(target, held, effort, recovery, 0);
+    }
 
     /** The ticks of {@code deltaTime} seconds that make up {@code seconds}: at least one. */
     public static int ticks(float seconds, float deltaTime) {
@@ -35,9 +42,14 @@ public record BehaviourMemory(String target, int held, int effort, int recovery)
 
     /** {@link #NONE} when every value is its default, so an idle entity holds the shared instance. */
     static BehaviourMemory of(String target, int held, int effort, int recovery) {
-        if (target == null && held == 0 && effort == 0 && recovery == 0) {
+        return of(target, held, effort, recovery, 0);
+    }
+
+    /** As {@link #of(String, int, int, int)}, for a chase {@code chase} ticks old. */
+    static BehaviourMemory of(String target, int held, int effort, int recovery, int chase) {
+        if (target == null && held == 0 && effort == 0 && recovery == 0 && chase == 0) {
             return NONE;
         }
-        return new BehaviourMemory(target, held, effort, recovery);
+        return new BehaviourMemory(target, held, effort, recovery, chase);
     }
 }

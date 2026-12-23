@@ -149,12 +149,13 @@ public record TransactionState(
      * @param type              {@link EntityType} name, or null
      * @param sensingRadius     Sensing radius, zero or positive
      * @param addedBucket       Simulation time the entity was first added
-     * @param memTarget         {@link BehaviourMemory#target()}; the four memory fields are written only for an
+     * @param memTarget         {@link BehaviourMemory#target()}; the memory fields are written only for an
      *                          entity that remembers something, and a record without them reads as
      *                          {@link BehaviourMemory#NONE}
      * @param memHeld           {@link BehaviourMemory#held()}
      * @param memEffort         {@link BehaviourMemory#effort()}
      * @param memRecovery       {@link BehaviourMemory#recovery()}
+     * @param memChase          {@link BehaviourMemory#chase()}; a record without it reads as zero
      */
     public record SerializedSnapshot(
         String entityId,
@@ -176,7 +177,8 @@ public record TransactionState(
         @JsonInclude(JsonInclude.Include.NON_NULL) String memTarget,
         @JsonInclude(JsonInclude.Include.NON_NULL) Integer memHeld,
         @JsonInclude(JsonInclude.Include.NON_NULL) Integer memEffort,
-        @JsonInclude(JsonInclude.Include.NON_NULL) Integer memRecovery
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer memRecovery,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer memChase
     ) {
         @JsonCreator
         public SerializedSnapshot(
@@ -199,7 +201,8 @@ public record TransactionState(
             @JsonProperty("memTarget") String memTarget,
             @JsonProperty("memHeld") Integer memHeld,
             @JsonProperty("memEffort") Integer memEffort,
-            @JsonProperty("memRecovery") Integer memRecovery
+            @JsonProperty("memRecovery") Integer memRecovery,
+            @JsonProperty("memChase") Integer memChase
         ) {
             this.entityId = entityId;
             this.authorityBubbleId = authorityBubbleId;
@@ -221,13 +224,14 @@ public record TransactionState(
             this.memHeld = memHeld;
             this.memEffort = memEffort;
             this.memRecovery = memRecovery;
+            this.memChase = memChase;
         }
 
         /** An identity-only snapshot: no position, content or motion state. */
         public SerializedSnapshot(String entityId, UUID authorityBubbleId, long epoch, long version,
                                   long timestamp) {
             this(entityId, authorityBubbleId, epoch, version, timestamp, null, null, null, null, "NONE", null, null,
-                 null, null, 0f, 0L, null, null, null, null);
+                 null, null, 0f, 0L, null, null, null, null, null);
         }
 
         /**
@@ -261,7 +265,7 @@ public record TransactionState(
                                           snapshot.type() == null ? null : snapshot.type().name(),
                                           snapshot.sensingRadius(), snapshot.addedBucket(), memory.target(),
                                           remembers ? memory.held() : null, remembers ? memory.effort() : null,
-                                          remembers ? memory.recovery() : null);
+                                          remembers ? memory.recovery() : null, remembers ? memory.chase() : null);
         }
 
         /**
@@ -291,7 +295,8 @@ public record TransactionState(
                                       version, timestamp, velocity, entityType, sensingRadius, addedBucket,
                                       new BehaviourMemory(memTarget, memHeld == null ? 0 : memHeld,
                                                           memEffort == null ? 0 : memEffort,
-                                                          memRecovery == null ? 0 : memRecovery));
+                                                          memRecovery == null ? 0 : memRecovery,
+                                                          memChase == null ? 0 : memChase));
         }
     }
 }
