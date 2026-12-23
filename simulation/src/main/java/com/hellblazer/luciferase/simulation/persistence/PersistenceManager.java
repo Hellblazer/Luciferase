@@ -528,7 +528,8 @@ public class PersistenceManager implements AutoCloseable {
      * Crash-safe close: flush and close WITHOUT checkpoint/truncate, so a crash retains the full WAL for
      * recovery. For clean lifecycle shutdown use {@link #closeClean()} (checkpoint + truncate compaction).
      *
-     * @throws IOException if close fails
+     * @throws IOException if the flush or the log's close fails. The log is closed either way; when both fail, the
+     *                     second is suppressed in the first
      */
     @Override
     public void close() throws IOException {
@@ -551,10 +552,11 @@ public class PersistenceManager implements AutoCloseable {
         }
 
         // Final flush and close WAL
-        if (writeAheadLog.cutBackFailedRecord()) {
-            writeAheadLog.flush();
+        try (var wal = writeAheadLog) {
+            if (wal.cutBackFailedRecord()) {
+                wal.flush();
+            }
         }
-        writeAheadLog.close();
 
         log.info("PersistenceManager closed for node {}", nodeId);
     }

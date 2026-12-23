@@ -157,6 +157,8 @@ class BubbleMigratorWalFaultTest {
         private int truncates;
         private int tornWriteAt;
         private int failingPublishes;
+        private boolean failClose;
+        private int closes;
         private int failingDeletes;
         /** From this force on, forcing a segment fails; everything else works. */
         private int segmentForcesFailFrom = Integer.MAX_VALUE;
@@ -258,6 +260,15 @@ class BubbleMigratorWalFaultTest {
             }
             WriteAheadLog.Io.super.sync(path);
             keep(path);
+        }
+
+        @Override
+        public void close(RandomAccessFile file) throws IOException {
+            closes++;
+            WriteAheadLog.Io.super.close(file);
+            if (failClose) {
+                throw new IOException("injected: cannot close the segment");
+            }
         }
 
         @Override
@@ -836,6 +847,58 @@ class BubbleMigratorWalFaultTest {
         assertEquals(1, stop.getSuppressed().length, stop.getMessage());
         assertTrue(stop.getSuppressed()[0].getMessage().contains("segment force"),
                    stop.getSuppressed()[0].getMessage());
+    }
+
+    private void assertLogClosed(PersistenceManager pm) {
+        var closed = assertThrows(IllegalStateException.class,
+                                  () -> pm.logViewSynchronyAck(nextUuid(), nextUuid(), true));
+        assertTrue(closed.getMessage().contains("closed"), closed.getMessage());
+    }
+
+    @Test
+    void aCloseWhoseFlushFailsStillClosesTheLog() throws Exception {
+        var node = new Node(directory());
+        node.pm.logEntityDeparture(nextUuid(), nextUuid(), nextUuid());
+        node.disk.segmentForcesFailFrom = node.disk.syncs + 1;
+
+        var failed = assertThrows(IOException.class, node.pm::close);
+
+        assertTrue(failed.getMessage().contains("segment force"), failed.getMessage());
+        assertEquals(0, failed.getSuppressed().length);
+        assertEquals(1, node.disk.closes);
+        assertLogClosed(node.pm);
+        node.pm.close();                                    // closed: nothing to do
+        assertEquals(1, node.disk.closes);
+    }
+
+    @Test
+    void aCloseWhoseFlushAndLogCloseBothFailThrowsTheFirst() throws Exception {
+        var node = new Node(directory());
+        node.pm.logEntityDeparture(nextUuid(), nextUuid(), nextUuid());
+        node.disk.segmentForcesFailFrom = node.disk.syncs + 1;
+        node.disk.failClose = true;
+
+        var failed = assertThrows(IOException.class, node.pm::close);
+
+        assertTrue(failed.getMessage().contains("segment force"), failed.getMessage());
+        assertEquals(1, failed.getSuppressed().length, failed.getMessage());
+        assertTrue(failed.getSuppressed()[0].getMessage().contains("cannot close"),
+                   failed.getSuppressed()[0].getMessage());
+        node.pm.close();
+        assertEquals(1, node.disk.closes);
+    }
+
+    @Test
+    void aLogThatCannotBeOpenedLeavesNoSegmentOpen() throws Exception {
+        var dir = directory();
+        Files.createDirectories(dir);
+        Files.writeString(dir.resolve("node-" + nodeId + ".log"), "{\"version\":1,\"ty");     // a torn tail
+        var disk = new Disk(dir);
+        disk.segmentForcesFailFrom = 1;                     // its repair is forced after the segment is opened
+
+        assertThrows(IOException.class, () -> new WriteAheadLog(nodeId, dir, Long.MAX_VALUE, disk));
+
+        assertEquals(1, disk.closes);
     }
 
     @Test

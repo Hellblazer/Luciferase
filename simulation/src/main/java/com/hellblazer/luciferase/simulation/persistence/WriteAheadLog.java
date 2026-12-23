@@ -179,6 +179,10 @@ public class WriteAheadLog implements AutoCloseable {
         default long size(Path file) throws IOException {
             return Files.size(file);
         }
+
+        default void close(RandomAccessFile file) throws IOException {
+            file.close();
+        }
     }
 
     private interface OnChannel {
@@ -248,8 +252,19 @@ public class WriteAheadLog implements AutoCloseable {
         // Initialize metadata file
         this.metadataFile = logDirectory.resolve("node-" + nodeId + ".meta");
 
-        // Initialize log file
-        initializeLogFile();
+        // Initialize log file. A log that cannot be opened leaves nothing open.
+        try {
+            initializeLogFile();
+        } catch (IOException | RuntimeException e) {
+            if (segment != null) {
+                try {
+                    io.close(segment);
+                } catch (IOException onClose) {
+                    e.addSuppressed(onClose);
+                }
+            }
+            throw e;
+        }
         measureSealed();
 
         log.debug("WriteAheadLog initialized for node {} at {}", nodeId, logDirectory);
@@ -269,7 +284,8 @@ public class WriteAheadLog implements AutoCloseable {
      * Automatically adds "sequence" field to event for ordering and filtering.
      * <p>
      * The record is written to the file, not forced to disk. It is in the file whole, or, when this throws, not at all,
-     * unless the cut-back also fails: then whatever was written stays until a later append or rotation removes it.
+     * unless the cut-back also fails: then whatever was written stays until a later append, flush, rotation, compaction,
+     * truncation or close cuts it out.
      *
      * @param event Event data as map
      * @throws IOException if write fails
@@ -559,7 +575,7 @@ public class WriteAheadLog implements AutoCloseable {
         }
         if (isClosed.compareAndSet(false, true)) {
             if (segment != null) {
-                segment.close();
+                io.close(segment);
                 segment = null;
             }
             log.debug("WriteAheadLog closed for node {}", nodeId);
