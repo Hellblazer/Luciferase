@@ -55,11 +55,6 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
 
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(Prism.class);
 
-    // Warn-once guards for the unsupported query paths (Luciferase-h9r0z): getPlaneTraversalOrder is reachable via
-    // the Culler plane-query path, so a per-call warn would spam the log; warn once per JVM instead.
-    private final java.util.concurrent.atomic.AtomicBoolean planeTraversalWarned = new java.util.concurrent.atomic.AtomicBoolean();
-    private final java.util.concurrent.atomic.AtomicBoolean enclosingVolumeWarned = new java.util.concurrent.atomic.AtomicBoolean();
-
     /** Maximum subdivision level */
     public static final int MAX_LEVEL = 21;
     
@@ -583,15 +578,19 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
                              bounds[4] + margin, bounds[5] + margin };
     }
 
+    /**
+     * The occupied cells, those whose centroid is nearest the plane first. As in the other indexes every occupied cell
+     * is in the order; {@link #doesPlaneIntersectNode} says which of them the plane cuts.
+     */
     @Override
     protected Stream<PrismKey> getPlaneTraversalOrder(Plane3D plane) {
-        // UNSUPPORTED for Prism (Luciferase-h9r0z): a plane-vs-prism traversal order is not implemented. The entity
-        // plane queries do not use it: they test every occupied node (Culler). Warn once per JVM to avoid log spam.
-        if (planeTraversalWarned.compareAndSet(false, true)) {
-            log.warn("Prism.getPlaneTraversalOrder is unsupported (Luciferase-h9r0z): it returns no nodes. "
-                     + "(warned once)");
+        record Near(PrismKey key, float distance) {
         }
-        return Stream.empty();
+        return spatialIndex.entrySet().stream().filter(entry -> !entry.getValue().isEmpty()).map(entry -> {
+            var centroid = PrismGeometry.computeCentroid(entry.getKey());
+            var point = new Point3f(centroid[0] * worldSize, centroid[1] * worldSize, centroid[2] * worldSize);
+            return new Near(entry.getKey(), Math.abs(plane.distanceToPoint(point)));
+        }).sorted((a, b) -> Float.compare(a.distance(), b.distance())).map(Near::key);
     }
     
     @Override
@@ -617,16 +616,60 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
         }
     }
     
+    /**
+     * The smallest occupied prism that holds the whole of the volume's bounding box, or {@code null} when no occupied
+     * prism does. A box across the diagonal of the world cube is in neither root prism, so no prism holds it.
+     */
     @Override
     public SpatialIndex.SpatialNode<PrismKey, ID> enclosing(Spatial volume) {
-        // UNSUPPORTED for Prism (Luciferase-h9r0z): minimum-enclosing-prism for an arbitrary volume is not
-        // implemented (the point/level overload below IS). Returning null silently mis-serves callers, so warn once.
-        // Implementing volume enclosure is deferred (no current consumer).
-        if (enclosingVolumeWarned.compareAndSet(false, true)) {
-            log.warn("Prism.enclosing(Spatial) is unsupported (Luciferase-h9r0z): returns null. Use enclosing(point, "
-                     + "level) for point queries; do not rely on the volume overload. (warned once)");
+        var bounds = getVolumeBounds(volume);
+        if (bounds == null || bounds.minX() < 0 || bounds.minY() < 0 || bounds.minZ() < 0 || bounds.maxX() > worldSize
+        || bounds.maxY() > worldSize || bounds.maxZ() > worldSize) {
+            return null;
+        }
+        // Only the prism holding the centre can hold the box, at each level
+        var below = Math.nextDown(worldSize);
+        var centre = new Point3f(Math.min(below, (bounds.minX() + bounds.maxX()) / 2),
+                                 Math.min(below, (bounds.minY() + bounds.maxY()) / 2),
+                                 Math.min(below, (bounds.minZ() + bounds.maxZ()) / 2));
+        for (int level = maxDepth; level >= 0; level--) {
+            var key = calculateSpatialIndex(centre, (byte) level);
+            var node = spatialIndex.get(key);
+            if (node != null && !node.isEmpty() && holds(key, bounds)) {
+                return new SpatialIndex.SpatialNode<>(key, new HashSet<>(node.getEntityIds()));
+            }
         }
         return null;
+    }
+
+    /** Whether the prism, its faces included, holds the whole box. */
+    private boolean holds(PrismKey key, com.hellblazer.luciferase.lucien.VolumeBounds box) {
+        var vertices = PrismGeometry.getVertices(key);
+        for (var vertex : vertices) {
+            vertex.scale(worldSize);
+        }
+        var slack = 4 * (double) Math.ulp(worldSize);
+        // the first three vertices are the triangle at the bottom, the last three at the top
+        if (box.minZ() < vertices.get(0).z - slack || box.maxZ() > vertices.get(3).z + slack) {
+            return false;
+        }
+        for (var edge = 0; edge < 3; edge++) {
+            var from = vertices.get(edge);
+            var to = vertices.get((edge + 1) % 3);
+            var opposite = vertices.get((edge + 2) % 3);
+            double ex = to.x - from.x;
+            double ey = to.y - from.y;
+            var inward = Math.signum(ex * (opposite.y - from.y) - ey * (opposite.x - from.x));
+            var limit = -slack * Math.hypot(ex, ey);
+            for (var x : new float[] { box.minX(), box.maxX() }) {
+                for (var y : new float[] { box.minY(), box.maxY() }) {
+                    if (inward * (ex * (y - from.y) - ey * (x - from.x)) < limit) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
     }
     
     @Override
