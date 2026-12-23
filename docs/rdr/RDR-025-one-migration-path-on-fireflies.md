@@ -59,8 +59,8 @@ The owner decided the following on 2026-12-23.
 
 Later the same day he answered the questions that the previous version of this
 document left open. Those answers are D5 to D14, under "Decisions by the owner,
-2026-12-23". D15 and D16 followed the first gate round. Everything that is not
-in D1 to D16 is a proposal.
+2026-12-23". D15 to D17 followed the first gate round. Everything that is not
+in D1 to D17 is a proposal.
 
 Luciferase line numbers are for
 `simulation/src/main/java/com/hellblazer/luciferase/simulation` at commit
@@ -272,7 +272,7 @@ with a stub that sleeps for 1 ms.
 
 | Case | Observed | Read in the source |
 |---|---|---|
-| One node restarts with an empty block store, the others run | It rejoined and applied the whole log again, 427 of 427 transactions. Its producer first logged a failed check of its own signature | `Bootstrapper.java` |
+| One node restarts with an empty block store, the others run | With the same member object, so the same identity, it rejoined and applied the whole log again, 427 of 427 transactions. Its producer first logged a failed check of its own signature | `Bootstrapper.java` |
 | One node restarts with its stored blocks | It did not become active in 60 s and applied nothing | The stored genesis block makes `sample()` return at once (`Bootstrapper.java:73-79`, `:368-374`), so the synchronization it should start never does |
 | One node restarts with `generateGenesis` still set | It waited to form a new genesis and never rejoined | `support/CombinerFSM.java:147-168` |
 | All nodes restart with their stored blocks, `generateGenesis` set | They formed a new genesis. Nothing was replayed | `CHOAM.start` (`:533-542`) does not read the store; `restore()` is called only while synchronizing from a peer |
@@ -464,8 +464,9 @@ with no answer from the receiver.
   normal time while four members remain. Status: Unverified. Method: Spike with
   five or more members (E2).
 - [ ] **A4**: A restarted node can rejoin and gets the whole decided state.
-  Status: Observed with an empty block store and without a checkpoint. Method:
-  Spike with a checkpoint (phase 1). Phase 3 does not start before it holds.
+  Status: Observed with an empty block store, without a checkpoint and with an
+  identity kept in memory. Method: Spike with a checkpoint and an identity read
+  from disk (phase 1). Phase 3 does not start before it holds.
 - [ ] **A5**: Nodes fail by stopping. A node that lies can keep a copy of an
   entity it gave away, and no log prevents that. Status: Assumed.
 
@@ -509,7 +510,7 @@ module defines it.
 | Field | Meaning |
 |---|---|
 | `format` | The version of the batch format and of the rules that apply it |
-| `node`, `run`, `sequence` | The batch identifier. `run` is a random value chosen when the node starts; `sequence` counts batches in that run. Batch 0 holds no moves and *opens* the run |
+| `node`, `run`, `sequence` | The batch identifier. `node` is the member digest, which survives a restart (D17). `run` is a random value chosen when the node starts; `sequence` counts batches in that run. Batch 0 holds no moves and *opens* the run |
 | `padding` | In batch 0 only: whether the node is a padding member, one that hosts no bubbles (D9) |
 | `placement` | A list of placement entries: the seed, in a batch 0, or the changes of a reassignment. Empty in every other batch |
 | `view_id`, `tick` | The Fireflies view and the source's tick. For logs and reports; no rule reads them |
@@ -805,6 +806,26 @@ does.
 | The log is lost while some nodes still run, because too few members stayed up | Transfers end for this cluster. Each node goes on running what its last map gives it. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A restarted node never forms a genesis by itself |
 
 #### Restart
+
+A node keeps its identity across restarts (D17): its keys, its KERL (the log of
+the identifier's key events) and the identifier itself. The two maps name nodes
+by member digest, which is the digest of that identifier (Delos
+`ControlledIdentifierMember.java:33-36`), so a node gets its bubbles and
+entities back only under the same digest. `NodeBootstrap.resolveNodeId`
+(`von/NodeBootstrap.java:74-88`) derives the node UUID from the digest and is
+deterministic; it does not keep the digest.
+
+Delos has the parts. `FileKeyStore` writes keys to a file (`stereotomy`
+`jks/FileKeyStore.java:26-72`), `UniKERLDirect` keeps a KERL in an H2 database
+(`db/UniKERLDirect.java:25-29`), and `Stereotomy.controlOf(identifier)` rebuilds
+the identity from both. No Delos code or test does this from disk: its key file
+test deletes the file first, and each H2 URL in its Java sources is an in-memory
+one. The A4 test is the first use.
+
+A node that comes back with a new identity is a new member. It owns nothing and
+hosts nothing. The bubbles and entities of its old identity stay with the old
+digest and wait for an operator (D10), who can name the new member as the
+receiving node.
 
 A restarted node starts with an empty block store and an empty map, joins the
 view and lets CHOAM bring it the log or a checkpoint. It must not act on a
@@ -1241,13 +1262,15 @@ tests use, as on an unused one (`pom.xml:574-576`). Phase 3 changes the scope to
 compile together with the first main code that uses them.
 
 An in-process cluster of four to seven CHOAM nodes joins the test tree. It is
-built like Delos's `TestCHOAM`: `LocalServer` routers, in-memory keys, an
-in-memory block store. `TestClusterBuilder` already builds Fireflies views on
-the same routers, so the two are joined and real view changes drive CHOAM. The
-tests also cover a rejoin with an empty block store, with and without a
-checkpoint, which settles A4. An executor in the test tree with a small state of
-its own writes the checkpoint and restores it, since the maps come in phase 2.
-E1 also runs the cluster over loopback gRPC, still in one JVM.
+built like Delos's `TestCHOAM`: `LocalServer` routers, in-memory keys (but for
+the member that restarts), an in-memory block store. `TestClusterBuilder`
+already builds Fireflies views on the same routers, so the two are joined and
+real view changes drive CHOAM. The tests also cover a rejoin with an empty block
+store, with and without a checkpoint, which settles A4. The member that restarts
+keeps its keys, KERL and identifier in files, and the test builds it again from
+the files alone. An executor in the test tree with a small state of its own
+writes the checkpoint and restores it, since the maps come in phase 2. E1 also
+runs the cluster over loopback gRPC, still in one JVM.
 
 The phase ends when E1 to E6 and A4, under "Established in phase 1", are
 answered and reported to the owner. Nothing is retired and phase 3 does not
@@ -1289,12 +1312,13 @@ The weekly floor of 11 executed tests stays.
 
 Those processes need a bootstrap harness, and it is a deliverable of this phase.
 The phase 1 cluster does not serve: it is one JVM. The harness gives each child
-process an identity, the addresses of the other members on loopback ports chosen
-at run time, the list of genesis members with the padding members marked, and
-starts its Fireflies view and CHOAM over gRPC. It lives beside
-`MigrationTestNode` in `simulation/src/integration-test`. `TwoNodeExample` and
-`SimpleMigrationNode` start their processes the same way. `NodeBootstrap` does
-not change before phase 4, which moves what the harness showed to work into it.
+process an identity on disk, which it reuses at a restart, the addresses of the
+other members on loopback ports chosen at run time, the list of genesis members
+with the padding members marked, and starts its Fireflies view and CHOAM over
+gRPC. It lives beside `MigrationTestNode` in `simulation/src/integration-test`.
+`TwoNodeExample` and `SimpleMigrationNode` start their processes the same way.
+`NodeBootstrap` does not change before phase 4, which moves what the harness
+showed to work into it.
 
 When all of that passes, R1 to R9 and R11 leave the tree (R1 as described under
 "Path 2"), and R10 if the owner has approved it by then.
@@ -1303,11 +1327,13 @@ When all of that passes, R1 to R9 and R11 leave the tree (R1 as described under
 
 In `NodeBootstrap`: the Fireflies view and CHOAM on one router and one identity
 (CHOAM's genesis casts its member to `ControlledIdentifierMember`,
-`support/GenesisFormation.java:56`); four or more members; which of them
-generate the genesis, and that a restarted one does not; view changes to CHOAM
-in the order that E6 finds; the address of each member; and the list of genesis
-members with the padding members marked, which the seed needs. A deployment on
-fewer than four machines adds padding members (D9).
+`support/GenesisFormation.java:56`); that identity made at the first start and
+read from disk at every later one, with its keys, KERL and identifier in the
+node's directory; four or more members; which of them generate the genesis, and
+that a restarted one does not; view changes to CHOAM in the order that E6 finds;
+the address of each member; and the list of genesis members with the padding
+members marked, which the seed needs. A deployment on fewer than four machines
+adds padding members (D9).
 
 ### After this plan
 
@@ -1332,6 +1358,7 @@ the view identifier and the repair of `deregister` (D13).
 |---|---|---|---|
 | `com.hellblazer.delos:choam` | 0.5.1 | AGPL-3.0 | D4 |
 | `com.hellblazer.delos:ethereal` | 0.5.1 | AGPL-3.0 | Its `Config` is part of CHOAM's parameters |
+| `org.liquibase:liquibase-core` | To be chosen in phase 1 | To be recorded in phase 1 | Creates the tables of `UniKERLDirect` from Delos's change log; Delos's `stereotomy` has it in test scope only |
 | `com.hellblazer.delos:tron`, `com.h2database:h2-mvstore` 2.2.224 | Through `choam` | AGPL-3.0; H2's licence to be recorded in phase 1 | State machines; block store |
 
 ## Test Plan
@@ -1423,6 +1450,9 @@ or a time.
 - **Scenario**: a reassignment in two batches, and the lost node comes back
   between them. **Verify**: it runs no entity of a bubble placed elsewhere, and
   the entities it still owns reach the receiving node.
+- **Scenario**: a node restarts with a new identity. **Verify**: it hosts and
+  runs nothing, and the bubbles and entities of the old identity are reported
+  until an operator reassigns them.
 - **Scenario** (real CHOAM, in process): five nodes move entities under load, one
   is removed from the view and one joins. **Verify**: I2 to I5.
 
@@ -1503,6 +1533,10 @@ reported to him.
 - **D16. Removal.** "design in the three significants too". A removed entity
   leaves a tombstone in the ownership map, and an undecided removal freezes the
   entity at its owner. Rule 5 says when a tombstone is dropped.
+- **D17. Member identity.** "design in the three significants too". A node's
+  keys, KERL and identifier persist across restarts. Its bubbles and entities
+  come back under the same member digest only. A node with a new identity is a
+  new member (D10).
 
 ### Established in phase 1
 
@@ -1546,9 +1580,10 @@ as described above, whatever E4 finds.
   (`View.java:522-548`). State the order that the repository's listener has to
   enforce.
 - **A4. Rejoin through a checkpoint.** Stop a member, let the others pass a
-  checkpoint, and start it again with an empty block store. Show that the
-  restorer is called and that the member then holds the same state as the
-  others. So far no run has reached the restorer.
+  checkpoint, and start it again with an empty block store and its identity read
+  from disk. Show that it has the same member digest, that the restorer is
+  called and that the member then holds the same state as the others. So far no
+  run has reached the restorer.
 
 ### Required follow-up edits by the owner
 
@@ -1606,6 +1641,7 @@ and is not tested.
 | `TransactionExecutor.execute`, `beginBlock`, `genesis` | Delos choam 0.5.1 | Source search; run |
 | `CHOAM.rotateViewKeys(ViewChange)` | Delos choam 0.5.1 | Source search; not run (E6) |
 | `RuntimeParameters` checkpointer and restorer | Delos choam 0.5.1 | Source search; the restorer was never called in a run |
+| `FileKeyStore`, `UniKERLDirect`, `Stereotomy.controlOf(Identifier)` | Delos stereotomy 0.5.1 | Source search; never run from disk (A4) |
 | `ViewChange.diadem()` | Delos memberships 0.5.1 | Source search |
 | `View.register(String, Consumer)` | Delos fireflies 0.5.1 | Source search; first-view behaviour open (A1) |
 
@@ -1633,7 +1669,8 @@ entity stores, and splits and merges.
   Fireflies and CHOAM.
 - **IDE compatibility**: N/A.
 - **Incremental adoption**: no path is live; nothing has to be migrated.
-- **Secret/credential lifecycle**: member identities, as for Fireflies.
+- **Secret/credential lifecycle**: member identities, as for Fireflies, kept on
+  disk (D17). The key file has a password, which the deployment supplies.
 - **Memory management**: the map grows with the entities that changed nodes and
   shrinks when tombstones are dropped (rule 5); the block store shrinks at
   checkpoints.
