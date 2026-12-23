@@ -53,12 +53,14 @@ class QueryReachTest {
         private final AtomicInteger unions   = new AtomicInteger();
         private final AtomicInteger tried    = new AtomicInteger();
         private final AtomicInteger boxTests = new AtomicInteger();
+        private final AtomicInteger unionWork = new AtomicInteger();
 
         private void reset() {
             reads.set(0);
             unions.set(0);
             tried.set(0);
             boxTests.set(0);
+            unionWork.set(0);
         }
     }
 
@@ -179,6 +181,12 @@ class QueryReachTest {
                 }
 
                 @Override
+                protected void advanceUnionVersion() {
+                    counts.unionWork.incrementAndGet();
+                    super.advanceUnionVersion();
+                }
+
+                @Override
                 public EntityBounds boundsUnion(Function<LongEntityID, EntityBounds> boundsOf) {
                     counts.unions.incrementAndGet();
                     return super.boundsUnion(boundsOf);
@@ -271,6 +279,54 @@ class QueryReachTest {
         index.rayIntersectAll(ray);
         assertEquals(nodes, counts.boxTests.get(), "a box in the index: each node's cell tested once");
         assertEquals(nodes, counts.unions.get(), "and its union read once");
+    }
+
+    /**
+     * The writes of an index that has never held a box do no work on a node's union, whatever has been queried; with a
+     * box in it and a query made, they do.
+     */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void writesToAPointsOnlyIndexDoNoUnionWork(Index kind) {
+        var counts = new Counts();
+        var index = kind.create(counts);
+        var random = new Random(0x90);
+        var points = new java.util.ArrayList<Point3f>();
+        for (int i = 0; i < 1000; i++) {
+            points.add(new Point3f(random.nextFloat() * SPAN, random.nextFloat() * SPAN, random.nextFloat() * SPAN));
+        }
+        for (int i = 0; i < 500; i++) {
+            index.insert(new LongEntityID(i), points.get(i), kind.level, "e" + i);
+        }
+        queryEverything(index, points.get(7));
+        for (int i = 0; i < 250; i++) {
+            index.removeEntity(new LongEntityID(i));
+        }
+        for (int i = 500; i < 1000; i++) {
+            index.insert(new LongEntityID(i), points.get(i), kind.level, "e" + i);
+        }
+        assertEquals(0, counts.unions.get(), "unions read");
+        assertEquals(0, counts.unionWork.get(), "work done on unions by writes");
+
+        index.insert(new LongEntityID(5000), points.get(7), kind.level, "box",
+                     new EntityBounds(points.get(7), 500, 500, 500));
+        queryEverything(index, points.get(7));
+        counts.reset();
+        index.removeEntity(new LongEntityID(999));
+        index.removeEntity(new LongEntityID(5000));
+        assertTrue(counts.unionWork.get() > 0, "a union that was read is invalidated by a write");
+    }
+
+    private static void queryEverything(AbstractSpatialIndex<?, LongEntityID, String> index, Point3f at) {
+        var cube = new com.hellblazer.luciferase.lucien.Spatial.Cube(at.x - 100, at.y - 100, at.z - 100, 200);
+        index.rayIntersectAll(new Ray3D(new Point3f(100, 100, 0), new Vector3f(at.x - 100, at.y - 100, at.z)));
+        index.planeIntersectAll(Plane3D.parallelToYZ(at.x));
+        index.entitiesInRegion(cube);
+        index.bounding(cube).count();
+        index.boundedBy(cube).count();
+        index.frustumCullVisible(
+        com.hellblazer.luciferase.lucien.Frustum3D.createPerspective(new Point3f(at.x, at.y, at.z + 5000), at,
+                                                                     new Vector3f(0, 1, 0), 0.5f, 1, 1, 10_000));
     }
 
     /** An Octree that holds no box searches from its root cell down, so a ray tests only the cells on its way. */

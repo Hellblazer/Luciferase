@@ -55,10 +55,13 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     private record Union(long version, EntityBounds box) {
     }
 
-    private volatile long  unionVersion;
-    private volatile Union union;
+    private volatile long    unionVersion;
+    private volatile Union   union;
+    // Set by the first read of the union: until then a change has nothing to invalidate
+    private volatile boolean unionRead;
 
-    // The box of the cell the node is filed under. A node is made for one key and stays under it, so this never changes.
+    // The box of the cell the node is filed under. It holds while the node stays under that key; a node goes back to the
+    // index's pool and out again under another key, so clear() forgets it.
     private volatile Spatial cellBox;
 
     /**
@@ -117,6 +120,8 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
      * @param boundsOf the bounds of an entity, {@code null} for one that has none
      */
     public EntityBounds boundsUnion(Function<ID, EntityBounds> boundsOf) {
+        // before the bounds are read: a writer that still sees false changed them before this read
+        unionRead = true;
         var version = unionVersion;
         var held = union;
         if (held != null && held.version() == version) {
@@ -157,7 +162,17 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     }
 
     /** Forget the union of the bounds: the list, or the bounds of an entity on it, changed. */
-    public synchronized void invalidateBoundsUnion() {
+    public void invalidateBoundsUnion() {
+        if (unionRead) {
+            advanceUnionVersion();
+        }
+    }
+
+    /**
+     * The work of an invalidation, which a node whose union has never been read is spared: an index that has never held
+     * a bounded entity reads no union.
+     */
+    protected synchronized void advanceUnionVersion() {
         unionVersion++;
     }
 
@@ -177,6 +192,7 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     public void clear() {
         clearEntities();
         childrenMask = 0;
+        cellBox = null;
     }
 
     @Override
