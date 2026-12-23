@@ -217,37 +217,7 @@ implements FrustumCullProvider<Key, ID, Content> {
         core.lock().readLock().lock();
         try {
             var intersections = new ArrayList<PlaneIntersection<ID, Content>>();
-            // Entities a direct write moved are not in the nodes around their positions: the walk leaves them to be
-            // tested one by one
-            var away = core.entityManager().entitiesAwayFromNodes();
-            java.util.function.Consumer<ID> test = entityId -> {
-                var content = core.entityManager().getEntityContent(entityId);
-                if (content == null) {
-                    return;
-                }
-                var entityPos = callback.getCachedEntityPosition(entityId);
-                var bounds = core.entityManager().getEntityBounds(entityId);
-                var intersection = calculatePlaneEntityIntersection(plane, entityId, content, entityPos, bounds,
-                                                                    tolerance);
-                if (intersection != null) {
-                    intersections.add(intersection);
-                }
-            };
-            callback.getPlaneTraversalOrder(plane).forEach(nodeIndex -> {
-                var node = core.spatialIndex().get(nodeIndex);
-                if (node == null || node.isEmpty()) {
-                    return;
-                }
-                if (!callback.doesPlaneIntersectNode(nodeIndex, plane)) {
-                    return;
-                }
-                for (ID entityId : node.getEntityIds()) {
-                    if (!away.contains(entityId)) {
-                        test.accept(entityId);
-                    }
-                }
-            });
-            away.forEach(test);
+            forEachPlaneCandidate(plane, tolerance, intersections::add);
             Collections.sort(intersections);
             return intersections;
         } finally {
@@ -277,7 +247,8 @@ implements FrustumCullProvider<Key, ID, Content> {
     /** Find all entities within {@code maxDistance} of the plane (on either side). */
     public List<PlaneIntersection<ID, Content>> planeIntersectWithinDistance(Plane3D plane, float maxDistance) {
         return planeIntersectAll(plane, maxDistance).stream()
-                                                    .filter(i -> Math.abs(i.distanceFromPlane()) <= maxDistance)
+                                                    .filter(i -> Math.abs(i.distanceFromPlane()) <= maxDistance
+                                                    || maxDistance >= 0 && i.actuallyIntersects())
                                                     .collect(Collectors.toList());
     }
 
@@ -498,7 +469,9 @@ implements FrustumCullProvider<Key, ID, Content> {
             intersectionType = PlaneIntersection.IntersectionType.NEGATIVE_SIDE;
             resultDistance = maxDistance;
         }
-        if (tolerance > 0 && Math.abs(resultDistance) > tolerance) {
+        // A box the plane crosses is at no distance from it, however far its nearest corner, which resultDistance tells of
+        if (tolerance > 0 && intersectionType != PlaneIntersection.IntersectionType.INTERSECTING
+        && Math.abs(resultDistance) > tolerance) {
             return null;
         }
         if (intersectionType == PlaneIntersection.IntersectionType.INTERSECTING) {
@@ -570,6 +543,84 @@ implements FrustumCullProvider<Key, ID, Content> {
         }
         near.sort(java.util.Comparator.comparingDouble(NodeReach::distance));
         return near;
+    }
+
+    /**
+     * Report each entity a plane query answers with, once. At a tolerance above 0 those are the entities within it: the
+     * ones of the cells that near the plane, every one with bounds, and the ones a direct write moved. At tolerance 0
+     * they are the entities of the cells the plane cuts, on either side of it, the moved ones, and every other entity
+     * with bounds whose box the plane meets.
+     */
+    private void forEachPlaneCandidate(Plane3D plane, float tolerance,
+                                       java.util.function.Consumer<PlaneIntersection<ID, Content>> report) {
+        var entities = core.entityManager();
+        // Entities a direct write moved are not in the nodes around their positions: they are tested one by one
+        var away = entities.entitiesAwayFromNodes();
+        var visited = new HashSet<ID>();
+        java.util.function.Function<ID, PlaneIntersection<ID, Content>> test = entityId -> {
+            var content = entities.getEntityContent(entityId);
+            if (content == null) {
+                return null;
+            }
+            return calculatePlaneEntityIntersection(plane, entityId, content, callback.getCachedEntityPosition(entityId),
+                                                    entities.getEntityBounds(entityId), tolerance);
+        };
+        java.util.function.Consumer<ID> any = entityId -> {
+            if (visited.add(entityId)) {
+                var intersection = test.apply(entityId);
+                if (intersection != null) {
+                    report.accept(intersection);
+                }
+            }
+        };
+        for (var entry : core.spatialIndex().entrySet()) {
+            var node = entry.getValue();
+            if (node == null || node.isEmpty()) {
+                continue;
+            }
+            var near = tolerance > 0 ? comesWithin(plane, callback.getCellBox(entry.getKey()), tolerance)
+                                     : callback.doesPlaneIntersectNode(entry.getKey(), plane);
+            if (near) {
+                for (ID entityId : node.getEntityIds()) {
+                    if (!away.contains(entityId)) {
+                        any.accept(entityId);
+                    }
+                }
+            }
+        }
+        away.forEach(any);
+        forEachBoundedOrAway(entityId -> {
+            if (visited.add(entityId)) {
+                var intersection = test.apply(entityId);
+                if (intersection != null && (tolerance > 0 || intersection.actuallyIntersects())) {
+                    report.accept(intersection);
+                }
+            }
+        });
+    }
+
+    /** Whether some point of the cell's box is within {@code tolerance} of the plane. A node with no box is. */
+    private static boolean comesWithin(Plane3D plane, Spatial cell, float tolerance) {
+        return switch (cell) {
+            case Spatial.Cube cube -> comesWithin(plane, cube.originX(), cube.originY(), cube.originZ(),
+                                                  cube.originX() + cube.extent(), cube.originY() + cube.extent(),
+                                                  cube.originZ() + cube.extent(), tolerance);
+            case Spatial.aabb box -> comesWithin(plane, box.originX(), box.originY(), box.originZ(), box.extentX(),
+                                                 box.extentY(), box.extentZ(), tolerance);
+            case null, default -> true;
+        };
+    }
+
+    private static boolean comesWithin(Plane3D plane, double minX, double minY, double minZ, double maxX, double maxY,
+                                       double maxZ, float tolerance) {
+        var centre = plane.a() * (minX + maxX) / 2 + plane.b() * (minY + maxY) / 2 + plane.c() * (minZ + maxZ) / 2
+        + plane.d();
+        var radius = (Math.abs(plane.a()) * (maxX - minX) + Math.abs(plane.b()) * (maxY - minY)
+        + Math.abs(plane.c()) * (maxZ - minZ)) / 2;
+        // the distance of a position is computed in float
+        var slack = 8 * Math.ulp((float) (Math.abs(plane.a() * maxX) + Math.abs(plane.b() * maxY)
+        + Math.abs(plane.c() * maxZ) + Math.abs(plane.d())));
+        return Math.abs(centre) <= radius + tolerance + slack;
     }
 
     /**

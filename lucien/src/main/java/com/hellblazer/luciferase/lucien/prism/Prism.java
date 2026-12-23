@@ -585,12 +585,11 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
 
     @Override
     protected Stream<PrismKey> getPlaneTraversalOrder(Plane3D plane) {
-        // UNSUPPORTED for Prism (Luciferase-h9r0z): plane-vs-prism traversal is not implemented. Returning an empty
-        // stream would silently mis-serve plane-cut queries (this path is reachable via the Culler plane query), so
-        // warn — once per JVM to avoid log spam. Real plane-prism traversal is deferred (no current consumer).
+        // UNSUPPORTED for Prism (Luciferase-h9r0z): a plane-vs-prism traversal order is not implemented. The entity
+        // plane queries do not use it: they test every occupied node (Culler). Warn once per JVM to avoid log spam.
         if (planeTraversalWarned.compareAndSet(false, true)) {
-            log.warn("Prism.getPlaneTraversalOrder is unsupported (Luciferase-h9r0z): plane-cut queries on Prism "
-                     + "return no nodes. Do not rely on this result. (warned once)");
+            log.warn("Prism.getPlaneTraversalOrder is unsupported (Luciferase-h9r0z): it returns no nodes. "
+                     + "(warned once)");
         }
         return Stream.empty();
     }

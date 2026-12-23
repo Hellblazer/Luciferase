@@ -72,6 +72,15 @@ public List<PlaneIntersection<ID, Content>> planeIntersectNegativeSide(Plane3D p
 public List<PlaneIntersection<ID, Content>> planeIntersectWithinDistance(Plane3D plane, float maxDistance)
 ```
 
+Which entities are reported, each once:
+
+- With a tolerance above 0, every entity within it, whatever cell it is filed in. A box the plane crosses is within any
+  tolerance. The side queries report every entity of their side.
+- At tolerance 0 (`planeIntersectAll(plane)`), the entities of the cells the plane cuts, on either side of it (their
+  `intersectionType` says which), and every other entity with bounds whose box the plane meets.
+
+`distanceFromPlane` of an entity whose box crosses the plane is that of the box's nearest corner.
+
 Example:
 
 ```java
