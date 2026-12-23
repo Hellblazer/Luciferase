@@ -517,6 +517,9 @@ was added in and its behaviour memory (the fields of
 entity identifier and version. A node submits it when an entity that is in the
 map leaves the world.
 
+A move made by an operator's reassignment also holds `source_run`: the current
+run of the lost node, as the submitter's map shows it.
+
 **The state travels in the transaction.** The other choice is to put a digest
 in the log and send the state beside it. That needs a second way to deliver the
 state, a rule for a digest whose state never arrives, and a node that still has
@@ -540,8 +543,9 @@ closed. Applying a batch follows fixed rules:
    batch counts only if its run is the current one.
 2. For each move, compare the version with the map. An entity that is not in
    the map has version 0 and belongs to the node that created it. If the
-   version matches and the source is the owner, set the new owner and bubble,
-   store the snapshot and add one to the version. If not, skip the move.
+   version matches, the source is the owner and a `source_run` in the move is
+   still the source's current run, set the new owner and bubble, store the
+   snapshot and add one to the version. If not, skip the move.
 3. For each removal, compare the same way, then delete the entry.
 4. Record the batch as applied.
 
@@ -567,9 +571,12 @@ value.
 Closing runs covers a crash. A batch that a node submitted before it crashed can
 still be waiting in a committee member's queue when the node is back. The
 restarted node does not know of it and would run an entity that this batch then
-gives to the target. Once the new run is open, the old batch has no effect. If a
-late opening of an older run closes the run of a live node, that node sees it in
-the log, opens a new run and proposes its moves again.
+gives to the target. Once the new run is open, the old batch has no effect. A
+reassignment is submitted by another node, whose run stays open, so rule 1 does
+not stop it; the check of `source_run` in rule 2 does, once the lost node has
+opened a new run. If a late opening of an older run closes the run of a live
+node, that node sees it in the log, opens a new run and proposes its moves
+again.
 
 #### What "at most one owner" means
 
@@ -727,9 +734,9 @@ A restarted node starts with an empty block store and an empty map, joins the
 view and lets CHOAM bring it the log or a checkpoint. It must not act on a
 half-replayed log. So its first act is to submit the batch that opens its new
 run. When it applies that batch, its map contains everything decided before it
-restarted, and no batch from before the crash can take effect any more. It then
-rebuilds the entities that the map gives it, from their snapshots, and starts to
-run them.
+restarted, and neither a batch from before the crash nor a reassignment that
+names its old run can take effect any more. It then rebuilds the entities that
+the map gives it, from their snapshots, and starts to run them.
 
 The log recovers less than a whole world. It gives back who owns each entity
 that ever changed nodes, and its state when it last changed. It does not give
@@ -746,10 +753,17 @@ store when it starts.
 
 Only an operator does this (D10). He names the lost node and the node that gets
 its entities. Any running node then submits an ordinary batch whose moves have
-the lost node as their source, with the versions and snapshots from its map. The
-rules need no exception, because rule 2 compares the source of a move with the
-map and does not ask who submitted the batch. Entities that never moved are not
-in the map and cannot be reassigned.
+the lost node as their source, with the versions and snapshots from its map, and
+the lost node's current run as `source_run`. Rule 2 compares the source of a
+move with the map and does not ask who submitted the batch. Entities that never
+moved are not in the map and cannot be reassigned.
+
+The lost node can come back while the reassignment is undecided. The log then
+settles which of the two counts. If the reassignment comes first, the lost node
+applies it before its own first batch, finds that the entities belong to another
+node and does not run them. If its first batch comes first, its run has changed
+and the moves are skipped: it keeps its entities, and the command reports that
+they were not reassigned.
 
 The operator has to make sure that the lost node has stopped. A node that is cut
 off and still running goes on running its entities, and does not learn of the
@@ -758,9 +772,9 @@ is the one way around "at most one owner", and the tool that offers the command
 says so.
 
 A cluster of four that has lost one node has three members, and D9 applies to
-the reassignment too: it has to wait until a fourth member has joined. Whether
-the log then goes on is E3. A deployment that must not wait runs five or more
-members.
+the reassignment too: it has to wait until a fourth member has joined. If that
+member is the lost node itself, nothing has to be reassigned. Whether the log
+then goes on is E3. A deployment that must not wait runs five or more members.
 
 #### Fewer than four nodes
 
@@ -1245,8 +1259,12 @@ or a time.
   a batch is undecided. **Verify**: no new batch is made and the refusals are
   counted; the entities of the undecided batch stay frozen and are reported.
 - **Scenario**: an operator reassigns the entities of a stopped node, and the
-  node restarts before or after the block. **Verify**: one node runs each
-  entity, and an entity that never moved does not come back.
+  node restarts while that batch is undecided. The node's opening batch comes
+  out of the log before the reassignment, and after it. **Verify**: before, the
+  moves are skipped, the restarted node runs the entities and the command
+  reports it; after, the new owner runs them and the restarted node does not. At
+  no step do two nodes run one, however far either lags, and an entity that
+  never moved does not come back.
 - **Scenario**: an operator reassigns the entities of a node that is cut off and
   still running. **Verify**: that node stops running them when it applies the
   block, and the maps are equal.
@@ -1457,3 +1475,4 @@ entity stores, and splits and merges.
   R9 and R11 approved, R10 held. The phase for `BubbleMigrator` removed. Added:
   what dead reckoning offers for drift, reassignment by an operator, and the
   case of a log lost while nodes still run.
+- 2026-12-23: Gate round 1 — BLOCKED (2 Critical, 7 Significant, 2 ship-blocker(s)); blob `04cead1b6717`; critique `Luciferase_rdr/025-gate-critique-2026-12-23-r1`.
