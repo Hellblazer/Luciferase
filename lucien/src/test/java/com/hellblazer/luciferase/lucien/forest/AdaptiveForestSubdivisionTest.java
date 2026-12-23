@@ -20,9 +20,11 @@ import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -290,6 +292,51 @@ class AdaptiveForestSubdivisionTest {
             assertEquals(0, child.getSpatialIndex().entityCount(), "and hands every one of them on");
         }
         assertEquals(List.of(), notFindable(binary, entities));
+    }
+
+    /** A tree that has handed its entities on counts none, and later checks do not split it again. */
+    @Test
+    void aSplitTreeCountsNoEntityItHandedOn() throws ReflectiveOperationException {
+        var forest = forest(config(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT, 50));
+        var root = tree(forest, cube(0, 1024));
+        var entities = fill(forest, root, cube(0, 1024), 200, new Random(19));
+
+        for (int pass = 0; pass < 3; pass++) {
+            forest.checkAndAdapt();
+        }
+
+        assertEquals(0, countedIn(forest, root.getTreeId()), "the split tree counts nothing");
+        assertEquals(1, forest.getAdaptationStatistics().get("subdivisionCount"), "one split");
+        assertEquals(List.of(), notFindable(forest, entities));
+    }
+
+    /** A split tree is empty and sparse, and is still not merged: it is the parent of the trees that hold its box. */
+    @Test
+    void aSplitTreeIsNotMergedAway() throws ReflectiveOperationException {
+        var forest = forest(config(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT, 50)
+                            .minEntitiesPerTree(1)
+                            .enableAutoMerging(true));
+        var root = tree(forest, cube(0, 1024));
+        // all in one octant, so that the split leaves seven empty children for the analysis to merge
+        var entities = fill(forest, root, cube(0, 500), 100, new Random(19));
+        forest.checkAndAdapt();
+
+        var analysis = AdaptiveForest.class.getDeclaredMethod("performDensityAnalysis");
+        analysis.setAccessible(true);
+        analysis.invoke(forest);
+
+        assertTrue((Integer) forest.getAdaptationStatistics().get("mergeCount") > 0, "empty children merge");
+        assertNotNull(forest.getTree(root.getTreeId()), "the split tree is not a merge candidate");
+        assertEquals(List.of(), notFindable(forest, entities));
+    }
+
+    private static int countedIn(AdaptiveForest<?, ?, ?> forest, String treeId) throws ReflectiveOperationException {
+        var regions = AdaptiveForest.class.getDeclaredField("densityRegions");
+        regions.setAccessible(true);
+        var region = ((Map<?, ?>) regions.get(forest)).get(treeId);
+        var count = region.getClass().getDeclaredField("entityCount");
+        count.setAccessible(true);
+        return ((AtomicInteger) count.get(region)).get();
     }
 
     private AdaptiveForest<MortonKey, LongEntityID, String> forest(int maxEntitiesPerTree) {

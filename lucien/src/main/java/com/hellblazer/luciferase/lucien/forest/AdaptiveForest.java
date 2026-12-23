@@ -486,7 +486,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 }
                 
                 // Check for low density that might benefit from merging
+                var tree = getTree(treeId);
                 if (adaptationConfig.enableAutoMerging &&
+                    tree != null && !tree.isSubdivided() &&
                     entityCount < adaptationConfig.minEntitiesPerTree &&
                     density < adaptationConfig.densityThreshold * 0.1f) {
                     lowDensityTrees.add(treeId);
@@ -557,7 +559,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         var treeNode = getTree(treeId);
         var region = densityRegions.get(treeId);
         
-        if (treeNode == null || region == null) {
+        if (treeNode == null || region == null || treeNode.isSubdivided()) {
             return;
         }
         
@@ -1066,7 +1068,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             DensityRegion<ID> parentRegion) {
 
         var orphanCount = new AtomicInteger(0);
-        var parentIndex = parentTree.getSpatialIndex();
 
         for (Map.Entry<ID, Point3f> entry : parentRegion.entityPositions.entrySet()) {
             var entityId = entry.getKey();
@@ -1075,7 +1076,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
 
             for (int i = 0; i < childBounds.size(); i++) {
                 if (childBounds.get(i).containsPoint(position.x, position.y, position.z)) {
-                    assignEntityToChild(parentIndex, entityId, position, childTrees.get(i));
+                    assignEntityToChild(parentTree, entityId, position, childTrees.get(i));
                     assigned = true;
                     break;
                 }
@@ -1086,7 +1087,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 orphanCount.incrementAndGet();
                 var nearestIdx = findNearestTetCentroid(position, childBounds);
                 var child = childTrees.get(nearestIdx);
-                assignEntityToChild(parentIndex, entityId, position, child);
+                assignEntityToChild(parentTree, entityId, position, child);
                 // the child's tetrahedron does not hold it, so queries must find the child by the position itself
                 child.expandGlobalBounds(new EntityBounds(position, position));
             }
@@ -1127,19 +1128,21 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     /**
      * Assign an entity to a child tree during redistribution.
      *
-     * @param parentIndex the parent spatial index
+     * @param parentTree the parent tree
      * @param entityId the entity ID
      * @param position the entity position
      * @param childTree the child tree to assign to
      */
-    private void assignEntityToChild(AbstractSpatialIndex<Key, ID, Content> parentIndex,
+    private void assignEntityToChild(TreeNode<Key, ID, Content> parentTree,
                                       ID entityId, Point3f position,
                                       TreeNode<Key, ID, Content> childTree) {
         // Get entity content from parent index
+        var parentIndex = parentTree.getSpatialIndex();
         var content = parentIndex.getEntity(entityId);
         if (content != null) {
             // Remove from parent and add to child
             parentIndex.removeEntity(entityId);
+            trackEntityRemoval(parentTree.getTreeId(), entityId);
             childTree.getSpatialIndex().insert(entityId, position, (byte)0, content);
 
             // Update density tracking
@@ -1376,6 +1379,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 if (content != null) {
                     // Remove from parent and add to child
                     parentIndex.removeEntity(entityId);
+                    trackEntityRemoval(parentTree.getTreeId(), entityId);
                     targetChild.getSpatialIndex().insert(entityId, position, (byte)0, content);
                     redistributed++;
                     
@@ -1418,6 +1422,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 
                 if (content != null) {
                     parentIndex.removeEntity(entityId);
+                    trackEntityRemoval(parentTree.getTreeId(), entityId);
                     targetChild.getSpatialIndex().insert(entityId, position, (byte)0, content);
                     trackEntityInsertion(targetChild.getTreeId(), entityId, position);
                 }
