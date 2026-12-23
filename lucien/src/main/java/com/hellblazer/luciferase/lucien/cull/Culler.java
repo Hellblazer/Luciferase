@@ -566,7 +566,7 @@ implements FrustumCullProvider<Key, ID, Content> {
      * the union.
      */
     private float entryDistance(Ray3D ray, Key key, SpatialNodeImpl<ID> node, boolean bounded) {
-        var cell = distanceNear(ray, callback.getCellBox(key));
+        var cell = distanceNear(ray, node.cellBox(key, callback::getCellBox));
         if (!bounded) {
             return cell;
         }
@@ -626,7 +626,8 @@ implements FrustumCullProvider<Key, ID, Content> {
      * it is filed in. An index that has never held a box skips the union.
      */
     private boolean comesNear(Plane3D plane, Key key, SpatialNodeImpl<ID> node, float reach, boolean bounded) {
-        if (callback.doesPlaneIntersectNode(key, plane) || comesWithin(plane, callback.getCellBox(key), reach)) {
+        if (callback.doesPlaneIntersectNode(key, plane)
+        || comesWithin(plane, node.cellBox(key, callback::getCellBox), reach)) {
             return true;
         }
         if (!bounded) {

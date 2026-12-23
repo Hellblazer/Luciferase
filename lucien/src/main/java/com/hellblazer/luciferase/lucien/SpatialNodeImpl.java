@@ -58,6 +58,9 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     private volatile long  unionVersion;
     private volatile Union union;
 
+    // The box of the cell the node is filed under. A node is made for one key and stays under it, so this never changes.
+    private volatile Spatial cellBox;
+
     /**
      * Create a node with default max entities (10)
      */
@@ -136,6 +139,21 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
         var box = loX > hiX ? null : new EntityBounds(new Point3f(loX, loY, loZ), new Point3f(hiX, hiY, hiZ));
         union = new Union(version, box);
         return box;
+    }
+
+    /**
+     * The box of the node's cell, computed the first time it is asked for. A query that looks at every node does not
+     * decode every key again.
+     *
+     * @param key     the key the node is filed under
+     * @param compute the box of a key's cell
+     */
+    public <K> Spatial cellBox(K key, Function<K, Spatial> compute) {
+        var held = cellBox;
+        if (held == null) {
+            cellBox = held = compute.apply(key);
+        }
+        return held;
     }
 
     /** Forget the union of the bounds: the list, or the bounds of an entity on it, changed. */
