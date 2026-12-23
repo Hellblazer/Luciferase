@@ -96,6 +96,7 @@
             border: 1px solid rgba(96, 165, 250, 0.3);
         }
 
+        #box-toggle-label,
         #reach-toggle-label {
             display: block;
             margin-top: 8px;
@@ -494,6 +495,9 @@
         <button id="btn-reset-camera">Reset Camera</button>
         <button id="btn-toggle-bubbles">Toggle Bubbles</button>
         <button id="btn-toggle-grid">Toggle Grid</button>
+        <label id="box-toggle-label" title="The entity boxes, their reach and the leaf outlines. Key: X">
+            <input type="checkbox" id="toggle-boxes" autocomplete="off" checked> Show boxes
+        </label>
         <label id="reach-toggle-label" title="Reach is each box grown by R, the largest sensing radius of its entities. It covers more than the ghost set.">
             <input type="checkbox" id="toggle-reach" autocomplete="off"> Show reach (an explanation, not the ghost set)
         </label>

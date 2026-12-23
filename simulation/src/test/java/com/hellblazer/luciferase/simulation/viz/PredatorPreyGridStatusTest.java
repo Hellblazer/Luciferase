@@ -313,6 +313,35 @@ class PredatorPreyGridStatusTest {
         }
     }
 
+    private static final Pattern BOX_TOGGLE = Pattern.compile("<input[^>]*\\bid=\"toggle-boxes\"[^>]*>");
+
+    /** The served page has one "Show boxes" checkbox, checked, and hands it to what draws the boxes and outlines. */
+    @Test
+    void theServedPageHasTheShowBoxesToggleOnByDefault() throws Exception {
+        var server = new MultiBubbleVisualizationServer(0);
+        server.start();
+        try {
+            var html = get(server.port(), "/predator-prey-grid.html").body();
+            var toggle = BOX_TOGGLE.matcher(html);
+            assertTrue(toggle.find(), "an input with id toggle-boxes");
+            assertTrue(toggle.group().contains("type=\"checkbox\""), toggle.group());
+            assertTrue(Pattern.compile("\\schecked\\b").matcher(toggle.group()).find(), "on by default: " + toggle.group());
+            assertTrue(toggle.group().contains("autocomplete=\"off\""), "a browser does not restore its state: " + toggle.group());
+            assertEquals(1, BOX_TOGGLE.matcher(html).results().count(), "one toggle");
+            var label = html.substring(html.lastIndexOf("<label", toggle.start()), html.indexOf("</label>", toggle.end()));
+            assertTrue(label.contains("Show boxes"), label);
+
+            var script = get(server.port(), "/predator-prey-grid.js").body();
+            assertTrue(script.contains("showToggle: document.getElementById('toggle-boxes'),"), "the entity boxes and outlines");
+            assertTrue(script.contains("document.getElementById('toggle-boxes').click();"), "and the X key");
+            var controls = get(server.port(), "/predator-prey-grid-controls.js");
+            assertEquals(200, controls.statusCode());
+            assertFalse(Pattern.compile("(?m)^\\s*import\\b").matcher(controls.body()).find(), "it imports nothing");
+        } finally {
+            server.stop();
+        }
+    }
+
     /**
      * TEXT CHECKS on the served files; they do not run the page. The JavaScript tests ({@link PredatorPreyGridPageBoxesTest},
      * {@link PredatorPreyGridPageStatusPollTest}) cover the module's behaviour with fakes, so what they cannot reach is the
@@ -330,7 +359,10 @@ class PredatorPreyGridStatusTest {
      *     {@code entityMotion.dropAttached()} and {@code entityBoxes.clear()} in its close handler;
      * <li>each species drawn through {@code drawSpecies}, which may rebuild its mesh;
      * <li>the bubble socket only keeping the newest list, which goes with the next frame and is put up from there;
-     * <li>the body size read from the address through {@code URLSearchParams}, which throws on no address;
+     * <li>the body size read from the address through {@code URLSearchParams}, which throws on no address, and the scale
+     *     each frame taken from the size control;
+     * <li>the switches of {@code predator-prey-grid-controls.js}: applied to every outline, sphere, label and grid made,
+     *     and flipped by their buttons and keys; Reset Camera; and the recording panel told of each start, failure and stop;
      * <li>no {@code alert(} call, and an element in the HTML for every id the script asks for;
      * </ul>
      * and, in the HTML, the legend's CSS {@code max-width: 260px}. A mistake in the page script that these patterns do not
@@ -361,8 +393,21 @@ class PredatorPreyGridStatusTest {
                 "newestBubbles = data.bubbles;",
                 "const bubbles = outlinesDue(carried, newestBubbles, silent);",
                 "showBubbles(bubbles);",
-                "camera.position.fromArray(RESET_VIEW.position).multiplyScalar(worldSize);",
-                "controls.target.fromArray(RESET_VIEW.target).multiplyScalar(worldSize);",
+                "import { createLayerSwitch, createRecordingPanel, keyCommand, resetView } from './predator-prey-grid-controls.js';",
+                "resetView(camera, controls, RESET_VIEW, worldSize);",
+                "boundarySwitch.apply(boundary);",
+                "sphereSwitch.apply(sphere);",
+                "sphereSwitch.apply(label);",
+                "gridSwitch.apply(gridHelper);",
+                "gridSwitch.apply(worldLine);",
+                "gridSwitch.flip();",
+                "const command = keyCommand(event);",
+                "const scale = entityScale * bodySizeControl.size();",
+                "recording.starting('window');",
+                "recording.started('canvas');",
+                "recording.started('window');",
+                "recording.failed('canvas');",
+                "recording.failed('window');",
                 "updateEntities(data.entities, data.tick, data.entityBoxes);",
                 "drawSpecies(species, entityMotion, now, scale, buildMesh, view);",
                 "entityBoxes.draw(carried.from?.boxes ?? null, carried.to?.boxes ?? null, carried.a);",
@@ -394,6 +439,13 @@ class PredatorPreyGridStatusTest {
                        "TEXT CHECK: hiding an outline removes it from the scene and disposes its material");
             assertTrue(Pattern.compile("(?s)entityWs\\.onclose = \\(\\) => \\{[^}]*entityMotion\\.dropAttached\\(\\);[^}]*entityBoxes\\.clear\\(\\);").matcher(page).find(),
                        "TEXT CHECK: the entity socket's close forgets the queued boxes and clears the drawn ones");
+            for (var click : new String[] { "btn-reset-camera'\\)[^}]*resetCamera\\(\\);",
+                                            "btn-toggle-bubbles'\\)[^}]*boundarySwitch\\.flip\\(\\);",
+                                            "btn-toggle-grid'\\)[^}]*gridSwitch\\.flip\\(\\);",
+                                            "btn-stop-record'\\)[\\s\\S]{0,400}?recording\\.stopped\\('canvas'\\);",
+                                            "btn-stop-record-window'\\)[\\s\\S]{0,400}?recording\\.stopped\\('window'\\);" }) {
+                assertTrue(Pattern.compile("getElementById\\('" + click).matcher(page).find(), "TEXT CHECK: " + click);
+            }
             assertFalse(page.contains("entityBoxes.update("), "TEXT CHECK: no frame's boxes are drawn on arrival");
             var bubbleHandler = Pattern.compile("(?s)bubbleWs\\.onmessage = \\(event\\) => \\{.*?\n    \\};").matcher(page);
             assertTrue(bubbleHandler.find(), "the bubble socket's handler");

@@ -11,8 +11,9 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { boxesById, createEntityBoxes, createStatusPoller, statusPanels } from './predator-prey-grid-boxes.js';
 import { createEntityMotion } from './predator-prey-grid-motion.js';
 import { BODIES, createBody, createSwimPatch } from './predator-prey-grid-bodies.js';
-import { BODY_SIZE, RESET_VIEW, clampBodySize, drawSpecies, outlinesDue, projectedPixels, readBodySize,
+import { RESET_VIEW, createBodySizeControl, drawSpecies, outlinesDue, projectedPixels, readBodySize,
          shortfallText } from './predator-prey-grid-view.js';
+import { createLayerSwitch, createRecordingPanel, keyCommand, resetView } from './predator-prey-grid-controls.js';
 
 // ============================================================================
 // Constants
@@ -68,12 +69,7 @@ controls.dampingFactor = 0.05;
 controls.update();
 
 function resetCamera() {
-    if (worldSize <= 0) {
-        return;
-    }
-    camera.position.fromArray(RESET_VIEW.position).multiplyScalar(worldSize);
-    controls.target.fromArray(RESET_VIEW.target).multiplyScalar(worldSize);
-    controls.update();
+    resetView(camera, controls, RESET_VIEW, worldSize);
 }
 
 // ============================================================================
@@ -102,6 +98,8 @@ scene.add(directionalLight2);
 
 let gridHelper = null;
 let worldLine = null;
+// The floor grid and the world's outline go together; the button works before there is a world to draw.
+const gridSwitch = createLayerSwitch({ objects: () => gridHelper ? [gridHelper, worldLine] : [] });
 
 // Builds the floor grid and the world box for a world of edge `size`, and scales the fog, the clip planes
 // and the orbit limits to it. The camera is moved only when the size changes.
@@ -132,6 +130,8 @@ function applyWorldSize(size) {
     worldGeometry.dispose();
     worldLine.position.set(worldSize / 2, worldSize / 2, worldSize / 2);
     scene.add(worldLine);
+    gridSwitch.apply(gridHelper);
+    gridSwitch.apply(worldLine);
 
     entityScale = ENTITY_WORLD_FRACTION * worldSize / ENTITY_SIZE;
 
@@ -224,8 +224,13 @@ const entitySpecies = Object.keys(BODIES).map(createSpecies);
 const bubbleBoundaries = [];
 const bubbleSpheres = [];
 const bubbleSphereLabels = [];
-let bubbleBoundariesVisible = true;
-let bubbleSpheresVisible = false; // Start hidden, user can toggle with 'S' key
+// The leaf outlines show when both their own switch ('B' and its button) and the Show boxes checkbox say so.
+const boundarySwitch = createLayerSwitch({
+    showToggle: document.getElementById('toggle-boxes'),
+    objects: () => bubbleBoundaries
+});
+// The spheres and their labels start hidden; 'S' shows them.
+const sphereSwitch = createLayerSwitch({ visible: false, objects: () => [...bubbleSpheres, ...bubbleSphereLabels] });
 
 function createBubbleBoundary(bubble) {
     // If we have RDGCS bounding box (8 vertices), render the actual simulation volume
@@ -514,14 +519,14 @@ function createBubbleSphere(bubble, index) {
 
     const sphere = new THREE.Mesh(geometry, material);
     sphere.position.set(center.x, center.y, center.z);
-    sphere.visible = bubbleSpheresVisible;
+    sphereSwitch.apply(sphere);
 
     scene.add(sphere);
 
     // Add text label
     const label = createTextSprite(index.toString());
     label.position.set(center.x, center.y, center.z);
-    label.visible = bubbleSpheresVisible;
+    sphereSwitch.apply(label);
     scene.add(label);
     bubbleSphereLabels.push(label);
 
@@ -562,6 +567,7 @@ function updateBubbleBoundaries(bubbles) {
     // Create new boundaries and spheres with labels
     bubbles.forEach((bubble, index) => {
         const boundary = createBubbleBoundary(bubble);
+        boundarySwitch.apply(boundary);
         bubbleBoundaries.push(boundary);
         bubbleBoundaryMap.set(bubble.id, boundary); // Store mapping for state updates
 
@@ -937,30 +943,23 @@ try {
 } catch (error) {
     console.warn('The body size is not remembered here:', error);
 }
-let bodySize = readBodySize(new URLSearchParams(window.location.search).get('bodySize'), storedBodySize);
+const initialBodySize = readBodySize(new URLSearchParams(window.location.search).get('bodySize'), storedBodySize);
 
-function showBodySize() {
-    document.getElementById('body-size-value').textContent = `${bodySize.toFixed(2)}x`;
-}
-
-const bodySizeSlider = document.getElementById('body-size');
-bodySizeSlider.min = BODY_SIZE.min;
-bodySizeSlider.max = BODY_SIZE.max;
-bodySizeSlider.step = BODY_SIZE.step;
-bodySizeSlider.value = bodySize;
-showBodySize();
-bodySizeSlider.addEventListener('input', () => {
-    bodySize = clampBodySize(bodySizeSlider.value);
-    showBodySize();
-    try {
-        window.localStorage.setItem(BODY_SIZE_KEY, String(bodySize));
-    } catch (error) {
-        // Kept for this visit only.
-    }
-    const address = new URL(window.location.href);
-    if (address.searchParams.has('bodySize')) {
-        address.searchParams.set('bodySize', String(bodySize));
-        window.history.replaceState(null, '', address);
+const bodySizeControl = createBodySizeControl({
+    slider: document.getElementById('body-size'),
+    label: document.getElementById('body-size-value'),
+    initial: initialBodySize,
+    remember: (size) => {
+        try {
+            window.localStorage.setItem(BODY_SIZE_KEY, String(size));
+        } catch (error) {
+            // Kept for this visit only.
+        }
+        const address = new URL(window.location.href);
+        if (address.searchParams.has('bodySize')) {
+            address.searchParams.set('bodySize', String(size));
+            window.history.replaceState(null, '', address);
+        }
     }
 });
 
@@ -972,7 +971,7 @@ let shownShortfall = '';
 // Every entity as it is at `now`, and the boxes of the same instant. This runs every rendered frame, also between server
 // frames, because the bodies swim.
 function drawEntities(now) {
-    const scale = entityScale * bodySize;
+    const scale = entityScale * bodySizeControl.size();
     const distance = camera.position.distanceTo(controls.target);
     for (let i = 0; i < entitySpecies.length; i++) {
         const species = entitySpecies[i];
@@ -1027,6 +1026,7 @@ const unitBoxEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
 const entityBoxes = createEntityBoxes({
     // The checkbox is the one source of the default (unchecked in the HTML, autocomplete off), so the script cannot disagree with it.
     toggle: document.getElementById('toggle-reach'),
+    showToggle: document.getElementById('toggle-boxes'),
     worldSize: () => worldSize,
     createLines: (material) => new THREE.LineSegments(unitBoxEdges, new THREE.LineBasicMaterial(material)),
     show: (lines) => scene.add(lines),
@@ -1113,18 +1113,11 @@ document.getElementById('btn-reset-camera').addEventListener('click', () => {
 });
 
 document.getElementById('btn-toggle-bubbles').addEventListener('click', () => {
-    bubbleBoundariesVisible = !bubbleBoundariesVisible;
-    bubbleBoundaries.forEach(boundary => {
-        boundary.visible = bubbleBoundariesVisible;
-    });
+    boundarySwitch.flip();
 });
 
 document.getElementById('btn-toggle-grid').addEventListener('click', () => {
-    if (!gridHelper) {
-        return; // no bubble message yet, so no world to draw
-    }
-    gridHelper.visible = !gridHelper.visible;
-    worldLine.visible = !worldLine.visible;
+    gridSwitch.flip();
 });
 
 // ============================================================================
@@ -1133,13 +1126,23 @@ document.getElementById('btn-toggle-grid').addEventListener('click', () => {
 
 let mediaRecorder = null;
 let recordedChunks = [];
-let recordingStartTime = 0;
-let recordingTimerInterval = null;
 
 let windowMediaRecorder = null;
 let windowRecordedChunks = [];
-let windowRecordingStartTime = 0;
-let windowRecordingTimerInterval = null;
+
+// Which buttons show, the REC badge and its clock, for both recorders at once.
+const recording = createRecordingPanel({
+    buttons: {
+        canvas: { record: document.getElementById('btn-record'), stop: document.getElementById('btn-stop-record') },
+        window: { record: document.getElementById('btn-record-window'),
+                  stop: document.getElementById('btn-stop-record-window') }
+    },
+    status: document.getElementById('recording-status'),
+    time: document.getElementById('recording-time'),
+    now: () => Date.now(),
+    setTimer: (callback, ms) => setInterval(callback, ms),
+    clearTimer: (timer) => clearInterval(timer)
+});
 
 document.getElementById('btn-record').addEventListener('click', () => {
     try {
@@ -1159,6 +1162,7 @@ document.getElementById('btn-record').addEventListener('click', () => {
 
         mediaRecorder = new MediaRecorder(stream, options);
         recordedChunks = [];
+        const recorder = mediaRecorder;
 
         mediaRecorder.ondataavailable = (event) => {
             if (event.data.size > 0) {
@@ -1177,29 +1181,21 @@ document.getElementById('btn-record').addEventListener('click', () => {
             URL.revokeObjectURL(url);
 
             console.log('Recording saved:', a.download);
+            // It can stop by itself, without the Stop button.
+            if (recorder === mediaRecorder) {
+                recording.stopped('canvas');
+            }
         };
 
         // Start recording
         mediaRecorder.start(100); // Collect data every 100ms
-        recordingStartTime = Date.now();
-
-        // Update UI
-        document.getElementById('btn-record').style.display = 'none';
-        document.getElementById('btn-stop-record').style.display = 'inline-block';
-        document.getElementById('recording-status').style.display = 'block';
-
-        // Start timer
-        recordingTimerInterval = setInterval(() => {
-            const elapsed = Math.floor((Date.now() - recordingStartTime) / 1000);
-            const minutes = Math.floor(elapsed / 60).toString().padStart(2, '0');
-            const seconds = (elapsed % 60).toString().padStart(2, '0');
-            document.getElementById('recording-time').textContent = `${minutes}:${seconds}`;
-        }, 1000);
+        recording.started('canvas');
 
         console.log('Recording started');
 
     } catch (err) {
         console.error('Failed to start recording:', err);
+        recording.failed('canvas');
         showNotice('Failed to start recording. Check console for details.');
     }
 });
@@ -1211,24 +1207,14 @@ document.getElementById('btn-stop-record').addEventListener('click', () => {
         // Stop all tracks
         mediaRecorder.stream.getTracks().forEach(track => track.stop());
 
-        // Clear timer
-        if (recordingTimerInterval) {
-            clearInterval(recordingTimerInterval);
-            recordingTimerInterval = null;
-        }
-
-        // Update UI
-        document.getElementById('btn-record').style.display = 'inline-block';
-        document.getElementById('btn-stop-record').style.display = 'none';
-        document.getElementById('recording-status').style.display = 'none';
-        document.getElementById('recording-time').textContent = '00:00';
-
         console.log('Recording stopped');
     }
+    recording.stopped('canvas');
 });
 
 // Full Window Recording (captures entire browser window with UI)
 document.getElementById('btn-record-window').addEventListener('click', async () => {
+    recording.starting('window');
     try {
         // Request screen/window capture
         const displayStream = await navigator.mediaDevices.getDisplayMedia({
@@ -1252,6 +1238,7 @@ document.getElementById('btn-record-window').addEventListener('click', async () 
 
         windowMediaRecorder = new MediaRecorder(displayStream, options);
         windowRecordedChunks = [];
+        const recorder = windowMediaRecorder;
 
         windowMediaRecorder.ondataavailable = (event) => {
             if (event.data.size > 0) {
@@ -1270,6 +1257,10 @@ document.getElementById('btn-record-window').addEventListener('click', async () 
             URL.revokeObjectURL(url);
 
             console.log('Window recording saved:', a.download);
+            // It stops by itself when the sharing is ended from the browser.
+            if (recorder === windowMediaRecorder) {
+                recording.stopped('window');
+            }
         };
 
         // Handle user stopping the share (via browser UI)
@@ -1279,25 +1270,13 @@ document.getElementById('btn-record-window').addEventListener('click', async () 
 
         // Start recording
         windowMediaRecorder.start(100);
-        windowRecordingStartTime = Date.now();
-
-        // Update UI
-        document.getElementById('btn-record-window').style.display = 'none';
-        document.getElementById('btn-stop-record-window').style.display = 'inline-block';
-        document.getElementById('recording-status').style.display = 'block';
-
-        // Start timer
-        windowRecordingTimerInterval = setInterval(() => {
-            const elapsed = Math.floor((Date.now() - windowRecordingStartTime) / 1000);
-            const minutes = Math.floor(elapsed / 60).toString().padStart(2, '0');
-            const seconds = (elapsed % 60).toString().padStart(2, '0');
-            document.getElementById('recording-time').textContent = `${minutes}:${seconds}`;
-        }, 1000);
+        recording.started('window');
 
         console.log('Window recording started');
 
     } catch (err) {
         console.error('Failed to start window recording:', err);
+        recording.failed('window');
         if (err.name === 'NotAllowedError') {
             showNotice('Screen capture permission denied. Please allow screen sharing to record the window.');
         } else {
@@ -1313,20 +1292,9 @@ document.getElementById('btn-stop-record-window').addEventListener('click', () =
         // Stop all tracks
         windowMediaRecorder.stream.getTracks().forEach(track => track.stop());
 
-        // Clear timer
-        if (windowRecordingTimerInterval) {
-            clearInterval(windowRecordingTimerInterval);
-            windowRecordingTimerInterval = null;
-        }
-
-        // Update UI
-        document.getElementById('btn-record-window').style.display = 'inline-block';
-        document.getElementById('btn-stop-record-window').style.display = 'none';
-        document.getElementById('recording-status').style.display = 'none';
-        document.getElementById('recording-time').textContent = '00:00';
-
         console.log('Window recording stopped');
     }
+    recording.stopped('window');
 });
 
 // ============================================================================
@@ -1404,23 +1372,16 @@ window.addEventListener('resize', () => {
 // ============================================================================
 
 document.addEventListener('keydown', (event) => {
-    if (event.key === 's' || event.key === 'S') {
-        // Toggle sphere visibility
-        bubbleSpheresVisible = !bubbleSpheresVisible;
-        bubbleSpheres.forEach(sphere => {
-            sphere.visible = bubbleSpheresVisible;
-        });
-        bubbleSphereLabels.forEach(label => {
-            label.visible = bubbleSpheresVisible;
-        });
-        console.log(`Bubble spheres ${bubbleSpheresVisible ? 'shown' : 'hidden'} (press 'S' to toggle, showing ${bubbleSpheres.length} spheres with labels)`);
-    } else if (event.key === 'b' || event.key === 'B') {
-        // Toggle boundary visibility
-        bubbleBoundariesVisible = !bubbleBoundariesVisible;
-        bubbleBoundaries.forEach(boundary => {
-            boundary.visible = bubbleBoundariesVisible;
-        });
-        console.log(`Bubble boundaries ${bubbleBoundariesVisible ? 'shown' : 'hidden'} (press 'B' to toggle)`);
+    const command = keyCommand(event);
+    if (command === 'spheres') {
+        const on = sphereSwitch.flip();
+        console.log(`Bubble spheres ${on ? 'shown' : 'hidden'} (press 'S' to toggle, ${bubbleSpheres.length} spheres with labels)`);
+    } else if (command === 'boundaries') {
+        const on = boundarySwitch.flip();
+        console.log(`Bubble boundaries ${on ? 'on' : 'off'} (press 'B' to toggle)`);
+    } else if (command === 'boxes') {
+        // Every box at once: the checkbox is the one state, and clicking it tells both kinds of box.
+        document.getElementById('toggle-boxes').click();
     }
 });
 

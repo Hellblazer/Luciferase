@@ -36,17 +36,19 @@ class PredatorPreyGridPageBoxesTest {
             let size = 100;
             const log = { created: [], shown: [], hidden: [] };
             const vector = () => ({ x: null, y: null, z: null, set(x, y, z) { this.x = x; this.y = y; this.z = z; } });
-            const toggle = {
-                checked: false,
+            const checkbox = (checked) => ({
+                checked,
                 listeners: [],
                 addEventListener(type, listener) { this.listeners.push([type, listener]); },
-                set(checked) {
-                    this.checked = checked;
+                set(value) {
+                    this.checked = value;
                     for (const [type, listener] of this.listeners) { if (type === 'change') { listener({ target: this }); } }
                 }
-            };
+            });
+            const toggle = checkbox(false);
+            const showToggle = checkbox(true);   // "Show boxes", given to createEntityBoxes by the tests of it
             return {
-                log, toggle,
+                log, toggle, showToggle,
                 setWorldSize(value) { size = value; },
                 deps: {
                     toggle,
@@ -452,6 +454,79 @@ class PredatorPreyGridPageBoxesTest {
         drawing.getMember("update").execute(json("[{\"id\":\"c\",\"empty\":false,\"min\":{\"x\":1,\"y\":1,\"z\":1},"
                                                  + "\"max\":{\"x\":2,\"y\":2,\"z\":2},\"r\":1}]"));
         assertFalse(created.getArrayElement(5).getMember("visible").asBoolean(), "and off again for a later one");
+    }
+
+    /** The boxes with the "Show boxes" checkbox too, after {@code checked} has been set on it. */
+    private Value entityBoxesWithShow(Value host, boolean checked) {
+        host.getMember("showToggle").putMember("checked", checked);
+        host.getMember("deps").putMember("showToggle", host.getMember("showToggle"));
+        return entityBoxes(host);
+    }
+
+    private static boolean visible(Value host, int outline) {
+        return host.getMember("log").getMember("created").getArrayElement(outline).getMember("visible").asBoolean();
+    }
+
+    private static final String LEAF_B = "[{\"id\":\"b\",\"empty\":false,\"min\":{\"x\":1,\"y\":1,\"z\":1},"
+                                         + "\"max\":{\"x\":2,\"y\":2,\"z\":2},\"r\":1}]";
+
+    @Test
+    void theBoxesShowByDefaultAndAnUncheckedShowBoxesHidesThemFromTheFirstFrame() {
+        var host = page.eval(FAKES);
+        assertTrue(host.getMember("showToggle").getMember("checked").asBoolean(), "the fake stands for the checked box");
+        entityBoxesWithShow(host, true).getMember("update").execute(json(ONE_BOX).getMember("entityBoxes"));
+        assertTrue(visible(host, 0), "the box shows");
+        assertFalse(visible(host, 1), "the reach as its own checkbox says");
+
+        var unchecked = page.eval(FAKES);
+        unchecked.getMember("toggle").putMember("checked", true);
+        entityBoxesWithShow(unchecked, false).getMember("update").execute(json(ONE_BOX).getMember("entityBoxes"));
+        assertFalse(visible(unchecked, 0));
+        assertFalse(visible(unchecked, 1));
+    }
+
+    @Test
+    void hidingTheBoxesHidesBoxAndReachAndShowingThemRestoresTheReachOnlyWhenItsToggleIsOn() {
+        var host = page.eval(FAKES);
+        var drawing = entityBoxesWithShow(host, true);
+        var show = host.getMember("showToggle");
+        var reach = host.getMember("toggle");
+        drawing.getMember("update").execute(json(ONE_BOX).getMember("entityBoxes"));
+
+        show.getMember("set").execute(false);
+        assertFalse(visible(host, 0), "the box");
+        assertFalse(visible(host, 1), "the reach");
+        show.getMember("set").execute(true);
+        assertTrue(visible(host, 0));
+        assertFalse(visible(host, 1), "the reach checkbox is off");
+
+        reach.getMember("set").execute(true);
+        show.getMember("set").execute(false);
+        assertFalse(visible(host, 1), "hidden whatever the reach checkbox says");
+        show.getMember("set").execute(true);
+        assertTrue(visible(host, 0));
+        assertTrue(visible(host, 1), "the reach checkbox is on");
+    }
+
+    @Test
+    void aBoxDrawnWhileTheBoxesAreHiddenStaysHidden() {
+        var host = page.eval(FAKES);
+        var drawing = entityBoxesWithShow(host, true);
+        var show = host.getMember("showToggle");
+        drawing.getMember("update").execute(json(ONE_BOX).getMember("entityBoxes"));
+        show.getMember("set").execute(false);
+
+        drawing.getMember("update").execute(json(ONE_BOX).getMember("entityBoxes"));   // the same leaf, moved again
+        assertFalse(visible(host, 0), "placing a box does not turn it on");
+        host.getMember("toggle").getMember("set").execute(true);                       // Show reach, meanwhile
+        assertFalse(visible(host, 1), "the reach waits for the boxes");
+        drawing.getMember("update").execute(json(LEAF_B));                             // a leaf made by a split
+        assertFalse(visible(host, 2));
+        assertFalse(visible(host, 3));
+
+        show.getMember("set").execute(true);
+        assertTrue(visible(host, 2));
+        assertTrue(visible(host, 3));
     }
 
     @Test

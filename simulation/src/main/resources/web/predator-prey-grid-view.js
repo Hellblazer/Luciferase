@@ -30,6 +30,29 @@ export function clampBodySize(value) {
 }
 
 /**
+ * The body-size slider and its label. The slider takes its range from BODY_SIZE and starts at `initial`; moving it changes
+ * `size()`, the label and what `remember(size)` is told. The page scales every body it draws by `size()` on every frame,
+ * so a change reaches the animals on screen and those born later.
+ */
+export function createBodySizeControl({ slider, label, initial, remember }) {
+    let size = initial;
+    const show = () => {
+        label.textContent = `${size.toFixed(2)}x`;
+    };
+    slider.min = BODY_SIZE.min;
+    slider.max = BODY_SIZE.max;
+    slider.step = BODY_SIZE.step;
+    slider.value = size;
+    show();
+    slider.addEventListener('input', () => {
+        size = clampBodySize(slider.value);
+        show();
+        remember(size);
+    });
+    return { size: () => size };
+}
+
+/**
  * The leaf outlines to have up: the list that came with the frame now drawn, so that the outlines change when the fish and
  * the boxes do; the newest one received when no frame that carries one is drawn, or when the stream is silent. `carried`
  * is what the motion module's attached() gives.
