@@ -7,8 +7,8 @@
 #     './mvnw -B -q install -DskipTests && bash simulation/scripts/test-migration-scaling-extended.sh'
 # (this script goes on from 6400 entities; test-migration-scaling.sh does 100 to 6400). Results and node logs are written to
 # simulation/target/migration-scaling/ and the table is printed at the end. The script exits
-# non-zero when a node does not become ready, crashes, or no migration is reported; reaching
-# its saturation rule is a result, and exits zero.
+# non-zero when a node does not become ready, crashes, reports no migration or gives up on a
+# send; reaching its saturation rule is a result, and exits zero.
 #
 # Run it on a quiet host. Each node ticks every 10 ms and walks all of its entities on every
 # tick, so the time per tick grows with the entity count and with the load on the machine;
@@ -83,35 +83,9 @@ for ENTITY_COUNT in 12800 25600 51200 102400; do
     DURATION=$((END_TIME - START_TIME))
     LOAD_END=$(load1)
 
-    STATUS=OK
-    # Check if processes are still running
-    if ! kill -0 $NODE1_PID 2>/dev/null; then
-        echo "ERROR: Node1 crashed during test! (see $NODE1_LOG)"
-        STATUS=CRASHED
-        NODE1_MIGRATIONS=0
-        NODE2_MIGRATIONS=0
-    elif ! kill -0 $NODE2_PID 2>/dev/null; then
-        echo "ERROR: Node2 crashed during test! (see $NODE2_LOG)"
-        STATUS=CRASHED
-        NODE1_MIGRATIONS=0
-        NODE2_MIGRATIONS=0
-    else
-        # Extract final migration counts
-        NODE1_MIGRATIONS=$(last_count "$NODE1_LOG")
-        NODE2_MIGRATIONS=$(last_count "$NODE2_LOG")
-
-        # Both nodes were alive for the whole window and both printed nothing: neither node
-        # completed 100 ticks, so both are too slow for this count on this host; that is not a
-        # crash. If only one node printed nothing, the status is PARTIAL (below).
-        if [ -z "$NODE1_MIGRATIONS" ] && [ -z "$NODE2_MIGRATIONS" ]; then
-            STATUS=STALLED
-            echo "STALLED: both nodes are alive but neither reported 100 ticks in ${DURATION}s (load average $LOAD_START at start, $LOAD_END at end, $NCPU CPUs)"
-        elif [ -z "$NODE1_MIGRATIONS" ] || [ -z "$NODE2_MIGRATIONS" ]; then
-            STATUS=PARTIAL
-            echo "WARNING: one node produced no MIGRATION_COUNT line"
-        fi
-        NODE1_MIGRATIONS=${NODE1_MIGRATIONS:-0}
-        NODE2_MIGRATIONS=${NODE2_MIGRATIONS:-0}
+    step_status "$NODE1_LOG" "$NODE2_LOG"
+    if [ "$STATUS" = OK ] && [ $((NODE1_MIGRATIONS + NODE2_MIGRATIONS)) -eq 0 ]; then
+        STATUS=STALLED
     fi
 
     TOTAL_MIGRATIONS=$((NODE1_MIGRATIONS + NODE2_MIGRATIONS))
@@ -140,9 +114,8 @@ for ENTITY_COUNT in 12800 25600 51200 102400; do
     stop_nodes
     sleep 2
 
-    # Check if system crashed or stalled
-    if [ "$TOTAL_MIGRATIONS" -eq 0 ]; then
-        echo "STOPPED: $STATUS at $ENTITY_COUNT entities (a STALLED count on a host whose load average exceeds its CPUs is not a limit of the code; rerun on a quiet host)"
+    if [ "$STATUS" != OK ]; then
+        echo "STOPPED: $STATUS at $ENTITY_COUNT entities (see $NODE1_LOG and $NODE2_LOG; a STALLED or PARTIAL count on a host whose load average exceeds its CPUs is not a limit of the code; rerun on a quiet host)"
         EXIT_CODE=1
         break
     fi

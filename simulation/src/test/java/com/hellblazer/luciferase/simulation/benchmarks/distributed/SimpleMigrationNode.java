@@ -89,11 +89,15 @@ public class SimpleMigrationNode {
                         EntityMigrationState.MIGRATING_OUT,
                         System.nanoTime()
                     );
-                    // An entity that cannot be sent stays, and is tried again next tick
-                    if (networkChannel.sendEntityDeparture(peerNodeId, departureEvent)) {
-                        bubble.removeEntity(entityId);
-                        migrationsOut.incrementAndGet();
-                    }
+                    // The entity is given up only once the peer has it; a send that fails puts it back
+                    bubble.removeEntity(entityId);
+                    networkChannel.sendEntityDepartureConfirmed(peerNodeId, departureEvent).thenAccept(delivered -> {
+                        if (delivered) {
+                            migrationsOut.incrementAndGet();
+                        } else {
+                            bubble.addEntity(entityId, position, EntityType.PREY);
+                        }
+                    });
                 } else {
                     bubble.updateEntityPosition(entityId, newPosition);
                 }

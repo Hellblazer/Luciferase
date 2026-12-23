@@ -7,7 +7,8 @@
 #     './mvnw -B -q install -DskipTests && bash simulation/scripts/test-migration-scaling.sh'
 # (100 to 6400 entities; test-migration-scaling-extended.sh goes on from 6400). Results and node logs are written to
 # simulation/target/migration-scaling/ and the table is printed at the end. The script exits non-zero when a node does
-# not become ready, crashes, or no migration is reported; reaching its degradation rule is a result, and exits zero.
+# not become ready, crashes, reports no migration or gives up on a send; reaching its degradation rule is a result, and
+# exits zero.
 
 set -e
 
@@ -52,22 +53,10 @@ for ENTITY_COUNT in 100 200 400 800 1600 3200 6400; do
     END_TIME=$(date +%s)
     DURATION=$((END_TIME - START_TIME))
 
-    if ! kill -0 $NODE1_PID 2>/dev/null; then
-        echo "ERROR: Node1 crashed during test! (see $NODE1_LOG)"
-        EXIT_CODE=1
-        break
+    step_status "$NODE1_LOG" "$NODE2_LOG"
+    if [ "$STATUS" = OK ] && [ $((NODE1_MIGRATIONS + NODE2_MIGRATIONS)) -eq 0 ]; then
+        STATUS=STALLED
     fi
-    if ! kill -0 $NODE2_PID 2>/dev/null; then
-        echo "ERROR: Node2 crashed during test! (see $NODE2_LOG)"
-        EXIT_CODE=1
-        break
-    fi
-
-    # Extract final migration counts
-    NODE1_MIGRATIONS=$(last_count "$NODE1_LOG")
-    NODE2_MIGRATIONS=$(last_count "$NODE2_LOG")
-    NODE1_MIGRATIONS=${NODE1_MIGRATIONS:-0}
-    NODE2_MIGRATIONS=${NODE2_MIGRATIONS:-0}
 
     TOTAL_MIGRATIONS=$((NODE1_MIGRATIONS + NODE2_MIGRATIONS))
     MIGRATIONS_PER_SEC=$(calc "$TOTAL_MIGRATIONS / $DURATION")
@@ -85,8 +74,8 @@ for ENTITY_COUNT in 100 200 400 800 1600 3200 6400; do
     stop_nodes
     sleep 2
 
-    if [ "$TOTAL_MIGRATIONS" -eq 0 ]; then
-        echo "STOPPED: STALLED at $ENTITY_COUNT entities: both nodes are alive but neither reported a migration"
+    if [ "$STATUS" != OK ]; then
+        echo "STOPPED: $STATUS at $ENTITY_COUNT entities (see $NODE1_LOG and $NODE2_LOG)"
         EXIT_CODE=1
         break
     fi

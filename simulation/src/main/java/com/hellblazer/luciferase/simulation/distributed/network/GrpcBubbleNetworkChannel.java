@@ -274,6 +274,24 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
 
     @Override
     public boolean sendEntityDeparture(UUID targetNodeId, EntityDepartureEvent event) {
+        return dispatchDeparture(targetNodeId, event, new CompletableFuture<>());
+    }
+
+    @Override
+    public CompletableFuture<Boolean> sendEntityDepartureConfirmed(UUID targetNodeId, EntityDepartureEvent event) {
+        var delivered = new CompletableFuture<Boolean>();
+        if (!dispatchDeparture(targetNodeId, event, delivered)) {
+            delivered.complete(false);
+        }
+        return delivered;
+    }
+
+    /**
+     * @param delivered completed with the peer's answer, or false once the retries are spent
+     * @return false if nothing was dispatched, in which case {@code delivered} is left for the caller
+     */
+    private boolean dispatchDeparture(UUID targetNodeId, EntityDepartureEvent event,
+                                      CompletableFuture<Boolean> delivered) {
         if (!isNodeReachable(targetNodeId)) {
             log.warn("Target node {} unreachable", targetNodeId);
             return false;
@@ -287,7 +305,12 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                 BubbleMigrationServiceGrpc.newStub(getOrCreateChannel(targetNodeId))
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .initiateMigration(protoEvent, observer),
-                r -> log.debug("Migration initiated: {}", ((MigrationResponse) r).getEntityId()));
+                r -> {
+                    var response = (MigrationResponse) r;
+                    log.debug("Migration initiated: {} accepted={}", response.getEntityId(), response.getAccepted());
+                    delivered.complete(response.getAccepted());
+                },
+                () -> delivered.complete(false));
 
             return true;
 
@@ -300,19 +323,20 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     /**
      * Dispatch an async unary RPC and retry transient failures (UNAVAILABLE / DEADLINE_EXCEEDED)
      * with exponential backoff up to {@link #MAX_RPC_RETRIES} (Luciferase-0frcy.23). Non-transient
-     * failures and exhausted retries are logged at error level — the boolean returned by the caller
-     * is a queued/dispatched signal only, never a delivery guarantee (see interface javadoc).
+     * failures and exhausted retries are logged at error level and reported to {@code onGiveUp}. The boolean
+     * returned by the caller is a queued/dispatched signal only, never a delivery guarantee (see interface javadoc).
      *
      * @param label    human-readable RPC label for logging
      * @param peerId   target/source node id (for logging)
      * @param attempt  current 0-based attempt number
      * @param rpc      invokes the stub method with the supplied response observer
      * @param onNext   handler for a successful response
+     * @param onGiveUp run once when the call has failed for good
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void sendWithRetry(String label, UUID peerId, int attempt,
                                java.util.function.Consumer<StreamObserver> rpc,
-                               java.util.function.Consumer<Object> onNext) {
+                               java.util.function.Consumer<Object> onNext, Runnable onGiveUp) {
         StreamObserver<Object> observer = new StreamObserver<>() {
             @Override
             public void onNext(Object response) {
@@ -337,11 +361,17 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     log.warn("Transient failure sending {} to {} (attempt {}/{}, {}); retrying in {}ms",
                              label, peerId, attempt + 1, MAX_RPC_RETRIES, code, backoff);
                     try {
-                        retryScheduler.schedule(
-                            () -> sendWithRetry(label, peerId, attempt + 1, rpc, onNext),
-                            backoff, TimeUnit.MILLISECONDS);
+                        retryScheduler.schedule(() -> {
+                            try {
+                                sendWithRetry(label, peerId, attempt + 1, rpc, onNext, onGiveUp);
+                            } catch (RuntimeException e) {
+                                log.error("Failed to send {} to {}: the retry could not be made", label, peerId, e);
+                                onGiveUp.run();
+                            }
+                        }, backoff, TimeUnit.MILLISECONDS);
                     } catch (RejectedExecutionException rejected) {
                         log.warn("Retry scheduler unavailable (shutting down) for {} to {}", label, peerId);
+                        onGiveUp.run();
                     }
                 } else {
                     // Terminal failure (non-transient, or retries exhausted): bump the node's
@@ -352,6 +382,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                         .incrementAndGet();
                     log.error("Failed to send {} to {} after {} attempt(s): {} ({}); consecutive failures={}",
                               label, peerId, attempt + 1, t.getMessage(), code, failures);
+                    onGiveUp.run();
                 }
             }
 
@@ -379,7 +410,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .acknowledgeViewSynchrony(protoAck, observer),
                 r -> log.debug("View synchrony acknowledged: {}",
-                    ((com.hellblazer.luciferase.lucien.distributed.migration.proto.ViewSynchronyAck) r).getEntityId()));
+                    ((com.hellblazer.luciferase.lucien.distributed.migration.proto.ViewSynchronyAck) r).getEntityId()),
+                () -> { });
 
             return true;
 
@@ -405,7 +437,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .rollbackMigration(protoRollback, observer),
                 r -> log.debug("Rollback completed: {}",
-                    ((com.hellblazer.luciferase.lucien.distributed.migration.proto.EntityRollbackEvent) r).getEntityId()));
+                    ((com.hellblazer.luciferase.lucien.distributed.migration.proto.EntityRollbackEvent) r).getEntityId()),
+                () -> { });
 
             return true;
 
@@ -730,13 +763,13 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     });
                 }
 
-                // Send response
+                // Send response. With nothing listening the entity goes nowhere, and the sender must not give it up.
                 var response = MigrationResponse.newBuilder()
                     .setVersion(1)
                     .setEntityId(request.getEntityId())
                     .setSourceBubbleId(request.getSourceBubbleId())
                     .setTargetBubbleId(request.getTargetBubbleId())
-                    .setAccepted(true)
+                    .setAccepted(departureListener != null)
                     .setResponseTimestamp(clock.currentTimeMillis())
                     .build();
 

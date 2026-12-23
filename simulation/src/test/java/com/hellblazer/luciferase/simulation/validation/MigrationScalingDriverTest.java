@@ -35,13 +35,18 @@ class MigrationScalingDriverTest {
             case "$arg" in -Dexec.args=*) node=${arg#-Dexec.args=}; node=${node%% *} ;; esac
         done
         ps -o comm= -p "$PPID" >> "$here/$node.parent"
+        ps -ww -o args= -p "$PPID" >> "$here/$node.command"
         echo $$ >> "$here/$node.pid"
         if [ "$node" = Node1 ] && [ "$FAKE_NODE1" = never-ready ]; then
             exit 1
         fi
         echo READY
-        if [ "$FAKE_NODE1" = report ]; then
-            echo "[$node] MIGRATION_COUNT: 100"
+        case "$FAKE_NODE1" in
+            report|send-failed) echo "[$node] MIGRATION_COUNT: 100" ;;
+            one-silent) if [ "$node" = Node2 ]; then echo "[$node] MIGRATION_COUNT: 100"; fi ;;
+        esac
+        if [ "$node" = Node1 ] && [ "$FAKE_NODE1" = send-failed ]; then
+            echo "ERROR c.h.l.s.d.n.GrpcBubbleNetworkChannel - Failed to send EntityDepartureEvent to x after 4 attempt(s)"
         fi
         if [ "$node" = Node1 ] && [ "$FAKE_NODE1" = crash ]; then
             exit 1
@@ -79,6 +84,24 @@ class MigrationScalingDriverTest {
 
         assertNotEquals(0, run.status, run.output);
         assertTrue(run.output.contains("STALLED"), run.output);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { SIMPLE, EXTENDED })
+    void oneNodeThatReportsNothingFailsTheRun(String driver, @TempDir Path root) throws Exception {
+        var run = run(driver, "one-silent", root);
+
+        assertNotEquals(0, run.status, run.output);
+        assertTrue(run.output.contains("PARTIAL"), run.output);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { SIMPLE, EXTENDED })
+    void aSendThatFailedFailsTheRun(String driver, @TempDir Path root) throws Exception {
+        var run = run(driver, "send-failed", root);
+
+        assertNotEquals(0, run.status, run.output);
+        assertTrue(run.output.contains("SEND_FAILED"), run.output);
     }
 
     /** The nodes report the same count at every step, so each driver's own stop rule ends the run at its second. */
@@ -122,9 +145,15 @@ class MigrationScalingDriverTest {
                         () -> "The driver must stop only the nodes it started; it ran pkill " + read(
                         root.resolve("pkill.calls")));
             for (var node : new String[] { "Node2", "Node1" }) {
+                // 540 s to get ready, and the window (1 s here): a long window must not be cut off and read as a crash
+                for (var command : lines(root.resolve(node + ".command"))) {
+                    assertTrue(command.contains(" --kill-after=10 541 "), node + "'s time limit: " + command);
+                }
                 for (var parent : lines(root.resolve(node + ".parent"))) {
                     assertTrue(parent.endsWith("timeout"), node + " must run under timeout, its parent was " + parent);
                 }
+                // A node that was never launched would pass every check above and below
+                assertFalse(lines(root.resolve(node + ".pid")).isEmpty(), node + " was not launched");
                 for (var pid : lines(root.resolve(node + ".pid"))) {
                     assertFalse(ProcessHandle.of(Long.parseLong(pid)).map(ProcessHandle::isAlive).orElse(false),
                                 "The driver must stop " + node);

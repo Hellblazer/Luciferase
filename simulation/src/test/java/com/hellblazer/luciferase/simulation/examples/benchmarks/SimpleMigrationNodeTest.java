@@ -2,14 +2,23 @@
 package com.hellblazer.luciferase.simulation.examples.benchmarks;
 
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
+import com.hellblazer.luciferase.simulation.distributed.network.GrpcBubbleNetworkChannel;
+import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.IOException;
+import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -19,6 +28,9 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @Timeout(60)
 class SimpleMigrationNodeTest {
+
+    private static final CompletableFuture<Boolean> SENT    = CompletableFuture.completedFuture(true);
+    private static final CompletableFuture<Boolean> REFUSED = CompletableFuture.completedFuture(false);
 
     /** Enough ids that any folding of them into a small space collides. */
     private static final int COUNT = 2_000;
@@ -48,7 +60,7 @@ class SimpleMigrationNodeTest {
         for (int tick = 0; tick < 30; tick++) { // 5 units at 0.25 a tick: all have crossed by the 21st
             departed += lower.step(event -> {
                 upper.arrive(event);
-                return true;
+                return SENT;
             });
         }
 
@@ -67,12 +79,12 @@ class SimpleMigrationNodeTest {
         for (int tick = 0; tick < 450; tick++) {
             lower.step(event -> {
                 upper.arrive(event);
-                return true;
+                return SENT;
             });
             upper.step(event -> {
                 lower.arrive(event);
                 backHome.add(event.getEntityId().toString());
-                return true;
+                return SENT;
             });
         }
 
@@ -88,14 +100,19 @@ class SimpleMigrationNodeTest {
             for (int tick = 0; tick < 30; tick++) {
                 sender.step(event -> {
                     receiver.arrive(event);
-                    return true;
+                    return SENT;
                 });
             }
             assertEquals(1, receiver.ids().size(), "lower receives: " + lowerReceives);
 
-            var departed = receiver.step(event -> true);
-
-            assertEquals(0, departed, "An arrival must not leave at once; lower receives: " + lowerReceives);
+            var arrivedAt = receiver.positions().getFirst().x;
+            for (int tick = 0; tick < 8; tick++) {
+                assertEquals(0, receiver.step(event -> SENT),
+                             "An arrival must not leave at once; lower receives: " + lowerReceives);
+            }
+            var x = receiver.positions().getFirst().x;
+            assertTrue(Math.abs(x - 50f) > Math.abs(arrivedAt - 50f),
+                       "An arrival heads away from the boundary: " + arrivedAt + " to " + x);
         }
     }
 
@@ -111,7 +128,7 @@ class SimpleMigrationNodeTest {
             assertTrue(positions.stream().allMatch(p -> p.y >= 0f && p.y <= 100f), "y inside the world: " + lower);
             assertEquals(100, positions.stream().map(p -> p.y + "," + p.z).distinct().count(),
                          "Spread over the 10 by 10 face, not piled on its edge: " + lower);
-            assertEquals(0, half.step(event -> true), "Nothing has crossed after one tick: " + lower);
+            assertEquals(0, half.step(event -> SENT), "Nothing has crossed after one tick: " + lower);
         }
     }
 
@@ -121,9 +138,94 @@ class SimpleMigrationNodeTest {
         half.spawn(10);
 
         for (int tick = 0; tick < 30; tick++) {
-            assertEquals(0, half.step(event -> false), "Nothing departs when nothing can be sent");
+            assertEquals(0, half.step(event -> REFUSED), "Nothing departs when nothing can be sent");
         }
 
         assertEquals(10, half.ids().size());
+    }
+
+    @Test
+    void anEntityWhoseSendFailsLaterIsHeldAndSentAgain() {
+        var half = half(true);
+        half.spawn(3);
+        var spawned = half.ids();
+        var outcomes = new ArrayList<CompletableFuture<Boolean>>();
+        Function<EntityDepartureEvent, CompletableFuture<Boolean>> send = event -> {
+            var outcome = new CompletableFuture<Boolean>();
+            outcomes.add(outcome);
+            return outcome;
+        };
+        for (int tick = 0; tick < 30; tick++) {
+            assertEquals(0, half.step(send), "Nothing has departed until a send is known to have succeeded");
+        }
+        assertEquals(3, outcomes.size(), "Each is sent once while its outcome is unknown");
+        assertEquals(spawned, half.ids(), "and is still held");
+
+        outcomes.forEach(outcome -> outcome.complete(false));
+        outcomes.clear();
+        half.step(send);
+        half.step(send);
+
+        assertEquals(3, outcomes.size(), "A failed send is tried again");
+        outcomes.forEach(outcome -> outcome.complete(true));
+        assertEquals(3, half.step(send), "and counts once it succeeds");
+        assertEquals(Set.of(), half.ids());
+    }
+
+    /** Over real gRPC: nobody listens at the peer's port, so every send fails after its retries. */
+    @Test
+    void anEntitySentToADeadPeerIsNotLost() throws Exception {
+        var half = half(true);
+        half.spawn(3);
+        var spawned = half.ids();
+        var peer = UUID.randomUUID();
+        try (var channel = channel()) {
+            channel.registerNode(peer, "localhost:" + closedPort());
+            var outcomes = new ArrayList<CompletableFuture<Boolean>>();
+            for (int tick = 0; tick < 30 && outcomes.size() < 3; tick++) {
+                half.step(event -> {
+                    var outcome = channel.sendEntityDepartureConfirmed(peer, event);
+                    outcomes.add(outcome);
+                    return outcome;
+                });
+            }
+            assertEquals(3, outcomes.size());
+            for (var outcome : outcomes) {
+                assertFalse(outcome.get(30, TimeUnit.SECONDS), "Nobody received it");
+            }
+
+            assertEquals(0, half.step(event -> REFUSED));
+            assertEquals(spawned, half.ids(), "The entities are still held");
+        }
+    }
+
+    /** A send succeeds only when the peer has taken the entity: a peer with nothing listening has not. */
+    @Test
+    void aSendSucceedsOnlyIfThePeerTakesTheEntity() throws Exception {
+        try (var sender = channel(); var receiver = channel()) {
+            var peer = UUID.randomUUID();
+            sender.registerNode(peer, receiver.getLocalAddress());
+            var event = new EntityDepartureEvent(UUID.randomUUID(), UUID.randomUUID(), peer,
+                                                 EntityMigrationState.MIGRATING_OUT, 1L);
+
+            assertFalse(sender.sendEntityDepartureConfirmed(peer, event).get(30, TimeUnit.SECONDS),
+                        "No departure listener: the entity went nowhere");
+
+            receiver.setEntityDepartureListener((source, departure) -> {
+            });
+            assertTrue(sender.sendEntityDepartureConfirmed(peer, event).get(30, TimeUnit.SECONDS));
+        }
+    }
+
+    private static GrpcBubbleNetworkChannel channel() {
+        var channel = new GrpcBubbleNetworkChannel(true);
+        channel.initialize(UUID.randomUUID(), "localhost:0");
+        return channel;
+    }
+
+    private static int closedPort() throws IOException {
+        try (var socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        }
     }
 }

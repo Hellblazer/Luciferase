@@ -23,12 +23,15 @@ import javax.vecmath.Vector3f;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Predicate;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -69,6 +72,9 @@ public class SimpleMigrationNode {
         private final UUID peerNodeId;
         private final Map<String, Vector3f> velocities = new ConcurrentHashMap<>();
         private final boolean lower;
+        // Sent and not yet known to have arrived: where each one was, so that it can be put back
+        private final Map<String, Point3f> inFlight = new ConcurrentHashMap<>();
+        private final Queue<Outcome> outcomes = new ConcurrentLinkedQueue<>();
 
         Half(EnhancedBubble bubble, UUID peerNodeId, boolean lower) {
             this.bubble = bubble;
@@ -76,9 +82,11 @@ public class SimpleMigrationNode {
             this.lower = lower;
         }
 
-        /** The ids of the entities held now. */
+        /** The ids of the entities held now, those being sent included. */
         Set<String> ids() {
-            return bubble.getAllEntityRecords().stream().map(record -> record.id()).collect(Collectors.toSet());
+            var ids = bubble.getAllEntityRecords().stream().map(record -> record.id()).collect(Collectors.toSet());
+            ids.addAll(inFlight.keySet());
+            return ids;
         }
 
         /** The positions of the entities held now. */
@@ -115,14 +123,15 @@ public class SimpleMigrationNode {
         }
 
         /**
-         * Move every entity one tick and hand the ones that crossed the boundary to {@code send}.
+         * Move every entity one tick and hand the ones that crossed the boundary to {@code send}. An entity being sent
+         * is out of the world but still held here until the send is known to have succeeded; if it failed, the entity
+         * goes back where it was and crosses again.
          *
-         * @param send dispatches a departure to the other node; false if it could not, and the entity stays here to
-         *             be tried again
-         * @return the number that departed
+         * @param send dispatches a departure to the other node; its result is true once the other node has taken it
+         * @return the number of departures that have succeeded since the last call
          */
-        int step(Predicate<EntityDepartureEvent> send) {
-            var departed = 0;
+        int step(Function<EntityDepartureEvent, CompletableFuture<Boolean>> send) {
+            var departed = settle();
             for (var entity : bubble.getAllEntityRecords()) {
                 var entityId = entity.id();
                 var position = entity.position();
@@ -153,15 +162,36 @@ public class SimpleMigrationNode {
                         EntityMigrationState.MIGRATING_OUT,
                         CLOCK.nanoTime()
                     );
-                    if (send.test(departureEvent)) {
-                        bubble.removeEntity(entityId);
-                        departed++;
-                    }
+                    inFlight.put(entityId, position);
+                    bubble.removeEntity(entityId);
+                    send.apply(departureEvent)
+                        .whenComplete((delivered, error) -> outcomes.add(
+                        new Outcome(entityId, error == null && delivered)));
                 } else {
                     bubble.updateEntityPosition(entityId, newPosition);
                 }
             }
-            return departed;
+            return departed + settle();
+        }
+
+        /** Apply the outcomes of sends, on the caller's thread: they arrive on the channel's. */
+        private int settle() {
+            var delivered = 0;
+            for (var outcome = outcomes.poll(); outcome != null; outcome = outcomes.poll()) {
+                var position = inFlight.remove(outcome.entityId());
+                if (position == null) {
+                    continue;
+                }
+                if (outcome.delivered()) {
+                    delivered++;
+                } else {
+                    bubble.addEntity(outcome.entityId(), position, EntityType.PREY);
+                }
+            }
+            return delivered;
+        }
+
+        private record Outcome(String entityId, boolean delivered) {
         }
     }
 
@@ -176,14 +206,14 @@ public class SimpleMigrationNode {
 
         public void simulationTick() {
             // Update entities
-            migrationsOut.addAndGet(half.step(event -> networkChannel.sendEntityDeparture(peerNodeId, event)));
+            migrationsOut.addAndGet(half.step(event -> networkChannel.sendEntityDepartureConfirmed(peerNodeId, event)));
 
             tickCount++;
 
             // Emit migration count every 100 ticks
             if (tickCount % 100 == 0) {
                 System.out.println("[" + name + "] MIGRATION_COUNT: " + migrationsOut.get());
-                System.out.println("[" + name + "] ENTITY_COUNT: " + bubble.getAllEntityRecords().size());
+                System.out.println("[" + name + "] ENTITY_COUNT: " + half.ids().size());
             }
 
             // Schedule next tick
