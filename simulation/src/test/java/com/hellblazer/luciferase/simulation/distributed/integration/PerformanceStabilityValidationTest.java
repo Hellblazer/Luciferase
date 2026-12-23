@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.simulation.distributed.integration;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -27,9 +28,10 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
-class PerformanceStabilityTestValidation {
+class PerformanceStabilityValidationTest {
 
     @Test
+    @Tag("performance") // counts samples taken over a wall-clock sleep
     void testHeapMonitorWithStabilization() throws InterruptedException {
         // Given: HeapMonitor with warmup phase
         var heapMonitor = new HeapMonitor();
@@ -57,6 +59,7 @@ class PerformanceStabilityTestValidation {
     }
 
     @Test
+    @Tag("performance") // counts samples taken over a wall-clock sleep
     void testHeapMonitorCollectsSamples() throws InterruptedException {
         // Given: HeapMonitor running for a duration
         var heapMonitor = new HeapMonitor();
@@ -76,6 +79,7 @@ class PerformanceStabilityTestValidation {
     }
 
     @Test
+    @Tag("performance") // counts samples taken over a wall-clock sleep
     void testEntityRetentionValidatorWithLongerInterval() throws InterruptedException {
         // Given: Mock accountant with stable entity count
         var mockAccountant = new MockEntityAccountant(100);

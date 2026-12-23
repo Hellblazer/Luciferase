@@ -8,7 +8,7 @@ CHECK="$HERE/check-ci-coverage.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 pass=0; bad=0
-SMALL=(--min-modules 1 --min-modules-with-tests 1 --min-batches 1 --min-sim-tests 1 --min-pkg-files 1 --min-ci-gate-files 0)
+SMALL=(--min-modules 1 --min-modules-with-tests 1 --min-batches 1 --min-sim-tests 1 --min-pkg-files 1 --min-ci-gate-files 0 --min-selection-classes 0)
 
 # edit FILE OLD NEW : literal replace, fails the run if OLD is absent.
 edit() {
@@ -619,6 +619,55 @@ new gthat;     printf 'class GateTest {\n  @Test void t() { Assumptions.assuming
 expect "assumingThat on a hardware probe is an inventory entry" 1 "$D" "1 hardware assumption"
 new gthat2;    printf 'class GateTest {\n  @Test void t() { Assumptions.assumingThat(Files.exists(P), () -> run()); }\n}\n' > "$S/bubble/GateTest.java"
 expect "assumingThat on a file is not scanned (documented limit)" 0 "$D" "hardware assumptions=0"
+
+# --- the default run selects every test class of a module (check 15, Luciferase-8znoq.70) ---
+A="alpha/src/test/java"
+# alpha_excludes GLOB... : give alpha its own surefire <excludes> (with the nested-class exclusion).
+alpha_excludes() {
+  local x="" g
+  for g in "$@"; do x="$x<exclude>$g</exclude>"; done
+  printf '<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><configuration><excludes>%s<exclude>**/*$*</exclude></excludes></configuration></plugin></plugins></build></project>' "$x" > "$D/alpha/pom.xml"
+}
+new selok;    echo 'class DropTest { @Test void t() {} }' > "$D/$A/DropTest.java"
+expect "a test class the default run selects passes" 0 "$D" "selection-checked=1 outside-default-run: performance-tagged=0 listed=0"
+new seldrop;  echo 'class DropTest { @Test void t() {} }' > "$D/$A/DropTest.java"; alpha_excludes '**/Drop*.java'
+expect "a test class dropped by a new module <exclude> fails" 1 "$D" "test class 'alpha/src/test/java/DropTest.java' is outside the default test run of module 'alpha': the effective surefire <excludes> pattern \\*\\*/Drop\\*\\.java"
+new seldroproot; echo 'class DropTest { @Test void t() {} }' > "$D/$A/DropTest.java"
+edit "$RP" "<exclude>**/*\$*</exclude>" "<exclude>**/*\$*</exclude><exclude>**/DropTest.java</exclude>"
+expect "a test class dropped by a new root <exclude> fails" 1 "$D" "test class 'alpha/src/test/java/DropTest.java' is outside"
+new selname;  echo 'class Drop { @Test void t() {} }' > "$D/$A/Drop.java"
+expect "a test class whose name no include matches fails" 1 "$D" "Drop.java' is outside .*its name matches no surefire <includes>"
+new selinc;   echo 'class DropTest { @Test void t() {} }' > "$D/$A/DropTest.java"
+printf '<project><build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><configuration><includes><include>**/A*.java</include></includes></configuration></plugin></plugins></build></project>' > "$D/alpha/pom.xml"
+expect "a test class a module <includes> leaves out fails" 1 "$D" "DropTest.java' is outside"
+new selinh;   echo 'abstract class BaseContract { @Test void t() {} }' > "$D/$A/BaseContract.java"
+echo 'class ImplTest extends BaseContract {}' > "$D/$A/ImplTest.java"; alpha_excludes '**/ImplTest.java'
+expect "a dropped class that only inherits its tests fails; its abstract base is not selected" 1 "$D" "1 problem"
+new selinh2;  echo 'interface Contract<T> { @Test default void t() {} }' > "$D/$A/Contract.java"
+echo 'class ImplTest implements Contract<java.util.List<String>> {}' > "$D/$A/ImplTest.java"; alpha_excludes '**/ImplTest.java'
+expect "a dropped class that gets its tests from an interface fails" 1 "$D" "ImplTest.java' is outside"
+new selgen;   echo 'class Helper { @Test void t() {} }' > "$D/$A/Helper.java"
+echo 'class DropTest extends java.util.ArrayList<Helper> {}' > "$D/$A/DropTest.java"
+alpha_excludes '**/DropTest.java' '**/Helper.java'
+expect "a type argument is not a supertype" 1 "$D" "selection-checked=1 "
+new selperf;  printf '@Tag("performance")\nclass DropTest { @Test void t() {} }\n' > "$D/$A/DropTest.java"; alpha_excludes '**/DropTest.java'
+expect "an excluded class that is tagged performance as a whole passes" 0 "$D" "performance-tagged=1"
+new selperfn; printf '@Tag("performance")\nclass Runner { @Test void t() {} }\n' > "$D/$A/Runner.java"
+expect "a performance tag does not excuse a name -Pperformance cannot select" 1 "$D" "Runner.java' is outside"
+new selperfb; printf '@Tag("performance")\nclass FooBenchmark { @Test void t() {} }\n' > "$D/$A/FooBenchmark.java"
+expect "a tagged *Benchmark class outside the default run passes" 0 "$D" "performance-tagged=1"
+new selperfm; printf 'class DropTest {\n  @Tag("performance") @Test void slow() {}\n  @Test void t() {}\n}\n' > "$D/$A/DropTest.java"; alpha_excludes '**/DropTest.java'
+expect "a method-level performance tag does not excuse the class" 1 "$D" "DropTest.java' is outside"
+new sellist;  echo 'class Drop { @Test void t() {} }' > "$D/$A/Drop.java"
+echo '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unselected": [["alpha/src/test/java/Drop.java", "why"]]}' > "$D/lists.json"
+expect "a listed class outside the default run passes" 0 "$D" "listed=1"
+new selstale
+echo '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unselected": [["alpha/src/test/java/Gone.java", "why"]]}' > "$D/lists.json"
+expect "a stale unselected entry fails" 1 "$D" "UNSELECTED_ALLOWLIST entry 'alpha/src/test/java/Gone.java' is stale"
+new selbad
+echo '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unselected": [["alpha/src/test/java/Gone.java"]]}' > "$D/lists.json"
+expect "an unselected entry without a reason fails" 1 "$D" "needs \\(path, reason\\)"
+new selnone;  expect "no selected test classes is exit 2 when a floor is set" 2 "$D" "selection classes" --min-selection-classes 1
 
 # --- surefire settings set outside a run: line are refused (Luciferase-8znoq.61) ---
 new envargs;   edit "$W" "      - run: ./mvnw -batch-mode clean test-compile install -DskipTests --file pom.xml" "      - env:

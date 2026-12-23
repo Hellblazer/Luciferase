@@ -2,6 +2,7 @@ package com.hellblazer.luciferase.simulation.viz.render;
 
 import com.hellblazer.luciferase.esvo.core.OctreeBuilder;
 import com.hellblazer.luciferase.geometry.Point3i;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * Also verifies portal RenderService position-to-voxel conversion pattern.
  */
+@Tag("performance") // wall-clock gates; -Pperformance selects *Benchmark classes
 class OctreeBuilderBenchmark {
     private static final Logger log = LoggerFactory.getLogger(OctreeBuilderBenchmark.class);
 

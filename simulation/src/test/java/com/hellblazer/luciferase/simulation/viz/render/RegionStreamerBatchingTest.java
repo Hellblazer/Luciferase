@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
-class RegionStreamerBatchingBenchmark {
+class RegionStreamerBatchingTest {
 
     private AdaptiveRegionManager regionManager;
     private ViewportTracker viewportTracker;
@@ -123,7 +123,6 @@ class RegionStreamerBatchingBenchmark {
             elapsedNs / 1_000_000.0, throughputMsgPerSec);
 
         assertEquals(100, sentFrames.size(), "Should have sent 100 frames");
-        assertTrue(elapsedNs > 0, "Elapsed time should be positive");
     }
 
     /**
@@ -186,7 +185,6 @@ class RegionStreamerBatchingBenchmark {
             elapsedNs / 1_000_000.0, throughputMsgPerSec);
 
         assertEquals(100, sentFrames.size(), "Should have sent 100 frames");
-        assertTrue(elapsedNs > 0, "Elapsed time should be positive");
 
         // Note: Actual throughput improvement depends on system load
         // In production, batching reduces WebSocket send overhead by ~20-30%

@@ -68,6 +68,17 @@ Exit 1 when
  14. a MAVEN_ARGS setting or an excludedGroups argument sits outside a `run:` command line of
      maven.yml or weekly-integration.yml (an env: entry, a with: input): the guards read -D
      arguments from run: commands only (Luciferase-8znoq.70).
+ 15. the default test run of a module cannot select one of its test classes: the file's name
+     matches no surefire <includes>, or an effective <excludes> pattern matches it
+     (Luciferase-8znoq.70). check_test_floors.py expects such a class to have no report, so an
+     added <exclude> would drop its tests with only the module total to notice. A class has
+     tests when its file carries a test annotation or it extends or implements a type of the
+     module's test sources that has them. Abstract classes and interfaces are not selected by
+     surefire and are skipped. Allowed outside the default run: a class that carries a
+     class-level @Tag("performance") and has a name -Pperformance selects (surefire's
+     default patterns or *Benchmark.java), a file that
+     SIMULATION_TEST_EXCLUSIONS or UNNAMED_TEST_ALLOWLIST names, or an UNSELECTED_ALLOWLIST
+     entry. A stale UNSELECTED_ALLOWLIST entry fails.
 Exit 2 when an input cannot be read or parsed (a truncated pom, a missing file) or a
 non-vacuity floor is not met (a check that examined too little must not pass).
 
@@ -89,7 +100,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # python3 -I does not add the script's directory
-from ci_config import (NESTED_EXCLUDE, blank_string_literals, maven_args_outside_run, run_scripts, children, top_level_types, descend, effective_surefire, glob_to_regex, local,  # noqa: E402
+from ci_config import (DEFAULT_INCLUDES, NESTED_EXCLUDE, blank_string_literals, maven_args_outside_run, run_scripts, children, top_level_types, descend, effective_surefire, glob_to_regex, local,  # noqa: E402
                        parse_xml, pom_properties, strip_java_comments, surefire_config, text,
                        workflow_properties)
 
@@ -119,23 +130,20 @@ SIMULATION_TEST_EXCLUSIONS = [
 SKIPPED_IN_CI = []
 
 # (path relative to a simulation test source root, reason). Files not named
-# *Test.java that contain @Test but match no surefire include, so their test
-# methods never run in CI. Listed, not renamed or deleted, by Luciferase-8znoq.5;
-# each needs a decision (rename to *Test, move out of the test tree, or drop the
-# @Test annotations). Not tracked by a bead yet: see the finding in PR #301.
+# *Test.java that contain @Test but match no surefire include, so the default build
+# and the ci-batch profiles never run their test methods. Each entry is deliberate
+# and says what does run it.
 _P = "com/hellblazer/luciferase/simulation/"
-_UNNAMED = "contains @Test but its name matches no surefire include, so the methods never run"
+_PERF = "a benchmark tagged performance: -Pperformance selects *Benchmark classes, nothing else does"
+_JMH = "a JMH harness whose only @Test is @Disabled; run through main()"
 UNNAMED_TEST_ALLOWLIST = [
-    (_P + "topology/DynamicTopologyDemo.java", _UNNAMED),
-    (_P + "von/SpatialNeighborIndexBaselineBenchmark.java", _UNNAMED),
-    (_P + "von/TetreeKNearestColdCacheBenchmark.java", _UNNAMED),
-    (_P + "distributed/integration/PerformanceStabilityTestValidation.java", _UNNAMED),
-    (_P + "distributed/grid/PerformanceBenchmark.java", _UNNAMED),
-    (_P + "animation/VolumeAnimatorBenchmark.java", _UNNAMED),
-    (_P + "viz/PredatorPreyGridWebDemo.java", _UNNAMED),
-    (_P + "viz/render/OctreeBuilderBenchmark.java", _UNNAMED),
-    (_P + "viz/render/RegionStreamerBatchingBenchmark.java", _UNNAMED),
-    (_P + "viz/render/RegionStreamerPoolingBenchmark.java", _UNNAMED),
+    (_P + "von/SpatialNeighborIndexBaselineBenchmark.java", _JMH),
+    (_P + "von/TetreeKNearestColdCacheBenchmark.java", _JMH),
+    (_P + "distributed/grid/PerformanceBenchmark.java", _PERF),
+    (_P + "animation/VolumeAnimatorBenchmark.java", _PERF),
+    (_P + "viz/render/OctreeBuilderBenchmark.java", _PERF),
+    (_P + "viz/PredatorPreyGridWebDemo.java",
+     "a manual launcher that serves the demo until the JVM is stopped; run by -Dtest"),
 ]
 
 # --- Non-vacuity floors (today's counts, 2026-12-17) ----------------------------
@@ -153,13 +161,25 @@ UNNAMED_TEST_ALLOWLIST = [
 # rounds of Luciferase-8znoq.61 removed 53 CI-gate annotations from 42 test files (82 on main, 29 here) and
 # ungated or tagged the wrongly treated ones (floor 60); 56, 2026-12-22, after the defect-disabled and
 # wrongly gated tests in lucien, portal, simulation and render were fixed and run in CI (floor 56, set to the
-# count by the owner's decision of 2026-12-22). A change that
+# count by the owner's decision of 2026-12-22); test classes whose selection check 15 examines: 1451,
+# 2026-12-23 (floor 1200). A change that
 # legitimately lowers one of these (SU-4.1 merged geometry into common: modules
 # 10 to 9, with tests 9 to 8; SU-4.4 moved dyada-java to its own repository:
 # modules 9 to 8, with tests 8 to 7) lowers the floor in the same PR; raise a
 # floor when the count grows.
 FLOORS = {"modules": 8, "modules_with_tests": 7, "batches": 4, "sim_tests": 400, "pkg_files": 1200,
-          "ci_gate_files": 56}
+          "ci_gate_files": 56, "selection_classes": 1200}
+
+# (path relative to the repository root, reason). Test classes of modules other than
+# simulation that neither the module's default surefire run nor -Pperformance can
+# select, on purpose. Check 15.
+UNSELECTED_ALLOWLIST = [
+    ("lucien/src/test/java/com/hellblazer/luciferase/lucien/benchmark/DSOCBenchmarkRunner.java",
+     "a manual JMH launcher whose only @Test is @Disabled; run by -Dtest"),
+]
+
+# The <includes> of the root pom's performance profile, which also clears the root <excludes>.
+PERFORMANCE_INCLUDES = DEFAULT_INCLUDES + ["**/*Benchmark.java"]
 
 FAILSAFE_GOALS = {"failsafe:integration-test", "failsafe:verify", "integration-test", "verify"}
 TEST_GOALS = {"surefire:test", "test", "verify", "integration-test", "install", "package",
@@ -365,6 +385,52 @@ def class_name_mismatches(module_dir):
             if f.stem not in types:
                 bad.append((f.relative_to(module_dir).as_posix(), types))
     return examined, bad
+
+
+PERF_TAG = re.compile(r'@(?:org\.junit\.jupiter\.api\.)?Tag\s*\(\s*"performance"\s*\)')
+
+
+def selectable_test_classes(module_dir):
+    """-> [(source root, path relative to it, class carries @Tag("performance"))] for every
+    concrete test class of a module's test sources: the file's top-level type of the file's name
+    is a class that is not abstract and has test methods, its own or inherited from a type of
+    the same module's test sources."""
+    seen = {}  # simple name -> [(sub, rel, kind, has annotation, supertype names, perf tag)]
+    for sub in ("src/test/java", "src/integration-test/java"):
+        base = module_dir / sub
+        if not base.is_dir():
+            continue
+        for f in sorted(base.rglob("*.java")):
+            src = strip_java_comments(f.read_text(errors="replace"))
+            code = blank_string_literals(src)  # same length: offsets in code index src
+            kind, supers, perf = None, set(), False
+            for m in re.finditer(r"(?<![\w.@])(class|interface|enum|record)\s+" + re.escape(f.stem) + r"\b", code):
+                before = code[:m.start()]
+                if before.count("{") != before.count("}"):
+                    continue  # a member type of the same name
+                start = max(before.rfind(";"), before.rfind("}")) + 1
+                header = code[m.end():code.find("{", m.end())]
+                while "<" in header:
+                    stripped = re.sub(r"<[^<>]*>", " ", header)
+                    if stripped == header:
+                        break
+                    header = stripped
+                clause = re.search(r"\b(?:extends|implements)\b(.*)", header, re.S)
+                supers = set(re.findall(r"[A-Za-z_]\w*", clause.group(1))) if clause else set()
+                supers -= {"extends", "implements"}
+                abstract = bool(re.search(r"\babstract\b", code[start:m.start()]))
+                kind = "abstract" if abstract else m.group(1)
+                perf = bool(PERF_TAG.search(src[start:m.start()]))
+                break
+            seen.setdefault(f.stem, []).append(
+                (sub, f.relative_to(base).as_posix(), kind, bool(TEST_ANNOTATION.search(code)), supers, perf))
+
+    def has(name, path):
+        return any(annotated or any(has(s, path | {name}) for s in supers if s not in path | {name})
+                   for _, _, _, annotated, supers, _ in seen.get(name, ()))
+
+    return [(sub, rel, perf) for name, entries in seen.items() if has(name, frozenset())
+            for sub, rel, kind, _, _, perf in entries if kind in ("class", "record")]
 
 
 ARGS = r'\s*\(((?:[^()"]|"(?:[^"\\]|\\.)*")*)\)'
@@ -658,8 +724,8 @@ def main(argv):
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--root", default=".")
     ap.add_argument("--exclusions-json", help="test hook: JSON {exclusions:[[glob,reason,bead]], "
-                    "unnamed:[[path,reason]], skipped_in_ci:[[glob,reason,bead]]} replacing the "
-                    "built-in lists")
+                    "unnamed:[[path,reason]], skipped_in_ci:[[glob,reason,bead]], "
+                    "unselected:[[path,reason]]} replacing the built-in lists")
     ap.add_argument("--write-ci-gates", action="store_true",
                     help="write .github/ci-gated-tests.json from the test sources and exit")
     for k, v in FLOORS.items():
@@ -668,11 +734,13 @@ def main(argv):
     floors = {k: getattr(a, "min_" + k) for k in FLOORS}
     exclusions, unnamed = SIMULATION_TEST_EXCLUSIONS, UNNAMED_TEST_ALLOWLIST
     skipped_in_ci = SKIPPED_IN_CI
+    unselected = UNSELECTED_ALLOWLIST
     if a.exclusions_json:
         j = json.loads(Path(a.exclusions_json).read_text())
         exclusions = [tuple(e) for e in j.get("exclusions", [])]
         unnamed = [tuple(e) for e in j.get("unnamed", [])]
         skipped_in_ci = [tuple(e) for e in j.get("skipped_in_ci", [])]
+        unselected = [tuple(e) for e in j.get("unselected", [])]
 
     root = Path(a.root)
     for rel in ("pom.xml", ".github/workflows/maven.yml", "simulation/pom.xml"):
@@ -965,10 +1033,47 @@ def main(argv):
                  "commands, so this would change which tests run without them seeing it; put the argument "
                  "on the mvnw command line")
 
+    # 15. the default run of every module selects each of its test classes (Luciferase-8znoq.70)
+    allowed = {}
+    for e in unselected:
+        if len(e) != 2 or not all(str(x).strip() for x in e):
+            fail(f"UNSELECTED_ALLOWLIST entry {e!r} needs (path, reason)"); continue
+        allowed[e[0]] = e[1]
+    selection_examined, outside_tagged, outside_listed, used = 0, 0, 0, set()
+    perf_re = [glob_to_regex(g) for g in PERFORMANCE_INCLUDES]
+    for m in with_tests:
+        eff = effective_surefire(root, m, wf_props)
+        includes = [glob_to_regex(g) for g in eff["includes"]]
+        excludes = [(g, glob_to_regex(g)) for g in eff["excludes"]]
+        for sub, rel, perf in selectable_test_classes(root / m):
+            selection_examined += 1
+            hit = [g for g, r in excludes if r.match(rel)]
+            if not hit and any(r.match(rel) for r in includes):
+                continue
+            path = f"{m}/{sub}/{rel}"
+            if perf and any(r.match(rel) for r in perf_re):
+                outside_tagged += 1
+            elif m == "simulation" and (any(r.match(rel) for _, r in excl_re) or rel in un_paths):
+                outside_listed += 1
+            elif path in allowed:
+                outside_listed += 1
+                used.add(path)
+            else:
+                why = (f"the effective surefire <excludes> pattern {', '.join(hit)} matches it" if hit
+                       else "its name matches no surefire <includes>")
+                fail(f"test class '{path}' is outside the default test run of module '{m}': {why}, so its "
+                     "tests would not run; rename the class or narrow the pattern (a deliberate exception "
+                     "is a class-level @Tag(\"performance\") on a class -Pperformance selects, or an "
+                     "UNSELECTED_ALLOWLIST entry)")
+    for path in sorted(set(allowed) - used):
+        fail(f"UNSELECTED_ALLOWLIST entry '{path}' is stale (missing, has no tests, is selected by the "
+             "default run, or runs under -Pperformance)")
+
     # non-vacuity floors
     for key, have in (("modules", len(modules)), ("modules_with_tests", len(with_tests)),
                       ("batches", len(batches)), ("sim_tests", len(test_files)),
-                      ("pkg_files", pkg_examined), ("ci_gate_files", len(inv))):
+                      ("pkg_files", pkg_examined), ("ci_gate_files", len(inv)),
+                      ("selection_classes", selection_examined)):
         if have < floors[key]:
             errors.append(f"examined {have} {key.replace('_', ' ')}, floor is {floors[key]} "
                           f"(check parsing, or lower the floor in {Path(__file__).name} in a PR that says why)")
@@ -985,7 +1090,9 @@ def main(argv):
           f"@EnabledIf={sum(v['enabled_if_env'] for v in inv.values())} @RequiresJavaFX={sum(v['requires_javafx'] for v in inv.values())} "
           f"hardware assumptions={sum(v['assumes'] for v in inv.values())} "
           f"conditions={sum(v['conditions'] for v in inv.values())} CI policy reads={policy['count']}; "
-          f"unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}")
+          f"unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}; "
+          f"test classes selection-checked={selection_examined} outside-default-run: "
+          f"performance-tagged={outside_tagged} listed={outside_listed}")
     for m in errors:
         print("ERROR:", m, file=sys.stderr)
     if errors:

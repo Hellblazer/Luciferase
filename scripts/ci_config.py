@@ -22,6 +22,8 @@ ROOT_DEFAULT_GROUPS = {"performance"}
 # surefire's default exclusion of nested and inner class files; a configured <excludes>
 # replaces it, so every effective list must restate it.
 NESTED_EXCLUDE = "**/*$*"
+# surefire's default <includes>, used when no configuration states its own.
+DEFAULT_INCLUDES = ["**/Test*.java", "**/*Test.java", "**/*Tests.java", "**/*TestCase.java"]
 
 
 def local(tag):
@@ -235,8 +237,8 @@ def workflow_properties(workflow_path):
 
 
 def effective_surefire(src_root, mod, workflow_props=None):
-    """-> {"excludes": [globs], "groups": {tags}, "excludes_source": "module"|"root",
-    "excludes_configured": bool} for the
+    """-> {"excludes": [globs], "includes": [globs], "groups": {tags},
+    "excludes_source": "module"|"root", "excludes_configured": bool} for the
     default test run of module `mod` (no profile). ${property} values come from the
     workflow's -D arguments, then the module's properties, then the root's."""
     workflow_props = workflow_props or {}
@@ -270,10 +272,14 @@ def effective_surefire(src_root, mod, workflow_props=None):
         source = "module" if pick(own, "excludes") is not None else "root"
     excludes = [e for e in (_resolve(x, workflow_props, mod_props, root_props).strip() for x in excludes) if e]
 
+    inc = pick(layers, "includes")
+    includes = [] if inc is None else [text(i) for i in children(inc, "include")]
+    includes = [i for i in (_resolve(x, workflow_props, mod_props, root_props).strip() for x in includes) if i]
+
     grp = pick(layers, "excludedGroups")
     if grp is None:
         groups = set(ROOT_DEFAULT_GROUPS) if root_el is None else set()
     else:
         groups = group_tags(_resolve(text(grp), workflow_props, mod_props, root_props))
-    return {"excludes": excludes, "groups": groups, "excludes_source": source,
-            "excludes_configured": exc is not None}
+    return {"excludes": excludes, "includes": includes or list(DEFAULT_INCLUDES), "groups": groups,
+            "excludes_source": source, "excludes_configured": exc is not None}
