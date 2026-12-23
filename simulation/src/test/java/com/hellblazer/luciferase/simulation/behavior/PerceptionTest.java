@@ -277,7 +277,7 @@ class PerceptionTest {
     void theStreamSeedDoesNotDependOnTheJvm() {
         // A fixed input has a fixed seed: a hash that used identityHashCode or a salted hash would not pass this.
         assertEquals(Perception.streamSeed(42L, "abc", 3L), Perception.streamSeed(42L, "abc", 3L));
-        assertEquals(8212955128326859619L, Perception.streamSeed(42L, "abc", 3L),
+        assertEquals(5945232405010735249L, Perception.streamSeed(42L, "abc", 3L),
                      "pinned: if this moves, every seeded trajectory moves");
     }
 

@@ -412,7 +412,8 @@ public class SimulationBubble {
             // Update position in bubble. The store refuses a position it cannot index (NaN, infinite, negative);
             // one refused entity stays where it was and does not stop the tick for the others (Luciferase-bh09s).
             try {
-                bubble.updateEntityPosition(entity.id(), newPosition);
+                // With its velocity: a behaviour reads how a neighbour is moving from the neighbour's record.
+                bubble.updateEntityPosition(entity.id(), newPosition, newVelocity);
             } catch (IllegalArgumentException refused) {
                 var logged = refusedPositions.record(entity.id());
                 if (logged != null) {

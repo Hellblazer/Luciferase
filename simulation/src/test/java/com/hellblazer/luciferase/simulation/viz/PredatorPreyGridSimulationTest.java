@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * The split-then-collapse sequence runs on {@link #SMALL}, which is the demo's code path with the entity
  * counts, thresholds and tick-based hold-offs scaled down. Per-tick cost grows with the square of the
  * entities in a bubble, so the demo's own configuration (2,000 entities, a 15 s hold-off before the first
- * collapse, whose first collapse falls at tick 780 and which takes minutes to reach a steady cost) is not run to its first
+ * collapse, whose first collapse falls at tick 600 and which takes minutes to reach a steady cost) is not run to its first
  * collapse here; {@link #SMALL} needs well under a second.
  * <p>
  * What is not tested: {@link #defaultConfigSplitsAndConservesEntities} runs the demo's configuration for 100 ticks and
@@ -44,16 +44,12 @@ class PredatorPreyGridSimulationTest {
     /**
      * Two groups of 80 prey (spread 0.05 of the world edge), 20 scattered prey, 6 predators (186 entities). A leaf over 40
      * splits; 8 sibling leaves under 16 in total collapse; topology is checked every 10 ticks; a new leaf set cannot collapse
-     * for 20 ticks. The world is 512. Nothing steers a prey but its behaviour, so the groups fill a cell and then
-     * spread as they flock and flee, and a cell empties on its own. The first
-     * split is at tick 10 and the first collapse at tick 110; both are asserted. Both were read from a run of this
-     * configuration, once with ghosts on (10 and 110) and once with them switched off (10 and 160), as step 3b did; the ghosts
-     * move the collapse and not the split, as before. Step 1c of RDR-024 (Luciferase-rfxk9.3) changed the trajectory on purpose: neighbours are summed in id order and
-     * each entity draws from a stream of its own. Step 1d (Luciferase-rfxk9.4) changed it again: every entity senses the state
-     * frozen when the tick began (a snapshot), then every move is applied, then topology runs. Step 3b (Luciferase-rfxk9.7)
-     * changed it a third time: an entity senses the ghosts of the neighbouring leaves. {@link PredatorPreyGridVisitOrderTest}
-     * shows that neither the order the tick visits leaves in nor the order within a leaf matters. Shared with
-     * {@link PredatorPreyGridWebTest}.
+     * for 20 ticks. The world is 512, so the hunters sense 74 and the prey 53. Nothing steers a prey but its behaviour, so
+     * the groups fill a cell and then spread as they flock and flee, and a cell empties on its own. The first split is at
+     * tick 10 and the first collapse at tick 160; both are asserted, and were read from a run of this configuration. A
+     * deliberate change of trajectory (a behaviour, a sensing radius, the order of the tick) moves them.
+     * {@link PredatorPreyGridVisitOrderTest} shows that neither the order the tick visits leaves in nor the order within a
+     * leaf does. Shared with {@link PredatorPreyGridWebTest}.
      */
     static final PredatorPreyGridSimulation.Config SMALL =
         new PredatorPreyGridSimulation.Config(7L, 512f, 2, 80, 0.05f, 20, 6, 40, 16, 10, 20, 1);
@@ -95,7 +91,7 @@ class PredatorPreyGridSimulationTest {
         }
     }
 
-    static final int DEFAULT_FIRST_SPLITS = 3;
+    static final int DEFAULT_FIRST_SPLITS = 4;
 
     /** Splits, then collapses once the groups have spread, with entities conserved and owned by the right leaf throughout. */
     @Test
@@ -157,7 +153,7 @@ class PredatorPreyGridSimulationTest {
             // did not follow the setting (spawn span, group placement, wall reflection, the behaviours'
             // bounds) moves the collapse tick.
             assertEquals(10, splitTick, "first split tick");
-            assertEquals(110, collapseTick, "first collapse tick");
+            assertEquals(160, collapseTick, "first collapse tick");
             assertTrue(sim.splitsSucceeded() >= 3, "expected at least 3 splits, got " + sim.splitsSucceeded());
             assertEquals(0, sim.splitsFailed(), "no split may fail");
             assertEquals(0, sim.collapsesFailed(), "no collapse may fail");

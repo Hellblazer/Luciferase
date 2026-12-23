@@ -12,6 +12,8 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
+import com.hellblazer.luciferase.simulation.behavior.DemoScale;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
@@ -140,12 +142,6 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private static final float      DELTA_TIME       = TICK_MS / 1000.0f;
     private static final float      SPAWN_MARGIN     = 2.0f;
     private static final float      POSITION_EPSILON = 0.01f;
-    /**
-     * The least distance from a wall at which a group centre is placed, in world units: the prey's own
-     * wall-avoidance zone is {@code 0.67 * 35 = 23.45} units wide, so a group starts outside it. A group with a wide spread
-     * is kept clear by three times its spread instead.
-     */
-    static final float              GROUP_WALL_CLEARANCE = 24.0f;
     private static final int        FAILED_SPLIT_RETRY_TICKS = 200;
 
     /**
@@ -155,11 +151,13 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * @param worldSize              edge of the world cube {@code [0,worldSize]^3}; it must be the cube edge
      *                               of a Tetree level (a power of two up to 2^20: 256, 512, 1024, and so
      *                               on) and at least {@code 2^maxRefinementLevels}, so that a leaf can be
-     *                               split that many times before level 21; any other value is refused. With
-     *                               the demo's behaviours (R_max 45, the pack hunters' radius) the world must
-     *                               also be at least 128: a smaller world has leaves whose clearance (edge over
-     *                               the square root of 3) is not above 45, and the simulation constructor fails
-     *                               with R_max and the clearance in the message (RDR-024 step 4)
+     *                               split that many times before level 21; any other value is refused. The pack
+     *                               hunters' radius, which is R_max, depends on it ({@code hunterSensingRadius}):
+     *                               half the clearance (edge over the square root of 3) of the smallest leaf it
+     *                               allows, from 45 up to 147, which takes a clearance of 294. The world must be at least
+     *                               128: a smaller one has leaves whose clearance is not above 45, and the
+     *                               simulation constructor fails with R_max and the clearance in the message
+     *                               (RDR-024 step 4)
      * @param groupCount             groups of prey, 0 to {@link #MAX_GROUPS}; each is a cloud of prey around a centre drawn
      *                               from the seed, at least {@code max(3 * groupSpread * worldSize, 24)} from every wall
      * @param preyPerGroup           prey spawned around each group centre
@@ -247,22 +245,61 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
          * 13 to 15 ms flat over 4,000 ticks).
          */
         public static Config defaults() {
-            return new Config(42L, 1024f, 12, 120, 0.05f, 489, 71, 330, 130, 20, 300, 1);
+            return new Config(42L, 1024f, 12, 120, 0.05f, 524, 36, 300, 170, 20, 300, 1);
         }
     }
 
     /**
-     * R_max of the demo's behaviours: the pack hunters' sensing radius, the largest (the prey's is 35). The behaviours below
-     * are built from it, and the simulation reports it as {@link #maxSensingRadius()}.
+     * The widest R_max of the demo's behaviours: what a pack hunter senses in a world with room for it. The prey then
+     * see {@link DemoScale#PREY_SENSING}.
      */
-    static final float R_MAX = 45.0f;
+    static final float R_MAX = DemoScale.HUNTER_SENSING;
 
     /**
-     * True when a cell of a world of {@code worldSize} can be split {@code levels} times with a clearance above {@link #R_MAX}
-     * in the smallest leaf (RDR-024 step 4). Below it the simulation still runs, and every crowded leaf is refused a split.
+     * The least a pack hunter senses, however small the world, and the clearance above which a world's leaves can be
+     * split at all.
+     */
+    static final float NEAR_SENSING_RADIUS = 45.0f;
+
+    /** The least the prey sense. */
+    static final float NEAR_PREY_SENSING_RADIUS = 42.0f;
+
+    /**
+     * The part of the smallest leaf's clearance a hunter may sense, so that the leaves' movement slack has as much room
+     * again.
+     */
+    static final float SENSING_PER_CLEARANCE = 0.5f;
+
+    /** The prey's area of interest is its sensing radius over this ({@code PreyBehavior}'s detection factor). */
+    private static final float PREY_SENSING_PER_AOI = 1.2f;
+
+    /**
+     * The prey's sensing radius in a world of {@code worldSize} split {@code levels} times: the same share of the
+     * hunters' as in the demo, and no less than {@link #NEAR_PREY_SENSING_RADIUS}.
+     */
+    static float preySensingRadius(float worldSize, int levels) {
+        float share = hunterSensingRadius(worldSize, levels) * (DemoScale.PREY_SENSING / R_MAX);
+        return Math.max(NEAR_PREY_SENSING_RADIUS, share);
+    }
+
+    /**
+     * The pack hunters' sensing radius in a world of {@code worldSize} whose leaves may be split {@code levels} times:
+     * {@link #SENSING_PER_CLEARANCE} of the clearance of the smallest leaf that can make, no more than {@link #R_MAX}
+     * and no less than {@link #NEAR_SENSING_RADIUS}. The demo's default world, 1024 split once, has a clearance of 295.6
+     * and so the whole of {@code R_MAX}; split twice it has 147.8 and half of that. The simulation reports the radius as
+     * {@link #maxSensingRadius()}.
+     */
+    static float hunterSensingRadius(float worldSize, int levels) {
+        float clearance = Clearance.ofEdge(worldSize / (1 << levels));
+        return Math.max(NEAR_SENSING_RADIUS, Math.min(R_MAX, SENSING_PER_CLEARANCE * clearance));
+    }
+
+    /**
+     * True when a cell of a world of {@code worldSize} can be split {@code levels} times with a clearance above the
+     * sensing radius in the smallest leaf (RDR-024 step 4). Below it the simulation still runs, and every crowded leaf is refused a split.
      */
     static boolean cellsCanSplit(float worldSize, int levels) {
-        return Clearance.ofEdge(worldSize / (1 << levels)) > R_MAX;
+        return Clearance.ofEdge(worldSize / (1 << levels)) > NEAR_SENSING_RADIUS;
     }
 
     /** True when {@code size} is {@code 2^(21-L)} for a Tetree level {@code L} from 1 to 21. */
@@ -305,8 +342,12 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         TetreeKey<?> key() { return key; }
     }
 
-    /** What the sense phase decided for one entity: its record as the tick began, and the velocity it computed. */
-    private record Decision(EnhancedBubble bubble, EnhancedBubble.EntityRecord record, Vector3f velocity) {}
+    /**
+     * What the sense phase decided for one entity: its record as the tick began, the velocity it computed and what it
+     * remembers for the next tick.
+     */
+    private record Decision(EnhancedBubble bubble, EnhancedBubble.EntityRecord record, Vector3f velocity,
+                            BehaviourMemory memory) {}
 
     /** The phases of a tick, in order. */
     enum Phase { SNAPSHOT, ADVERTISE, SEND, SENSE, APPLY, TOPOLOGY }
@@ -391,10 +432,15 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         grid.createOneCubeBubbles(config.worldSize(), 10L);
 
         // The behaviours do not depend on the grid or the executor, so R_max is known before the executor is built.
-        preyBehavior = new PreyBehavior(35.0f, 18.0f, 25.0f, 0.6f, 1.5f, 1.0f, 1.0f, 3.0f, world,
+        // Prey cruise faster than hunters and sprint faster still; a hunter's chase speed beats the prey's sustained
+        // flight, so a chase outlasting the burst closes.
+        preyBehavior = new PreyBehavior(preySensingRadius(config.worldSize(), config.maxRefinementLevels())
+                                        / PREY_SENSING_PER_AOI, DemoScale.PREY_CRUISE, DemoScale.PREY_BURST,
+                                        DemoScale.PREY_THRUST, 1.0f, 1.0f, 1.0f, 1.0f, world,
                                         new Random(config.seed() + 1));
-        predatorBehavior = new PackHuntingBehavior(R_MAX, 13.0f, 18.0f, 0.8f, world,
-                                                   new Random(config.seed() + 2));
+        predatorBehavior = new PackHuntingBehavior(hunterSensingRadius(config.worldSize(), config.maxRefinementLevels()),
+                                                   DemoScale.HUNTER_CRUISE, DemoScale.HUNTER_BURST,
+                                                   DemoScale.HUNTER_THRUST, world, new Random(config.seed() + 2));
         behaviorOf.put(EntityType.PREY, preyBehavior);
         behaviorOf.put(EntityType.PREDATOR, predatorBehavior);
 
@@ -405,6 +451,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             rMax = Math.max(rMax, behavior.sensingRadius());
         }
         maxSensingRadius = rMax;
+        log.info("Sensing radii: hunters {}, prey {} (clearance of the smallest leaf allowed {})",
+                 predatorBehavior.sensingRadius(), preyBehavior.sensingRadius(),
+                 Clearance.ofEdge(config.worldSize() / (1 << config.maxRefinementLevels())));
         try {
             executor = new TopologyExecutor(grid, accountant, metrics, rMax);
         } catch (IllegalArgumentException refused) {
@@ -598,8 +647,14 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      */
     public long advertsFromNonCandidates() { return advertsFromNonCandidates.get(); }
 
-    /** The cell side of the snapshot index: R_max, raised to {@link BubbleSnapshot#MIN_CELL_SIDE} when R_max is smaller. */
-    float snapshotCellSide() { return Math.max(maxSensingRadius, BubbleSnapshot.MIN_CELL_SIDE); }
+    /**
+     * The cell side of the snapshot index: R_max, but no more than {@link #NEAR_SENSING_RADIUS}, and no less than
+     * {@link BubbleSnapshot#MIN_CELL_SIDE}. In the demo a prey's queries are 105 wide and a hunter's 147, so a query
+     * visits a few cubes along each axis.
+     */
+    float snapshotCellSide() {
+        return Math.max(Math.min(maxSensingRadius, NEAR_SENSING_RADIUS), BubbleSnapshot.MIN_CELL_SIDE);
+    }
 
     /** The behaviour bound to {@code type}. */
     EntityBehavior behaviorFor(EntityType type) { return behaviorOf.get(type); }
@@ -929,12 +984,14 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
         // What the entity senses: its own bubble as it was when the tick began, out to the radius its record
         // carries, with a random stream that depends on the run seed, its id and this tick only.
-        // An entity that declares a radius of zero senses its own bubble only and never reads a ghost.
+        // An entity that declares a radius of zero senses its own bubble only and never reads a ghost. What it
+        // remembers is its own record's, so it comes with the entity whichever bubble owns it.
         var source = record.sensingRadius() > 0f ? snapshot.sensed : snapshot.frozen();
-        var perception = Perception.of(source, id, position, record.sensingRadius(), tick, config.seed());
+        var perception = Perception.of(source, id, position, record.sensingRadius(), tick, config.seed(),
+                                       record.memory());
         // The behaviour gets its own copy of the velocity: the record is the snapshot's, shared by every query.
         var newVelocity = behavior.computeVelocity(perception, new Vector3f(record.velocity()), DELTA_TIME);
-        return new Decision(snapshot.bubble(), record, newVelocity);
+        return new Decision(snapshot.bubble(), record, newVelocity, perception.remembered());
     }
 
     /** Writes one decision: the new position and velocity, in the same leaf or, if the entity left it, in the leaf that owns it. */
@@ -944,6 +1001,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         var id          = record.id();
         var position    = record.position();
         var newVelocity = decision.velocity();
+        var memory      = decision.memory();
 
         var newPosition = new Point3f(position.x + newVelocity.x * DELTA_TIME,
                                       position.y + newVelocity.y * DELTA_TIME,
@@ -968,14 +1026,14 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             // reflect() keeps every position below the world's edge, where a leaf always owns it; stay
             // put rather than lose the entity if that is ever broken.
             log.warn("No leaf owns {} (entity {}); keeping it at {}", newPosition, id, position);
-            bubble.updateEntityPosition(id, position, newVelocity);
+            bubble.updateEntityPosition(id, position, newVelocity, memory);
             return;
         }
 
         if (owner.id().equals(bubble.id())) {
-            bubble.updateEntityPosition(id, newPosition, newVelocity);
+            bubble.updateEntityPosition(id, newPosition, newVelocity, memory);
         } else {
-            changeOwner(bubble, owner, record, newPosition, newVelocity);
+            changeOwner(bubble, owner, record, newPosition, newVelocity, memory);
         }
     }
 
@@ -985,13 +1043,15 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /** Moves an entity's record into the leaf that owns its new position, asking the accountant first. */
     private void changeOwner(EnhancedBubble bubble, EnhancedBubble owner, EnhancedBubble.EntityRecord record,
-                             Point3f newPosition, Vector3f newVelocity) {
+                             Point3f newPosition, Vector3f newVelocity, BehaviourMemory memory) {
         var id = record.id();
         if (accountant.moveBetweenBubbles(UUID.fromString(id), bubble.id(), owner.id())) {
             // The accountant agreed: the record leaves one bubble and arrives in the other whole, with its
             // new position and velocity. A refusal (below) has taken nothing out of the source.
             var taken = bubble.takeRecord(id);
-            var arriving = (taken != null ? taken : record).withMotion(newPosition, newVelocity);
+            var moving = taken != null ? taken : record;
+            var arriving = new EnhancedBubble.EntityRecord(moving.id(), newPosition, moving.content(), moving.addedBucket(),
+                                                           newVelocity, moving.type(), moving.sensingRadius(), memory);
             try {
                 owner.putRecord(arriving);
                 clearRefusals(id);
@@ -1108,11 +1168,20 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     // Spawn
     // ---------------------------------------------------------------------------------------------
 
+    /**
+     * The least distance from a wall at which a group centre is placed: the zone in which a prey turns away from a wall
+     * ({@link PreyBehavior#wallZone()}), so a group does not start by turning, and at most half the world. A group with
+     * a wide spread is kept clear by three times its spread instead.
+     */
+    float groupWallClearance() {
+        return Math.min(preyBehavior.wallZone(), 0.5f * (world.max() - world.min()));
+    }
+
     private void spawn() {
         float sigma = config.groupSpread() * config.worldSize();
         // A centre is at least 3 sigma from every wall (so the cloud is not cut by the clamp below) and outside the prey's
         // own wall-avoidance zone, and its three coordinates are drawn from the seeded stream, group by group.
-        float clear = Math.max(3 * sigma, GROUP_WALL_CLEARANCE);
+        float clear = Math.max(3 * sigma, groupWallClearance());
         float span = world.max() - world.min() - 2 * clear;
         // Centres have a stream of their own, seeded through a mixer: the first value of java.util.Random is nearly the same
         // for consecutive seeds, so seeds 1, 2, 3 would otherwise put their first groups at almost one x. The entities'
@@ -1135,6 +1204,24 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         }
         for (int i = 0; i < config.predators(); i++) {
             spawnEntity(uniformPoint(), EntityType.PREDATOR);
+        }
+        feedUnevenly();
+    }
+
+    /**
+     * The hunters do not start out all hungry at once: each begins somewhere into the time it takes to get hungry, set
+     * by its id, so the first chases come one by one.
+     */
+    private void feedUnevenly() {
+        for (var bubble : grid.getAllBubbles()) {
+            for (var record : bubble.getAllEntityRecords()) {
+                if (record.type() == EntityType.PREDATOR) {
+                    // A second number from the id, apart from the one that sets the appetite.
+                    float sated = PackHuntingBehavior.SATED_SECONDS * PackHuntingBehavior.appetite(record.id());
+                    int left = Math.round(sated * Perception.temperament(record.id() + "#spawn") / DELTA_TIME);
+                    bubble.rememberBehaviour(record.id(), new BehaviourMemory(null, 0, 0, left));
+                }
+            }
         }
     }
 

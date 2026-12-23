@@ -142,7 +142,8 @@ public class LocalBubbleReference implements BubbleReference, EntityStoreOperati
         try {
             bubble.putRecord(new EnhancedBubble.EntityRecord(snapshot.entityId(), position, snapshot.content(),
                                                              snapshot.addedBucket(), snapshot.velocity(),
-                                                             snapshot.type(), snapshot.sensingRadius()));
+                                                             snapshot.type(), snapshot.sensingRadius(),
+                                                             snapshot.memory()));
             return true;
         } catch (IllegalStateException e) {
             log.error("Bubble {} refused entity {}: {}", bubble.id(), snapshot.entityId(), e.getMessage());
@@ -163,7 +164,7 @@ public class LocalBubbleReference implements BubbleReference, EntityStoreOperati
                 var p = record.position();
                 return new EntitySnapshot(entityId, new Point3d(p.x, p.y, p.z), record.content(), bubble.id(), 0L, 0L,
                                           clock.currentTimeMillis(), record.velocity(), record.type(),
-                                          record.sensingRadius(), record.addedBucket());
+                                          record.sensingRadius(), record.addedBucket(), record.memory());
             }
         }
         return null;

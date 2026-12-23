@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Luciferase-s786g: the demo's shipped configuration ({@link PredatorPreyGridSimulation.Config#defaults()}: 2,000 entities
- * in a world of 1024, a leaf over 330 splits, 8 siblings under 130 collapse) is run at its own scale, as far as its first
+ * in a world of 1024, a leaf over 300 splits, 8 siblings under 170 collapse) is run at its own scale, as far as its first
  * collapse. The other tests run {@code SMALL} or stop after the first split, so nothing else shows that the shipped
  * thresholds still collapse (a collapse threshold under the load the siblings carry never fires), or that two runs of the
  * shipped scale agree.
@@ -36,27 +36,24 @@ import static org.junit.jupiter.api.Assertions.*;
  * The two tick numbers below were measured by running the shipped configuration (2026-12-20); nothing else pins them.
  * {@link PredatorPreyGridTrajectoryDigestTest} pins only {@code SMALL}, not the shipped configuration, so a change to
  * the trajectory can move these ticks without moving any digest. The first split is at tick 20 (the first topology
- * check) and the first collapse at tick 780. The minimum-age hold-off (300 ticks by default) does not move the first
- * collapse: with 20 ticks it is at 780 too, so the shipped hold-off is run as shipped.
+ * check) and the first collapse at tick 500.
  * <p>
  * After a deliberate trajectory change: run the first-collapse test, read the tick it reports in its failure message
  * ("the first collapse is at tick N"), and set {@code FIRST_SPLIT_TICK} and {@code FIRST_COLLAPSE_TICK} to the ticks in
  * the messages. If no collapse is found inside the search window the message says so and gives the counts; widen
  * {@code SEARCH_TICKS} to look further.
  * <p>
- * The first-collapse test runs 780 ticks of 2,000 entities. It took 8 to 25 seconds in the author's runs on a loaded
- * laptop (2026-12-20), and the reviewers measured 19 to 45 seconds under heavy load. Its 180-second
- * hang guard is the one exception to the 60-second standard (see {@code TEST_FRAMEWORK_GUIDE.md}); it is not a bound
- * on the speed. The determinism test needs about 60 ticks past the first split and has the standard guard.
+ * The first-collapse test runs 500 ticks of 2,000 entities, a few seconds. The determinism test needs about 60 ticks
+ * past the first split.
  */
 class PredatorPreyGridDefaultsTest {
 
     private static final int FIRST_SPLIT_TICK    = 20;
-    private static final int FIRST_COLLAPSE_TICK = 780;
+    private static final int FIRST_COLLAPSE_TICK = 500;
     private static final int SEARCH_TICKS        = FIRST_COLLAPSE_TICK + 100;
 
     @Test
-    @Timeout(value = 180, unit = TimeUnit.SECONDS)  // 60 s is too tight for 780 ticks of 2,000 entities on a loaded runner
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)  // a hang guard, not a performance bound
     void theShippedThresholdsSplitAtTheFirstCheckAndCollapseAtTheMeasuredTick() {
         var config = PredatorPreyGridSimulation.Config.defaults();
         try (var sim = new PredatorPreyGridSimulation(config)) {

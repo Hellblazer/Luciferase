@@ -9,9 +9,13 @@
 package com.hellblazer.luciferase.simulation.bubble;
 
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
+import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
+import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
+import com.hellblazer.luciferase.simulation.behavior.CompositeEntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.FlockingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.RandomWalkBehavior;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
@@ -26,6 +30,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -679,6 +684,39 @@ class SimulationBubbleTest {
             assertTrue(simulation.getTickCount() >= 1800L);
         } finally {
             simulation.stop();
+        }
+    }
+
+    /**
+     * The predator-prey mode of the visualization server: its two behaviours read each other's motion from the
+     * records, so a hunter that closes on a prey is seen to (Luciferase-rfxk9).
+     */
+    @Test
+    void aClosingHunterSetsOffItsPreyUnderThisBubble() {
+        var sea = new EnhancedBubble(UUID.randomUUID(), (byte) 10, 16L);
+        sea.addEntity("prey", new Point3f(120f, 100f, 100f), EntityType.PREY);
+        sea.addEntity("zz-hunter", new Point3f(100f, 100f, 100f), EntityType.PREDATOR);
+        var behavior = new CompositeEntityBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                          WorldBounds.DEFAULT));
+        behavior.addBehavior(EntityType.PREY, new PreyBehavior());
+        behavior.addBehavior(EntityType.PREDATOR, new PackHuntingBehavior());
+        simulation = new SimulationBubble(sea, behavior);
+        try {
+            boolean burst = false;
+            float fastest = 0;
+            for (int i = 0; i < 200 && !burst; i++) {
+                simulation.step(0.016f);
+                burst = sea.behaviourMemory("prey").effort() > 0;
+                for (var r : sea.getAllEntityRecords()) {
+                    if (r.id().equals("zz-hunter")) {
+                        fastest = Math.max(fastest, r.velocity().length());
+                    }
+                }
+            }
+            assertTrue(fastest > 10, "the hunter's record says how it is moving: " + fastest);
+            assertTrue(burst, "and the prey it closes on bolts");
+        } finally {
+            sea.close();
         }
     }
 

@@ -1,0 +1,210 @@
+/*
+ * Copyright (c) 2026, Hal Hildebrand. All rights reserved.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version.
+ */
+package com.hellblazer.luciferase.simulation.viz;
+
+import com.hellblazer.luciferase.simulation.behavior.DemoScale;
+import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
+import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
+import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import javax.vecmath.Vector3f;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Luciferase-rfxk9: how the demo's animals move on the bubble grid. Turns and changes of speed are bounded, no
+ * animal is thrown back off a wall, a run repeats itself, and what a hunter remembers comes with it from bubble to
+ * bubble.
+ */
+@Timeout(value = 60, unit = TimeUnit.SECONDS)  // a hang guard, not a performance bound
+class PredatorPreyGridBehaviourTest {
+
+    /** Crowded enough for hunters to chase: 24 hunters among 260 prey in a world of 256. */
+    private static final PredatorPreyGridSimulation.Config CROWDED =
+        new PredatorPreyGridSimulation.Config(5L, 256f, 2, 100, 0.05f, 60, 24, 60, 24, 10, 20, 1);
+
+    /**
+     * Twice the hunters and a world that splits and collapses every few ticks: hunters are in the middle of a chase
+     * when their bubble goes, many times over.
+     */
+    private static final PredatorPreyGridSimulation.Config CHURNING =
+        new PredatorPreyGridSimulation.Config(6L, 256f, 2, 100, 0.05f, 60, 48, 40, 36, 5, 5, 1);
+
+    /** The bounds the demo promises, per 50 ms tick: the turn in radians and the change of speed in units per second. */
+    private static final double PREY_TURN = PreyBehavior.TURN_RATE * 0.05,
+                                PREDATOR_TURN = PackHuntingBehavior.TURN_RATE * 0.05;
+    private static final double PREY_SPEED_CHANGE = DemoScale.PREY_THRUST * PreyBehavior.BURST_THRUST,
+                                PREDATOR_SPEED_CHANGE = DemoScale.HUNTER_THRUST * PackHuntingBehavior.CHASE_THRUST;
+    private static final double PREY_TOP = DemoScale.PREY_BURST, PREDATOR_TOP = DemoScale.HUNTER_BURST;
+    /** In a world this narrow a prey is struck by a hunter within this, and only then is it flung. */
+    private static final double STRUCK_WITHIN = 0.35 * PredatorPreyGridSimulation.NEAR_PREY_SENSING_RADIUS;
+
+    private static Map<String, EntityRecord> records(PredatorPreyGridSimulation sim) {
+        var byId = new TreeMap<String, EntityRecord>();
+        for (var bubble : sim.grid().getAllBubbles()) {
+            for (var r : bubble.getAllEntityRecords()) {
+                byId.put(r.id(), r);
+            }
+        }
+        return byId;
+    }
+
+    @Test
+    void turnsAndChangesOfSpeedStayWithinTheirBoundsAndNoWallEverThrowsAnAnimalBack() {
+        try (var sim = new PredatorPreyGridSimulation(CROWDED)) {
+            var previous = records(sim);
+            double turned = 0;
+            for (int t = 1; t <= 400; t++) {
+                sim.tick();
+                var now = records(sim);
+                for (var r : now.values()) {
+                    boolean prey = r.type() == EntityType.PREY;
+                    Vector3f before = previous.get(r.id()).velocity(), after = r.velocity();
+                    double speedBefore = before.length(), speed = after.length();
+                    assertTrue(speed <= (prey ? PREY_TOP : PREDATOR_TOP) + 1e-3, "tick " + t + " speed " + speed);
+                    if (Math.abs(speed - speedBefore) > (prey ? PREY_SPEED_CHANGE : PREDATOR_SPEED_CHANGE) + 1e-3) {
+                        var at = previous.get(r.id()).position();
+                        boolean flung = prey && previous.values().stream()
+                                                        .anyMatch(o -> o.type() == EntityType.PREDATOR
+                                                                       && o.position().distance(at) < STRUCK_WITHIN);
+                        assertTrue(flung, "tick " + t + " " + r.type() + " speed from " + speedBefore + " to " + speed);
+                    }
+                    if (speedBefore > 0.1 && speed > 0.1) {
+                        var cross = new Vector3f();
+                        cross.cross(before, after);
+                        double angle = Math.atan2(cross.length(), before.dot(after));
+                        turned = Math.max(turned, angle);
+                        assertTrue(angle <= (prey ? PREY_TURN : PREDATOR_TURN) + 1e-3,
+                                   "tick " + t + " " + r.type() + " turned " + Math.toDegrees(angle) + " degrees, at "
+                                   + r.position() + " from " + before + " to " + after);
+                    }
+                    var p = r.position();
+                    float wall = Math.min(Math.min(Math.min(p.x, p.y), p.z),
+                                          CROWDED.worldSize() - Math.max(Math.max(p.x, p.y), p.z));
+                    assertTrue(wall > 0.5f, "tick " + t + ": " + r.type() + " at " + p + " was stopped by the wall itself");
+                }
+                previous = now;
+            }
+            assertTrue(turned > 0.1, "the run had turns to bound: " + turned);
+        }
+    }
+
+    /** The demo's hunters begin at different points of their hunger, so they do not all set out at once. */
+    @Test
+    void theHuntersDoNotAllSetOutHungry() {
+        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulation.Config.defaults())) {
+            var left = new HashSet<Integer>();
+            int hunters = 0, waiting = 0;
+            sim.tick();
+            for (var r : records(sim).values()) {
+                if (r.type() == EntityType.PREDATOR) {
+                    hunters++;
+                    waiting += r.memory().recovery() > 0 ? 1 : 0;
+                    left.add(r.memory().recovery());
+                }
+            }
+            assertTrue(waiting >= hunters * 3 / 4, waiting + " of " + hunters + " are not hungry yet");
+            assertTrue(left.size() >= hunters / 2, "and they will be at different times: " + left.size());
+        }
+    }
+
+    /**
+     * A short check, on every run, that the demo's world still splits and collapses its bubbles at about the rate it
+     * does: one seed of the default configuration. The four splits of the first hundred ticks are the spawned groups
+     * being too big for one bubble; what follows is the animals' doing, 8 events by tick 1,300 when this was written,
+     * and half that rate fails. {@link PredatorPreyGridOracleLongTest} holds the whole rate against main's, over four
+     * seeds, under the long profile.
+     */
+    @Test
+    @Timeout(value = 180, unit = TimeUnit.SECONDS)
+    void theDemosBubblesStillSplitAndCollapse() {
+        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulation.Config.defaults())) {
+            for (int t = 1; t <= 100; t++) {
+                sim.tick();
+            }
+            int spawned = sim.splitsSucceeded();
+            for (int t = 101; t <= 1300; t++) {
+                sim.tick();
+            }
+            int splits = sim.splitsSucceeded() - spawned, collapses = sim.collapsesSucceeded();
+            var counted = "splits " + splits + " after the first 100 ticks, collapses " + collapses;
+            assertTrue(collapses >= 3 && splits + collapses >= 6, counted);
+        }
+    }
+
+    @Test
+    void theSameSeedGivesTheSameTrajectoriesAndTheSameMemories() {
+        try (var a = new PredatorPreyGridSimulation(CROWDED); var b = new PredatorPreyGridSimulation(CROWDED)) {
+            boolean hunted = false;
+            for (int t = 1; t <= 120; t++) {
+                a.tick();
+                b.tick();
+                var x = records(a);
+                var y = records(b);
+                assertEquals(x.keySet(), y.keySet());
+                for (var r : x.values()) {
+                    var s = y.get(r.id());
+                    assertEquals(r.position(), s.position(), "tick " + t);
+                    assertEquals(r.velocity(), s.velocity(), "tick " + t);
+                    assertEquals(r.memory(), s.memory(), "tick " + t);
+                    hunted |= r.memory().target() != null;
+                }
+            }
+            assertTrue(hunted, "hunters held targets, so the memories compared were not all empty");
+        }
+    }
+
+    /**
+     * The grid splits the hunt across bubbles; the oracle of {@link OracleHarness} runs it in one store. Velocities,
+     * positions and memories must be equal to the bit, over a run in which hunters changed owner while on a chase.
+     */
+    @Test
+    void aChaseAcrossBubblesRunsAsItDoesInOne() {
+        int ticks = 400;
+        var result = OracleHarness.compare("a chase across bubbles", CHURNING, ticks);
+        assertTrue(result.crossLeafObservations() > 1000, "entities sensed across faces: " + result);
+        int carried = 0, throughCollapse = 0;
+        try (var sim = new PredatorPreyGridSimulation(CHURNING)) {
+            var owner = new HashMap<String, UUID>();
+            var bubbleOf = new HashMap<String, UUID>();
+            int collapses = 0;
+            for (int t = 0; t <= ticks; t++) {
+                boolean collapsed = sim.collapsesSucceeded() > collapses;
+                collapses = sim.collapsesSucceeded();
+                var live = new HashSet<UUID>();
+                sim.grid().getAllBubbles().forEach(b -> live.add(b.id()));
+                for (var bubble : sim.grid().getAllBubbles()) {
+                    for (var r : bubble.getAllEntityRecords()) {
+                        var was = owner.put(r.id(), bubble.id());
+                        if (was != null && !was.equals(bubble.id()) && r.memory().target() != null) {
+                            carried++;
+                            // Its old bubble is gone with the collapse that just ran.
+                            if (collapsed && !live.contains(was)) {
+                                throughCollapse++;
+                            }
+                        }
+                    }
+                }
+                sim.tick();
+            }
+        }
+        assertTrue(carried >= 30, "hunters changed bubble with a target in mind: " + carried);
+        assertTrue(throughCollapse >= 3, "collapses moved hunters that had a target in mind: " + throughCollapse);
+    }
+}

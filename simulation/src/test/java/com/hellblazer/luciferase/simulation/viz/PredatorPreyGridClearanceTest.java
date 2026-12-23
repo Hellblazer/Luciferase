@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.simulation.viz;
 
 import com.hellblazer.luciferase.simulation.topology.Clearance;
+import com.hellblazer.luciferase.simulation.behavior.DemoScale;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -41,12 +42,13 @@ class PredatorPreyGridClearanceTest {
                                                      small.maxRefinementLevels());
     }
 
-    /** The default demo: six leaves of edge 1024 (clearance 591.2), children of edge 512 (295.6): R_max 45 passes. */
+    /** The default demo: six leaves of edge 1024 (clearance 591.2), children of edge 512 (295.6): R_max 147 passes. */
     @Test
     void theDefaultConfigurationPasses() {
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulation.Config.defaults())) {
-            assertEquals(45f, sim.maxSensingRadius(), "the largest radius over the prey's 42 and the hunters' 45");
-            assertEquals(45f, sim.executor().maxSensingRadius(), "the split check uses the same R_max");
+            assertEquals(DemoScale.HUNTER_SENSING, sim.maxSensingRadius(),
+                         "the largest radius over the prey's 105 and the hunters' 147");
+            assertEquals(DemoScale.HUNTER_SENSING, sim.executor().maxSensingRadius(), "the split check uses the same R_max");
             assertEquals(6, sim.grid().getBubbleCount());
             assertEquals(591.2f, Clearance.ofSmallestLeaf(sim.grid()), 0.05f, "six leaves of edge 1024");
             assertEquals(295.6f, Clearance.ofEdge(512f), 0.05f, "their children, one refinement level");
@@ -92,7 +94,10 @@ class PredatorPreyGridClearanceTest {
                 refused++;
             } else {
                 try (var sim = new PredatorPreyGridSimulation(empty)) {
-                    assertEquals(45f, sim.maxSensingRadius());
+                    // Half the clearance of a child leaf, from 45 up to the demo's 147.
+                    float half = 0.5f * Clearance.ofEdge(worldSize / 2);
+                    assertEquals(Math.max(45f, Math.min(DemoScale.HUNTER_SENSING, half)), sim.maxSensingRadius(),
+                                 "world " + worldSize);
                     assertEquals(6, sim.grid().getBubbleCount(), "world " + worldSize);
                 }
                 accepted++;

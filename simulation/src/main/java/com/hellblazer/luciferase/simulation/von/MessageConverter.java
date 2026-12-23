@@ -496,12 +496,12 @@ public class MessageConverter {
 
     private static String snapEntityId(EntitySnapshot s) {
         if (s != null && s.hasMotionState()) {
-            // The transport message has no slot for velocity, type, sensing radius or the added time. Dropping
+            // The transport message has no slot for velocity, type, sensing radius, added time or memory. Dropping
             // them would move the entity as a different one (Luciferase-zzhsv), so refuse until the message
             // carries them.
             throw new IllegalArgumentException(
-                "EntitySnapshot of " + s.entityId() + " carries velocity, type, sensing radius or added time, which "
-                + "the transport message cannot carry yet; silent loss is forbidden (Luciferase-zzhsv)");
+                "EntitySnapshot of " + s.entityId() + " carries velocity, type, sensing radius, added time or memory, "
+                + "which the transport message cannot carry yet; silent loss is forbidden (Luciferase-zzhsv)");
         }
         return s == null ? null : s.entityId();
     }

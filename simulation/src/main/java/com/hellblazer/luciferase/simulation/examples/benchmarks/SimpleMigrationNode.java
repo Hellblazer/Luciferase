@@ -43,6 +43,9 @@ public class SimpleMigrationNode {
     private static EnhancedBubble bubble;
     private static GrpcBubbleNetworkChannel networkChannel;
     private static ConcurrentHashMap<String, Vector3f> velocities = new ConcurrentHashMap<>();
+    // Built at startup and not stepped: this node's tick moves its prey on the trajectories set at spawn
+    // and measures the store and the network without the cost of deciding where to go. It is here for a variant of
+    // the benchmark that includes that cost.
     private static PreyBehavior behavior;
     private static float minX;
     private static float maxX;

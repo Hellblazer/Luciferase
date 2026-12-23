@@ -157,9 +157,9 @@ class PredatorPreyGridTickPhasesTest {
     @Test
     void theSnapshotIndexHasRMaxAsItsCellSideAndAPositiveMinimumWhenRMaxIsZero() {
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
-            // Prey declare 42 (1.2 x their area of interest of 35) and pack hunters 45: R_max is 45.
-            assertEquals(45f, sim.maxSensingRadius());
-            assertEquals(45f, sim.snapshotCellSide(), "the cell side is R_max, the value step 4's clearance check uses");
+            // In a world of 512 the pack hunters sense half a child leaf's clearance, 73.9: that is R_max.
+            assertEquals(73.90083f, sim.maxSensingRadius());
+            assertEquals(45f, sim.snapshotCellSide(), "a cube of the index is no wider than 45 however far R_max reaches");
         }
         assertTrue(BubbleSnapshot.MIN_CELL_SIDE > 0f);
         assertEquals(BubbleSnapshot.MIN_CELL_SIDE, BubbleSnapshot.of(List.of(), 0f).cellSide(),

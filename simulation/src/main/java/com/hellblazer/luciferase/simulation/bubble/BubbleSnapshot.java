@@ -224,7 +224,7 @@ public final class BubbleSnapshot implements Perception.Source {
         var copies = new ArrayList<EntityRecord>(records.size());
         for (var r : records) {
             copies.add(new EntityRecord(r.id(), new Point3f(r.position()), r.content(), r.addedBucket(),
-                                        new Vector3f(r.velocity()), r.type(), r.sensingRadius()));
+                                        new Vector3f(r.velocity()), r.type(), r.sensingRadius(), r.memory()));
         }
         return new BubbleSnapshot(null, copies, requestedCellSide);
     }
