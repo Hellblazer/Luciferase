@@ -155,6 +155,11 @@ Frustum queries are `frustumCullVisible(Frustum3D, Point3f)`, `frustumCullInside
 `frustumCullWithinDistance`, all declared on `AbstractSpatialIndex`. Ray queries are described in
 [Ray intersection](#ray-intersection).
 
+An entity with bounds is filed in every prism its box reaches (spanning is on). One entity spans at most the policy's
+`getMaxSpanNodes()` prisms, 1000 by default: a box reaching more is filed in the prisms of a coarser level, so a
+`lookup` at the finer level does not list it there, while `bounding` and the region, ray, plane and collision queries
+still find it.
+
 ## Prism-specific queries
 
 These three methods take a `Triangle` for the xy region, given in normalized coordinates, and world-coordinate z bounds.
