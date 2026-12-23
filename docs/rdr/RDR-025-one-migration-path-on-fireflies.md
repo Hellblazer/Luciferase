@@ -53,9 +53,10 @@ The owner decided the following on 2026-12-23.
   limit" gets proposed replacement wording here.
 - **D4.** An entity ownership transfer is decided by CHOAM, Delos's consensus,
   as a transaction on its ordered durable log. Transfers are batched per
-  simulation tick, with one consensus submission per batch. (The owner's words:
-  "go with CHOAM, batch transfers per tick".) The limit of "durable" is stated
-  in D5: with CHOAM 0.5.1 the log lasts as long as enough members stay up.
+  simulation *tick* (one step of the simulation; a node makes 100 a second by
+  default), with one consensus submission per batch. (The owner's words: "go
+  with CHOAM, batch transfers per tick".) The limit of "durable" is stated in
+  D5: with CHOAM 0.5.1 the log lasts as long as enough members stay up.
 
 Later the same day he answered the questions that the previous version of this
 document left open. Those answers are D5 to D14, under "Decisions by the owner,
@@ -90,20 +91,21 @@ the service that would receive one.
 
 #### Gap 3: The view identifier the repository uses never changes
 
-`FirefliesMembershipView.getCurrentViewId()` returns
-`view.getContext().getId()` (`delos/fireflies/FirefliesMembershipView.java:117-119`).
-In Delos 0.5.1 that is the identifier of the context, which is set once and
-does not change with membership. The identifier that changes is
-`ViewChange.diadem()`, and `handleDelosViewChange` (`:129-165`) drops it. Every
-check in the repository that compares view identifiers is therefore always true
-on a real cluster.
+`FirefliesMembershipView.getCurrentViewId()` returns `view.getContext().getId()`
+(`delos/fireflies/FirefliesMembershipView.java:117-119`). In Delos 0.5.1 that is
+the identifier of the context, which is set once and does not change with
+membership. The identifier that changes is `ViewChange.diadem()`, a digest of
+the members in the view, and `handleDelosViewChange` (`:129-165`) drops it.
+Every check in the repository that compares view identifiers is therefore always
+true on a real cluster.
 
 #### Gap 4: A target can own an entity that the source took back
 
 In the state machine path the target makes itself the owner when its view has
 been stable for a while (`bubble/EnhancedBubbleMigrationIntegration.java:282-345`)
 and the source takes the entity back when its own timer fires. Neither asks the
-other, so both can own it (review of PR 444, finding F7).
+other, so after a slow transfer both nodes run the entity. The review of PR 444
+found this.
 
 #### Gap 5: Attempts have no identity on the wire or in the log
 
@@ -210,7 +212,7 @@ out any network, and phase 1 must repeat them in this repository.
 | How does an application submit? | `Session.submit(Message, Duration)` returns a future. One committee member queues the transaction | `Session.java:259-300`, `Administration.java:117-154` |
 | How does it learn the outcome? | Every node applies each block through the application's `TransactionExecutor.execute`. The submitter's future completes when its own node applies the transaction | `CHOAM.java:742-759` |
 | Order | One log. Every node applies the same blocks in the same order | README; seen in every run |
-| Who decides | A committee chosen from the members by `bftSubset`. A block is published with a majority of its signatures: 3 of 4 | `Producer.java:233-239`, `Committee.java:94-99` |
+| Who decides | A committee chosen from the members by `bftSubset`, a function that takes a hash and picks one member from each of the view's rings. A *ring* is one of several orderings of all members, and there are enough of them that the honest members outvote the faulty ones. A block is published with a majority of its signatures: 3 of 4 | `Producer.java:233-239`, `Committee.java:94-99` |
 | Fault tolerance | One faulty member in four. Two silent members of four stop the log | `memberships` `Context.java:255`, `:504`; run |
 | Smallest cluster | Four. Genesis (the first block) needs a committee of at least four | `ethereal` `Dag.validate`; `GenesisAssembly.java:73`; run |
 | Membership | The application passes each Fireflies `ViewChange` to `rotateViewKeys`. The new view takes effect at a later block | `CHOAM.java:517-531`; Delos `ProcessDomain.java:125-135` |
@@ -242,8 +244,10 @@ What CHOAM leaves to the application:
 #### What a decision costs
 
 Milliseconds from `submit` until the last live node applied the transaction. In
-the settings column *gossip* and *batch* are CHOAM's gossip and batch intervals.
-Each row covers one or more runs, and the figures are the range over them.
+the settings column *gossip* is the time between two rounds in which a member
+passes on what others lack, and *batch* is how long a committee member waits for
+transactions to put into its next contribution, both in milliseconds. Each row
+covers one or more runs, and the figures are the range over them.
 
 | Situation | Settings | p50 | p95 | Longest |
 |---|---|---|---|---|
@@ -292,14 +296,15 @@ What was not established about CHOAM: what it does when the view of a running
 cluster falls to three members; what brings the latency down; how it behaves
 over a real network; whether checkpoints restore correctly here (no run reached
 the restore path); how it behaves in this repository with real Fireflies views.
-Phase 1 establishes the behaviour that the design depends on (E1 to E6 and A4).
-A real network comes with `Luciferase-ut59r`.
+Phase 1 establishes the behaviour that the design depends on: six questions, E1
+to E6, and the assumption A4, all under "Established in phase 1". A real network
+comes with `Luciferase-ut59r`.
 
 #### What Fireflies provides
 
 | Capability | Where | State in this repository |
 |---|---|---|
-| Agreed membership view | Delos `fireflies/View.java:73-76`; `finalizeViewChange` (`:362-420`) needs matching ballots from three quarters of the ring count | Used through `FirefliesMembershipView` |
+| Agreed membership view | Delos `fireflies/View.java:73-76`; `finalizeViewChange` (`:362-420`) needs matching ballots from three quarters of the ring count. A *ballot* is what one member says the next view should be; the *ring count* is the number of rings | Used through `FirefliesMembershipView` |
 | View identifier that changes with membership | Delos `context/ViewChange.java`, field `diadem`; sent to listeners at `View.java:522-548` | Dropped (Gap 3) |
 | Failure detection | A member that stops completing gossip is accused, then left out of the next view | Seen as `ViewChange.left` in `delos/MembershipView.java:80` |
 | Node that should own a bubble | This repository, from the view: `FirefliesBubbleOwnershipResolver.resolveOwningMember` (`consensus/ownership/FirefliesBubbleOwnershipResolver.java:148-176`) hashes the bubble's cell over the active members | Composed by `NodeBootstrap.assembleOwnershipResolver` (`von/NodeBootstrap.java:445`), no consumer |
@@ -368,7 +373,8 @@ PR 444 made a local timeout and a view change roll back atomically and limited
 retries. It does not close Gap 4 and says so. PR 446 lets a receiver remember
 for 30 seconds which departures it took, so that a resend is not delivered
 twice. It does not close Gap 4 either. Both work in classes that D11 retires in
-phase 3 (R3 and R11).
+phase 3 (R3 and R11; R1 to R11 number the retirements in the disposition tables
+under "Existing Infrastructure Audit").
 
 #### Path 2: the two-phase commit path
 
@@ -513,7 +519,7 @@ module defines it.
 | Field | Meaning |
 |---|---|
 | `format` | The version of the batch format and of the rules that apply it |
-| `node`, `run`, `sequence` | The batch identifier. `node` is the member digest, which survives a restart (D17). `run` is a random value chosen when the node starts; `sequence` counts batches in that run. Batch 0 holds no moves and *opens* the run |
+| `node`, `run`, `sequence` | The batch identifier. `node` is the *member digest*, the hash of the member's identifier by which Delos names it; it survives a restart (D17). `run` is a random value chosen when the node starts; `sequence` counts batches in that run. Batch 0 holds no moves and *opens* the run |
 | `padding` | In batch 0 only: whether the node is a padding member, one that hosts no bubbles (D9) |
 | `placement` | A list of placement entries: the seed, in a batch 0, or the changes of a reassignment. Empty in every other batch |
 | `view_id`, `tick` | The Fireflies view and the source's tick. For logs and reports; no rule reads them |
@@ -789,10 +795,11 @@ an entity at a tenth of its velocity.
 
 RDR-024 would not change. It leaves out dead reckoning of *ghosts* between
 updates (`:288`, `:455`, `:507`). With drift the owner moves its own entity in
-the apply phase and stores the position, the exchange sends that position every
-tick, and no receiver estimates anything. Drift would have to stop at the edge
-of the world and after a set time. Otherwise a ten-second decision carries the
-entity ten seconds beyond its cell.
+the *apply phase*, the part of a tick that writes new positions, and stores the
+position, the exchange sends that position every tick, and no receiver estimates
+anything. Drift would have to stop at the edge of the world and after a set
+time. Otherwise a ten-second decision carries the entity ten seconds beyond its
+cell.
 
 What is missing is a tick count that both nodes share. Ownership does not need
 one, since no rule reads a position or a tick. The target's first position does:
@@ -917,7 +924,7 @@ does.
 
 A node keeps its identity across restarts (D17): its keys, its KERL (the log of
 the identifier's key events) and the identifier itself. The two maps name nodes
-by member digest, which is the digest of that identifier (Delos
+by member digest, computed from that identifier (Delos
 `ControlledIdentifierMember.java:33-36`), so a node gets its bubbles and
 entities back only under the same digest. `NodeBootstrap.resolveNodeId`
 (`von/NodeBootstrap.java:74-88`) derives the node UUID from the digest and is
@@ -1150,7 +1157,7 @@ path adds.
 | Tombstones | The map is this repository's own; CHOAM keeps no application state |
 | Ownership version | A batch that was proposed before another one was decided can come after it in the log |
 | Freezing the entity | The layer knows nothing of the simulation |
-| Runs, and the batch that opens one | A submission outlives its sender in a committee member's queue, and CHOAM's `active()` was true in a run while the node was at block 25 of more than 71 |
+| Runs, and the batch that opens one | A submission can wait in a committee member's queue after its sender has stopped. And a node cannot ask CHOAM whether it has caught up: in one run `active()` answered true when the node had applied 25 blocks of a log of more than 71 |
 | Reports for an operator, and his entry point | Not a concern of the layer |
 
 What the first draft and the memo before it had, and D4 makes unnecessary:
@@ -1507,7 +1514,8 @@ Then the callers move. The multi-process integration tests
 (`simulation/src/integration-test`, 11 tests in five classes) start two or three
 processes. A transfer needs four members, so on the new path they start four, of
 which some may host no bubbles; with fewer they would exercise only the refusal.
-The weekly floor of 11 executed tests stays.
+The workflow that runs these tests once a week fails if fewer than 11 execute
+(`.github/workflows/weekly-integration.yml:56`), and that number stays.
 
 Those processes need a bootstrap, and it is a deliverable of this phase. The
 phase 1 cluster does not serve: it is one JVM. The bootstrap is a class in main
@@ -1817,10 +1825,14 @@ as described above, whatever E4 finds.
 
 - **E1. Decision time.** Measure the time from submission to the last node's
   apply, in milliseconds and in ticks (median, 95th percentile, longest), for
-  several settings of gossip interval, batch interval, epoch length and unit
-  timeout, with four and seven members, in process and over loopback gRPC.
-  Show the settings that bring the median below half a second with margin, or
-  that none of those tried does. So far: 0.4 to 0.7 seconds at best.
+  several settings of the gossip and batch intervals and of Ethereal's epoch
+  length and unit timeout, with four and seven members, in process and over
+  loopback gRPC. Show the settings that bring the median below half a second
+  with margin, or that none of those tried does. In Ethereal each member adds
+  signed *units* to a shared graph, level by level. The *epoch length* is the
+  number of levels before a new graph is begun, and the *unit timeout* is how
+  long a unit may wait before it counts as stale. So far: 0.4 to 0.7 seconds at
+  best.
 - **E2. One silent member.** Measure the decision time while one member of four
   is silent and still in the view, and, with five or more members, how long it
   takes to return to normal after Fireflies removes the member. Show what causes
@@ -1913,8 +1925,9 @@ The owner has not ruled on these. Accepting the RDR accepts them.
 - D3's "no entity lost" and in-memory stores: settled by D6.
 - D3's "at most one owner" and the reassignment of a lost node's entities:
   settled by D10. The operator makes sure that the node has stopped.
-- R1 is approved and R10, which uses it, is held: R1 leaves with R10 or not at
-  all.
+- The owner approved the removal of `MigrationLogPersistence` (R1) and held that
+  of the two-phase commit classes (R10), which use it. So it is removed together
+  with them, or stays if they stay.
 - The vote of ADR_001 and RDR-020: replaced by D4, follow-up notes above.
 - RDR-019 and RDR-024 are not changed.
 
