@@ -156,7 +156,8 @@ public record TransactionState(
      * @param memEffort         {@link BehaviourMemory#effort()}
      * @param memRecovery       {@link BehaviourMemory#recovery()}
      * @param memChase          {@link BehaviourMemory#chase()}; a record without it reads as zero
-     * @param memEnergy         {@link BehaviourMemory#energy()}; a record without it reads as zero
+     * @param memEnergy         {@link BehaviourMemory#energy()}; a record without it reads as
+     *                          {@link BehaviourMemory#UNSET_ENERGY}
      */
     public record SerializedSnapshot(
         String entityId,
@@ -302,7 +303,7 @@ public record TransactionState(
                                                           memEffort == null ? 0 : memEffort,
                                                           memRecovery == null ? 0 : memRecovery,
                                                           memChase == null ? 0 : memChase,
-                                                          memEnergy == null ? 0 : memEnergy));
+                                                          memEnergy == null ? BehaviourMemory.UNSET_ENERGY : memEnergy));
         }
     }
 }

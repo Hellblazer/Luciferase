@@ -9,8 +9,8 @@
 package com.hellblazer.luciferase.simulation.viz;
 
 import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
+import com.hellblazer.luciferase.simulation.behavior.Ecology;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
-import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
@@ -44,7 +44,7 @@ class PredatorPreyGridPredationTest {
 
     /** Each hunter stands this far from its prey: inside the strike distance. */
     private static final float NEAR   = 8f;
-    private static final int   ENERGY = PackHuntingBehavior.FULL_ENERGY / 2;
+    private static final int   ENERGY = Ecology.FULL_ENERGY / 2;
     private static final float DT     = PredatorPreyGridSimulation.TICK_MS / 1000f;
 
     private static String prey(PredatorPreyGridSimulation sim, Point3f at) {
@@ -83,7 +83,7 @@ class PredatorPreyGridPredationTest {
         var memory = record(sim, hunter).memory();
         assertNull(memory.target(), "it is after nothing: " + memory);
         assertTrue(memory.recovery() > 0, "it is sated: " + memory);
-        assertEquals(ENERGY - PackHuntingBehavior.drain(DT) + PackHuntingBehavior.MEAL_ENERGY, memory.energy());
+        assertEquals(ENERGY - Ecology.DEFAULT.drain(DT) + Ecology.DEFAULT.mealEnergy(), memory.energy());
     }
 
     @Test
@@ -108,9 +108,10 @@ class PredatorPreyGridPredationTest {
                 assertEquals(2, sim.hunterCount());
                 assertFed(sim, first);
                 var missed = record(sim, second).memory();
-                assertEquals(prey, missed.target(), "the other is still on it");
+                assertNull(missed.target(), "the prey the other was after is gone: " + missed);
+                assertEquals(2, missed.chase(), "its chase goes on: " + missed);
                 assertEquals(0, missed.recovery(), "and is not sated");
-                assertEquals(ENERGY - PackHuntingBehavior.drain(DT), missed.energy(), "and has had nothing");
+                assertEquals(ENERGY - Ecology.DEFAULT.drain(DT), missed.energy(), "and has had nothing");
             }
         }
     }
@@ -340,16 +341,17 @@ class PredatorPreyGridPredationTest {
 
             var status = new PredatorPreyGridDemo.Status().build(sim);
 
-            assertEquals(200 - (int) sim.catches(), status.get("prey"));
-            assertEquals(24, status.get("hunters"));
+            assertEquals((int) (200 + sim.preyBirths() - sim.catches()), status.get("prey"));
+            assertEquals((int) (24 + sim.hunterBirths() - sim.starved()), status.get("hunters"));
             assertEquals(sim.catches(), status.get("catches"));
-            assertEquals(0L, status.get("births"));
-            assertEquals(0L, status.get("starved"));
+            assertEquals(sim.births(), status.get("births"));
+            assertEquals(sim.starved(), status.get("starved"));
+            assertTrue(sim.preyBirths() > 0, "young were born in the run: " + sim.preyBirths());
         }
     }
 
     @Test
-    void huntersAreSpawnedWithFromHalfToAllOfAHuntersEnergyAndPreyWithNone() {
+    void huntersAreSpawnedWithFromHalfToAllOfAHuntersEnergyAndPreyWithNoneCounted() {
         try (var sim = new PredatorPreyGridSimulation(CROWDED)) {
             var energies = new java.util.HashSet<Integer>();
             int hunters = 0;
@@ -357,11 +359,11 @@ class PredatorPreyGridPredationTest {
                 for (var r : bubble.getAllEntityRecords()) {
                     int energy = r.memory().energy();
                     if (r.type() == EntityType.PREY) {
-                        assertEquals(0, energy);
+                        assertEquals(BehaviourMemory.UNSET_ENERGY, energy);
                     } else {
                         hunters++;
                         energies.add(energy);
-                        assertTrue(energy >= PackHuntingBehavior.FULL_ENERGY / 2 && energy <= PackHuntingBehavior.FULL_ENERGY,
+                        assertTrue(energy >= Ecology.FULL_ENERGY / 2 && energy <= Ecology.FULL_ENERGY,
                                    "half to all: " + energy);
                     }
                 }

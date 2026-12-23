@@ -251,6 +251,15 @@ public final class Perception {
     }
 
     /**
+     * A number in {@code [0, 1)} for this entity on this tick and for the use {@code salt} names: a function of the run
+     * seed, the id, the tick and the salt only. It is apart from {@link #random()}, so drawing it changes no other draw.
+     * A perception with no run seed has no such number and answers 1, which is under no chance.
+     */
+    public double chance(long salt) {
+        return seeded ? (streamSeed(runSeed ^ salt, entityId, tick) >>> 11) * 0x1p-53 : 1.0;
+    }
+
+    /**
      * A slowly changing random heading for the entity, each component in {@code [-1, 1]}: it eases from one random
      * value to the next over {@code periodTicks} ticks, so an idle animal meanders and does not twitch. It is a
      * function of the run seed, the entity id and the tick only. A perception with no seed has no tick to ease over,

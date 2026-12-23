@@ -24,4 +24,7 @@ public sealed interface Intent {
      * @param missed what the hunter remembers if another takes the prey: still on it, and not sated
      */
     record Strike(String preyId, BehaviourMemory missed) implements Intent {}
+
+    /** The animal has a young one ({@link Offspring}), unless it is taken or starves on this tick. */
+    record Birth() implements Intent {}
 }

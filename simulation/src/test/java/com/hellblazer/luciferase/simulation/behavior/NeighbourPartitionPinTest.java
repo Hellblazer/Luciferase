@@ -56,7 +56,9 @@ class NeighbourPartitionPinTest {
     private static final long PREY_DIGEST = 5282474869270949273L;
     private static final long PACK_DIGEST = -317329784272103933L;
     private static final long CROWDED_PACK_DIGEST = -4630450932327004160L;
-    private static final long HOLDING_DIGEST = -1726401182896134509L;
+    // Changed when a hunter came to swim as a hunter on the tick it strikes (it was steered as a sated one): whether it
+    // has the prey is settled after it has decided.
+    private static final long HOLDING_DIGEST = 8877421696056501772L;
 
     /** One entity and its neighbourhood: the entity is in it, as it is in a snapshot query. */
     private record Case(List<EntityRecord> records, Point3f at, Vector3f velocity) {}

@@ -56,7 +56,7 @@ class PredatorPreyGridTickPhasesTest {
     }
 
     @Test
-    void aTickRunsSnapshotAdvertiseSendSenseApplyTopologyInThatOrderEveryTick() {
+    void aTickRunsItsPhasesInTheirOrderEveryTick() {
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
             var events = new ArrayList<String>();
             sim.setPhaseListener(new PhaseListener() {
@@ -79,7 +79,7 @@ class PredatorPreyGridTickPhasesTest {
                 oneTick.add("end " + phase);
             }
             assertEquals(List.of(Phase.SNAPSHOT, Phase.ADVERTISE, Phase.SEND, Phase.SENSE, Phase.RESOLVE, Phase.REMOVE,
-                                 Phase.APPLY, Phase.TOPOLOGY), List.of(Phase.values()));
+                                 Phase.APPLY, Phase.BIRTH, Phase.TOPOLOGY), List.of(Phase.values()));
             var expected = new ArrayList<String>();
             for (int t = 0; t < 3; t++) {
                 expected.addAll(oneTick);

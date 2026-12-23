@@ -46,7 +46,7 @@ class PredatorPreyGridSimulationTest {
      * splits; 8 sibling leaves under 16 in total collapse; topology is checked every 10 ticks; a new leaf set cannot collapse
      * for 20 ticks. The world is 512, so the hunters sense 74 and the prey 53. Nothing steers a prey but its behaviour, so
      * the groups fill a cell and then spread as they flock and flee, and a cell empties on its own. The first split is at
-     * tick 10 and the first collapse at tick 160; both are asserted, and were read from a run of this configuration. A
+     * tick 10 and the first collapse at tick 180; both are asserted, and were read from a run of this configuration. A
      * deliberate change of trajectory (a behaviour, a sensing radius, the order of the tick) moves them.
      * {@link PredatorPreyGridVisitOrderTest} shows that neither the order the tick visits leaves in nor the order within a
      * leaf does. Shared with {@link PredatorPreyGridWebTest}.
@@ -77,7 +77,7 @@ class PredatorPreyGridSimulationTest {
                 if (i % defaults.topologyCheckInterval() == 0) {
                     var p = sim.probe();
                     assertTrue(p.consistent(), "conservation broke at tick " + p.tick() + ": " + p);
-                    assertEquals(entities - sim.catches(), p.accountantTotal());
+                    assertEquals(entities + sim.births() - sim.catches() - sim.starved(), p.accountantTotal());
                     assertDisplayStatesFollowTheGrid(sim, defaults.splitThreshold());
                     assertEquals(0, sim.splitsFailed(), "no split may fail, tick " + i);
                     assertEquals(0, sim.collapsesFailed(), "no collapse may fail, tick " + i);
@@ -114,8 +114,8 @@ class PredatorPreyGridSimulationTest {
                 if (sim.currentTick() % SMALL.topologyCheckInterval() == 0) {
                     var p = sim.probe();
                     assertTrue(p.consistent(), "conservation broke at tick " + p.tick() + ": " + p);
-                    assertEquals(entities - sim.catches(), p.accountantTotal(),
-                                 "an entity not taken as prey was lost at tick " + p.tick());
+                    assertEquals(entities + sim.births() - sim.catches() - sim.starved(), p.accountantTotal(),
+                                 "an entity neither taken as prey nor starved was lost at tick " + p.tick());
                     assertDisplayStatesFollowTheGrid(sim, SMALL.splitThreshold());
                 }
                 if (splitTick < 0 && sim.splitsSucceeded() > 0) {
@@ -154,7 +154,7 @@ class PredatorPreyGridSimulationTest {
             // did not follow the setting (spawn span, group placement, wall reflection, the behaviours'
             // bounds) moves the collapse tick.
             assertEquals(10, splitTick, "first split tick");
-            assertEquals(160, collapseTick, "first collapse tick");
+            assertEquals(180, collapseTick, "first collapse tick");
             assertTrue(sim.splitsSucceeded() >= 3, "expected at least 3 splits, got " + sim.splitsSucceeded());
             assertEquals(0, sim.splitsFailed(), "no split may fail");
             assertEquals(0, sim.collapsesFailed(), "no collapse may fail");
@@ -184,7 +184,7 @@ class PredatorPreyGridSimulationTest {
                     checked++;
                 }
             }
-            assertEquals(entities - sim.catches(), checked);
+            assertEquals(entities + sim.births() - sim.catches() - sim.starved(), checked);
         }
     }
 

@@ -20,6 +20,7 @@ import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -77,6 +78,9 @@ class PredatorPreyGridBehaviourTest {
                 sim.tick();
                 var now = records(sim);
                 for (var r : now.values()) {
+                    if (!previous.containsKey(r.id())) {
+                        continue;    // born on this tick: it has not moved yet
+                    }
                     boolean prey = r.type() == EntityType.PREY;
                     Vector3f before = previous.get(r.id()).velocity(), after = r.velocity();
                     double speedBefore = before.length(), speed = after.length();
@@ -127,55 +131,99 @@ class PredatorPreyGridBehaviourTest {
         }
     }
 
-    /** Splits after the first hundred ticks, and collapses, of one seed of the default configuration. */
-    private static int[] events(long seed, int ticks) {
+    /**
+     * One seed of the default configuration, to tick {@link #DEMO_TICKS}: the splits after the first hundred ticks and the
+     * collapses, what the populations came to, and whether the grid's books still balance.
+     */
+    private record DemoRun(long seed, int splits, int collapses, long prey, long hunters, long preyBirths,
+                           long hunterBirths, long catches, long starved, boolean consistent) {}
+
+    private static final int DEMO_TICKS = 2_000;
+
+    private static List<DemoRun> demoRuns;
+
+    private static DemoRun demoRun(long seed) {
         var d = PredatorPreyGridSimulation.Config.defaults();
         var config = new PredatorPreyGridSimulation.Config(seed, d.worldSize(), d.groupCount(), d.preyPerGroup(),
                                                            d.groupSpread(), d.scatteredPrey(), d.predators(),
                                                            d.splitThreshold(), d.collapseThreshold(),
                                                            d.topologyCheckInterval(), d.minAgeTicks(),
-                                                           d.maxRefinementLevels());
+                                                           d.maxRefinementLevels(), d.ecology());
         try (var sim = new PredatorPreyGridSimulation(config)) {
-            for (int t = 1; t <= 100; t++) {
+            int spawned = 0;
+            for (int t = 1; t <= DEMO_TICKS; t++) {
                 sim.tick();
+                if (t == 100) {
+                    spawned = sim.splitsSucceeded();
+                }
             }
-            int spawned = sim.splitsSucceeded();
-            for (int t = 101; t <= ticks; t++) {
-                sim.tick();
-            }
-            return new int[] { sim.splitsSucceeded() - spawned, sim.collapsesSucceeded() };
+            return new DemoRun(seed, sim.splitsSucceeded() - spawned, sim.collapsesSucceeded(), sim.preyCount(),
+                               sim.hunterCount(), sim.preyBirths(), sim.hunterBirths(), sim.catches(), sim.starved(),
+                               sim.probe().consistent());
         }
     }
 
     /**
+     * Seeds 42, 1 and 2, each on a thread of its own (a run is single-threaded and shares nothing with another), run
+     * once for the two tests that read them.
+     */
+    private static synchronized List<DemoRun> demoRuns() throws Exception {
+        if (demoRuns == null) {
+            var runs = new ArrayList<DemoRun>();
+            try (var pool = Executors.newFixedThreadPool(3)) {
+                var futures = new ArrayList<Future<DemoRun>>();
+                for (long seed : new long[] { 42L, 1L, 2L }) {
+                    futures.add(pool.submit(() -> demoRun(seed)));
+                }
+                for (var future : futures) {
+                    runs.add(future.get());
+                }
+            }
+            demoRuns = runs;
+        }
+        return demoRuns;
+    }
+
+    /**
      * A short check, on every run, that the demo's world still splits and collapses its bubbles at about the rate it
-     * does: the default configuration with seeds 42, 1 and 2, to tick 1,300, each on a thread of its own (a run is
-     * single-threaded and shares nothing with another). The splits of the first hundred ticks are the spawned groups
-     * being too big for one bubble; what follows is the animals' doing. One seed gives from 2 to 8 events, too few to
-     * judge a rate by; the three together give 8 splits and 9 collapses with hunters taking prey, so the floors, 12
-     * events of which 6 are collapses, leave room for a change that reshuffles the run and fail a rate that has
-     * halved (8 or 9 events, 4 or 5 collapses). {@link PredatorPreyGridOracleLongTest} holds the whole rate against main's,
-     * over four seeds, under the long profile.
+     * does: the default configuration with seeds 42, 1 and 2, to tick 2,000. The splits of the first hundred ticks are
+     * the spawned groups being too big for one bubble; what follows is the animals' doing, and much of it comes early, so
+     * the count runs well past it. The three seeds give 16 splits and 15 collapses, and with a new bubble made to wait
+     * four times as long before it changes again (a minimum age of 1,200 ticks) 5 and 9, so the floors, 20 events of which
+     * 10 are collapses, leave room for a change that reshuffles the run and fail a rate that has halved.
+     * {@link PredatorPreyGridOracleLongTest} holds the whole rate against main's, over four seeds, under the long
+     * profile.
      */
     @Test
     @Timeout(value = 180, unit = TimeUnit.SECONDS)
     void theDemosBubblesStillSplitAndCollapse() throws Exception {
-        int splits = 0, collapses = 0;
-        var counted = new StringBuilder();
-        try (var pool = Executors.newFixedThreadPool(3)) {
-            var runs = new ArrayList<Future<int[]>>();
-            for (long seed : new long[] { 42L, 1L, 2L }) {
-                runs.add(pool.submit(() -> events(seed, 1300)));
-            }
-            for (var run : runs) {
-                var one = run.get();
-                splits += one[0];
-                collapses += one[1];
-                counted.append(" [splits ").append(one[0]).append(", collapses ").append(one[1]).append(']');
-            }
+        var runs = demoRuns();
+        int splits = runs.stream().mapToInt(DemoRun::splits).sum();
+        int collapses = runs.stream().mapToInt(DemoRun::collapses).sum();
+        assertTrue(collapses >= COLLAPSE_FLOOR && splits + collapses >= EVENT_FLOOR,
+                   "splits " + splits + " after the first 100 ticks, collapses " + collapses + ": " + runs);
+    }
+
+    private static final int COLLAPSE_FLOOR = 10, EVENT_FLOOR = 20;
+
+    /**
+     * A hundred seconds of the demo (at the speed of its page): young ones have been born, neither species has run away
+     * or died back, and every animal born, taken and starved is accounted for. The long run is
+     * {@link PredatorPreyGridOracleLongTest}'s.
+     */
+    @Test
+    @Timeout(value = 180, unit = TimeUnit.SECONDS)
+    void theDemosPopulationsHoldAndTheirBooksBalance() throws Exception {
+        var defaults = PredatorPreyGridSimulation.Config.defaults();
+        int prey = defaults.groupCount() * defaults.preyPerGroup() + defaults.scatteredPrey();
+        for (var run : demoRuns()) {
+            assertEquals(prey + run.preyBirths() - run.catches(), run.prey(), run.toString());
+            assertEquals(defaults.predators() + run.hunterBirths() - run.starved(), run.hunters(), run.toString());
+            assertTrue(run.consistent(), run.toString());
+            assertTrue(run.preyBirths() > 0 && run.catches() > 0, run.toString());
+            assertTrue(run.prey() > 1_700 && run.prey() < 2_300, run.toString());
+            assertTrue(run.hunters() > 15 && run.hunters() < 60, run.toString());
         }
-        assertTrue(collapses >= 6 && splits + collapses >= 12,
-                   "splits " + splits + " after the first 100 ticks, collapses " + collapses + ", by seed:" + counted);
     }
 
     @Test

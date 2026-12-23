@@ -87,8 +87,9 @@ class PredatorPreyGridDefaultsTest {
             assertEquals(0, sim.entitiesUnrestored());
             var probe = sim.probe();
             assertTrue(probe.consistent(), "the accountant and the stores agree after the collapse");
-            assertEquals(2000 - sim.catches(), probe.accountantTotal(), "all but the prey taken");
-            assertEquals(2000 - sim.catches(), probe.distinctIds(), "no entity was lost or held twice");
+            long held = 2000 + sim.births() - sim.catches() - sim.starved();
+            assertEquals(held, probe.accountantTotal(), "all that were spawned or born, less those taken or starved");
+            assertEquals(held, probe.distinctIds(), "no entity was lost or held twice");
         }
     }
 

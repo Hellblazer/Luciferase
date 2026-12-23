@@ -427,14 +427,32 @@ class DemoBehaviourPropertiesTest {
     void aHunterUsesUpAFullHuntersEnergyInItsDrainTime() {
         var sea = new Sea(OPEN_WATER);
         var shark = sea.add("hunter", EntityType.PREDATOR, new Point3f(500, 512, 512), new Vector3f(36, 0, 0));
-        shark.memory = new BehaviourMemory(null, 0, 0, 0, 0, PackHuntingBehavior.MAX_ENERGY);
-        int steps = ticks(PackHuntingBehavior.DRAIN_SECONDS);
+        // Fed to the full, it leaves the prey beside it be, so the prey stays in its sight and nothing is eaten.
+        int start = Ecology.DEFAULT.maxEnergy();
+        shark.memory = new BehaviourMemory(null, 0, 0, 0, 0, start);
+        sea.add("prey", EntityType.PREY, new Point3f(580, 512, 512), new Vector3f(31, 0, 0));
+        int steps = ticks(2.0f);
+        for (int t = 1; t <= steps; t++) {
+            stepKeeping(sea, shark, "prey", 80, 0, 0);
+        }
+        int used = start - shark.memory.energy();
+        assertEquals(steps * Ecology.DEFAULT.drain(DT), used);
+        assertEquals(Ecology.FULL_ENERGY, used * Ecology.DEFAULT.drainSeconds() / 2.0, Ecology.FULL_ENERGY / 500.0,
+                     "a full hunter's in its drain time");
+    }
+
+    /** With no prey in sight a hunter lies low and uses half. */
+    @Test
+    void aHunterThatSensesNoPreyUsesHalfAsMuch() {
+        var sea = new Sea(OPEN_WATER);
+        var shark = sea.add("hunter", EntityType.PREDATOR, new Point3f(500, 512, 512), new Vector3f(36, 0, 0));
+        int start = Ecology.DEFAULT.maxEnergy();
+        shark.memory = new BehaviourMemory(null, 0, 0, 0, 0, start);
+        int steps = ticks(2.0f);
         for (int t = 1; t <= steps; t++) {
             sea.step();
         }
-        int used = PackHuntingBehavior.MAX_ENERGY - shark.memory.energy();
-        assertEquals(steps * PackHuntingBehavior.drain(DT), used);
-        assertEquals(PackHuntingBehavior.FULL_ENERGY, used, PackHuntingBehavior.FULL_ENERGY / 500.0, "a full hunter's");
+        assertEquals(steps * Math.round(Ecology.DEFAULT.drain(DT) * 0.5f), start - shark.memory.energy());
     }
 
     /** With enough to live on it neither heads for prey, nor chooses one, nor strikes one under its nose. */
@@ -446,7 +464,7 @@ class DemoBehaviourPropertiesTest {
         alone.animals.removeIf(a -> a.id.equals("first"));
         int full = 10;
         var memory = new BehaviourMemory(null, 0, 0, 0, 0,
-                                         PackHuntingBehavior.SATIATED_ENERGY + full * PackHuntingBehavior.drain(DT));
+                                         Ecology.DEFAULT.satiatedEnergy() + full * Ecology.DEFAULT.drain(DT));
         hunter.memory = memory;
         named(alone, "hunter").memory = memory;
         for (int t = 1; t <= full; t++) {

@@ -14,6 +14,9 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -29,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * -Dsurefire.failIfNoSpecifiedTests=false -Dsurefire.rerunFailingTestsCount=0} (naming the class overrides the group exclusion),
  * or {@code mvn test -pl simulation -Pperformance-long}. It takes some minutes on a laptop.
  * <b>CI runs it once a week:</b> {@code .github/workflows/weekly-integration.yml} names this class and fails when fewer
- * than eight runs execute (Luciferase-pc7wn); there are nine here. The PR build does not run it.
+ * than eight runs execute (Luciferase-pc7wn); there are ten here. The PR build does not run it.
  * The oracle comparison is the same as the default one: bit for bit, every tick, sensed set then velocity then position,
  * no tolerance.
  */
@@ -100,6 +103,69 @@ class PredatorPreyGridOracleLongTest {
         assertTrue(splitsEarly >= 29 && collapsesEarly >= 9, "in 2,400 ticks: " + counted);
         assertTrue(splits >= 39 && collapses >= 24, "in 4,800 ticks: " + counted);
     }
+
+    /** The fewest and the most of each species a seed held, over its run, and what it ended with. */
+    private record Bounds(long seed, long fewestPrey, long mostPrey, long fewestHunters, long mostHunters, long prey,
+                          long hunters) {}
+
+    private static final long[] BOUNDS_SEEDS = { 42L, 1L, 2L, 3L, 5L, 7L };
+    private static final int    BOUNDS_TICKS = 48_000;
+
+    private static Bounds bounds(long seed) {
+        var d = PredatorPreyGridSimulation.Config.defaults();
+        var config = new PredatorPreyGridSimulation.Config(seed, d.worldSize(), d.groupCount(), d.preyPerGroup(),
+                                                           d.groupSpread(), d.scatteredPrey(), d.predators(),
+                                                           d.splitThreshold(), d.collapseThreshold(),
+                                                           d.topologyCheckInterval(), d.minAgeTicks(),
+                                                           d.maxRefinementLevels(), d.ecology());
+        try (var sim = new PredatorPreyGridSimulation(config)) {
+            long fewestPrey = Long.MAX_VALUE, mostPrey = 0, fewestHunters = Long.MAX_VALUE, mostHunters = 0;
+            for (int t = 1; t <= BOUNDS_TICKS; t++) {
+                sim.tick();
+                long prey = sim.preyCount(), hunters = sim.hunterCount();
+                fewestPrey = Math.min(fewestPrey, prey);
+                mostPrey = Math.max(mostPrey, prey);
+                fewestHunters = Math.min(fewestHunters, hunters);
+                mostHunters = Math.max(mostHunters, hunters);
+                if (t % 4_800 == 0) {
+                    var probe = sim.probe();
+                    assertTrue(probe.consistent(), "seed " + seed + " tick " + t + ": " + probe);
+                    assertEquals(prey + hunters, probe.accountantTotal(), "seed " + seed + " tick " + t);
+                }
+            }
+            assertEquals(0, sim.splitsFailed() + sim.collapsesFailed(), "seed " + seed + ": failed topology");
+            assertEquals(0, sim.movesRefusedNonFinite(), "seed " + seed);
+            return new Bounds(seed, fewestPrey, mostPrey, fewestHunters, mostHunters, sim.preyCount(),
+                              sim.hunterCount());
+        }
+    }
+
+    /**
+     * Luciferase-rfxk9: over twenty minutes of the demo at the speed of its page (48,000 ticks), on six seeds, neither
+     * species dies out or comes near to, and the prey stay well under the page's starting room of 2,500 of a kind. No
+     * rule of the demo reads a count of either species; these bounds are what its local rules come to.
+     */
+    @Test
+    void theDemosPopulationsStayWithinBounds() throws Exception {
+        var runs = new ArrayList<Bounds>();
+        try (var pool = Executors.newFixedThreadPool(Math.min(BOUNDS_SEEDS.length,
+                                                              Runtime.getRuntime().availableProcessors()))) {
+            var futures = new ArrayList<Future<Bounds>>();
+            for (long seed : BOUNDS_SEEDS) {
+                futures.add(pool.submit(() -> bounds(seed)));
+            }
+            for (var future : futures) {
+                runs.add(future.get());
+            }
+        }
+        runs.forEach(run -> System.out.println("BOUNDS " + run));
+        for (var run : runs) {
+            assertTrue(run.fewestHunters() >= HUNTER_FLOOR && run.mostHunters() <= HUNTER_CEILING, run.toString());
+            assertTrue(run.fewestPrey() >= PREY_FLOOR && run.mostPrey() <= PREY_CEILING, run.toString());
+        }
+    }
+
+    private static final long HUNTER_FLOOR = 12, HUNTER_CEILING = 80, PREY_FLOOR = 1_700, PREY_CEILING = 2_400;
 
     /** The browser demo's configuration: 2,000 entities, 1500 ticks, which pass the first collapse (tick 600). */
     @Test

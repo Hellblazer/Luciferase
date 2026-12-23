@@ -14,8 +14,10 @@ import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.behavior.DemoScale;
+import com.hellblazer.luciferase.simulation.behavior.Ecology;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Intent;
+import com.hellblazer.luciferase.simulation.behavior.Offspring;
 import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
@@ -88,11 +90,13 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@link #tick()} from one thread. Time for the executor, density monitor and proposals is simulation time
  * ({@code tick * 50 ms}), not wall time.
  * <p>
- * Hunters eat prey (Luciferase-rfxk9): a hunter that strikes takes its prey out of the run and lives on the meal. So the
- * run holds {@link #initialEntities()} less {@link #catches()} entities, and more or fewer as young are born and hunters
- * starve.
+ * The two kinds live on each other (Luciferase-rfxk9, {@link Ecology}): a hunter that strikes takes its prey out of the
+ * run and lives on the meal; a hunter with nothing left starves; a prey with room about it and a well-fed hunter with no
+ * other in sight have young. So the run holds {@link #initialEntities()} plus {@link #births()}, less {@link #catches()}
+ * and {@link #starved()}. Every rule reads what one animal senses and remembers: nothing reads a count of the run, and
+ * nothing comes from nowhere, so either kind can die out.
  * <p>
- * <b>What a tick does with entities</b> (RDR-024 steps 1d, 3b; Luciferase-rfxk9.4, rfxk9.7). Eight phases, each finished
+ * <b>What a tick does with entities</b> (RDR-024 steps 1d, 3b; Luciferase-rfxk9.4, rfxk9.7). Nine phases, each finished
  * for every bubble before the next begins:
  * <ol>
  *   <li><b>Snapshot</b>: every bubble freezes its records into a {@link BubbleSnapshot} with a grid index whose cell
@@ -113,12 +117,16 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li><b>Resolve</b>: of the hunters that struck one prey ({@link Intent.Strike}), the one with the lowest id takes
  *       it. This reads and settles decisions only, so it does not matter which bubble owns either of them.</li>
  *   <li><b>Remove</b>: each prey taken leaves its bubble and the accountant, so it has no move and no change of owner,
- *       and the meal is written to its hunter's record.</li>
+ *       the meal is written to its hunter's record, and the other hunters that were after it keep their chase and lose
+ *       their target. Then each hunter with no energy left, its meal counted, leaves in the same way.</li>
  *   <li><b>Apply</b>: positions and velocities are written, and an entity whose new position is in another leaf
  *       moves, with its record, to that leaf (the accountant is asked first); the bubble that takes the record drops
  *       its ghost of that id in the same operation. A non-finite new position or velocity is
  *       refused: the entity keeps its old state, the refusal is counted ({@link #movesRefusedNonFinite()}) and its id is
  *       logged once at error, so one bad value costs one entity's move.</li>
+ *   <li><b>Birth</b>: each animal that had a young one ({@link Intent.Birth}) and is still in the run puts it, at its
+ *       own new position or close by ({@link Offspring}), into the leaf that owns that place, and registers it. A hunter
+ *       gives it half its energy. The young one is first sensed, and first decides, on the next tick.</li>
  *   <li><b>Topology</b>: split and collapse checks. A leaf they make holds entities and has taken no snapshot, so when
  *       the checks end each such leaf records a snapshot of the records it holds: its entity box is the tight box of
  *       those records, and the tick hook never sees a populated leaf with the empty box. The leaves the spawn fills do
@@ -179,10 +187,19 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * @param topologyCheckInterval  ticks between topology checks
      * @param minAgeTicks            ticks a new leaf set cannot collapse, and a new collapsed leaf cannot split
      * @param maxRefinementLevels    a leaf this many levels below the base partition level is never split
+     * @param ecology                what hunters live on and when animals breed
      */
     public record Config(long seed, float worldSize, int groupCount, int preyPerGroup, float groupSpread, int scatteredPrey,
                          int predators, int splitThreshold, int collapseThreshold, int topologyCheckInterval,
-                         int minAgeTicks, int maxRefinementLevels) {
+                         int minAgeTicks, int maxRefinementLevels, Ecology ecology) {
+        /** A configuration with the demo's population rules, {@link Ecology#DEFAULT}. */
+        public Config(long seed, float worldSize, int groupCount, int preyPerGroup, float groupSpread, int scatteredPrey,
+                      int predators, int splitThreshold, int collapseThreshold, int topologyCheckInterval,
+                      int minAgeTicks, int maxRefinementLevels) {
+            this(seed, worldSize, groupCount, preyPerGroup, groupSpread, scatteredPrey, predators, splitThreshold,
+                 collapseThreshold, topologyCheckInterval, minAgeTicks, maxRefinementLevels, Ecology.DEFAULT);
+        }
+
         /** The most groups a run may have. */
         public static final int   MAX_GROUPS       = 64;
         /** The most prey (grouped and scattered together) a run may have. */
@@ -193,6 +210,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         public static final float MAX_GROUP_SPREAD = 0.1f;
 
         public Config {
+            java.util.Objects.requireNonNull(ecology, "ecology");
             if (!isLevelCubeEdge(worldSize)) {
                 throw new IllegalArgumentException("worldSize must be the cube edge of a Tetree level (a power of two from 1 to "
                                                    + (int) MAX_WORLD_SIZE + ", for example 256, 512 or 1024), got "
@@ -242,10 +260,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         }
 
         /**
-         * The browser demo: a world of 1024, 12 groups of 120 prey (spread 0.05 of the edge, 51.2 units), 489 scattered prey,
-         * 71 predators (2,000 entities); a leaf over 330 entities splits and 8 siblings under 130 in total collapse. The world,
-         * the count and the thresholds are the ones the measurements of Luciferase-rfxk9.12 chose (T3 subject simulation-ghost,
-         * "rdr-024-free-flocking-config-measurement-2026-12-20"). What was measured, with ghosts on, on the development
+         * The browser demo: a world of 1024, 12 groups of 120 prey (spread 0.05 of the edge, 51.2 units), 524 scattered prey
+         * and 36 hunters to start with (2,000 entities); a leaf over 300 entities splits and 8 siblings under 170 in total
+         * collapse. The world and the count are the ones the measurements of Luciferase-rfxk9.12 chose (T3 subject
+         * simulation-ghost, "rdr-024-free-flocking-config-measurement-2026-12-20"), made with 71 hunters, a split over 330
+         * and a collapse under 130, before hunters ate prey. What was measured then, with ghosts on, on the development
          * machine under load from other work, timing {@code tick()} only (the demo's frame and status build add 0.4 to 1 ms):
          * in the first minute the mean tick is about 11 ms, the worst ordinary tick about 20 to 30 ms, and the first split's own tick
          * 41 to 49 ms. The mean rises as the flocks tighten, to a plateau of 22 to 29 ms by ten minutes, and isolated ticks of
@@ -353,16 +372,20 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
     /**
      * What the sense phase decided for one entity: its record as the tick began, the velocity it computed, what it
-     * remembers for the next tick and what it would have the world do. The resolve and remove phases settle the last:
-     * they may change what it remembers, and mark it caught.
+     * remembers for the next tick and what it would have the world do. The later phases settle the last: resolve and
+     * remove may change what it remembers and take it out of the run, and apply records where it now is.
      */
     private static final class Decision {
-        private final EnhancedBubble bubble;
+        /** The bubble that holds it: its owner when the tick began, and after the apply phase its owner then. */
+        private EnhancedBubble bubble;
         private final EnhancedBubble.EntityRecord record;
         private final Vector3f velocity;
         private final Intent intent;
         private BehaviourMemory memory;
-        private boolean caught;
+        /** Caught or starved. */
+        private boolean removed;
+        /** Where the apply phase put it, or null if it did not move it. */
+        private Point3f movedTo;
 
         Decision(EnhancedBubble bubble, EnhancedBubble.EntityRecord record, Vector3f velocity, BehaviourMemory memory,
                  Intent intent) {
@@ -378,7 +401,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     private record Catch(Decision prey, Decision hunter, Intent.Strike strike) {}
 
     /** The phases of a tick, in order. */
-    enum Phase { SNAPSHOT, ADVERTISE, SEND, SENSE, RESOLVE, REMOVE, APPLY, TOPOLOGY }
+    enum Phase { SNAPSHOT, ADVERTISE, SEND, SENSE, RESOLVE, REMOVE, APPLY, BIRTH, TOPOLOGY }
 
     /** Told when each phase of a tick starts and finishes. For tests and measurement; the default does nothing. */
     interface PhaseListener {
@@ -452,7 +475,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     /** Over the run: prey taken, strikes on a prey another hunter took on the same tick, young born, hunters starved. */
     private final AtomicLong catches = new AtomicLong();
     private final AtomicLong contestedStrikes = new AtomicLong();
-    private final AtomicLong births = new AtomicLong();
+    private final AtomicLong preyBorn = new AtomicLong();
+    private final AtomicLong huntersBorn = new AtomicLong();
     private final AtomicLong starved = new AtomicLong();
 
     public PredatorPreyGridSimulation(Config config) {
@@ -476,10 +500,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         preyBehavior = new PreyBehavior(preySensingRadius(config.worldSize(), config.maxRefinementLevels())
                                         / PREY_SENSING_PER_AOI, DemoScale.PREY_CRUISE, DemoScale.PREY_BURST,
                                         DemoScale.PREY_THRUST, 1.0f, 1.0f, 1.0f, 1.0f, world,
-                                        new Random(config.seed() + 1));
+                                        new Random(config.seed() + 1), config.ecology());
         predatorBehavior = new PackHuntingBehavior(hunterSensingRadius(config.worldSize(), config.maxRefinementLevels()),
                                                    DemoScale.HUNTER_CRUISE, DemoScale.HUNTER_BURST,
-                                                   DemoScale.HUNTER_THRUST, world, new Random(config.seed() + 2));
+                                                   DemoScale.HUNTER_THRUST, world, new Random(config.seed() + 2),
+                                                   config.ecology());
         behaviorOf.put(EntityType.PREY, preyBehavior);
         behaviorOf.put(EntityType.PREDATOR, predatorBehavior);
 
@@ -733,8 +758,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     // ---------------------------------------------------------------------------------------------
 
     /**
-     * Advances the simulation by one 50 ms step: snapshot, advertise, send, sense, resolve, remove, apply, topology (see
-     * the class comment).
+     * Advances the simulation by one 50 ms step: snapshot, advertise, send, sense, resolve, remove, apply, birth,
+     * topology (see the class comment).
      */
     public void tick() {
         var listener = phaseListener;
@@ -806,10 +831,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         var caught = resolve(decisions);
         listener.finished(Phase.RESOLVE);
 
-        // Remove: a prey taken leaves its bubble and the accountant before anything moves, and the meal is written to the
-        // hunter's record.
+        // Remove: a prey taken leaves its bubble and the accountant before anything moves, the meal is written to the
+        // hunter's record, and then the hunters with nothing left leave too.
         listener.started(Phase.REMOVE);
-        remove(caught);
+        remove(caught, decisions);
+        starve(decisions);
         listener.finished(Phase.REMOVE);
 
         // Apply: positions and velocities are written, and an entity that left its leaf moves, with its record, to
@@ -822,7 +848,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         int prey = 0;
         int hunters = 0;
         for (var decision : decisions) {
-            if (decision.caught) {
+            if (decision.removed) {
                 continue;
             }
             apply(decision);
@@ -832,9 +858,24 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                 hunters++;
             }
         }
+        listener.finished(Phase.APPLY);
+
+        // Birth: each young one goes to the leaf that owns its place. Its id and all it is born with come from its
+        // parent, so the order of the births makes no difference.
+        listener.started(Phase.BIRTH);
+        for (var decision : decisions) {
+            // Only one the apply phase moved has a young one: not one caught, starved or refused its move.
+            if (decision.intent instanceof Intent.Birth && decision.movedTo != null && bear(decision)) {
+                if (decision.record.type() == EntityType.PREY) {
+                    prey++;
+                } else {
+                    hunters++;
+                }
+            }
+        }
         preyHeld = prey;
         huntersHeld = hunters;
-        listener.finished(Phase.APPLY);
+        listener.finished(Phase.BIRTH);
 
         listener.started(Phase.TOPOLOGY);
         if (tick % config.topologyCheckInterval() == 0) {
@@ -860,11 +901,11 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             var p = probe();
             log.info("PPDEMO tick={} bubbles={} accountantTotal={} bubbleSideTotal={} distinctIds={} "
                      + "accountantValid={} splits={}/{} collapses={}/{} mergeEvents={} unrestored={} prey={} hunters={} "
-                     + "catches={}",
+                     + "catches={} births={} starved={}",
                      p.tick(), p.bubbles(), p.accountantTotal(), p.bubbleSideTotal(), p.distinctIds(),
                      p.accountantValid(), splitsOk.get(), splitsOk.get() + splitsFailed.get(),
                      collapsesOk.get(), collapsesOk.get() + collapsesFailed.get(), mergeEvents.get(), unrestored.get(),
-                     preyHeld, huntersHeld, catches.get());
+                     preyHeld, huntersHeld, catches.get(), births(), starved.get());
         }
     }
 
@@ -905,9 +946,19 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         return contestedStrikes.get();
     }
 
-    /** Young born over the run. */
+    /** Young born over the run, of both kinds. */
     public long births() {
-        return births.get();
+        return preyBorn.get() + huntersBorn.get();
+    }
+
+    /** Prey born over the run. */
+    public long preyBirths() {
+        return preyBorn.get();
+    }
+
+    /** Hunters born over the run. */
+    public long hunterBirths() {
+        return huntersBorn.get();
     }
 
     /** Hunters that starved over the run. */
@@ -1143,9 +1194,13 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     /**
      * Takes each caught prey out of its bubble and the accountant, and feeds its hunter: the meal is written into the
      * hunter's record here, so that it has it whatever becomes of its move, and into its decision, which the apply phase
-     * writes with that move.
+     * writes with that move. Every other hunter that was after a prey that is gone keeps its chase and chooses again.
      */
-    private void remove(List<Catch> caught) {
+    private void remove(List<Catch> caught, List<Decision> decisions) {
+        if (caught.isEmpty()) {
+            return;
+        }
+        var eaten = new HashSet<String>();
         for (var one : caught) {
             var prey = one.prey();
             var hunter = one.hunter();
@@ -1153,20 +1208,50 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                 hunter.memory = one.strike().missed();
                 continue;
             }
-            prey.caught = true;
+            prey.removed = true;
+            eaten.add(prey.record.id());
             catches.incrementAndGet();
-            var lock = hunter.bubble.getMutationLock();
-            lock.lock();
-            try {
-                hunter.memory = PackHuntingBehavior.fed(hunter.memory);
-                hunter.bubble.rememberBehaviour(hunter.record.id(), hunter.memory);
-            } finally {
-                lock.unlock();
+            hunter.memory = config.ecology().fed(hunter.memory);
+            remember(hunter);
+        }
+        for (var decision : decisions) {
+            var target = decision.memory.target();
+            if (target != null && decision.record.type() == EntityType.PREDATOR && eaten.contains(target)) {
+                decision.memory = decision.memory.withoutTarget();
             }
         }
     }
 
-    /** Removes an entity from the run: from the bubble that owns it, and from the accountant. */
+    /**
+     * Takes each hunter with no energy left out of the run. The meals of the tick are counted by now, so a hunter that
+     * struck with its last is fed and stays, and one that lost the prey to another does not.
+     */
+    private void starve(List<Decision> decisions) {
+        for (var decision : decisions) {
+            if (decision.record.type() == EntityType.PREDATOR && decision.memory.energy() == 0
+                && takeOut(decision.bubble, decision.record.id())) {
+                decision.removed = true;
+                starved.incrementAndGet();
+            }
+        }
+    }
+
+    /** Writes what a decision remembers to its entity's record. */
+    private void remember(Decision decision) {
+        var lock = decision.bubble.getMutationLock();
+        lock.lock();
+        try {
+            decision.bubble.rememberBehaviour(decision.record.id(), decision.memory);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Removes an entity from the run: its record from the bubble that owns it, and its entry from the accountant. Should
+     * a second copy of the id be about, which only an earlier bug can cause, every copy goes and the accountant's entry
+     * with them, so none is left counted in one place and held in another.
+     */
     private boolean takeOut(EnhancedBubble bubble, String id) {
         var lock = bubble.getMutationLock();
         lock.lock();
@@ -1175,14 +1260,64 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                 log.error("Entity {} to be removed at tick {} is not in bubble {}", id, tick, bubble.id());
                 return false;
             }
-            accountant.unregister(bubble.id(), UUID.fromString(id));
         } finally {
             lock.unlock();
         }
+        var uuid = UUID.fromString(id);
+        var named = accountant.getLocationOfEntity(uuid);
+        if (named != null && !named.equals(bubble.id())) {
+            log.error("Entity {} removed from bubble {} at tick {} but the accountant names bubble {}: one id was held "
+                      + "twice; every copy is removed", id, bubble.id(), tick, named);
+            for (var other : grid.getAllBubbles()) {
+                var theirs = other.getMutationLock();
+                theirs.lock();
+                try {
+                    other.takeRecord(id);
+                } finally {
+                    theirs.unlock();
+                }
+            }
+            accountant.unregister(named, uuid);
+        }
+        accountant.unregister(bubble.id(), uuid);
         clearRefusals(id);
         nonFiniteLogged.remove(id);
         return true;
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // Birth
+    // ---------------------------------------------------------------------------------------------
+
+    /** Puts the young one of {@code parent} into the run; a hunter's takes half its parent's energy. */
+    private boolean bear(Decision parent) {
+        var type = parent.record.type();
+        int energy = type == EntityType.PREDATOR ? parent.memory.energy() / 2 : BehaviourMemory.UNSET_ENERGY;
+        var child = Offspring.of(config.seed(), tick, parent.record.id(), parent.movedTo, parent.velocity, energy,
+                                 world.min(), world.max());
+        var owner = ownerOf(child.position());
+        var uuid = UUID.fromString(child.id());
+        if (owner == null || accountant.getLocationOfEntity(uuid) != null) {
+            log.error("No young one of {} at tick {}: no leaf owns {}, or the id {} is taken", parent.record.id(), tick,
+                      child.position(), child.id());
+            return false;
+        }
+        owner.putRecord(new EnhancedBubble.EntityRecord(child.id(), child.position(), type, 0L, child.velocity(), type,
+                                                        behaviorOf.get(type).sensingRadius(), child.memory()));
+        accountant.register(owner.id(), uuid);
+        if (type == EntityType.PREDATOR) {
+            parent.memory = parent.memory.withEnergy(parent.memory.energy() - energy);
+            remember(parent);
+            huntersBorn.incrementAndGet();
+        } else {
+            preyBorn.incrementAndGet();
+        }
+        return true;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Movement, continued
+    // ---------------------------------------------------------------------------------------------
 
     /** Writes one decision: the new position and velocity, in the same leaf or, if the entity left it, in the leaf that owns it. */
     private void apply(Decision decision) {
@@ -1222,8 +1357,10 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
 
         if (owner.id().equals(bubble.id())) {
             bubble.updateEntityPosition(id, newPosition, newVelocity, memory);
-        } else {
-            changeOwner(bubble, owner, record, newPosition, newVelocity, memory);
+            decision.movedTo = newPosition;
+        } else if (changeOwner(bubble, owner, record, newPosition, newVelocity, memory)) {
+            decision.bubble = owner;
+            decision.movedTo = newPosition;
         }
     }
 
@@ -1231,8 +1368,10 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         return Float.isFinite(t.x) && Float.isFinite(t.y) && Float.isFinite(t.z);
     }
 
-    /** Moves an entity's record into the leaf that owns its new position, asking the accountant first. */
-    private void changeOwner(EnhancedBubble bubble, EnhancedBubble owner, EnhancedBubble.EntityRecord record,
+    /**
+     * Moves an entity's record into the leaf that owns its new position, asking the accountant first. True if it moved.
+     */
+    private boolean changeOwner(EnhancedBubble bubble, EnhancedBubble owner, EnhancedBubble.EntityRecord record,
                              Point3f newPosition, Vector3f newVelocity, BehaviourMemory memory) {
         var id = record.id();
         if (accountant.moveBetweenBubbles(UUID.fromString(id), bubble.id(), owner.id())) {
@@ -1245,6 +1384,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             try {
                 owner.putRecord(arriving);
                 clearRefusals(id);
+                return true;
             } catch (IllegalStateException refused) {
                 // The owner already holds this id, which only an earlier bug can cause. The move is undone:
                 // the record goes back into the source as it was taken, and the accountant follows it, so the
@@ -1263,7 +1403,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
                         logRefusal("putback:" + id, "Bubble {} would not take back entity {} after bubble {} refused it; "
                                                     + "the record {} is dropped and the accountant keeps naming {}",
                                    putBack, bubble.id(), id, owner.id(), original, owner.id());
-                        return;
+                        return false;
                     }
                     // The owner refused for some other reason and holds no copy, and the source will not take the record back:
                     // the record is held by no bubble and the accountant names the owner. Dropping it here would hide that.
@@ -1285,6 +1425,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         } else {
             log.warn("Accountant refused to move entity {} from {} to {}", id, bubble.id(), owner.id());
         }
+        return false;
     }
 
     /** How many refusal keys are held (a test reads it): zero when no entity's last move was refused. */

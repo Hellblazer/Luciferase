@@ -12,6 +12,7 @@ import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.behavior.DemoScale;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Intent;
+import com.hellblazer.luciferase.simulation.behavior.Offspring;
 import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
@@ -40,8 +41,10 @@ import java.util.function.UnaryOperator;
  * exchange, no ghost and no topology change. Each tick every entity senses the state as the tick began through a
  * {@link Perception} over a one-dimensional sweep of the whole store, decides its velocity with a fresh instance of the
  * same behaviour the demo binds; each struck prey then goes to the lowest hunter id that struck it and leaves the list,
- * and every remaining decision is applied. The oracle writes the taking of prey, the meal, the integration and the wall
- * reflection itself, from the demo's specification; it does not call the simulation's. Neither run steers a prey toward a point:
+ * the hunters that were after it lose their target, the hunters with no energy left leave too, every remaining decision
+ * is applied, and then the young ones are added, in id order with the rest. The oracle writes the taking of prey, the
+ * meal, the starving, the sharing of a parent's energy, the integration and the wall reflection itself, from the demo's
+ * specification; it does not call the simulation's. Neither run steers a prey toward a point:
  * a pull added to the simulation alone is a trajectory difference.
  * <p>
  * <b>What it shares with the run under test, and why that cannot hide a defect.</b>
@@ -55,7 +58,9 @@ import java.util.function.UnaryOperator;
  *       is caught here, not only a difference between runs.</li>
  *   <li>The initial state (ids, positions, velocities, types and radii), read from the
  *       grid run before its first tick. Spawning is not under test: it is the same input to both runs.</li>
- *   <li>The data types {@code EntityRecord}, {@code EntityType} and {@code WorldBounds}.</li>
+ *   <li>{@link Offspring}, what a young one is born with (its id, place, velocity and memory) from its parent: it has
+ *       its own test ({@code PopulationRulesTest}).</li>
+ *   <li>The data types {@code EntityRecord}, {@code EntityType}, {@code WorldBounds} and {@code Ecology}.</li>
  * </ul>
  * It shares none of {@code TetreeBubbleGrid}, {@code BubbleSnapshot}, {@code GhostMergedSource}, {@code BubbleExchange},
  * {@code GhostRule}, {@code GhostStore}, {@code TopologyExecutor} or the tick itself. The candidate source is a sorted
@@ -64,7 +69,8 @@ import java.util.function.UnaryOperator;
  * <b>What is compared, in this order, so the first difference names its cause:</b> for every entity, the entities its
  * perception returns (ids, then each one's position and velocity as bits, then {@code nearest(6, R)}, then a query of
  * {@code R/2}); then the ids each run still holds; then every entity's velocity; then every entity's position; then what
- * it remembers, its energy included; then the number of prey taken and of contested strikes. Floats are compared by their
+ * it remembers, its energy included; then the number of prey taken, of contested strikes, of young born and of hunters
+ * starved. Floats are compared by their
  * bits.
  * A difference is a defect to find, never a tolerance: there is none here.
  * <p>
@@ -236,6 +242,8 @@ final class OracleHarness {
         private long tick;
         long catches;
         long contested;
+        long born;
+        long starved;
 
         Oracle(PredatorPreyGridSimulation.Config config, List<EntityRecord> initial,
                UnaryOperator<EntityBehavior> wrap) {
@@ -246,11 +254,11 @@ final class OracleHarness {
             this.preyBehavior = new PreyBehavior(
                 PredatorPreyGridSimulation.preySensingRadius(config.worldSize(), config.maxRefinementLevels()) / 1.2f,
                 DemoScale.PREY_CRUISE, DemoScale.PREY_BURST, DemoScale.PREY_THRUST, 1.0f, 1.0f, 1.0f, 1.0f, world,
-                new Random(config.seed() + 1));
+                new Random(config.seed() + 1), config.ecology());
             this.predatorBehavior = new PackHuntingBehavior(
                 PredatorPreyGridSimulation.hunterSensingRadius(config.worldSize(), config.maxRefinementLevels()),
                 DemoScale.HUNTER_CRUISE, DemoScale.HUNTER_BURST, DemoScale.HUNTER_THRUST, world,
-                new Random(config.seed() + 2));
+                new Random(config.seed() + 2), config.ecology());
             this.prey = new Recorder(wrap.apply(preyBehavior));
             this.predator = new Recorder(wrap.apply(predatorBehavior));
             var all = new ArrayList<Entity>();
@@ -313,6 +321,9 @@ final class OracleHarness {
                 e.intent = perception.intent();
             }
             takePrey();
+            var alive = entities.size();
+            entities.removeIf(e -> e.type == EntityType.PREDATOR && e.memory.energy() == 0);
+            starved += alive - entities.size();
             for (var e : entities) {
                 var v = velocities.get(e.id);
                 var p = new Point3f(e.position.x + v.x * DELTA_TIME, e.position.y + v.y * DELTA_TIME,
@@ -324,6 +335,32 @@ final class OracleHarness {
                 e.position = p;
                 e.velocity = v;
             }
+            bear();
+        }
+
+        /** Each animal that had a young one has it; a hunter gives it half its energy. */
+        private void bear() {
+            var young = new ArrayList<Entity>();
+            for (var parent : entities) {
+                if (!(parent.intent instanceof Intent.Birth)) {
+                    continue;
+                }
+                int energy = BehaviourMemory.UNSET_ENERGY;
+                if (parent.type == EntityType.PREDATOR) {
+                    energy = parent.memory.energy() / 2;
+                    var m = parent.memory;
+                    parent.memory = new BehaviourMemory(m.target(), m.held(), m.effort(), m.recovery(), m.chase(),
+                                                        m.energy() - energy);
+                }
+                var child = Offspring.of(config.seed(), tick, parent.id, parent.position, parent.velocity, energy, 0f,
+                                         worldMax);
+                float radius = (parent.type == EntityType.PREY ? preyBehavior : predatorBehavior).sensingRadius();
+                young.add(new Entity(child.id(), parent.type, radius, child.position(), child.velocity(),
+                                     child.memory()));
+            }
+            born += young.size();
+            entities.addAll(young);
+            entities.sort(Comparator.comparing(e -> e.id));
         }
 
         /**
@@ -338,8 +375,8 @@ final class OracleHarness {
                     if (takers.putIfAbsent(strike.preyId(), e) == null) {
                         var m = e.memory;
                         e.memory = new BehaviourMemory(m.target(), m.held(), m.effort(), m.recovery(), m.chase(),
-                                                       Math.min(PackHuntingBehavior.MAX_ENERGY,
-                                                                m.energy() + PackHuntingBehavior.MEAL_ENERGY));
+                                                       Math.min(config.ecology().maxEnergy(),
+                                                                m.energy() + config.ecology().mealEnergy()));
                     } else {
                         e.memory = strike.missed();
                         contested++;
@@ -353,6 +390,12 @@ final class OracleHarness {
                                          + (before - entities.size()) + " removed");
             }
             catches += takers.size();
+            for (var e : entities) {
+                var m = e.memory;
+                if (e.type == EntityType.PREDATOR && m.target() != null && takers.containsKey(m.target())) {
+                    e.memory = new BehaviourMemory(null, 0, m.effort(), m.recovery(), m.chase(), m.energy());
+                }
+            }
         }
 
         private static boolean finite(float x, float y, float z) {
@@ -421,7 +464,7 @@ final class OracleHarness {
                   long ticksAfterEventWithCrossLeaf, long ticksAfterEvent, int maxGhostsHeld, long ghostsSent,
                   double maxLeafSlack, long slackBeyondClearance, long firstSplitTick, long firstCollapseTick,
                   List<Long> eventTicks, java.util.Set<Long> crossLeafTicks, List<EventCheck> events, long catches,
-                  long contestedStrikes) {
+                  long contestedStrikes, long preyBirths, long hunterBirths, long starved) {
         @Override
         public String toString() {
             return name + ": ticks=" + ticks + " entities=" + entities + " splits=" + splits + " collapses=" + collapses
@@ -430,7 +473,8 @@ final class OracleHarness {
                    + " ticksAfterEvent=" + ticksAfterEvent + " (with cross-leaf sensing " + ticksAfterEventWithCrossLeaf + ")"
                    + " maxGhostsHeld=" + maxGhostsHeld + " ghostsSent=" + ghostsSent + " maxLeafSlack=" + maxLeafSlack
                    + " slackBeyondClearance=" + slackBeyondClearance + " firstSplit=" + firstSplitTick
-                   + " firstCollapse=" + firstCollapseTick + " catches=" + catches + " contested=" + contestedStrikes;
+                   + " firstCollapse=" + firstCollapseTick + " catches=" + catches + " contested=" + contestedStrikes
+                   + " preyBirths=" + preyBirths + " hunterBirths=" + hunterBirths + " starved=" + starved;
         }
     }
 
@@ -560,6 +604,10 @@ final class OracleHarness {
                                          + sim.contestedStrikes() + "), oracle " + oracle.catches + " (contested "
                                          + oracle.contested + ")");
             }
+            if (sim.births() != oracle.born || sim.starved() != oracle.starved) {
+                throw new AssertionError("tick " + tickNow + ": young born and hunters starved differ. grid " + sim.births()
+                                         + " and " + sim.starved() + ", oracle " + oracle.born + " and " + oracle.starved);
+            }
             // What an entity remembers moved with it through every change of owner.
             var oracleMemories = oracle.memories();
             for (var entry : gridMemories.entrySet()) {
@@ -616,7 +664,7 @@ final class OracleHarness {
         }
         var probe = sim.probe();
         if (!probe.consistent() || probe.accountantTotal() != oracle.size()
-            || spawned - sim.catches() != oracle.size()) {
+            || spawned + sim.births() - sim.catches() - sim.starved() != oracle.size()) {
             throw new AssertionError("the grid run lost or duplicated an entity: " + probe + ", the oracle holds " + oracle.size());
         }
         if (sim.movesRefusedNonFinite() != 0 || sim.splitsFailed() != 0 || sim.collapsesFailed() != 0
@@ -630,7 +678,7 @@ final class OracleHarness {
                                                                              + gridPredator.neighbourObservations,
                           crossLeaf, ticksAfterEventCross, ticksAfterEvent, maxGhostsHeld, ghostsSent, slack[0],
                           sim.slackBeyondClearance(), firstSplit, firstCollapse, eventTicks, crossLeafTicks, events,
-                          sim.catches(), sim.contestedStrikes());
+                          sim.catches(), sim.contestedStrikes(), sim.preyBirths(), sim.hunterBirths(), sim.starved());
     }
 
     private static void compareSensed(long tick, Map<String, Sensed> grid, Map<String, Sensed> oracle) {
