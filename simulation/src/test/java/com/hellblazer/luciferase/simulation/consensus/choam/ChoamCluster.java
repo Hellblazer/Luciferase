@@ -43,6 +43,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -98,7 +101,7 @@ final class ChoamCluster implements AutoCloseable {
         private CHOAM createChoam(ControlledIdentifierMember member, boolean generateGenesis) {
             DynamicContext<Member> context = DynamicContext.<Member>newBuilder()
                                                            .setId(view.getContext().getId())
-                                                           .setBias(BIAS)
+                                                           .setBias(bias)
                                                            .setpByz(P_BYZ)
                                                            .setCardinality(cardinality)
                                                            .build();
@@ -191,6 +194,11 @@ final class ChoamCluster implements AutoCloseable {
             return stopped;
         }
 
+        /** The members of CHOAM's own context: those whose submissions this node accepts. */
+        Set<Digest> choamMembers() {
+            return members(choam.context());
+        }
+
         /**
          * Submit a ledger transaction through this node. The future completes when this node applies it.
          */
@@ -214,19 +222,22 @@ final class ChoamCluster implements AutoCloseable {
     private final int                            cardinality;
     private final boolean                        feedViews;
     private final TestClusterBuilder.TestCluster fireflies;
+    private final int                            bias;
     private final List<Node>                     nodes = new ArrayList<>();
     private final String                         previousHome;
     private       int                            incarnation;
+    private final AtomicLong                     probes = new AtomicLong(1L << 40);
 
     private ChoamCluster(Path workDirectory, ChoamSettings settings, List<ControlledIdentifierMember> identities,
-                         KERL.AppendKERL kerl, TestClusterBuilder.RouterFactory routers, boolean feedViews) {
+                         KERL.AppendKERL kerl, TestClusterBuilder.RouterFactory routers, boolean feedViews, int bias) {
+        this.bias = bias;
         this.workDirectory = workDirectory;
         this.settings = settings;
         this.cardinality = identities.size();
         this.feedViews = feedViews;
         // CHOAM's Session creates a directory in the user's home
         this.previousHome = System.setProperty("user.home", workDirectory.toString());
-        var builder = new TestClusterBuilder().identities(identities, kerl).bias(BIAS).pByz(P_BYZ);
+        var builder = new TestClusterBuilder().identities(identities, kerl).bias(bias).pByz(P_BYZ);
         if (routers != null) {
             builder.routers(routers);
         }
@@ -240,9 +251,10 @@ final class ChoamCluster implements AutoCloseable {
         private final Path                             workDirectory;
         private       int                              members   = 4;
         private       ChoamSettings                    settings  = ChoamSettings.standard();
-        private       DiskIdentity                     disk;
+        private final List<DiskIdentity>               disks     = new ArrayList<>();
         private       TestClusterBuilder.RouterFactory routers;
         private       boolean                          feedViews = true;
+        private       int                              bias      = BIAS;
 
         private Builder(Path workDirectory) {
             this.workDirectory = workDirectory;
@@ -258,14 +270,20 @@ final class ChoamCluster implements AutoCloseable {
             return this;
         }
 
-        /** One of the members is this identity, which lives in files. */
+        /** One of the members is this identity, which lives in files. May be called for several members. */
         Builder diskMember(DiskIdentity disk) {
-            this.disk = disk;
+            disks.add(disk);
             return this;
         }
 
         Builder routers(TestClusterBuilder.RouterFactory routers) {
             this.routers = routers;
+            return this;
+        }
+
+        /** The bias of the views' contexts and of CHOAM's. */
+        Builder bias(int bias) {
+            this.bias = bias;
             return this;
         }
 
@@ -281,15 +299,15 @@ final class ChoamCluster implements AutoCloseable {
             var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
             var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
             var identities = new ArrayList<ControlledIdentifierMember>();
-            if (disk != null) {
-                // the views verify every member against one KERL, so the disk member's inception goes into it
+            for (var disk : disks) {
+                // the views verify every member against one KERL, so a disk member's inception goes into it
                 kerl.append(disk.kerl().getKeyEvent(disk.member().getIdentifier().getCoordinates()));
                 identities.add(disk.member());
             }
             while (identities.size() < members) {
                 identities.add(new ControlledIdentifierMember(stereotomy.newIdentifier()));
             }
-            var cluster = new ChoamCluster(workDirectory, settings, identities, kerl, routers, feedViews);
+            var cluster = new ChoamCluster(workDirectory, settings, identities, kerl, routers, feedViews, bias);
             cluster.spares = stereotomy;
             return cluster;
         }
@@ -331,12 +349,19 @@ final class ChoamCluster implements AutoCloseable {
         require(awaitViews(Duration.ofSeconds(30)), "The nodes were not given the full view");
     }
 
+    /** Start CHOAM on every node that has not been stopped. */
     void startChoam() {
-        nodes.forEach(n -> n.choam.start());
+        running().forEach(n -> n.choam.start());
     }
+
 
     Node node(int index) {
         return nodes.get(index);
+    }
+
+    /** The node of the member with this digest. */
+    Node nodeOf(Digest member) {
+        return nodes.stream().filter(n -> n.member.getId().equals(member)).findFirst().orElseThrow();
     }
 
     List<Node> nodes() {
@@ -366,13 +391,33 @@ final class ChoamCluster implements AutoCloseable {
      * @param generateGenesis as a deployment would set it on a restart; true makes the node wait for a new genesis
      */
     Node restart(int index, ControlledIdentifierMember member, boolean generateGenesis) throws InterruptedException {
+        return restart(index, member, generateGenesis, n -> {
+        });
+    }
+
+    /**
+     * As {@link #restart(int, ControlledIdentifierMember, boolean)}, running an action on the new node after it has
+     * joined the view and before its CHOAM starts.
+     */
+    Node restart(int index, ControlledIdentifierMember member, boolean generateGenesis, Consumer<Node> beforeStart)
+    throws InterruptedException {
+        var node = rejoin(index, member, generateGenesis);
+        require(Utils.waitForCondition(30_000, 20, () -> !(feedViews ? node.applied : node.received).isEmpty()),
+                "The restarted node was given no view");
+        beforeStart.accept(node);
+        node.choam.start();
+        return node;
+    }
+
+    /**
+     * Join the view again with a stopped node's place, without starting CHOAM and without waiting for the join to
+     * succeed. Until {@code node.choam().start()} the member is in the view and its CHOAM answers nothing.
+     */
+    Node rejoin(int index, ControlledIdentifierMember member, boolean generateGenesis) throws InterruptedException {
         var view = fireflies.replaceMember(index, member);
         var node = new Node(index, member, view, generateGenesis);
         nodes.set(index, node);
         fireflies.join(index, FF_GOSSIP);
-        require(Utils.waitForCondition(30_000, 20, () -> !(feedViews ? node.applied : node.received).isEmpty()),
-                "The restarted node was given no view");
-        node.choam.start();
         return node;
     }
 
@@ -417,6 +462,32 @@ final class ChoamCluster implements AutoCloseable {
                                                                            .count() == 1);
     }
 
+    /**
+     * Submit through one node, a new transaction about every second, until it has applied one of them. For asking
+     * whether the group still decides, and whether a node's submissions are taken.
+     *
+     * @return the first of them it applied, or -1 if it applied none within the time
+     */
+    long firstDecided(Node via, Duration within) {
+        var deadline = System.nanoTime() + within.toNanos();
+        var asked = new ArrayList<Long>();
+        var first = new AtomicLong(-1);
+        while (first.get() < 0 && System.nanoTime() < deadline) {
+            var txn = probes.getAndIncrement();
+            var future = via.submit(txn, 64, within);
+            asked.add(txn);
+            Utils.waitForCondition(1_000, 10, () -> {
+                asked.stream().filter(via.ledger::contains).findFirst().ifPresent(first::set);
+                return first.get() >= 0;
+            });
+            if (future.state() == Future.State.FAILED) {
+                log.debug("Not applied: {} through: {}", future.exceptionNow(), via.member.getId());
+            }
+        }
+        log.info("Asked through: {} times: {} decided: {}", via.member.getId(), asked.size(), first.get() >= 0);
+        return first.get();
+    }
+
     String states() {
         return nodes.stream()
                     .map(n -> "%n%s%s".formatted(n.stopped ? "(stopped) " : "", n.choam.logState()))
@@ -433,8 +504,15 @@ final class ChoamCluster implements AutoCloseable {
         }
     }
 
+    private boolean closed;
+
+    /** Stop every node. A member's identity on disk is closed only after this. */
     @Override
     public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
         nodes.forEach(n -> n.choam.stop());
         fireflies.close();
         if (previousHome != null) {

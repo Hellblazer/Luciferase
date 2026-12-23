@@ -7,6 +7,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
+import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -20,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -48,6 +50,29 @@ class ChoamClusterTest {
             for (var node : cluster.nodes()) {
                 assertEquals(view, node.applied().getLast().diadem(), "every node's CHOAM was given the same view");
                 assertEquals(members, ChoamCluster.members(node.applied().getLast().context()));
+            }
+        }
+    }
+
+    /**
+     * Bias 2, the default of Delos's contexts and of {@code TestClusterBuilder}, gives four members a committee of three,
+     * and the group never produces its genesis block. The cluster above, on bias 3, is active in a few seconds.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void onDelos051FourMembersOnBiasTwoFormNoGroup(@TempDir Path dir) throws Exception {
+        try (var cluster = ChoamCluster.builder(dir).bias(2).build()) {
+            cluster.startViews();
+            var context = cluster.node(0).view().getContext();
+            assertEquals(3, context.bftSubset(context.getId()).size(), "the committee");
+
+            cluster.startChoam();
+
+            assertFalse(Utils.waitForCondition(15_000, 100, () -> cluster.nodes().stream().anyMatch(n -> n.choam()
+                                                                                                        .active())),
+                        "a node became active: " + cluster.states());
+            for (var node : cluster.nodes()) {
+                assertEquals(-1, RejoinScenario.height(node), "a block was accepted: " + cluster.states());
             }
         }
     }
