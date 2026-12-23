@@ -21,42 +21,51 @@ import java.util.stream.Collectors;
 public final class Departures {
 
     private final EnhancedBubble bubble;
-    private final Map<String, Point3f> inFlight = new ConcurrentHashMap<>();
+    // The send of each entity that is still waited for: the last one made, if the entity has been sent again since
+    private final Map<String, Attempt> inFlight = new ConcurrentHashMap<>();
     private final Queue<Outcome> outcomes = new ConcurrentLinkedQueue<>();
+    private long attempts;
 
     public Departures(EnhancedBubble bubble) {
         this.bubble = bubble;
     }
 
     /**
-     * Take the entity out of the world until {@code sent} says whether the other node took it.
+     * Take the entity out of the world until {@code sent} says whether the other node took it. A send that is refused
+     * on the spot leaves the entity where it is.
      *
      * @param entityId the entity
      * @param position where to put it back if the send fails
      * @param sent     true once the other node has taken it
      */
     public void depart(String entityId, Point3f position, CompletableFuture<Boolean> sent) {
-        inFlight.put(entityId, position);
+        var answer = sent.handle((delivered, error) -> error == null && delivered);
+        if (answer.isDone() && !answer.join()) {
+            return;
+        }
+        var attempt = new Attempt(++attempts, position);
+        inFlight.put(entityId, attempt);
         bubble.removeEntity(entityId);
-        sent.whenComplete((delivered, error) -> outcomes.add(new Outcome(entityId, error == null && delivered)));
+        answer.thenAccept(delivered -> outcomes.add(new Outcome(entityId, attempt, delivered)));
     }
 
     /**
-     * Apply the sends that have finished.
+     * Apply the sends that have finished. The outcome of a send that a later one of the same entity has replaced is
+     * ignored: the entity has been back since.
      *
      * @return the number that delivered
      */
     public int settle() {
         var delivered = 0;
         for (var outcome = outcomes.poll(); outcome != null; outcome = outcomes.poll()) {
-            var position = inFlight.remove(outcome.entityId());
-            if (position == null) {
+            if (!inFlight.remove(outcome.entityId(), outcome.attempt())) {
                 continue;
             }
             if (outcome.delivered()) {
                 delivered++;
-            } else {
-                bubble.addEntity(outcome.entityId(), position, EntityType.PREY);
+            } else if (!bubble.hasEntity(outcome.entityId())) {
+                // Not if the other node has sent it back meanwhile: it is here already
+                bubble.addEntity(outcome.entityId(), outcome.attempt().position(), EntityType.PREY);
             }
         }
         return delivered;
@@ -69,6 +78,9 @@ public final class Departures {
         return ids;
     }
 
-    private record Outcome(String entityId, boolean delivered) {
+    private record Attempt(long token, Point3f position) {
+    }
+
+    private record Outcome(String entityId, Attempt attempt, boolean delivered) {
     }
 }

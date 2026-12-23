@@ -129,6 +129,29 @@ class MigrationScalingDriverTest {
         assertTrue(run.output.contains("STOPPED"), run.output);
     }
 
+    /** 540 s to get ready and then the window: a long window must not be cut off and read as a crash. */
+    @ParameterizedTest
+    @ValueSource(strings = { SIMPLE, EXTENDED })
+    void theNodeTimeLimitGrowsWithTheWindow(String driver, @TempDir Path root) throws Exception {
+        // Node1 ends before it is ready, so the window is never waited out
+        var run = run(driver, "never-ready", root, 600);
+
+        assertTrue(run.output.contains("Node1 did not print READY"), run.output);
+    }
+
+    /** A step must not take the READY a node of the step before left in the log. */
+    @ParameterizedTest
+    @ValueSource(strings = { SIMPLE, EXTENDED })
+    void aReadyAlreadyInTheLogDoesNotCount(String driver, @TempDir Path root) throws Exception {
+        var out = Files.createDirectories(root.resolve("simulation").resolve("target").resolve("migration-scaling"));
+        Files.writeString(out.resolve(driver.equals(SIMPLE) ? "node1-simple.log" : "node1.log"), "READY\n");
+
+        var run = run(driver, "never-ready", root);
+
+        assertNotEquals(0, run.status, run.output);
+        assertTrue(run.output.contains("Node1 did not print READY"), run.output);
+    }
+
     private record Run(int status, String output) {
     }
 
@@ -137,6 +160,10 @@ class MigrationScalingDriverTest {
      * alive, and no {@code pkill}.
      */
     private static Run run(String driver, String node1, Path root) throws Exception {
+        return run(driver, node1, root, 1);
+    }
+
+    private static Run run(String driver, String node1, Path root, int window) throws Exception {
         var scripts = Files.createDirectories(root.resolve("simulation").resolve("scripts"));
         copyDrivers(scripts);
         var mvnw = executable(root.resolve("mvnw"), FAKE_MVNW);
@@ -149,7 +176,7 @@ class MigrationScalingDriverTest {
                                                                                    .redirectOutput(log.toFile());
         builder.environment().put("PATH", bin + File.pathSeparator + System.getenv("PATH"));
         builder.environment().put("FAKE_NODE1", node1);
-        builder.environment().put("WINDOW_SECONDS", "1");
+        builder.environment().put("WINDOW_SECONDS", Integer.toString(window));
         var process = builder.start();
         try {
             assertTrue(process.waitFor(45, TimeUnit.SECONDS), () -> "The driver did not finish: " + read(log));
@@ -157,9 +184,9 @@ class MigrationScalingDriverTest {
                         () -> "The driver must stop only the nodes it started; it ran pkill " + read(
                         root.resolve("pkill.calls")));
             for (var node : new String[] { "Node2", "Node1" }) {
-                // 540 s to get ready, and the window (1 s here): a long window must not be cut off and read as a crash
                 for (var command : lines(root.resolve(node + ".command"))) {
-                    assertTrue(command.contains(" --kill-after=10 541 "), node + "'s time limit: " + command);
+                    assertTrue(command.contains(" --kill-after=10 " + (540 + window) + " "),
+                               node + "'s time limit: " + command);
                 }
                 for (var parent : lines(root.resolve(node + ".parent"))) {
                     assertTrue(parent.endsWith("timeout"), node + " must run under timeout, its parent was " + parent);

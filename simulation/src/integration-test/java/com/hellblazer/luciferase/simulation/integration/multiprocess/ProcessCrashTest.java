@@ -91,7 +91,7 @@ public class ProcessCrashTest {
      * held when it died. Everything else is kept, including an entity Node 1 sends to the dead peer.
      *
      * <p>Seeded velocities: each node first sends at about 2.6 s and next at about 17 s, so Node 2 is killed with
-     * nothing in flight and is back before Node 1 sends again.
+     * nothing in flight.
      */
     @Test
     @Timeout(value = 180, unit = TimeUnit.SECONDS)
