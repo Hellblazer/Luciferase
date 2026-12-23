@@ -18,6 +18,7 @@ import com.hellblazer.luciferase.common.grpc.GrpcServerHardening;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
 import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
 import com.hellblazer.luciferase.simulation.events.EntityRollbackEvent;
 import com.hellblazer.luciferase.simulation.events.ViewSynchronyAck;
@@ -183,10 +184,11 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     /**
      * Set the clock for deterministic testing.
      *
-     * @param clock Clock instance to use
+     * @param clock Clock instance to use; it times the channels' re-verification of a server as well
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}; nothing changes
      */
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = TimingClocks.requireTiming(clock);
     }
 
     @Override

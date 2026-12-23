@@ -65,6 +65,16 @@ public interface Clock {
     }
 
     /**
+     * The clock that answers reads now. A clock that forwards to a replaceable one returns that one, so that a holder
+     * of a {@link #nanoTime()} reading can tell that later readings come from another origin.
+     *
+     * @return this clock, unless it forwards to another
+     */
+    default Clock underlying() {
+        return this;
+    }
+
+    /**
      * Returns a clock that delegates to the system clock.
      *
      * @return system clock implementation

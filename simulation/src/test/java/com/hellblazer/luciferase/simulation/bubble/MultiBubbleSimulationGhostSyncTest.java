@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.simulation.bubble;
 
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.FlockingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
@@ -182,6 +183,23 @@ class MultiBubbleSimulationGhostSyncTest {
         tick(5);
         assertEquals(25, simulation.getTickCount());
         assertGhostLayerConsistent(200);
+    }
+
+    @Test
+    void testGhostsAreStampedByTheSimulationClock() {
+        simulation = new MultiBubbleSimulation(4, (byte) 1, 50, worldBounds, behavior);
+        simulation.setClock(new TestClock(123_456));
+
+        tick(10);
+
+        var adapter = simulation.ghostSyncAdapter();
+        var stamps = simulation.getAllBubbles()
+                               .stream()
+                               .flatMap(bubble -> adapter.getGhostsForBubble(bubble.id()).stream())
+                               .map(ghost -> ghost.ghost().getTimestamp())
+                               .distinct()
+                               .toList();
+        assertEquals(List.of(123_456L), stamps, "every ghost, and there are some, carries the injected time");
     }
 
     @Test

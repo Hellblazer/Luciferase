@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.simulation.distributed.network;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.distributed.migration.proto.BubbleMigrationServiceGrpc;
 import com.hellblazer.luciferase.lucien.distributed.migration.proto.EntityDepartureEvent;
@@ -30,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The channel stamps its health-check response and its migration response (initiateMigration) with the injected
@@ -79,6 +81,29 @@ class GrpcBubbleNetworkChannelResponseClockTest {
             assertEquals(1_700_000_000_000L, response.getResponseTimestamp());
         } finally {
             assertTrue(channel.shutdownNow().awaitTermination(60, TimeUnit.SECONDS), "timed out");
+            server.close();
+        }
+    }
+
+    /** A clock without nanoTime would only fail later, when the first channel to a peer is built with it. */
+    @Test
+    void aClockThatCannotTimeAChannelIsRefusedAndTheOldOneStays() throws Exception {
+        var clock = new TestClock(1_700_000_000_000L);
+        var server = new GrpcBubbleNetworkChannel(true);
+        server.setClock(clock);
+
+        assertThrows(IllegalArgumentException.class, () -> server.setClock(Clock.fixed(5)));
+
+        server.initialize(UUID.randomUUID(), "localhost:0");
+        var channel = Grpc.newChannelBuilder(server.getLocalAddress(), InsecureChannelCredentials.create()).build();
+        try {
+            var stub = BubbleMigrationServiceGrpc.newBlockingStub(channel);
+
+            var response = stub.healthCheck(HealthCheckRequest.newBuilder().setVersion(1).build());
+
+            assertEquals(1_700_000_000_000L, response.getResponseTimestamp());
+        } finally {
+            channel.shutdownNow().awaitTermination(10, TimeUnit.SECONDS);
             server.close();
         }
     }

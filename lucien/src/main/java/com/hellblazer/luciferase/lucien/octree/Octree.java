@@ -167,7 +167,9 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
 
     @Override
     protected TreeBalancer<MortonKey, ID> createTreeBalancer() {
-        return new OctreeBalancer<>(this, entityManager, maxDepth, maxEntitiesPerNode);
+        var balancer = new OctreeBalancer<>(this, entityManager, maxDepth, maxEntitiesPerNode);
+        balancer.setClock(indexClock());
+        return balancer;
     }
 
     @Override

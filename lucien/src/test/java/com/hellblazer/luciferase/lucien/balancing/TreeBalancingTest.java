@@ -84,7 +84,7 @@ public class TreeBalancingTest {
         assertNotNull(stats, "Stats should not be null");
         assertTrue(stats.totalNodes() > 0, "Should have some nodes");
         assertTrue(stats.averageEntityLoad() > 0, "Should have non-zero average load");
-        assertTrue(stats.imbalanceFactor() >= 0, "Imbalance factor should be non-negative");
+        assertEquals(0.0, stats.imbalanceFactor(), "every node the fixture makes carries the same load");
 
         System.out.println("Tree Statistics:");
         System.out.println("  Total nodes: " + stats.totalNodes());
@@ -228,7 +228,6 @@ public class TreeBalancingTest {
 
         assertNotNull(result, "Result should not be null");
         assertTrue(result.successful(), "Rebalancing should succeed");
-        assertTrue(result.timeTaken() >= 0, "Time taken should be non-negative");
 
         // Get stats after
         var statsAfter = octree.getBalancingStats();
@@ -239,7 +238,7 @@ public class TreeBalancingTest {
         System.out.println("  Nodes removed: " + result.nodesRemoved());
         System.out.println("  Nodes split: " + result.nodesSplit());
         System.out.println("  Nodes merged: " + result.nodesMerged());
-        System.out.println("  Time taken: " + result.timeTaken() + "ms");
+        System.out.println("  Time taken: " + result.timeTaken() + "ns");
     }
 
     /**

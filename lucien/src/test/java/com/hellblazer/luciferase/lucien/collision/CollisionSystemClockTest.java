@@ -50,6 +50,7 @@ class CollisionSystemClockTest {
             }
         };
         system.setClock(twoShotClock);
+        twoShotClock.callCount = 0; // setClock reads the clock once, to check that it can time
 
         system.processAllCollisions();
 

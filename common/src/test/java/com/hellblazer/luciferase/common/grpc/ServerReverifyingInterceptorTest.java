@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.common.grpc;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import io.grpc.Attributes;
 import io.grpc.CallOptions;
@@ -381,7 +382,79 @@ class ServerReverifyingInterceptorTest {
         assertEquals("the server's own reason", call.listener.closed.getDescription());
     }
 
+    /** The hold was taken on a clock reading far ahead of the one that replaces it. */
+    @Test
+    void aHoldIsNotStretchedByAReplacementClockThatReadsFarBehind() {
+        var channelClock = new Swapped(new TestClock(1_000_000_000L));
+        refuseOn(channelClock);
+        ((TestClock) channelClock.now).advance(500);
+
+        var behind = new TestClock(1_000);
+        channelClock.now = behind;
+
+        assertEquals(Status.Code.UNAVAILABLE, start().listener.closed.getCode(), "the hold is still running");
+        behind.advance(HOLD_MILLIS - 500 - 1);
+        assertEquals(Status.Code.UNAVAILABLE, start().listener.closed.getCode(), "one millisecond early: refused");
+        behind.advance(1);
+        assertNull(start().listener.closed, "what was left of the hold has passed on the clock in force");
+    }
+
+    /** The hold was taken on a clock reading far behind the one that replaces it. */
+    @Test
+    void aHoldIsNotEndedByAReplacementClockThatReadsFarAhead() {
+        var channelClock = new Swapped(new TestClock(1_000));
+        refuseOn(channelClock);
+
+        var ahead = new TestClock(1_000_000_000L);
+        channelClock.now = ahead;
+
+        assertEquals(Status.Code.UNAVAILABLE, start().listener.closed.getCode(), "swapping clocks ends no hold");
+        ahead.advance(HOLD_MILLIS - 1);
+        assertEquals(Status.Code.UNAVAILABLE, start().listener.closed.getCode(), "one millisecond early: refused");
+        ahead.advance(1);
+        assertNull(start().listener.closed, "the whole hold has passed on the clock in force");
+    }
+
     // ---- stubs ------------------------------------------------------------------------------------------------
+
+    /** A clock that stands for whichever clock its owner has now, as a client's channel clock does. */
+    private static final class Swapped implements Clock {
+        private volatile Clock now;
+
+        private Swapped(Clock now) {
+            this.now = now;
+        }
+
+        @Override
+        public long currentTimeMillis() {
+            return now.currentTimeMillis();
+        }
+
+        @Override
+        public long nanoTime() {
+            return now.nanoTime();
+        }
+
+        @Override
+        public Clock underlying() {
+            return now;
+        }
+    }
+
+    /** Puts the interceptor on {@code on} and has it refuse the server, which is vouched for again afterwards. */
+    private void refuseOn(Clock on) {
+        PeerVerifier verifier = certificate -> vouched.contains(certificate) ? Optional.of("member")
+                                                                             : Optional.empty();
+        interceptor = new ServerReverifyingInterceptor(verifier, on, 3_600_000_000_000L, HOLD_MILLIS * 1_000_000L,
+                                                       resets::incrementAndGet, scheduler);
+        interceptor.bind(channel);
+        var first = start();
+        first.stream(a);
+        vouched.remove(a);
+        interceptor.recheckOpenCalls();
+        assertTrue(first.fake.cancelled, "precondition: the server was refused");
+        vouched.add(a);
+    }
 
     private Started start() {
         var before = channel.calls.size();

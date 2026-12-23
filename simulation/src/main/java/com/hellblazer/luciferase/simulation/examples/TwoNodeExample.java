@@ -27,10 +27,13 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Two-node distributed volumetric animation example.
@@ -75,6 +78,12 @@ public class TwoNodeExample {
     /** How long the shutdown hook may take before the JVM is halted; -Dtwonode.shutdownGraceMs=N. */
     private static final long SHUTDOWN_GRACE_MS = Long.getLong("twonode.shutdownGraceMs", 10_000L);
 
+    /**
+     * How long a node started with peer port 0 waits for "PEER &lt;port&gt;" on stdin before it gives up and exits
+     * with status 1: one minute, or -Dtwonode.peerPortTimeoutMs=N.
+     */
+    private static final long PEER_PORT_TIMEOUT_MS = Long.getLong("twonode.peerPortTimeoutMs", 60_000L);
+
     /** Exit when stdin reaches end of input; set with -Dtwonode.exitOnStdinEof=true (see startCommandReader). */
     private static final boolean EXIT_ON_STDIN_EOF = Boolean.getBoolean("twonode.exitOnStdinEof");
 
@@ -96,6 +105,9 @@ public class TwoNodeExample {
      */
     private static volatile boolean frozen = false;
 
+    /** The one reader of stdin: the peer's port, if it was asked for, and then the control lines. */
+    private static final BufferedReader STDIN = new BufferedReader(new InputStreamReader(System.in));
+
     /** Departures dispatched to the peer (bumped when the send call accepts the event). */
     private static final AtomicInteger sent = new AtomicInteger();
 
@@ -107,16 +119,18 @@ public class TwoNodeExample {
             System.err.println("Usage: TwoNodeExample <nodeName> <serverPort> <peerPort>");
             System.err.println("  nodeName: Node1 or Node2");
             System.err.println("  serverPort: gRPC port for this node");
-            System.err.println("  peerPort: gRPC port for peer node");
+            System.err.println("  peerPort: gRPC port for peer node; 0 to read \"PEER <port>\" from stdin once this");
+            System.err.println("            node has printed \"LISTENING <port>\"; the node exits with status 1");
+            System.err.println("            if none arrives within a minute");
             System.exit(1);
         }
 
         var nodeName = args[0];
         var serverPort = Integer.parseInt(args[1]);
-        var peerPort = Integer.parseInt(args[2]);
+        var peerPortArg = Integer.parseInt(args[2]);
 
         log.info("[{}] Starting TwoNodeExample", nodeName);
-        log.info("[{}] Server port: {}, Peer port: {}", nodeName, serverPort, peerPort);
+        log.info("[{}] Server port: {}, Peer port: {}", nodeName, serverPort, peerPortArg);
 
         try {
             // Phase 1: Initialize network channel
@@ -125,6 +139,8 @@ public class TwoNodeExample {
             // Explicit plaintext opt-in for demo (Luciferase-7wzml.200; mTLS: Luciferase-l9dny).
             var networkChannel = new GrpcBubbleNetworkChannel(true);
             networkChannel.initialize(nodeId, "localhost:" + serverPort);
+            var peerPort = peerPortArg == 0 ? askForPeerPort(nodeName, networkChannel.getLocalAddress())
+                                            : peerPortArg;
             networkChannel.registerNode(peerNodeId, "localhost:" + peerPort);
 
             log.info("[{}] Network channel initialized", nodeName);
@@ -203,6 +219,43 @@ public class TwoNodeExample {
         }
     }
 
+    /** Report the bound port, then take the peer's from stdin. */
+    private static int askForPeerPort(String nodeName, String boundAddress) throws IOException {
+        System.out.println("[" + nodeName + "] LISTENING " + boundAddress.substring(boundAddress.indexOf(':') + 1));
+        var line = lineWithin(nodeName, PEER_PORT_TIMEOUT_MS);
+        if (line == null || !line.startsWith("PEER ")) {
+            throw new IOException("Expected PEER <port> on stdin, got: " + line);
+        }
+        return Integer.parseInt(line.substring("PEER ".length()).trim());
+    }
+
+    /**
+     * The next line of stdin, null at end of input. A read of stdin cannot be interrupted, so it runs on a daemon
+     * thread that is left behind when the time is up.
+     */
+    private static String lineWithin(String nodeName, long timeoutMs) throws IOException {
+        var read = new CompletableFuture<String>();
+        var reader = new Thread(() -> {
+            try {
+                read.complete(STDIN.readLine());
+            } catch (IOException e) {
+                read.completeExceptionally(e);
+            }
+        }, "peer-port-reader-" + nodeName);
+        reader.setDaemon(true);
+        reader.start();
+        try {
+            return read.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            throw new IOException("No PEER <port> on stdin within " + timeoutMs + " ms");
+        } catch (ExecutionException e) {
+            throw new IOException("Reading stdin failed", e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while waiting for PEER <port>", e);
+        }
+    }
+
     /**
      * Run {@code shutdown} with a watchdog behind it: when it has not returned after {@code graceMs}, call
      * {@code onTimeout} (the hook passes {@code Runtime.halt}, which does not wait for anything). A shutdown
@@ -239,7 +292,7 @@ public class TwoNodeExample {
      */
     private static void startCommandReader(String nodeName, EnhancedBubble bubble) {
         var reader = new Thread(() -> {
-            try (var in = new BufferedReader(new InputStreamReader(System.in))) {
+            try (var in = STDIN) {
                 String line;
                 while ((line = in.readLine()) != null) {
                     switch (line.trim()) {

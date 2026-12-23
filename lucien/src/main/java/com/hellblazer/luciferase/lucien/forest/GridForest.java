@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -26,6 +27,7 @@ import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityIDGenerator;
 
+import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import javax.vecmath.Point3f;
@@ -62,8 +64,11 @@ public class GridForest<Key extends SpatialKey<Key>, ID extends EntityID, Conten
      */
     private GridForest(ForestConfig config, Point3f origin, Vector3f totalSize,
                       int gridX, int gridY, int gridZ, TreeType treeType,
-                      EntityIDGenerator<ID> idGenerator) {
+                      EntityIDGenerator<ID> idGenerator, Clock clock) {
         super(config);
+        if (clock != null) {
+            setClock(clock); // before the grid is built, so its trees are stamped with it
+        }
         this.origin = new Point3f(origin);
         this.gridX = gridX;
         this.gridY = gridY;
@@ -99,6 +104,18 @@ public class GridForest<Key extends SpatialKey<Key>, ID extends EntityID, Conten
     }
     
     /**
+     * {@link #createOctreeGrid(EntityIDGenerator, Point3f, Vector3f, int, int, int)} with the forest's time source
+     *
+     * @param clock the clock the forest, its trees and their indexes read
+     */
+    public static <ID extends EntityID, Content> GridForest<MortonKey, ID, Content> createOctreeGrid(
+            EntityIDGenerator<ID> idGenerator, Point3f origin, Vector3f totalSize, int gridX, int gridY, int gridZ,
+            Clock clock) {
+        return createGrid(idGenerator, origin, totalSize, gridX, gridY, gridZ, TreeType.OCTREE,
+                         ForestConfig.defaultConfig(), Objects.requireNonNull(clock, "clock cannot be null"));
+    }
+    
+    /**
      * Create a uniform grid forest with Tetrees
      * 
      * @param origin The origin point of the entire grid
@@ -113,6 +130,18 @@ public class GridForest<Key extends SpatialKey<Key>, ID extends EntityID, Conten
             EntityIDGenerator<ID> idGenerator, Point3f origin, Vector3f totalSize, int gridX, int gridY, int gridZ) {
         return createGrid(idGenerator, origin, totalSize, gridX, gridY, gridZ, TreeType.TETREE,
                          ForestConfig.defaultConfig());
+    }
+    
+    /**
+     * {@link #createTetreeGrid(EntityIDGenerator, Point3f, Vector3f, int, int, int)} with the forest's time source
+     *
+     * @param clock the clock the forest, its trees and their indexes read
+     */
+    public static <ID extends EntityID, Content> GridForest<TetreeKey<? extends TetreeKey<?>>, ID, Content> createTetreeGrid(
+            EntityIDGenerator<ID> idGenerator, Point3f origin, Vector3f totalSize, int gridX, int gridY, int gridZ,
+            Clock clock) {
+        return createGrid(idGenerator, origin, totalSize, gridX, gridY, gridZ, TreeType.TETREE,
+                         ForestConfig.defaultConfig(), Objects.requireNonNull(clock, "clock cannot be null"));
     }
     
     /**
@@ -135,6 +164,12 @@ public class GridForest<Key extends SpatialKey<Key>, ID extends EntityID, Conten
     static <Key extends SpatialKey<Key>, ID extends EntityID, Content> GridForest<Key, ID, Content> createGrid(
             EntityIDGenerator<ID> idGenerator, Point3f origin, Vector3f totalSize, int gridX, int gridY, int gridZ,
             TreeType treeType, ForestConfig config) {
+        return createGrid(idGenerator, origin, totalSize, gridX, gridY, gridZ, treeType, config, null);
+    }
+
+    private static <Key extends SpatialKey<Key>, ID extends EntityID, Content> GridForest<Key, ID, Content> createGrid(
+            EntityIDGenerator<ID> idGenerator, Point3f origin, Vector3f totalSize, int gridX, int gridY, int gridZ,
+            TreeType treeType, ForestConfig config, Clock clock) {
 
         if (idGenerator == null) {
             throw new IllegalArgumentException("Entity ID generator must not be null");
@@ -151,7 +186,7 @@ public class GridForest<Key extends SpatialKey<Key>, ID extends EntityID, Conten
         log.info("Creating {} grid forest: {}x{}x{} cells, total size: {}",
                 treeType, gridX, gridY, gridZ, totalSize);
 
-        return new GridForest<>(config, origin, totalSize, gridX, gridY, gridZ, treeType, idGenerator);
+        return new GridForest<>(config, origin, totalSize, gridX, gridY, gridZ, treeType, idGenerator, clock);
     }
     
     /**
@@ -214,6 +249,7 @@ public class GridForest<Key extends SpatialKey<Key>, ID extends EntityID, Conten
 
         var metadata = TreeMetadata.builder()
             .name(String.format("Grid_%d_%d_%d", x, y, z))
+            .clock(clock())
             .treeType(treeType == TreeType.OCTREE ?
                      TreeMetadata.TreeType.OCTREE : TreeMetadata.TreeType.TETREE)
             .property("gridX", x)

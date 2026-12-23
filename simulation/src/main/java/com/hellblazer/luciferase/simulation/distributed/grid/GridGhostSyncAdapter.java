@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.distributed.grid;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostEntityHalo;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.EntityPhysicsManager;
@@ -57,6 +58,9 @@ public class GridGhostSyncAdapter {
      */
     private volatile EntityPhysicsManager physicsManager = null;
 
+    /** Stamps the outbound ghosts; the simulation that owns this adapter passes its own. */
+    private volatile Clock clock = Clock.system();
+
     /** Where a dropped ghost batch is counted; null until a simulation sets it. */
     private volatile SimulationMetrics metrics = null;
 
@@ -78,6 +82,15 @@ public class GridGhostSyncAdapter {
      */
     public void setPhysicsManager(EntityPhysicsManager physicsManager) {
         this.physicsManager = physicsManager;
+    }
+
+    /**
+     * Set the clock that stamps outbound ghosts.
+     *
+     * @param clock the time source; must not be null
+     */
+    public void setClock(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
@@ -309,7 +322,8 @@ public class GridGhostSyncAdapter {
                 entityRecord.content(),
                 position,
                 null,  // EntityBounds not used in simulation
-                bubbleId.toString()
+                bubbleId.toString(),
+                clock
             );
 
             // Resolve velocity: use physics manager if available, else zero (Luciferase-chmxx)

@@ -182,7 +182,7 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
      * @param clock the clock to use; must not be null
      */
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock");
     }
 
     /**

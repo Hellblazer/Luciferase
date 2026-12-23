@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.lucien.internal.TimingClocks;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.forest.Forest;
@@ -24,7 +26,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -55,6 +56,7 @@ public class LocalBalancePhase<Key extends SpatialKey<Key>, ID extends EntityID,
 
     private final BalanceConfiguration configuration;
     private final BalanceMetrics metrics;
+    private volatile Clock clock;
     private final List<GhostElement<Key, ID, Content>> boundaryGhosts;
 
     /**
@@ -64,9 +66,33 @@ public class LocalBalancePhase<Key extends SpatialKey<Key>, ID extends EntityID,
      * @param metrics the metrics tracker
      */
     public LocalBalancePhase(BalanceConfiguration configuration, BalanceMetrics metrics) {
+        this(configuration, metrics, Clock.system());
+    }
+
+    /**
+     * @param configuration the balance configuration
+     * @param metrics       the metrics tracker
+     * @param clock         time source for the round and phase durations
+     */
+    public LocalBalancePhase(BalanceConfiguration configuration, BalanceMetrics metrics, Clock clock) {
+        this.clock = TimingClocks.requireTiming(clock);
         this.configuration = Objects.requireNonNull(configuration, "Configuration cannot be null");
         this.metrics = Objects.requireNonNull(metrics, "Metrics cannot be null");
         this.boundaryGhosts = new ArrayList<>();
+    }
+
+    /**
+     * Inject a clock for deterministic time (Luciferase-mt7hi). Defaults to {@code Clock.system()}.
+     *
+     * @param clock the clock to use
+     * @throws IllegalArgumentException if the clock has no {@code nanoTime()}; nothing changes
+     */
+    public void setClock(Clock clock) {
+        this.clock = TimingClocks.requireTiming(clock);
+    }
+
+    private Duration since(long startNanos) {
+        return Duration.ofNanos(clock.nanoTime() - startNanos);
     }
 
     /**
@@ -82,7 +108,7 @@ public class LocalBalancePhase<Key extends SpatialKey<Key>, ID extends EntityID,
 
         log.debug("Executing local balance phase on forest with {} trees", forest.getTreeCount());
 
-        var startTime = Instant.now();
+        var startTime = clock.nanoTime();
         var refinementsApplied = 0;
 
         try {
@@ -121,12 +147,12 @@ public class LocalBalancePhase<Key extends SpatialKey<Key>, ID extends EntityID,
                 }
 
                 // Record round metrics only if we processed trees
-                var roundDuration = Duration.between(startTime, Instant.now());
+                var roundDuration = since(startTime);
                 metrics.recordRound(roundDuration);
             }
 
             // Calculate total duration for result
-            var duration = Duration.between(startTime, Instant.now());
+            var duration = since(startTime);
 
             log.debug("Local balance completed: {} refinements, {} boundary ghosts",
                      refinementsApplied, boundaryGhosts.size());
@@ -135,7 +161,7 @@ public class LocalBalancePhase<Key extends SpatialKey<Key>, ID extends EntityID,
 
         } catch (Exception e) {
             log.error("Local balance phase failed", e);
-            var duration = Duration.between(startTime, Instant.now());
+            var duration = since(startTime);
             return new LocalBalanceResult(false, 0, duration);
         }
     }
