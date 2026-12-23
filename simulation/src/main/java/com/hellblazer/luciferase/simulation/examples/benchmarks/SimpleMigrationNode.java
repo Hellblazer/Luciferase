@@ -122,7 +122,8 @@ public class SimpleMigrationNode {
          * goes back where it was and crosses again.
          *
          * @param send dispatches a departure to the other node; its result is true once the other node has taken it
-         * @return the number of departures that have succeeded since the last call
+         * @return the number of sends that have succeeded since the last call, not counting one whose entity had been
+         *         sent again before the answer came
          */
         int step(Function<EntityDepartureEvent, CompletableFuture<Boolean>> send) {
             var departed = departures.settle();

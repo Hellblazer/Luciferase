@@ -6,6 +6,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.simulation.distributed.network.GrpcBubbleNetworkChannel;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.slf4j.LoggerFactory;
 
+import javax.vecmath.Point3f;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.util.ArrayList;
@@ -175,6 +177,97 @@ class SimpleMigrationNodeTest {
         outcomes.forEach(outcome -> outcome.complete(true));
         assertEquals(3, half.step(send), "and counts once it succeeds");
         assertEquals(Set.of(), half.ids());
+    }
+
+    /** Sends the lower half's one entity, then has the other node send it back while that send is unanswered. */
+    private static void sendReturnAndSendAgain(SimpleMigrationNode.Half half, List<CompletableFuture<Boolean>> outcomes,
+                                               Function<EntityDepartureEvent, CompletableFuture<Boolean>> send) {
+        var sent = new ArrayList<EntityDepartureEvent>();
+        Function<EntityDepartureEvent, CompletableFuture<Boolean>> recording = event -> {
+            sent.add(event);
+            return send.apply(event);
+        };
+        for (int tick = 0; tick < 30 && outcomes.isEmpty(); tick++) {
+            half.step(recording);
+        }
+        assertEquals(1, outcomes.size(), "Sent once");
+
+        half.arrive(sent.getFirst());
+        for (int tick = 0; tick < 1_000 && outcomes.size() < 2; tick++) { // to the far wall and back
+            half.step(recording);
+        }
+        assertEquals(2, outcomes.size(), "Sent a second time");
+    }
+
+    @Test
+    void aLateSuccessOfAnEarlierSendDoesNotGiveUpTheEntity() {
+        var half = half(true);
+        half.spawn(1);
+        var spawned = half.ids();
+        var outcomes = new ArrayList<CompletableFuture<Boolean>>();
+        Function<EntityDepartureEvent, CompletableFuture<Boolean>> send = event -> {
+            var outcome = new CompletableFuture<Boolean>();
+            outcomes.add(outcome);
+            return outcome;
+        };
+        sendReturnAndSendAgain(half, outcomes, send);
+
+        outcomes.get(0).complete(true);
+        outcomes.get(1).complete(false);
+        half.step(send);
+
+        assertEquals(spawned, half.ids(), "The second send failed, so the entity is still this node's");
+    }
+
+    @Test
+    void aLateFailureOfAnEarlierSendDoesNotMakeASecondCopy() {
+        var half = half(true);
+        half.spawn(1);
+        var outcomes = new ArrayList<CompletableFuture<Boolean>>();
+        Function<EntityDepartureEvent, CompletableFuture<Boolean>> send = event -> {
+            var outcome = new CompletableFuture<Boolean>();
+            outcomes.add(outcome);
+            return outcome;
+        };
+        sendReturnAndSendAgain(half, outcomes, send);
+
+        outcomes.get(0).complete(false);
+        outcomes.get(1).complete(true);
+
+        assertEquals(1, half.step(send));
+        assertEquals(Set.of(), half.ids(), "The other node took the second send");
+    }
+
+    @Test
+    void anEntityThatHasComeBackIsNotPutBackOverItself() {
+        var bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 10, 10L);
+        bubbles.add(bubble);
+        var entityId = UUID.randomUUID().toString();
+        var departedFrom = new Point3f(50f, 5f, 5f);
+        var arrivedAt = new Point3f(45f, 60f, 70f);
+        bubble.addEntity(entityId, departedFrom, EntityType.PREY);
+        var departures = new Departures(bubble);
+        var sent = new CompletableFuture<Boolean>();
+        departures.depart(entityId, departedFrom, sent);
+        bubble.addEntity(entityId, arrivedAt, EntityType.PREY); // the other node sends it back before it answers
+
+        sent.complete(false);
+        departures.settle();
+
+        assertEquals(1, bubble.queryRange(arrivedAt, 1f).size(), "It is still found where it arrived");
+    }
+
+    @Test
+    void aSendRefusedOnTheSpotNeverTakesTheEntityOutOfTheWorld() {
+        var bubble = new EnhancedBubble(UUID.randomUUID(), (byte) 10, 10L);
+        bubbles.add(bubble);
+        var entityId = UUID.randomUUID().toString();
+        var position = new Point3f(50f, 5f, 5f);
+        bubble.addEntity(entityId, position, EntityType.PREY);
+
+        new Departures(bubble).depart(entityId, position, REFUSED);
+
+        assertTrue(bubble.hasEntity(entityId));
     }
 
     /** Over real gRPC: nobody listens at the peer's port, so every send fails after its retries. */
