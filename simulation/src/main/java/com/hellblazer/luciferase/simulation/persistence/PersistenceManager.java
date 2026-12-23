@@ -60,6 +60,7 @@ public class PersistenceManager implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(PersistenceManager.class);
     private static final long BATCH_FLUSH_INTERVAL_MS = 100;
+    private static final long FLUSH_FAILURE_REPORT_INTERVAL_MS = 60_000;
     /** Default retained-log size that triggers automatic compaction (RDR-019 Phase 2). 16 MB. */
     private static final long DEFAULT_COMPACTION_THRESHOLD_BYTES = 16L * 1024 * 1024;
 
@@ -71,6 +72,11 @@ public class PersistenceManager implements AutoCloseable {
     private final AtomicBoolean schedulersStarted = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private volatile Clock clock = Clock.system();
+    // The batch flush's failure that is repeating, null after a success; when it was last reported, and how often it has
+    // happened since. Only batchFlush() touches these, on the scheduler's one thread.
+    private String flushFailure;
+    private long flushFailureReportedMs;
+    private long flushFailuresSinceReport;
     private volatile long compactionThresholdBytes = DEFAULT_COMPACTION_THRESHOLD_BYTES;
     // Churn guard for the size trigger: once a compaction prunes nothing, suppress further auto-compaction
     // until retainedLogBytes() exceeds this mark (set to the log size at the no-op). 0 = not suppressed.
@@ -577,14 +583,47 @@ public class PersistenceManager implements AutoCloseable {
     }
 
     private void startBatchFlushScheduler() {
-        executor.scheduleAtFixedRate(() -> {
-            try {
-                writeAheadLog.flush();
-                maybeCompact();
-            } catch (IOException e) {
-                log.error("Batch flush failed", e);
-            }
-        }, BATCH_FLUSH_INTERVAL_MS, BATCH_FLUSH_INTERVAL_MS, TimeUnit.MILLISECONDS);
+        executor.scheduleAtFixedRate(this::batchFlush, BATCH_FLUSH_INTERVAL_MS, BATCH_FLUSH_INTERVAL_MS,
+                                     TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * One tick of the batch-flush scheduler. A failure is logged when it starts, then, while it repeats, counted and
+     * reported at most once a minute, so that it does not bury the ERROR naming the entities of a commit in doubt.
+     */
+    void batchFlush() {
+        try {
+            writeAheadLog.flush();
+            maybeCompact();
+        } catch (IOException e) {
+            flushFailed(e);
+            return;
+        }
+        if (flushFailure != null) {
+            log.info("Batch flush succeeds again for node {}", nodeId);
+            flushFailure = null;
+        }
+    }
+
+    private void flushFailed(IOException e) {
+        var inDoubt = writeAheadLog.inDoubt();
+        // Another error, or another commit left in the log, is another failure.
+        var failure = e + inDoubt;
+        var now = clock.currentTimeMillis();
+        if (!failure.equals(flushFailure)) {
+            flushFailure = failure;
+            flushFailureReportedMs = now;
+            flushFailuresSinceReport = 0;
+            log.error("Batch flush failed for node {}{}", nodeId, inDoubt, e);
+            return;
+        }
+        flushFailuresSinceReport++;
+        if (now - flushFailureReportedMs >= FLUSH_FAILURE_REPORT_INTERVAL_MS) {
+            log.warn("Batch flush still failing for node {}: {} more failures since the last report: {}", nodeId,
+                     flushFailuresSinceReport, e.toString());
+            flushFailureReportedMs = now;
+            flushFailuresSinceReport = 0;
+        }
     }
 
     /**

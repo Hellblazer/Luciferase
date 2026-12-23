@@ -399,8 +399,8 @@ public class WriteAheadLog implements AutoCloseable {
         }
     }
 
-    /** What an operator needs to hear about a commit record that is still in the log. */
-    private String inDoubt() {
+    /** What an operator needs to hear about a commit record that is still in the log; empty when none is. */
+    synchronized String inDoubt() {
         return heldCommit == null ? "" : ": IN DOUBT, a restart may read these entities as departed: " + heldCommit;
     }
 

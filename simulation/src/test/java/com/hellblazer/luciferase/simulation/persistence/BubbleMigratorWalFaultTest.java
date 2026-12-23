@@ -8,6 +8,11 @@
  */
 package com.hellblazer.luciferase.simulation.persistence;
 
+import org.slf4j.LoggerFactory;
+import ch.qos.logback.core.read.ListAppender;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.Level;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
@@ -52,6 +57,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -899,6 +905,90 @@ class BubbleMigratorWalFaultTest {
         assertThrows(IOException.class, () -> new WriteAheadLog(nodeId, dir, Long.MAX_VALUE, disk));
 
         assertEquals(1, disk.closes);
+    }
+
+    /** What the manager logs, kept for the rest of the test. */
+    private ListAppender<ILoggingEvent> managerLog() {
+        var logger = (Logger) LoggerFactory.getLogger(PersistenceManager.class);
+        var level = logger.getLevel();
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.setLevel(Level.INFO);
+        logger.addAppender(appender);
+        closeables.add(() -> {
+            logger.detachAppender(appender);
+            logger.setLevel(level);
+        });
+        return appender;
+    }
+
+    private static List<ILoggingEvent> flushLines(ListAppender<ILoggingEvent> log) {
+        return log.list.stream().filter(e -> e.getFormattedMessage().startsWith("Batch flush")).toList();
+    }
+
+    private static void assertInDoubtError(ILoggingEvent line, List<String> ids) {
+        assertEquals(Level.ERROR, line.getLevel());
+        assertNotNull(line.getThrowableProxy(), line.getFormattedMessage());
+        assertTrue(line.getFormattedMessage().contains("IN DOUBT"), line.getFormattedMessage());
+        ids.forEach(id -> assertTrue(line.getFormattedMessage().contains(id), line.getFormattedMessage()));
+    }
+
+    @Test
+    void aFlushThatKeepsFailingIsLoggedOnceThenByTheMinute() throws Exception {
+        var log = managerLog();
+        var stuck = stuckCommit();
+        var node = stuck.node();
+
+        for (var tick = 0; tick < 20; tick++) {
+            node.pm.batchFlush();
+        }
+        assertEquals(1, flushLines(log).size(), flushLines(log).toString());
+        assertInDoubtError(flushLines(log).get(0), stuck.ids());
+
+        clock.advance(59_999);
+        node.pm.batchFlush();
+        assertEquals(1, flushLines(log).size(), "not a minute yet");
+        clock.advance(1);
+        node.pm.batchFlush();
+        node.pm.batchFlush();
+        assertEquals(2, flushLines(log).size(), flushLines(log).toString());
+        var repeated = flushLines(log).get(1);
+        assertEquals(Level.WARN, repeated.getLevel());
+        assertTrue(repeated.getFormattedMessage().contains(" 21 more "), repeated.getFormattedMessage());
+
+        node.disk.failingTruncates = 0;
+        node.pm.batchFlush();
+        node.pm.batchFlush();
+        assertEquals(3, flushLines(log).size(), flushLines(log).toString());
+        assertEquals(Level.INFO, flushLines(log).get(2).getLevel());
+
+        // The same failure again, after a success: it is new.
+        node.disk.failingTruncates = Integer.MAX_VALUE;
+        node.disk.segmentForcesFailFrom = node.disk.syncs + 1;
+        var ids = stuck.ids().stream().map(UUID::fromString).toList();
+        assertThrows(IOException.class, () -> node.pm.logMigrationCommit(ids));
+        node.pm.batchFlush();
+        assertEquals(4, flushLines(log).size(), flushLines(log).toString());
+        assertInDoubtError(flushLines(log).get(3), stuck.ids());
+    }
+
+    @Test
+    void aFlushThatFailsOverAnotherCommitIsLoggedAtOnce() throws Exception {
+        var log = managerLog();
+        var stuck = stuckCommit();
+        var node = stuck.node();
+        node.pm.batchFlush();
+        node.disk.failingTruncates = 0;
+        node.pm.logViewSynchronyAck(nextUuid(), nextUuid(), true);      // cuts the first commit out
+        node.disk.failingTruncates = Integer.MAX_VALUE;
+        node.disk.segmentForcesFailFrom = node.disk.syncs + 1;
+        var others = entityIds().stream().map(id -> nextUuid()).toList();
+        assertThrows(IOException.class, () -> node.pm.logMigrationCommit(others));
+
+        node.pm.batchFlush();
+
+        assertEquals(2, flushLines(log).size(), flushLines(log).toString());
+        assertInDoubtError(flushLines(log).get(1), others.stream().map(UUID::toString).toList());
     }
 
     @Test
