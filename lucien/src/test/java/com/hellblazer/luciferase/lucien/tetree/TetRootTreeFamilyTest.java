@@ -120,21 +120,38 @@ class TetRootTreeFamilyTest {
     }
 
     @Test
-    void siblingIteratorReturnsTheNodesOfTheCellsOwnTree() {
+    void siblingIteratorReturnsTheOtherNodesOfTheCellsOwnTree() {
         var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 100, (byte) 10);
         var trees = levelOneCells();
-        Map<Byte, Set<LongEntityID>> byTree = new LinkedHashMap<>();
+        Map<Byte, Map<Tet, LongEntityID>> byTree = new LinkedHashMap<>();
         trees.forEach((tree, cells) -> cells.forEach(
-        cell -> byTree.computeIfAbsent(tree, k -> new HashSet<>())
-                      .add(tetree.insert(centroid(cell), (byte) 1, "e"))));
+        cell -> byTree.computeIfAbsent(tree, k -> new LinkedHashMap<>())
+                      .put(cell, tetree.insert(centroid(cell), (byte) 1, "e"))));
         trees.forEach((tree, cells) -> {
-            var found = new HashSet<LongEntityID>();
-            tetree.siblingIterator(cells.iterator().next().tmIndex())
-                  .forEachRemaining(node -> found.addAll(node.getEntityIds()));
-            var own = byTree.get(tree);
-            assertTrue(own.containsAll(found), "only tree " + tree);
-            assertTrue(found.size() >= 7, "the seven siblings of tree " + tree + ", found " + found.size());
+            var input = cells.iterator().next();
+            var found = new ArrayList<LongEntityID>();
+            tetree.siblingIterator(input.tmIndex()).forEachRemaining(node -> found.addAll(node.getEntityIds()));
+            var others = new HashSet<>(byTree.get(tree).values());
+            others.remove(byTree.get(tree).get(input));
+            assertEquals(7, found.size(), "the seven siblings of tree " + tree);
+            assertEquals(others, new HashSet<>(found), "only the others of tree " + tree);
         });
+    }
+
+    /** A node is not its own sibling, however its key was come by. */
+    @Test
+    void findSiblingsLeavesOutAnEqualKeyThatIsAnotherInstance() {
+        var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 100, (byte) 10);
+        var cells = levelOneCells().get((byte) 3);
+        cells.forEach(cell -> tetree.insert(centroid(cell), (byte) 1, "e"));
+        var balancer = (TetreeBalancer<LongEntityID>) tetree.createTreeBalancer();
+        var key = cells.iterator().next().tmIndex();
+        var copy = TetreeKey.create(key.getLevel(), key.getLowBits(), key.getHighBits());
+
+        var siblings = balancer.findSiblings(copy);
+
+        assertEquals(7, siblings.size(), "the other seven of tree 3");
+        assertFalse(siblings.contains(key), "not the node itself");
     }
 
     /** The one level-0 node holds entities of all six trees; splitting it must file every one of them. */

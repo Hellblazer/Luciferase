@@ -1253,13 +1253,12 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         Tet[] siblings = TetreeFamily.getSiblings(tet);
         List<SpatialNodeImpl<ID>> siblingNodes = new ArrayList<>();
 
+        var own = tet.tmIndex();
         for (Tet sibling : siblings) {
-            if (sibling != null) {
-                TetreeKey<? extends TetreeKey<?>> siblingIndex = sibling.tmIndex();
-                SpatialNodeImpl<ID> node = spatialIndex.get(siblingIndex);
-                if (node != null) {
-                    siblingNodes.add(node);
-                }
+            TetreeKey<? extends TetreeKey<?>> siblingIndex = sibling.tmIndex();
+            SpatialNodeImpl<ID> node = siblingIndex.equals(own) ? null : spatialIndex.get(siblingIndex);
+            if (node != null) {
+                siblingNodes.add(node);
             }
         }
 

@@ -383,10 +383,11 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
         Tet[] siblings = TetreeFamily.getSiblings(tet);
         Set<TetreeKey<? extends TetreeKey<?>>> result = new HashSet<>();
 
+        var own = tet.tmIndex();
         for (Tet sibling : siblings) {
             TetreeKey<? extends TetreeKey<?>> siblingIndex = sibling.tmIndex();
             // Add if it's not the current node and exists in the spatial index
-            if (siblingIndex != tetIndex && tetree.getSpatialIndex().containsKey(siblingIndex)) {
+            if (!siblingIndex.equals(own) && tetree.getSpatialIndex().containsKey(siblingIndex)) {
                 result.add(siblingIndex);
             }
         }
