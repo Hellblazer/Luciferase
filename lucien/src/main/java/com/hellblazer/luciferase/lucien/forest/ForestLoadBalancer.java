@@ -402,17 +402,11 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                     // Preserve the entity's refinement level across the migration (Luciferase-fhc9): re-insert
                     // at the source level rather than a hardcoded 0, which would coarsen every migrated entity.
                     var level = entityLevel(sourceTree, entityId);
-                    // Carry the entity's bounds so a spanning entity stays spanning in the target (otherwise the
-                    // 4-arg insert silently re-creates it as a point entity, shrinking its footprint).
-                    var bounds = sourceTree.getEntityBounds(entityId);
-
-                    sourceTree.removeEntity(entityId);
-                    if (bounds != null) {
-                        targetTree.insert(entityId, position, level, content, bounds);
-                    } else {
-                        targetTree.insert(entityId, position, level, content);
+                    // The move waits for the queries of the forest the trees belong to, and takes all the source holds
+                    // of the entity: its box, so that a spanning entity stays spanning, shape and dynamics.
+                    if (Relocation.move(sourceTree, targetTree, entityId, position, level) != null) {
+                        migratedCount++;
                     }
-                    migratedCount++;
                 }
             } catch (Exception e) {
                 log.error("Failed to migrate entity {}: {}", entityId, e.getMessage());

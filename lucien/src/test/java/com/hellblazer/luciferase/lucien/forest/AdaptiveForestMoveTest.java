@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.forest;
 
-import com.hellblazer.luciferase.lucien.Frustum3D;
-import com.hellblazer.luciferase.lucien.Ray3D;
-import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.collision.SphereShape;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
@@ -16,19 +13,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
-import javax.vecmath.Vector3f;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -42,65 +34,18 @@ class AdaptiveForestMoveTest {
 
     private static final float SIDE = 1024;
 
-    private enum Query {
-        FOREST_REGION, FOREST_NEAREST, REGION, NEAREST, WITHIN_DISTANCE, RAY, FRUSTUM, FRUSTUM_SORTED;
-
-        /** The ids the query returns, aimed at an entity at {@code p}. */
-        List<LongEntityID> ask(AdaptiveForest<MortonKey, LongEntityID, String> forest,
-                               ForestSpatialQueries<MortonKey, LongEntityID, String> queries, Point3f p) {
-            var region = new Spatial.Cube(p.x - 0.5f, p.y - 0.5f, p.z - 0.5f, 1);
-            var camera = new Point3f(p.x, p.y, p.z + 5000);
-            var frustum = Frustum3D.createPerspective(camera, p, new Vector3f(0, 1, 0), (float) Math.toRadians(2), 1,
-                                                      10, 20_000);
-            return switch (this) {
-                case FOREST_REGION -> forest.findEntitiesInRegion(region);
-                case FOREST_NEAREST -> forest.findKNearestNeighbors(p, 1);
-                case REGION -> queries.findEntitiesInRegion(region);
-                case NEAREST -> queries.findKNearestNeighbors(p, 1, Float.MAX_VALUE);
-                case WITHIN_DISTANCE -> queries.findEntitiesWithinDistance(p, 1);
-                case RAY -> queries.rayIntersectAll(new Ray3D(new Point3f(p.x, p.y, 0.25f), new Vector3f(0, 0, 1)))
-                                   .stream()
-                                   .map(hit -> hit.entityId())
-                                   .toList();
-                case FRUSTUM -> queries.frustumCullVisible(frustum);
-                case FRUSTUM_SORTED -> queries.frustumCullVisibleSorted(frustum, camera);
-            };
-        }
-    }
-
     @ParameterizedTest
-    @EnumSource(Query.class)
-    void aQueryMadeDuringAMoveFindsTheEntityOnce(Query query) throws Exception {
+    @EnumSource(MidMove.Query.class)
+    void aQueryMadeDuringAMoveFindsTheEntityOnce(MidMove.Query query) throws Exception {
         var forest = forest();
         // one tree at a time on the calling thread, so that the query's thread waits only for the move
-        var queries = new ForestSpatialQueries<>(forest, ForestSpatialQueries.QueryConfig.defaultConfig()
-                                                                                         .withMinTreesForParallel(1000)
-                                                                                         .withMinKForParallel(1000));
+        var queries = MidMove.oneThread(forest);
         try {
-            var index = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+            var index = new MidMove.Hooked();
             var root = root(forest, index);
             var positions = fill(forest, index, root);
-            var moved = new AtomicReference<LongEntityID>();
-            var found = new AtomicReference<List<LongEntityID>>();
-            var asking = new AtomicReference<Thread>();
-            forest.betweenTakingAndPlacing = id -> {
-                if (asking.get() != null) {
-                    return;
-                }
-                moved.set(id);
-                var thread = new Thread(() -> found.set(query.ask(forest, queries, positions.get((int) id.getValue()))));
-                asking.set(thread);
-                thread.start();
-                awaitDoneOrWaiting(thread);
-            };
-
-            forest.checkAndAdapt();
-
-            assertNotNull(asking.get(), "an entity moved");
-            asking.get().join(TimeUnit.SECONDS.toMillis(10));
-            assertNotNull(found.get(), "the query answered");
-            assertEquals(1, Collections.frequency(found.get(), moved.get()), "times " + moved.get() + " is in "
-            + found.get());
+            MidMove.foundOnce(index, forest::checkAndAdapt,
+                              id -> query.ask(forest, queries, positions.get((int) id.getValue())));
         } finally {
             queries.shutdown();
             forest.shutdown();
@@ -146,16 +91,8 @@ class AdaptiveForestMoveTest {
         }
     }
 
-    private static void awaitDoneOrWaiting(Thread thread) {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (thread.isAlive() && thread.getState() != Thread.State.WAITING) {
-            assertTrue(System.nanoTime() < deadline, "the query neither answered nor waited");
-            Thread.onSpinWait();
-        }
-    }
-
     /** A forest whose adaptations run on the calling thread. */
-    private static AdaptiveForest<MortonKey, LongEntityID, String> forest() throws ReflectiveOperationException {
+    static AdaptiveForest<MortonKey, LongEntityID, String> forest() throws ReflectiveOperationException {
         var config = AdaptiveForest.AdaptationConfig.builder()
                                                     .subdivisionStrategy(
                                                     AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT)
@@ -180,7 +117,7 @@ class AdaptiveForestMoveTest {
         return forest;
     }
 
-    private static TreeNode<MortonKey, LongEntityID, String> root(
+    static TreeNode<MortonKey, LongEntityID, String> root(
     AdaptiveForest<MortonKey, LongEntityID, String> forest, Octree<LongEntityID, String> index) {
         var metadata = TreeMetadata.builder()
                                    .name("root")
@@ -192,7 +129,7 @@ class AdaptiveForestMoveTest {
     }
 
     /** Thirty points, ids 0 to 29: enough for the root to split. */
-    private static List<Point3f> fill(AdaptiveForest<MortonKey, LongEntityID, String> forest,
+    static List<Point3f> fill(AdaptiveForest<MortonKey, LongEntityID, String> forest,
                                       Octree<LongEntityID, String> index,
                                       TreeNode<MortonKey, LongEntityID, String> root) {
         var random = new Random(53);

@@ -19,7 +19,9 @@ package com.hellblazer.luciferase.lucien.forest;
 import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
+import com.hellblazer.luciferase.lucien.MoveGate;
 import com.hellblazer.luciferase.lucien.Spatial;
+import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -32,7 +34,6 @@ import javax.vecmath.Point3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -74,12 +75,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     /** Tree ID generator */
     private final AtomicInteger treeIdGenerator;
     
-    /**
-     * A query of the forest holds this to read, and a move of an entity from one tree to another holds it to write, so
-     * that the query finds the entity in one of the two. It is held for one entity at a time: queries run between the
-     * moves of a split.
-     */
-    final ReentrantReadWriteLock moves = new ReentrantReadWriteLock();
+    /** Keeps this forest's queries from running while an entity is between two of its trees: see {@link MoveGate}. */
+    final MoveGate moves = new MoveGate(this::received);
 
     /** Forest configuration */
     private final ForestConfig config;
@@ -193,6 +190,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
             if (clockInjected) {
                 spatialIndex.setClock(clock);
             }
+            moves.join(spatialIndex);
             treeMap.put(treeId, treeNode);
         }
         
@@ -226,6 +224,10 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         var treeNode = treeMap.remove(treeId);
         if (treeNode != null) {
             // treeMap.remove is the single atomic retraction; no dual-structure step needed.
+            var index = treeNode.getSpatialIndex();
+            if (treeMap.values().stream().noneMatch(tree -> tree.getSpatialIndex() == index)) {
+                moves.leave(index);
+            }
 
             // Update neighbor relationships
             for (var neighbor : treeNode.getNeighbors()) {
@@ -391,11 +393,15 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     
     /** Run a query with no entity between two trees. */
     <T> T betweenMoves(Supplier<T> query) {
-        moves.readLock().lock();
-        try {
-            return query.get();
-        } finally {
-            moves.readLock().unlock();
+        return moves.query(query);
+    }
+
+    /** A move has put an entity into the index of one of the trees: that tree's bounds grow to hold it. */
+    private void received(SpatialIndex<?, ?, ?> index, EntityBounds where) {
+        for (var tree : treeMap.values()) {
+            if (tree.getSpatialIndex() == index) {
+                tree.expandGlobalBounds(where);
+            }
         }
     }
 

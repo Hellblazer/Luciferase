@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.lucien.MoveGate;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -937,24 +938,39 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     /**
-     * Move one entity from a source tree to a target tree. When the target will not take it, the entity goes back into
+     * Move one entity from a source tree to a target tree, behind the forest's gate. When the target will not take it, the entity goes back into
      * the source tree. When the source will not take it either, the entity is declared lost: logged at ERROR in full
      * and kept in {@link #getLostEntities()}.
      */
     private Move moveEntity(ID entityId, String sourceTreeId, String targetTreeId, Content content, Point3f position,
                             EntityBounds bounds) {
-        entityManager.remove(entityId);
-        if (tryInsertInto(targetTreeId, entityId, content, position, bounds)) {
-            return Move.MOVED;
-        }
-        if (tryInsertInto(sourceTreeId, entityId, content, position, bounds)) {
-            log.warn("Tree {} did not take entity {}; it is back in tree {}", targetTreeId, entityId, sourceTreeId);
-            return Move.KEPT;
-        }
-        log.error("Entity {} declared lost: neither tree {} nor its source tree {} took it. content={} position={} "
-                  + "bounds={}", entityId, targetTreeId, sourceTreeId, content, position, bounds);
-        lostEntities.add(new LostEntity<>(sourceTreeId, entityId, content, position, bounds));
-        return Move.LOST;
+        var source = forest.getTree(sourceTreeId);
+        var target = forest.getTree(targetTreeId);
+        var from = source == null ? null : source.getSpatialIndex();
+        var to = target == null ? null : target.getSpatialIndex();
+        // the entity manager's lock first, as its own migration takes it
+        return entityManager.locked(() -> MoveGate.move(from, to, () -> {
+            var carried = from == null || !from.containsEntity(entityId) ? null : Relocation.of(from, entityId);
+            entityManager.remove(entityId);
+            if (tryInsertInto(targetTreeId, entityId, content, position, bounds)) {
+                if (carried != null) {
+                    carried.settle(to, entityId);
+                }
+                return Move.MOVED;
+            }
+            if (tryInsertInto(sourceTreeId, entityId, content, position, bounds)) {
+                if (carried != null) {
+                    carried.settle(from, entityId);
+                }
+                log.warn("Tree {} did not take entity {}; it is back in tree {}", targetTreeId, entityId,
+                         sourceTreeId);
+                return Move.KEPT;
+            }
+            log.error("Entity {} declared lost: neither tree {} nor its source tree {} took it. content={} "
+                      + "position={} bounds={}", entityId, targetTreeId, sourceTreeId, content, position, bounds);
+            lostEntities.add(new LostEntity<>(sourceTreeId, entityId, content, position, bounds));
+            return Move.LOST;
+        }));
     }
     
     private boolean tryInsertInto(String treeId, ID entityId, Content content, Point3f position, EntityBounds bounds) {

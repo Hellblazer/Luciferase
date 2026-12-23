@@ -25,6 +25,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import java.util.function.Supplier;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReadWriteLock;
@@ -387,6 +388,16 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         }
     }
     
+    /** Run a change of the forest's entities while no other change of them is in progress. */
+    <T> T locked(Supplier<T> change) {
+        lock.writeLock().lock();
+        try {
+            return change.get();
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
     /**
      * Remove an entity from the forest.
      *
@@ -459,25 +470,15 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     return false;
                 }
                 
-                // Get entity data from current tree
-                var currentIndex = currentTree.getSpatialIndex();
-                var content = currentIndex.getEntity(entityId);
-                var bounds = currentIndex.getEntityBounds(entityId);
-                
-                // Remove from current tree
-                currentIndex.removeEntity(entityId);
-                
-                // Insert into new tree
-                var newIndex = newTree.getSpatialIndex();
-                newIndex.insert(entityId, newPosition, (byte)0, content, bounds);
+                // The move waits for the forest's queries, and takes all the index holds of the entity
+                if (Relocation.move(currentTree.getSpatialIndex(), newTree.getSpatialIndex(), entityId, newPosition,
+                                    (byte) 0) == null) {
+                    log.error("Entity {} is not in tree {}", entityId, currentTreeId);
+                    return false;
+                }
                 
                 // Update location tracking
                 entityLocations.put(entityId, new TreeLocation(newTreeId, newPosition));
-                
-                // Update tree bounds
-                if (bounds != null) {
-                    newTree.expandGlobalBounds(bounds);
-                }
                 
                 log.info("Migrated entity {} from tree {} to tree {}", entityId, currentTreeId, newTreeId);
                 
@@ -485,6 +486,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 // Update position within current tree
                 var spatialIndex = currentTree.getSpatialIndex();
                 spatialIndex.updateEntity(entityId, newPosition, (byte)0);
+                // forest queries leave out a tree whose bounds miss them
+                currentTree.expandGlobalBounds(new EntityBounds(newPosition, newPosition));
                 
                 // Update location tracking
                 entityLocations.put(entityId, new TreeLocation(currentTreeId, newPosition));

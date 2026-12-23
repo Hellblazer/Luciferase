@@ -38,7 +38,6 @@ import javax.vecmath.Vector3f;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -237,9 +236,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     private final AtomicInteger mergeCount;
     private volatile boolean adaptationEnabled = true;
 
-    /** For tests: told of an entity a move has taken out of its tree and not yet put in another. */
-    Consumer<ID> betweenTakingAndPlacing = id -> {
-    };
 
     // Phase 3: Event system
     private final String forestId;
@@ -1178,47 +1174,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * @return false, having done nothing, when the source does not hold the entity
      */
     private boolean moveEntity(TreeNode<Key, ID, Content> source, ID entityId, TreeNode<Key, ID, Content> target) {
-        moves.writeLock().lock();
-        try {
-            return moveEntityAlone(source, entityId, target);
-        } finally {
-            moves.writeLock().unlock();
-        }
-    }
-
-    private boolean moveEntityAlone(TreeNode<Key, ID, Content> source, ID entityId,
-                                    TreeNode<Key, ID, Content> target) {
-        var from = source.getSpatialIndex();
-        from.applyDeferredMoves();
-        if (!from.containsEntity(entityId)) {
+        var at = Relocation.move(source.getSpatialIndex(), target.getSpatialIndex(), entityId, null, (byte) 0);
+        if (at == null) {
             return false;
         }
-        var position = from.getEntityPosition(entityId);
-        var content = from.getEntity(entityId);
-        var box = from.getEntityBounds(entityId);
-        var shape = from.getCollisionShape(entityId);
-        var dynamics = from.getEntityManager().getDynamics(entityId);
-        from.removeEntity(entityId);
-        betweenTakingAndPlacing.accept(entityId);
-
-        var to = target.getSpatialIndex();
-        if (box == null) {
-            to.insert(entityId, position, (byte) 0, content);
-        } else {
-            to.insert(entityId, position, (byte) 0, content, box);
-        }
-        if (shape != null) {
-            to.setCollisionShape(entityId, shape);
-            // the shape's own box is not the entity's when the entity was given one after it
-            to.getEntityManager().setEntityBounds(entityId, box);
-        }
-        if (dynamics != null) {
-            to.getEntityManager().adoptDynamics(entityId, dynamics);
-        }
-        if (box != null) {
-            target.expandGlobalBounds(box);
-        }
-        trackEntityInsertion(target.getTreeId(), entityId, position);
+        trackEntityInsertion(target.getTreeId(), entityId, at);
         return true;
     }
 

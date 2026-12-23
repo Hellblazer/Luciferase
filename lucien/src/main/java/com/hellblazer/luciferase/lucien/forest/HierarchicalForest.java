@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.MoveGate;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -313,14 +314,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         return (AbstractSpatialIndex<Key, ID, Content>) new Tetree<ID, Content>(idGenerator);
     }
     
-    /**
-     * Insert entity at appropriate level based on importance or distance
-     */
-    public void insertAtLevel(ID entityId, Content content, Point3f position, 
-                            int preferredLevel, Object metadata) {
-        // Clamp to valid level
-        int level = Math.max(0, Math.min(preferredLevel, hierarchyConfig.maxLevels - 1));
-        
+    /** The tree of a level for an entity at {@code position}: one that holds it, else the nearest, else a new one. */
+    private String treeForLevel(int level, Point3f position) {
         // Find best tree at this level
         var levelData = levels.get(level);
         String targetTreeId = null;
@@ -349,10 +344,26 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
             targetTreeId = createLevelTree(level, bounds, null);
         }
         
+        return targetTreeId;
+    }
+
+    /**
+     * Insert entity at appropriate level based on importance or distance
+     */
+    public void insertAtLevel(ID entityId, Content content, Point3f position, 
+                            int preferredLevel, Object metadata) {
+        // Clamp to valid level
+        int level = Math.max(0, Math.min(preferredLevel, hierarchyConfig.maxLevels - 1));
+        
+        var levelData = levels.get(level);
+        var targetTreeId = treeForLevel(level, position);
+        
         // Insert entity
         var tree = getTree(targetTreeId);
         if (tree != null) {
             tree.getSpatialIndex().insert(entityId, position, (byte)0, content);
+            // forest queries leave out a tree whose bounds miss them, and the nearest tree's may
+            tree.expandGlobalBounds(new EntityBounds(position, position));
             levelData.addEntity(entityId, targetTreeId);
             entityLevels.put(entityId, level);
             
@@ -464,21 +475,27 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
             return;
         }
         
-        // Get entity data
-        var content = sourceTree.getSpatialIndex().getEntity(entityId);
         var position = sourceTree.getSpatialIndex().getEntityPosition(entityId);
-        Object metadata = null; // AbstractSpatialIndex doesn't track metadata separately
-        
-        if (content == null || position == null) {
+        if (position == null) {
             return;
         }
-        
-        // Remove from source
-        sourceTree.getSpatialIndex().removeEntity(entityId);
-        fromLevelData.removeEntity(entityId);
-        
-        // Insert at new level
-        insertAtLevel(entityId, content, position, toLevel, metadata);
+        var targetTreeId = treeForLevel(toLevel, position);
+        var targetTree = getTree(targetTreeId);
+        if (targetTree == null) {
+            return;
+        }
+        var from = sourceTree.getSpatialIndex();
+        var to = targetTree.getSpatialIndex();
+
+        // the queries of the forest wait until the entity is in its new tree and its new level
+        MoveGate.move(from, to, () -> {
+            if (Relocation.move(from, to, entityId, null, (byte) 0) != null) {
+                fromLevelData.removeEntity(entityId);
+                toLevelData.addEntity(entityId, targetTreeId);
+                entityLevels.put(entityId, toLevel);
+            }
+            return null;
+        });
     }
     
     /**
@@ -486,6 +503,10 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
      */
     public List<ID> hierarchicalQuery(Point3f queryPoint, float queryRadius,
                                      QueryMode mode) {
+        return betweenMoves(() -> hierarchicalQueryBetweenMoves(queryPoint, queryRadius, mode));
+    }
+
+    private List<ID> hierarchicalQueryBetweenMoves(Point3f queryPoint, float queryRadius, QueryMode mode) {
         // Determine which levels to query based on mode
         List<Integer> levelsToQuery = selectQueryLevels(queryPoint, queryRadius, mode);
         
@@ -635,6 +656,10 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
      * @throws IllegalArgumentException if k is negative
      */
     public List<ID> hierarchicalKNN(Point3f queryPoint, int k) {
+        return betweenMoves(() -> hierarchicalKNNBetweenMoves(queryPoint, k));
+    }
+
+    private List<ID> hierarchicalKNNBetweenMoves(Point3f queryPoint, int k) {
         if (k < 0) {
             throw new IllegalArgumentException("k must not be negative: " + k);
         }
