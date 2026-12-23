@@ -93,7 +93,7 @@
    "assumes": 0,
    "conditions": 0,
    "reasons": [],
-   "decision": "accepted: helper class; it implements the gate that other tests use, and holds no tests of its own. (owner, 2026-12-22)"
+   "decision": "proposed: helper class that holds no tests of its own. It implements @RequiresJavaFX, which no test carries since 2026-12-23 (Luciferase-8znoq.71); it and the annotation stay for a test that needs them."
   },
   "portal/src/test/java/com/hellblazer/luciferase/portal/overlay/MetricsIntegrationTest.java": {
    "annotations": 1,
