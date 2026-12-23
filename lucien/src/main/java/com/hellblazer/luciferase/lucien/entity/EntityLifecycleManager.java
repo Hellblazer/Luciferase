@@ -795,8 +795,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             return host.nodePool().acquire();
         });
 
-        // If the node has been subdivided, we need to insert into the appropriate child
-        if (callback.hasChildren(spatialIndex) && !node.isEmpty()) {
+        // A subdivided node sends the entity to the appropriate child, whether or not it has entities of its own
+        if (callback.hasChildren(spatialIndex)) {
             var childLevel = (byte) (level + 1);
             if (childLevel <= host.maxDepth()) {
                 insertAtPosition(entityId, position, childLevel);

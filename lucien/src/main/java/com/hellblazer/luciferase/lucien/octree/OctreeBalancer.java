@@ -162,6 +162,7 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
                 octree.getSpatialIndex().remove(nodeIndex);
                 octree.getSortedSpatialIndices().remove(nodeIndex);
             }
+            becomeLeafIfChildless(parentIndex);
             return true;
         }
 
@@ -184,9 +185,18 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
                 entityManager.removeEntityLocation(entityId, nodeIndex);
             }
         }
+        becomeLeafIfChildless(parentIndex);
 
         // Record merge operation if strategy supports it
         return true;
+    }
+
+    /** A node with no cells left below it is a leaf again, and takes entities inserted at its level. */
+    private void becomeLeafIfChildless(MortonKey parentIndex) {
+        var parent = octree.getSpatialIndex().get(parentIndex);
+        if (parent != null && octree.getChildNodes(parentIndex).isEmpty()) {
+            parent.setHasChildren(false);
+        }
     }
 
     /**

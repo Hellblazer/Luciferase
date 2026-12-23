@@ -229,9 +229,8 @@ class TetreeRootNodeQueryTest {
 
     /**
      * A split of the level 0 node on insertion is into the cells of all six root trees: its entities move to level 1
-     * cells or finer that hold their positions, and the walk from the root reaches every node. One entity may be on the
-     * level 0 node: the insert after the split finds it empty, and an empty node takes an entity whether or not it has
-     * children, on every index.
+     * cells or finer that hold their positions, and the walk from the root reaches every node. None is left on the
+     * level 0 node, nor taken by it afterwards.
      */
     @Test
     void anInsertThatSplitsTheRootNodeSpreadsItOverAllSixRootTrees() {
@@ -264,7 +263,7 @@ class TetreeRootNodeQueryTest {
                 }
             }
         });
-        assertTrue(onRoot.size() <= 1, () -> onRoot.size() + " entities stayed on the level 0 node");
+        assertEquals(java.util.List.of(), onRoot, "entities on the level 0 node");
         assertEquals(List.of(), misfiled, () -> misfiled.size() + " entities not in a cell that holds them");
         assertEquals(6, rootTrees.size(), "root trees: " + rootTrees);
 

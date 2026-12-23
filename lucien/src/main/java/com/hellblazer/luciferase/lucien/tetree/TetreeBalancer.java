@@ -145,6 +145,7 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
                 tetree.getSpatialIndex().remove(tetIndex);
                 tetree.getSortedSpatialIndices().remove(tetIndex);
             }
+            becomeLeafIfChildless(parentIndex);
             return true;
         }
 
@@ -168,9 +169,18 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
                 entityManager.removeEntityLocation(entityId, tetIndex);
             }
         }
+        becomeLeafIfChildless(parentIndex);
 
         // Record merge operation if strategy supports it
         return true;
+    }
+
+    /** A node with no cells left below it is a leaf again, and takes entities inserted at its level. */
+    private void becomeLeafIfChildless(TetreeKey<? extends TetreeKey<?>> parentIndex) {
+        var parent = tetree.getSpatialIndex().get(parentIndex);
+        if (parent != null && tetree.getChildNodes(parentIndex).isEmpty()) {
+            parent.setHasChildren(false);
+        }
     }
 
     /**
