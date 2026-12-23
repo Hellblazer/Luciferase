@@ -15,6 +15,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -158,6 +159,32 @@ class RegionBoxOracleTest {
             findsAtItsFarCorner(index, id, spanning ? "spanning" : "default", missed);
         }
         assertEquals(Set.of(), missed);
+    }
+
+    /** The frustum cull that takes no camera finds a box by a narrow frustum aimed at a corner of it. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aFrustumAimedAtAPointOfABoxFindsIt(Index kind) {
+        var random = new Random(0xf7 + kind.ordinal());
+        var index = kind.create(false);
+        var extents = fill(index, kind.level, random, 2);
+        var missed = 0;
+        var tried = 0;
+        for (var entry : extents.entrySet()) {
+            var box = entry.getValue();
+            if (!box.boxed) {
+                continue;
+            }
+            tried++;
+            var at = new Point3f(box.hiX - 2, box.hiY - 2, box.hiZ - 2);
+            var frustum = Frustum3D.createPerspective(new Point3f(at.x, at.y, at.z + 3000), at, new Vector3f(0, 1, 0),
+                                                      (float) Math.toRadians(1), 1, 10, 20_000);
+            if (!index.frustumCullVisible(frustum).contains(entry.getKey())) {
+                missed++;
+            }
+        }
+        assertTrue(tried > 100, "boxes: " + tried);
+        assertEquals(0, missed, "boxes missed of " + tried);
     }
 
     private static void findsAtItsFarCorner(AbstractSpatialIndex<?, LongEntityID, String> index, LongEntityID id,

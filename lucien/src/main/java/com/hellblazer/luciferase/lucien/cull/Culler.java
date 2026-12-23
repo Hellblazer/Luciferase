@@ -82,9 +82,9 @@ implements FrustumCullProvider<Key, ID, Content> {
     // decision. The Culler never re-implements them here — doing so would offer a path that silently bypasses DSOC.
 
     /**
-     * Simple ID-only frustum-visibility query (no DSOC integration, no distance sorting, point-containment only).
-     * Verbatim preservation of the pre-extraction single-arg variant. Distinct from the camera-position-aware
-     * {@link #frustumCullVisibleStandard}: this variant has no DSOC equivalent on the façade because the pre-
+     * Simple ID-only frustum-visibility query (no DSOC integration, no distance sorting): an entity with bounds is
+     * visible when its box meets the frustum, one without when its position is in it, as for the camera-position-aware
+     * {@link #frustumCullVisibleStandard}. This variant has no DSOC equivalent on the façade because the pre-
      * extraction {@code frustumCullVisible(Frustum3D)} was always non-DSOC.
      */
     public List<ID> frustumCullVisibleIds(Frustum3D frustum) {
@@ -97,8 +97,10 @@ implements FrustumCullProvider<Key, ID, Content> {
             var visitedEntities = new HashSet<ID>();
             java.util.function.Consumer<ID> test = entityId -> {
                 if (visitedEntities.add(entityId)) {
-                    var entityPos = callback.getCachedEntityPosition(entityId);
-                    if (entityPos != null && frustum.containsPoint(entityPos)) {
+                    var bounds = core.entityManager().getEntityBounds(entityId);
+                    var entityPos = bounds == null ? callback.getCachedEntityPosition(entityId) : null;
+                    if (bounds != null ? frustum.intersects(bounds)
+                                       : entityPos != null && frustum.containsPoint(entityPos)) {
                         visibleEntities.add(entityId);
                     }
                 }
@@ -107,7 +109,7 @@ implements FrustumCullProvider<Key, ID, Content> {
                 if (node == null || node.isEmpty()) {
                     return;
                 }
-                if (!callback.doesFrustumIntersectNode(nodeIndex, frustum)) {
+                if (!frustumAdmitsNode(nodeIndex, node.getEntityIds(), frustum)) {
                     return;
                 }
                 node.getEntityIds().forEach(test);
