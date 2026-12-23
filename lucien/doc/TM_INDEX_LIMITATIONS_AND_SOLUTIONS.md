@@ -64,7 +64,7 @@ than the cube arithmetic used by `Octree`.
 ### 1. Lazy range evaluation
 
 - `LazyRangeIterator`: iterates over a range of `TetreeKey` values with O(1) memory.
-- `LazySFCRangeStream`: a `Stream` over a `Tet.SFCRange`, a package-private range that nothing in the tree creates.
+- `LazySFCRangeStream`: a `Stream` over a `RangeHandle`, or over several.
 - `RangeHandle`: a deferred query for the tetrahedra of one level that meet a box, or lie inside it.
 - `RangeQueryVisitor`: tree traversal with early termination.
 
