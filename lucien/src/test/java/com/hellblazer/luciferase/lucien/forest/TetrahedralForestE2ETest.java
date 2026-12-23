@@ -16,6 +16,9 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.Ray3D;
+import com.hellblazer.luciferase.lucien.Spatial;
+import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityIDGenerator;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
@@ -23,8 +26,11 @@ import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -105,6 +111,30 @@ class TetrahedralForestE2ETest {
         fail(String.format("Condition not met within %dms: %s", maxWaitMs, desc));
     }
 
+    /** Every entity is found by a range query around its position and by a ray through it. */
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    private static void assertFindable(AdaptiveForest forest, Map<LongEntityID, Point3f> placed) {
+        var queries = new ForestSpatialQueries(forest);
+        var lost = new ArrayList<String>();
+        try {
+            placed.forEach((id, p) -> {
+                if (!queries.findEntitiesInRegion(new Spatial.Cube(p.x - 0.5f, p.y - 0.5f, p.z - 0.5f, 1))
+                            .contains(id)) {
+                    lost.add("no range query finds " + p);
+                }
+                List<SpatialIndex.RayIntersection<LongEntityID, String>> hits = queries.rayIntersectAll(
+                new Ray3D(new Point3f(p.x, p.y, 0.25f), new Vector3f(0, 0, 1)));
+                if (hits.stream().noneMatch(hit -> hit.entityId().equals(id))) {
+                    lost.add("no ray finds " + p);
+                }
+            });
+        } finally {
+            queries.shutdown();
+        }
+        assertFalse(placed.isEmpty());
+        assertEquals(List.of(), lost);
+    }
+
     /**
      * Helper method to validate tetrahedral AABB bounds for ghost boundary detection.
      *
@@ -152,6 +182,7 @@ class TetrahedralForestE2ETest {
      */
     @Test
     void testCompleteWorkflow_CubicToTetWithHierarchyAndEvents() {
+        var placed = new LinkedHashMap<LongEntityID, Point3f>();
         // Create ForestToTumblerBridge to receive events
         var bridge = new ForestToTumblerBridge();
 
@@ -178,7 +209,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(2048.0f, 2048.0f, 2048.0f)
+            new Point3f(1000.0f, 1000.0f, 1000.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("Root")
@@ -198,6 +229,7 @@ class TetrahedralForestE2ETest {
             );
             spatialIndex.insert(entityId, position, (byte) 0, "Entity " + i);
             forest.trackEntityInsertion(rootId, entityId, position);
+            placed.put(entityId, position);
         }
 
         // 3. Trigger CUBIC_TO_TET subdivision manually
@@ -253,6 +285,8 @@ class TetrahedralForestE2ETest {
         assertTrue(leaves.stream().noneMatch(n -> n.getTreeId().equals(rootId)),
                   "Parent should not be in leaf list");
 
+        assertFindable(forest, placed);
+
         // Cleanup
         forest.shutdown();
     }
@@ -264,6 +298,7 @@ class TetrahedralForestE2ETest {
      */
     @Test
     void testCompleteWorkflow_TetToSubtetCascade() {
+        var placed = new LinkedHashMap<LongEntityID, Point3f>();
         // Create forest and bridge
         var bridge = new ForestToTumblerBridge();
         var forestConfig = ForestConfig.defaultConfig();
@@ -287,7 +322,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(2048.0f, 2048.0f, 2048.0f)
+            new Point3f(2000.0f, 2000.0f, 2000.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("CascadeRoot")
@@ -303,6 +338,7 @@ class TetrahedralForestE2ETest {
             var position = new Point3f(200.0f + i * 100.0f, 200.0f, 200.0f);
             spatialIndex.insert(entityId, position, (byte) 0, "FirstLevel " + i);
             forest.trackEntityInsertion(rootId, entityId, position);
+            placed.put(entityId, position);
         }
 
         forest.checkAndAdapt();
@@ -312,9 +348,11 @@ class TetrahedralForestE2ETest {
         // 3. Verify first subdivision: 6 tet children
         assertEquals(6, root.getChildTreeIds().size(), "Should have 6 tet children after first subdivision");
 
-        // 4. Add more entities to ONE specific tet child to trigger TET_TO_SUBTET
-        var targetTetId = root.getChildTreeIds().get(0);
+        // 4. Add more entities to ONE specific tet child to trigger TET_TO_SUBTET. The entities so far, at x > y = z, lie
+        // on the face of types 0 and 1 and are held by type 1; the new ones, at x = y > z, are type 1's as well
+        var targetTetId = root.getChildTreeIds().get(1);
         var targetTet = forest.getTree(targetTetId);
+        assertEquals(8, targetTet.getSpatialIndex().entityCount(), "type 1 holds the first entities");
         var tetIndex = targetTet.getSpatialIndex();
 
         // Add entities concentrated in this tet
@@ -323,6 +361,7 @@ class TetrahedralForestE2ETest {
             var position = new Point3f(100.0f + i * 10.0f, 100.0f + i * 10.0f, 100.0f);
             tetIndex.insert(entityId, position, (byte) 0, "SecondLevel " + i);
             forest.trackEntityInsertion(targetTetId, entityId, position);
+            placed.put(entityId, position);
         }
 
         // 5. Trigger second-level subdivision
@@ -360,6 +399,8 @@ class TetrahedralForestE2ETest {
         var level2Trees = forest.getTreesAtLevel(2);
         assertEquals(8, level2Trees.size(), "Should have 8 trees at level 2");
 
+        assertFindable(forest, placed);
+
         // Cleanup
         forest.shutdown();
     }
@@ -387,6 +428,7 @@ class TetrahedralForestE2ETest {
      */
     @Test
     void testCompleteWorkflow_MixedForest() {
+        var placed = new LinkedHashMap<LongEntityID, Point3f>();
         var bridge = new ForestToTumblerBridge();
         var forestConfig = ForestConfig.defaultConfig();
 
@@ -410,7 +452,7 @@ class TetrahedralForestE2ETest {
         var regionASpatialIndex = new Octree<>(idGenerator);
         var regionABounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(1024.0f, 1024.0f, 1024.0f)
+            new Point3f(1000.0f, 1000.0f, 1000.0f)
         );
         var regionAMetadata = TreeMetadata.builder()
             .name("RegionA")
@@ -426,13 +468,14 @@ class TetrahedralForestE2ETest {
             var position = spreadPosition(0.0f, i);
             regionASpatialIndex.insert(entityId, position, (byte) 0, "RegionA " + i);
             forest.trackEntityInsertion(regionAId, entityId, position);
+            placed.put(entityId, position);
         }
 
         // 2. Create second tree (region B)
         var regionBSpatialIndex = new Octree<>(idGenerator);
         var regionBBounds = new EntityBounds(
-            new Point3f(2048.0f, 2048.0f, 2048.0f),
-            new Point3f(3072.0f, 3072.0f, 3072.0f)
+            new Point3f(2000.0f, 2000.0f, 2000.0f),
+            new Point3f(3000.0f, 3000.0f, 3000.0f)
         );
         var regionBMetadata = TreeMetadata.builder()
             .name("RegionB")
@@ -445,9 +488,10 @@ class TetrahedralForestE2ETest {
         // Add entities to region B (need >7.5)
         for (int i = 0; i < 10; i++) {
             var entityId = idGenerator.generateID();
-            var position = spreadPosition(2048.0f, i);
+            var position = spreadPosition(2000.0f, i);
             regionBSpatialIndex.insert(entityId, position, (byte) 0, "RegionB " + i);
             forest.trackEntityInsertion(regionBId, entityId, position);
+            placed.put(entityId, position);
         }
 
         // 3. Trigger subdivisions
@@ -484,6 +528,8 @@ class TetrahedralForestE2ETest {
         // 8. Verify no cross-contamination between regions
         assertTrue(allLeaves.stream().allMatch(TreeNode::isLeaf), "All leaves should have isLeaf()=true");
 
+        assertFindable(forest, placed);
+
         // Cleanup
         forest.shutdown();
     }
@@ -495,6 +541,7 @@ class TetrahedralForestE2ETest {
      */
     @Test
     void testCompleteWorkflow_QueryFilteringWithHierarchy() {
+        var placed = new LinkedHashMap<LongEntityID, Point3f>();
         var bridge = new ForestToTumblerBridge();
         var forestConfig = ForestConfig.defaultConfig();
         var adaptationConfig = AdaptiveForest.AdaptationConfig.builder()
@@ -517,7 +564,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(1024.0f, 1024.0f, 1024.0f)
+            new Point3f(1000.0f, 1000.0f, 1000.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("QueryRoot")
@@ -533,6 +580,7 @@ class TetrahedralForestE2ETest {
             var position = new Point3f(200.0f + i * 50.0f, 200.0f, 200.0f);
             spatialIndex.insert(entityId, position, (byte) 0, "Query " + i);
             forest.trackEntityInsertion(rootId, entityId, position);
+            placed.put(entityId, position);
         }
 
         forest.checkAndAdapt();
@@ -566,6 +614,8 @@ class TetrahedralForestE2ETest {
         assertTrue(leavesUnderRoot.stream().allMatch(TreeNode::isLeaf),
                   "All leaves should have isLeaf() = true");
 
+        assertFindable(forest, placed);
+
         // Cleanup
         forest.shutdown();
     }
@@ -578,6 +628,7 @@ class TetrahedralForestE2ETest {
      */
     @Test
     void testEntityMovementAcrossSubdividedTrees() {
+        var placed = new LinkedHashMap<LongEntityID, Point3f>();
         var bridge = new ForestToTumblerBridge();
         var forestConfig = ForestConfig.defaultConfig();
         var adaptationConfig = AdaptiveForest.AdaptationConfig.builder()
@@ -600,7 +651,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(512.0f, 512.0f, 512.0f)
+            new Point3f(500.0f, 500.0f, 500.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("EntityRoot")
@@ -625,6 +676,7 @@ class TetrahedralForestE2ETest {
             entityPositions.add(position);
             spatialIndex.insert(entityId, position, (byte) 0, "Entity " + i);
             forest.trackEntityInsertion(rootId, entityId, position);
+            placed.put(entityId, position);
         }
 
         // 3. Trigger subdivision
@@ -675,6 +727,8 @@ class TetrahedralForestE2ETest {
             assertTrue(aabb.getMaxZ() > aabb.getMinZ(), "AABB should have positive Z extent");
         }
 
+        assertFindable(forest, placed);
+
         // Cleanup
         forest.shutdown();
     }
@@ -689,6 +743,7 @@ class TetrahedralForestE2ETest {
      */
     @Test
     void testGhostLayerWithTetrahedralForest() {
+        var placed = new LinkedHashMap<LongEntityID, Point3f>();
         var bridge = new ForestToTumblerBridge();
 
         var forestConfig = ForestConfig.builder()
@@ -714,7 +769,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(512.0f, 512.0f, 512.0f)
+            new Point3f(400.0f, 400.0f, 400.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("GhostRoot")
@@ -730,6 +785,7 @@ class TetrahedralForestE2ETest {
             var position = new Point3f(100.0f + i * 20.0f, 100.0f, 100.0f);
             spatialIndex.insert(entityId, position, (byte) 0, "Ghost " + i);
             forest.trackEntityInsertion(rootId, entityId, position);
+            placed.put(entityId, position);
         }
 
         // 3. Trigger subdivision
@@ -759,6 +815,8 @@ class TetrahedralForestE2ETest {
             assertValidGhostAABB(tetBounds, "Case A child (6-tet subdivision)");
         }
 
+        assertFindable(forest, placed);
+
         // Cleanup
         forest.shutdown();
     }
@@ -773,6 +831,7 @@ class TetrahedralForestE2ETest {
      */
     @Test
     void testDistributedTwoServer() {
+        var placed = new LinkedHashMap<LongEntityID, Point3f>();
         // Create bridge with round-robin mock server assignment
         var bridge = new ForestToTumblerBridge();
 
@@ -797,7 +856,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(1024.0f, 1024.0f, 1024.0f)
+            new Point3f(600.0f, 600.0f, 600.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("DistRoot")
@@ -816,6 +875,7 @@ class TetrahedralForestE2ETest {
             var position = new Point3f(150.0f + i * 40.0f, 150.0f, 150.0f);
             spatialIndex.insert(entityId, position, (byte) 0, "Dist " + i);
             forest.trackEntityInsertion(rootId, entityId, position);
+            placed.put(entityId, position);
         }
 
         // 3. Trigger subdivision
@@ -870,8 +930,8 @@ class TetrahedralForestE2ETest {
         // 9. Verify round-robin pattern: create second root, should get different server
         var spatialIndex2 = new Octree<>(idGenerator);
         var rootBounds2 = new EntityBounds(
-            new Point3f(1024.0f, 1024.0f, 1024.0f),
-            new Point3f(2048.0f, 2048.0f, 2048.0f)
+            new Point3f(1000.0f, 1000.0f, 1000.0f),
+            new Point3f(1600.0f, 1600.0f, 1600.0f)
         );
         var metadata2 = TreeMetadata.builder()
             .name("DistRoot2")
@@ -887,6 +947,7 @@ class TetrahedralForestE2ETest {
             var position = new Point3f(1100.0f + i * 40.0f, 1100.0f, 1100.0f);
             spatialIndex2.insert(entityId, position, (byte) 0, "Dist2 " + i);
             forest.trackEntityInsertion(rootId2, entityId, position);
+            placed.put(entityId, position);
         }
 
         // Trigger second subdivision
@@ -898,6 +959,8 @@ class TetrahedralForestE2ETest {
         assertNotNull(rootServer2, "Second root should have server assignment after subdivision");
         assertNotEquals(rootServer, rootServer2,
                        "Round-robin should assign different servers to independent roots");
+
+        assertFindable(forest, placed);
 
         // Cleanup
         forest.shutdown();
@@ -912,6 +975,7 @@ class TetrahedralForestE2ETest {
      */
     @Test
     void testNoSubdivisionBelowThreshold() {
+        var placed = new LinkedHashMap<LongEntityID, Point3f>();
         var bridge = new ForestToTumblerBridge();
         var forestConfig = ForestConfig.defaultConfig();
 
@@ -952,6 +1016,7 @@ class TetrahedralForestE2ETest {
             var position = new Point3f(200.0f + i * 50.0f, 200.0f, 200.0f);
             spatialIndex.insert(entityId, position, (byte) 0, "NoSub " + i);
             forest.trackEntityInsertion(rootId, entityId, position);
+            placed.put(entityId, position);
         }
 
         // 3. Trigger adaptation check
@@ -980,6 +1045,8 @@ class TetrahedralForestE2ETest {
         assertEquals(1, bridge.getAllAssignments().size(),
                      "only the root is assigned — no subdivision children");
 
+        assertFindable(forest, placed);
+
         // Cleanup
         forest.shutdown();
     }
@@ -995,6 +1062,7 @@ class TetrahedralForestE2ETest {
      */
     @Test
     void testGhostLayerWithBeySubdivision() {
+        var placed = new LinkedHashMap<LongEntityID, Point3f>();
         var bridge = new ForestToTumblerBridge();
 
         var forestConfig = ForestConfig.builder()
@@ -1020,7 +1088,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(512.0f, 512.0f, 512.0f)
+            new Point3f(400.0f, 400.0f, 400.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("BeyGhostRoot")
@@ -1038,6 +1106,7 @@ class TetrahedralForestE2ETest {
             var position = new Point3f(100.0f + i * 20.0f, 100.0f, 100.0f);
             spatialIndex.insert(entityId, position, (byte) 0, "CaseA " + i);
             forest.trackEntityInsertion(rootId, entityId, position);
+            placed.put(entityId, position);
         }
 
         // 3. Trigger Case A subdivision (cubic → 6 tets)
@@ -1062,6 +1131,7 @@ class TetrahedralForestE2ETest {
             var position = new Point3f(50.0f + i * 5.0f, 50.0f, 50.0f);
             childIndex.insert(entityId, position, (byte) 0, "CaseB " + i);
             forest.trackEntityInsertion(firstChildId, entityId, position);
+            placed.put(entityId, position);
         }
 
         // 6. Trigger Case B subdivision (tet → 8 subtets via Bey)
@@ -1083,6 +1153,8 @@ class TetrahedralForestE2ETest {
             var tetBounds = (TetrahedralBounds) grandchild.getTreeBounds();
             assertValidGhostAABB(tetBounds, "Case B grandchild (8-tet Bey subdivision)");
         }
+
+        assertFindable(forest, placed);
 
         // Cleanup
         forest.shutdown();

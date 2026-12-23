@@ -1,12 +1,12 @@
 # Tetrahedral Hierarchical Forest
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-23
 **Status**: Active
 **Owner**: Project Maintainers
 
 ## Overview
 
-`AdaptiveForest` (lucien/src/main/java/com/hellblazer/luciferase/lucien/forest/AdaptiveForest.java) can split a tree in two ways. A cubic region splits into six tetrahedra. A tetrahedral region splits into eight Bey children. Each split records the parent-child links, so the forest holds a subdivision hierarchy that can be walked. Each split also emits a `ForestEvent`, which a listener can use to assign servers. The design was written for epic Luciferase-dlm7 (2026-02-12).
+`AdaptiveForest` (lucien/src/main/java/com/hellblazer/luciferase/lucien/forest/AdaptiveForest.java) can split a tree in two ways. A box splits into six tetrahedra. A tetrahedral region splits into eight Bey children. Each split records the parent-child links, so the forest holds a subdivision hierarchy that can be walked. Each split also emits a `ForestEvent`, which a listener can use to assign servers. The design was written for epic Luciferase-dlm7 (2026-02-12).
 
 The hierarchy is a spatial partition. Each child covers a part of its parent's region at the same geometry, and no child is a simplified copy of the parent.
 
@@ -15,22 +15,36 @@ The hierarchy is a spatial partition. Each child covers a part of its parent's r
 `TreeBounds` (forest/TreeBounds.java) is a sealed interface with two records:
 
 - `CubicBounds(EntityBounds bounds)` wraps an axis-aligned box.
-- `TetrahedralBounds(Tet tet)` wraps a tetrahedron.
+- `TetrahedralBounds(v0, v1, v2, v3, domain)` holds a tetrahedron by its four vertices, as doubles, and the box it was cut from.
 
-Both implement `containsPoint(float x, float y, float z)`, `toAABB()` and `volume()`. `toAABB()` gives the box used for ghost-layer broad-phase tests. `TetrahedralBounds.containsPoint` uses `Tet.contains12DOP`, so it is exact. `TetrahedralBounds.centroid()` is the average of the four vertices, not the cube-centre formula.
+Both implement `containsPoint(float x, float y, float z)`, `toAABB()` and `volume()`. `toAABB()` gives the box used for ghost-layer broad-phase tests. `TetrahedralBounds.centroid()` is the average of the four vertices, not the cube-centre formula.
+
+### The six tetrahedra of a box
+
+A cube is tiled by six Kuhn tetrahedra, one for each order of the three coordinates. The affine map from the unit cube onto any axis-aligned box carries them to six tetrahedra that tile the box, and midpoint subdivision survives the map. `TetrahedralBounds.ofBox(box)` returns the six in the order of the tetrahedron types 0 to 5; a box does not have to be a cell of the tetrahedral grid, and its coordinates may be negative. On a grid cell the six are that cell's `Tet`s, and `subdivide()` returns the cell's Bey children.
+
+The vertices run from the low corner to the high one, so `v0 <= v1 <= v2 <= v3` in every coordinate.
+
+### Containment
+
+`containsPoint` is exact: it takes the sign of each face's determinant, in double arithmetic when the sign is certain and in `BigDecimal` otherwise. It partitions: each point of the closed box is held by exactly one of the six, and each point of a tetrahedron by exactly one of its eight children. A point on a shared face, edge or vertex is decided as if it were moved by an infinitesimal step, the same for every tetrahedron of the box: towards increasing coordinates, except in a coordinate where it lies on the box's high face, and by far more in x than in y, and in y than in z.
 
 ## Subdivision
 
 `subdivideTetrahedral` (AdaptiveForest.java) pattern-matches on the tree's `TreeBounds`:
 
-- `CubicBounds` goes to `subdivideCubicToTets`. The bounds are snapped to a grid cell whose level is one deeper than the cube's own level. Six children are created, one for each Tet type 0 to 5, all with the same anchor. Entities are assigned to the first child, in child order, whose `containsPoint` is true. An entity that no child contains goes to the child with the nearest centroid.
-- `TetrahedralBounds` goes to `subdivideTetToSubTets`. `BeySubdivision.subdivide(Tet)` returns eight child tetrahedra, and each becomes a child tree.
+- `CubicBounds` goes to `subdivideCubicToTets`, which makes six children from `TetrahedralBounds.ofBox`.
+- `TetrahedralBounds` goes to `subdivideTetToSubTets`, which makes eight children from `TetrahedralBounds.subdivide()`.
 
-Two fallbacks send the split to `subdivideOctant` instead. The first is a cubic region with a negative minimum coordinate, since the Tetree requires non-negative coordinates. The second is a cube size with no valid Tetree level.
+Each entity goes to the child that holds its position. An entity whose position is outside the split region goes to the child with the nearest centroid, and that child's global bounds grow to include the position, so forest queries still reach it.
+
+A tree with no `TreeBounds` is split into octants.
 
 A tree is split at most once. `TreeNode.tryMarkSubdivided()` is a compare-and-set on an `AtomicBoolean`, and a split that loses the race returns without doing anything.
 
-Starting from a cube, the first split is cubic-to-tetrahedra. Every later split of a child is tetrahedral-to-Bey.
+Starting from a box, the first split is box-to-tetrahedra. Every later split of a child is tetrahedral-to-Bey.
+
+Each child has its own index, an `Octree` for a box and a `Tetree` for a tetrahedron. The child index covers the whole coordinate domain; redistributed entities are inserted at level 0, and the level 0 node of either index is the whole root cube, so range, ray, frustum and nearest neighbour queries reach them. The indexes take only non-negative coordinates.
 
 ## Hierarchy
 
@@ -95,22 +109,25 @@ Split guards use `AtomicBoolean`. Fields that are read across threads are `volat
 
 ## Known limitations
 
-- Negative coordinates fall back to octant splits, as described above.
+- Vertices are exact while the midpoints fit a double. A midpoint that had to be rounded is still shared bit for bit by the tetrahedra around it.
 - `DensityRegion.bounds` is a `final` field captured when the tree is added. If the bounds change after `addTree`, the density region keeps the old volume, which skews `considerSubdivision`. Set the bounds before calling `addTree`.
 - `TetrahedralForestE2ETest` covers the end-to-end path. This document does not record its current pass state.
 - Benchmarks: `SubdivisionPerformanceBenchmark` is in lucien/src/test/java/com/hellblazer/luciferase/lucien/forest/. Figures are not kept in this file; see `PERFORMANCE_METRICS_MASTER.md`.
 
 ## Tests
 
-Counts are `@Test` annotations in each file, taken 2026-12-16. This is not a pass count.
+Counts are test methods in each file, taken 2026-12-23. This is not a pass count.
 
-| Test class | `@Test` count | Covers |
-|------------|---------------|--------|
+| Test class | Methods | Covers |
+|------------|---------|--------|
+| `TetrahedralBoundsPartitionTest` | 4 | the six tetrahedra of a box and their children partition it |
 | `TetrahedralSubdivisionForestTest` | 30 | bounds, both split paths, redistribution, cascade |
+| `AdaptiveForestSubdivisionTest` | 7 | no entity is lost to a split |
+| `AdaptiveForestQueryCompletenessTest` | 1, over every strategy | queries find every entity after splits and merges |
 | `HierarchyNavigationForestTest` | 15 | parent and child links, navigation, queries, the split guard |
 | `ForestTumblerBridgeTest` | 8 | events, listeners, server assignment |
-| `TetrahedralForestE2ETest` | not counted | end-to-end path |
-| `AdaptiveForestEventEmissionTest` | not counted | event emission |
+| `TetrahedralForestE2ETest` | 9 | end-to-end path |
+| `AdaptiveForestEventEmissionTest` | 6 | event emission |
 
 All are in lucien/src/test/java/com/hellblazer/luciferase/lucien/forest/. The Tet geometry is tested in the tetree package; see `S0_S5_TETRAHEDRAL_SUBDIVISION.md`.
 

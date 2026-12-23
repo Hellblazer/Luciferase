@@ -462,22 +462,22 @@ public class AdaptiveForestTest {
     /** A tree with no tree bounds cannot be cut into tetrahedra; it is cut into octants instead. */
     @Test
     void tetrahedralSubdivisionOfATreeWithoutBoundsFallsBackToOctants() throws Exception {
-        assertSubdividedIntoOctants(null);
+        assertSubdividedInto(8, null);
     }
 
-    /** Tetrahedra have no negative coordinates, so bounds that reach below zero are cut into octants. */
+    /** The six tetrahedra of a box tile it whatever its sign. */
     @Test
-    void tetrahedralSubdivisionOfBoundsBelowZeroFallsBackToOctants() throws Exception {
-        assertSubdividedIntoOctants(new EntityBounds(new Point3f(-10, 0, 0), new Point3f(54, 64, 64)));
+    void tetrahedralSubdivisionOfBoundsBelowZeroMakesSixTetrahedra() throws Exception {
+        assertSubdividedInto(6, new EntityBounds(new Point3f(-10, 0, 0), new Point3f(54, 64, 64)));
     }
 
-    /** No tetrahedral level has a cell wider than the root's, 2^21, so bounds wider than that have no level. */
+    /** And whatever its size: a box need not fit the tetrahedral grid's domain. */
     @Test
-    void tetrahedralSubdivisionOfBoundsWiderThanTheDomainFallsBackToOctants() throws Exception {
-        assertSubdividedIntoOctants(new EntityBounds(new Point3f(0, 0, 0), new Point3f(3_000_000, 64, 64)));
+    void tetrahedralSubdivisionOfBoundsWiderThanTheDomainMakesSixTetrahedra() throws Exception {
+        assertSubdividedInto(6, new EntityBounds(new Point3f(0, 0, 0), new Point3f(3_000_000, 64, 64)));
     }
 
-    private void assertSubdividedIntoOctants(EntityBounds bounds) throws Exception {
+    private void assertSubdividedInto(int children, EntityBounds bounds) throws Exception {
         var config = AdaptiveForest.AdaptationConfig.builder()
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
             .build();
@@ -495,7 +495,7 @@ public class AdaptiveForestTest {
 
             step.invoke(forest, parent);
 
-            assertEquals(9, forest.getTreeCount(), "the parent and its eight octants");
+            assertEquals(1 + children, forest.getTreeCount(), "the parent and its children");
         } finally {
             forest.shutdown();
         }

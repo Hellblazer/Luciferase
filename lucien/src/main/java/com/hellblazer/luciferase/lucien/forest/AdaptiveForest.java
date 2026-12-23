@@ -29,8 +29,6 @@ import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
-import com.hellblazer.luciferase.lucien.tetree.Tet;
-import com.hellblazer.luciferase.lucien.tetree.BeySubdivision;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -82,7 +80,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             BINARY_Z,    // Binary split along Z axis
             ADAPTIVE,    // Choose split axis based on entity distribution
             K_MEANS,     // Use k-means clustering for subdivision
-            TETRAHEDRAL  // tetree grid cell→6 S0-S5 tets, other cubic bounds→8 octants, tet→8 Bey children
+            TETRAHEDRAL  // cubic bounds→6 tetrahedra of the box, tetrahedron→8 Bey children
         }
         
         private AdaptationConfig(Builder builder) {
@@ -905,7 +903,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * Subdivide tree using dual-path tetrahedral strategy (Phase 1).
      *
      * Dispatches based on parent TreeBounds type:
-     * - CubicBounds parent → 6 S0-S5 characteristic tetrahedra (Case A)
+     * - CubicBounds parent → 6 Kuhn tetrahedra of the box (Case A)
      * - TetrahedralBounds parent → 8 Bey subdivision children (Case B)
      *
      * CRITICAL: Uses pattern matching on TreeBounds sealed interface to ensure
@@ -936,11 +934,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
 
     /**
-     * Case A: Subdivide cubic bounds into 6 S0-S5 characteristic tetrahedra.
-     *
-     * The six tetrahedra of a grid cell tile that cell, so this applies only to bounds that are one: the children have
-     * the cell's anchor and level, one per type 0-5. Other bounds have no such tiling in the tetrahedral grid and are
-     * split into octants; tetrahedra that did not cover them left entities in children that did not contain them.
+     * Case A: Subdivide cubic bounds into the six Kuhn tetrahedra of the box, in the order of the tetrahedron types.
+     * They tile any axis-aligned box.
      *
      * @param parentTree the parent tree with cubic bounds
      * @param region the density region
@@ -949,41 +944,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     private void subdivideCubicToTets(TreeNode<Key, ID, Content> parentTree,
                                        DensityRegion region,
                                        CubicBounds cubicBounds) {
-        var aabb = cubicBounds.bounds();
-        byte tetLevel = gridCellLevel(aabb);
-        if (tetLevel < 0) {
-            log.debug("Bounds of tree {} are not a tetree grid cell, splitting into octants",
-                      parentTree.getTreeId());
-            splitIntoOctants(parentTree, region);
-            return;
-        }
-        int anchorX = (int) aabb.getMinX();
-        int anchorY = (int) aabb.getMinY();
-        int anchorZ = (int) aabb.getMinZ();
-
-        // 4. Create 6 child trees (one per S0-S5 type)
-        var childTrees = new ArrayList<TreeNode<Key, ID, Content>>(6);
-        var childBounds = new ArrayList<TetrahedralBounds>(6);
-
-        for (byte type = 0; type < 6; type++) {
-            var tet = tetLevel == 0 ? Tet.rootTetrahedron(type) : new Tet(anchorX, anchorY, anchorZ, tetLevel, type);
-            var tetBounds = new TetrahedralBounds(tet);
-            var childTree = createChildTreeWithBounds(parentTree, tetBounds, type);
-            childTrees.add(childTree);
-            childBounds.add(tetBounds);
-        }
-
-        // 5. Redistribute entities using containsPoint, first-match-wins
-        redistributeEntitiesTetrahedral(parentTree, childTrees, childBounds, region);
-
-        // 6. Establish hierarchy (Phase 2 - preserve parent)
-        establishHierarchy(parentTree, childTrees);
+        subdivideInto(parentTree, region, TetrahedralBounds.ofBox(cubicBounds.bounds()));
     }
 
     /**
-     * Case B: Subdivide tetrahedral bounds into 8 Bey subdivision children.
-     *
-     * Uses Bey subdivision to create 8 smaller tetrahedra from the parent tet.
+     * Case B: Subdivide tetrahedral bounds into its 8 Bey subdivision children.
      *
      * @param parentTree the parent tree with tetrahedral bounds
      * @param region the density region
@@ -992,27 +957,19 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     private void subdivideTetToSubTets(TreeNode<Key, ID, Content> parentTree,
                                         DensityRegion region,
                                         TetrahedralBounds tetBounds) {
-        var parentTet = tetBounds.tet();
+        subdivideInto(parentTree, region, tetBounds.subdivide());
+    }
 
-        // 1. Bey subdivision: 8 children
-        Tet[] beyChildren = BeySubdivision.subdivide(parentTet);
-
-        // 2. Create 8 child trees
-        var childTrees = new ArrayList<TreeNode<Key, ID, Content>>(8);
-        var childBounds = new ArrayList<TetrahedralBounds>(8);
-
-        for (int i = 0; i < 8; i++) {
-            var childTet = beyChildren[i];
-            var childTetBounds = new TetrahedralBounds(childTet);
-            var childTree = createChildTreeWithBounds(parentTree, childTetBounds, i);
-            childTrees.add(childTree);
-            childBounds.add(childTetBounds);
+    private void subdivideInto(TreeNode<Key, ID, Content> parentTree, DensityRegion region,
+                               List<TetrahedralBounds> childBounds) {
+        var childTrees = new ArrayList<TreeNode<Key, ID, Content>>(childBounds.size());
+        for (int i = 0; i < childBounds.size(); i++) {
+            childTrees.add(createChildTreeWithBounds(parentTree, childBounds.get(i), i));
         }
 
-        // 3. Redistribute entities, first-match-wins
+        // Each entity goes to the child that holds its position
         redistributeEntitiesTetrahedral(parentTree, childTrees, childBounds, region);
 
-        // 4. Establish hierarchy (Phase 2 - preserve parent)
         establishHierarchy(parentTree, childTrees);
     }
 
@@ -1083,10 +1040,10 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
 
     /**
-     * Redistribute entities from parent to tetrahedral children using first-match-wins.
+     * Redistribute entities from parent to tetrahedral children.
      *
-     * Entities on boundaries are assigned to the first child that contains them.
-     * Orphaned entities (not contained by any child) are assigned to nearest centroid.
+     * Each entity inside the parent region is held by exactly one child, faces included.
+     * Entities outside the parent region are assigned to the nearest centroid.
      *
      * @param parentTree the parent tree
      * @param childTrees the child trees
@@ -1107,7 +1064,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             var position = entry.getValue();
             boolean assigned = false;
 
-            // First-match-wins: iterate children in index order
             for (int i = 0; i < childBounds.size(); i++) {
                 if (childBounds.get(i).containsPoint(position.x, position.y, position.z)) {
                     assignEntityToChild(parentIndex, entityId, position, childTrees.get(i));
@@ -1116,7 +1072,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 }
             }
 
-            // Fallback: nearest centroid for boundary edge cases
+            // Fallback for an entity outside the region: nearest centroid
             if (!assigned) {
                 orphanCount.incrementAndGet();
                 var nearestIdx = findNearestTetCentroid(position, childBounds);
@@ -1128,7 +1084,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         }
 
         if (orphanCount.get() > 0) {
-            log.debug("Assigned {} boundary entities to nearest centroid", orphanCount.get());
+            log.debug("Assigned {} entities outside the region to the nearest centroid", orphanCount.get());
         }
     }
 
@@ -1182,25 +1138,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         }
     }
 
-    /**
-     * The level of the tetree grid cell that {@code box} is, or -1 when it is not one: a cube of side
-     * 2^(21 - level), at least 2, inside the root cube, with each origin coordinate a multiple of the side.
-     */
-    private static byte gridCellLevel(EntityBounds box) {
-        float width = box.getMaxX() - box.getMinX();
-        int side = (int) width;
-        int rootSide = Constants.lengthAtLevel((byte) 0);
-        if (width != side || side < 2 || side > rootSide || Integer.bitCount(side) != 1
-        || box.getMaxY() - box.getMinY() != width || box.getMaxZ() - box.getMinZ() != width) {
-            return -1;
-        }
-        for (float origin : new float[] { box.getMinX(), box.getMinY(), box.getMinZ() }) {
-            if (origin < 0 || origin % side != 0 || origin + side > rootSide) {
-                return -1;
-            }
-        }
-        return (byte) (MortonCurve.MAX_REFINEMENT_LEVEL - Integer.numberOfTrailingZeros(side));
-    }
     
     /**
      * Simple k-means clustering implementation

@@ -6,13 +6,11 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
-import com.hellblazer.luciferase.lucien.tetree.Tet;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
-import javax.vecmath.Point3i;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -80,7 +78,7 @@ class AdaptiveForestSubdivisionTest {
     void aSecondSplitKeepsEveryEntityFindable() {
         var random = new Random(7);
         var lost = new ArrayList<String>();
-        for (var box : List.of(cube(0, 1024), cube(4096, 4096), cube(0, 1500))) {
+        for (var box : List.of(cube(0, 1024), cube(4096, 4096), cube(0, 1000), cube(0, 1500))) {
             var forest = forest(5);
             var root = tree(forest, box);
             var entities = fill(forest, root, box, 400, random);
@@ -97,24 +95,24 @@ class AdaptiveForestSubdivisionTest {
         assertEquals(0, lost.size(), () -> lost.size() + " entities lost, first " + lost.getFirst());
     }
 
-    /** A box that is one cell of the tetrahedral grid is tiled by the six tetrahedra of that cell, at its level. */
+    /** A box of any shape, position and sign is split into its own six tetrahedra, never into octants. */
     @Test
-    void aCellSplitsIntoItsOwnSixTetrahedra() {
-        var box = new EntityBounds(new Point3f(1024, 2048, 3072), new Point3f(2048, 3072, 4096));
-        var forest = forest(5);
-        var root = tree(forest, box);
-        fill(forest, root, box, 40, new Random(3));
-        forest.checkAndAdapt();
+    void everyBoxSplitsIntoItsOwnSixTetrahedra() {
+        for (var box : List.of(cube(0, 100), cube(0, 1000), cube(1024, 1024),
+                               new EntityBounds(new Point3f(0.5f, 7, 3), new Point3f(900.5f, 19, 4003)),
+                               new EntityBounds(new Point3f(-50, -50, -50), new Point3f(50, 50, 50)))) {
+            var forest = forest(5);
+            var root = tree(forest, box);
+            fill(forest, root, new EntityBounds(new Point3f(1, 1, 1), new Point3f(40, 40, 40)), 40, new Random(3));
 
-        var tets = root.getChildTreeIds()
-                       .stream()
-                       .map(id -> assertInstanceOf(TetrahedralBounds.class, forest.getTree(id).getTreeBounds()).tet())
-                       .toList();
-        var expected = new ArrayList<Tet>();
-        for (byte type = 0; type < 6; type++) {
-            expected.add(new Tet(1024, 2048, 3072, (byte) 11, type)); // side 2^(21 - 11)
+            forest.checkAndAdapt();
+
+            var tets = root.getChildTreeIds()
+                           .stream()
+                           .map(id -> assertInstanceOf(TetrahedralBounds.class, forest.getTree(id).getTreeBounds()))
+                           .toList();
+            assertEquals(TetrahedralBounds.ofBox(box), tets, "over " + box);
         }
-        assertEquals(expected, tets);
     }
 
     @Test
@@ -301,33 +299,29 @@ class AdaptiveForestSubdivisionTest {
             if (holders.size() != 1) {
                 lost.add(p + " is held by " + holders.size() + " trees at its position");
             } else if (holders.getFirst().getTreeBounds() instanceof TetrahedralBounds bounds && !p.equals(OUTSIDE)
-            && !inside(bounds.tet(), p)) {
-                lost.add(p + " is outside " + bounds.tet() + " which holds it");
+            && !inside(bounds, p)) {
+                lost.add(p + " is outside " + bounds + " which holds it");
             }
         });
         return lost;
     }
 
-    /** Barycentric containment from the four vertices, independent of the tetree's own containment test. */
-    private static boolean inside(Tet tet, Point3f p) {
-        var v = tet.coordinates();
-        var whole = volume(v[0], v[1], v[2], v[3]);
-        var at = new Point3i[] { v[0], v[1], v[2], v[3] };
+    /** Barycentric containment from the four vertices, independent of the bounds' own containment test. */
+    private static boolean inside(TetrahedralBounds tet, Point3f p) {
+        var at = tet.vertices();
+        var corners = new double[4][];
+        for (int k = 0; k < 4; k++) {
+            corners[k] = new double[] { at[k].x, at[k].y, at[k].z };
+        }
+        var whole = determinant(corners);
         for (int i = 0; i < 4; i++) {
-            var opposite = new double[4][];
-            for (int k = 0; k < 4; k++) {
-                opposite[k] = k == i ? new double[] { p.x, p.y, p.z } : new double[] { at[k].x, at[k].y, at[k].z };
-            }
+            var opposite = corners.clone();
+            opposite[i] = new double[] { p.x, p.y, p.z };
             if (determinant(opposite) * whole < -1e-6 * whole * whole) {
                 return false;
             }
         }
         return true;
-    }
-
-    private static double volume(Point3i a, Point3i b, Point3i c, Point3i d) {
-        return determinant(new double[][] { { a.x, a.y, a.z }, { b.x, b.y, b.z }, { c.x, c.y, c.z },
-                                            { d.x, d.y, d.z } });
     }
 
     private static double determinant(double[][] p) {
