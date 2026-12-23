@@ -3,6 +3,7 @@ package com.hellblazer.luciferase.lucien.forest;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
+import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -212,6 +213,7 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
     private final LoadBalancerConfig config;
     private final ReadWriteLock lock = new ReentrantReadWriteLock();
     private volatile Clock clock = Clock.system();
+    private final Clock metricsClock = new DelegatingClock(() -> clock);
 
     public ForestLoadBalancer() {
         this(new LoadBalancerConfig());
@@ -222,7 +224,7 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
     }
 
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
     }
 
     /**
@@ -232,7 +234,7 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
         lock.writeLock().lock();
         try {
             trees.forEach((treeId, tree) -> {
-                var metrics = treeMetrics.computeIfAbsent(treeId, k -> new TreeLoadMetrics(clock));
+                var metrics = treeMetrics.computeIfAbsent(treeId, k -> new TreeLoadMetrics(metricsClock));
                 metrics.updateEntityCount(tree.entityCount());
                 // Memory usage estimation (simplified - in practice would use more sophisticated measurement)
                 metrics.updateMemoryUsage(tree.entityCount() * 1024L); // Rough estimate

@@ -188,6 +188,7 @@ public class MultiBubbleSimulation implements AutoCloseable {
      */
     public void setClock(Clock clock) {
         this.executionEngine.setClock(clock);
+        this.gridOrchestrator.getGhostSyncAdapter().setClock(clock);
     }
 
     /**

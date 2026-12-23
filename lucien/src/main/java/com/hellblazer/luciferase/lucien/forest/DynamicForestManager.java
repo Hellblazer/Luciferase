@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -27,7 +28,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
-import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -338,6 +338,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     // Strategies
     private volatile SplitStrategy<Key, ID, Content> splitStrategy;
     private volatile MergeStrategy<Key, ID, Content> mergeStrategy;
+    private final Clock clock;
     
     // Monitoring and control
     private final ScheduledExecutorService scheduler;
@@ -358,16 +359,28 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         private long lastSplitTime;
         private long lastMergeTime;
         private int entitiesMigrated;
+        private final Clock clock;
+
+        public TreeOperationStats() {
+            this(Clock.system());
+        }
+
+        /**
+         * @param clock time source for the last split and merge times
+         */
+        public TreeOperationStats(Clock clock) {
+            this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+        }
         
         public synchronized void recordSplit(int entitiesMigrated) {
             this.splitCount++;
-            this.lastSplitTime = System.currentTimeMillis();
+            this.lastSplitTime = clock.currentTimeMillis();
             this.entitiesMigrated += entitiesMigrated;
         }
         
         public synchronized void recordMerge(int entitiesMigrated) {
             this.mergeCount++;
-            this.lastMergeTime = System.currentTimeMillis();
+            this.lastMergeTime = clock.currentTimeMillis();
             this.entitiesMigrated += entitiesMigrated;
         }
         
@@ -392,6 +405,21 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     public DynamicForestManager(Forest<Key, ID, Content> forest,
                                ForestEntityManager<Key, ID, Content> entityManager,
                                Supplier<AbstractSpatialIndex<Key, ID, Content>> treeFactory) {
+        this(forest, entityManager, treeFactory, Objects.requireNonNull(forest).clock());
+    }
+
+    /**
+     * Create a dynamic forest manager with its own time source. The three-argument constructor uses the forest's clock.
+     *
+     * @param forest        the forest to manage
+     * @param entityManager the entity manager
+     * @param treeFactory   factory for creating new trees
+     * @param clock         time source for tree creation and operation statistics
+     */
+    public DynamicForestManager(Forest<Key, ID, Content> forest,
+                               ForestEntityManager<Key, ID, Content> entityManager,
+                               Supplier<AbstractSpatialIndex<Key, ID, Content>> treeFactory, Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.forest = Objects.requireNonNull(forest);
         this.entityManager = Objects.requireNonNull(entityManager);
         this.treeFactory = Objects.requireNonNull(treeFactory);
@@ -436,7 +464,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         var metadata = TreeMetadata.builder()
             .name(name != null ? name : "dynamic_tree")
             .treeType(treeType)
-            .creationTimestamp(Instant.now())
+            .clock(clock)
             .property("dynamic", true)
             .property("initialBounds", bounds)
             .build();
@@ -1007,7 +1035,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     private TreeOperationStats getOrCreateStats(String treeId) {
         statsLock.writeLock().lock();
         try {
-            return operationStats.computeIfAbsent(treeId, k -> new TreeOperationStats());
+            return operationStats.computeIfAbsent(treeId, k -> new TreeOperationStats(clock));
         } finally {
             statsLock.writeLock().unlock();
         }

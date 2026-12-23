@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest.ghost;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialIndexCore;
@@ -74,6 +75,7 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
     private final SpatialIndexCore<Key, ID, Content> core;
     private final KnnProvider<Key, ID>               knnProvider;
     private final SpatialIndex<Key, ID, Content>     facade;
+    private final Clock                              clock; // handed to the distributed ghost manager
 
     private GhostType                                            ghostType        = GhostType.NONE;
     private GhostAlgorithm                                       ghostAlgorithm   = GhostAlgorithm.MINIMAL;
@@ -95,6 +97,16 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
      */
     public GhostCoordinator(SpatialIndexCore<Key, ID, Content> core, KnnProvider<Key, ID> knnProvider,
                             SpatialIndex<Key, ID, Content> facade) {
+        this(core, knnProvider, facade, Clock.system());
+    }
+
+    /**
+     * As {@link #GhostCoordinator(SpatialIndexCore, KnnProvider, SpatialIndex)}, with the time source of the
+     * distributed ghost manager's sync interval.
+     */
+    public GhostCoordinator(SpatialIndexCore<Key, ID, Content> core, KnnProvider<Key, ID> knnProvider,
+                            SpatialIndex<Key, ID, Content> facade, Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.core = core;
         this.knnProvider = knnProvider;
         this.facade = facade;
@@ -349,6 +361,7 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
             this.currentRank = currentRank;
             ghostBoundaryDetector.setCurrentRank(currentRank);
             this.distributedGhostManager = new DistributedGhostManager<>(facade, ghostChannel, ghostBoundaryDetector);
+            this.distributedGhostManager.setClock(clock);
             log.info("Distributed ghost management enabled for rank {} tree {}", currentRank, treeId);
         } finally {
             core.lock().writeLock().unlock();

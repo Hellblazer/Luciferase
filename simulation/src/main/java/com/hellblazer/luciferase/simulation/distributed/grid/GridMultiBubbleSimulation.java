@@ -194,7 +194,8 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
      * @param clock Clock instance to use
      */
     public void setClock(Clock clock) {
-        this.clock = clock;
+        this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
+        ghostSyncAdapter.setClock(clock);
     }
 
     /**

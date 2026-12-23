@@ -5,6 +5,7 @@
 
 package com.hellblazer.luciferase.simulation.integration;
 
+import com.hellblazer.luciferase.simulation.ChildPorts;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -13,7 +14,6 @@ import org.junit.jupiter.api.Timeout;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -67,26 +67,25 @@ public class TwoJvmGrpcTest {
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void testTwoProcessCommunication() throws Exception {
-        // Setup: Dynamic ports for gRPC servers
-        var node1Port = findAvailablePort();
-        var node2Port = findAvailablePort();
-
         var node1Id = UUID.randomUUID();
         var node2Id = UUID.randomUUID();
         var testEntityId = UUID.randomUUID();
 
         System.out.println("Starting two-process gRPC test:");
-        System.out.println("  Node 1: " + node1Id + " on port " + node1Port);
-        System.out.println("  Node 2: " + node2Id + " on port " + node2Port);
+        System.out.println("  Node 1: " + node1Id);
+        System.out.println("  Node 2: " + node2Id);
         System.out.println("  Test Entity: " + testEntityId);
 
         // Start Node 1 (will receive event from Node 2)
-        var node1 = startNodeProcess("Node1", node1Id, node1Port, node2Id, node2Port);
+        var node1 = startNodeProcess("Node1", node1Id, node2Id);
         processes.add(node1);
 
         // Start Node 2 (will send event to Node 1)
-        var node2 = startNodeProcess("Node2", node2Id, node2Port, node1Id, node1Port);
+        var node2 = startNodeProcess("Node2", node2Id, node1Id);
         processes.add(node2);
+
+        // Each binds a port of its own and learns the other's
+        ChildPorts.introduce(node1, logFiles.get(0), node2, logFiles.get(1), Duration.ofSeconds(30));
 
         // Wait for both nodes to be ready (check log output). The limit is a ceiling, not a delay: the
         // two JVMs took 6.6 s to report READY on a loaded GitHub runner, so it is generous.
@@ -112,13 +111,10 @@ public class TwoJvmGrpcTest {
      *
      * @param name Node name for logging
      * @param nodeId UUID for this node
-     * @param listenPort Port this node listens on
      * @param remoteNodeId UUID of remote node
-     * @param remotePort Port of remote node
      * @return Started Process
      */
-    private Process startNodeProcess(String name, UUID nodeId, int listenPort,
-                                     UUID remoteNodeId, int remotePort) throws IOException {
+    private Process startNodeProcess(String name, UUID nodeId, UUID remoteNodeId) throws IOException {
         var javaHome = System.getProperty("java.home");
         var classPath = System.getProperty("java.class.path");
         var logFile = Files.createTempFile("node-" + name + "-", ".log");
@@ -130,9 +126,9 @@ public class TwoJvmGrpcTest {
             "com.hellblazer.luciferase.simulation.integration.NodeProcess",
             name,
             nodeId.toString(),
-            String.valueOf(listenPort),
+            "0",
             remoteNodeId.toString(),
-            String.valueOf(remotePort)
+            "0"
         );
 
         pb.redirectErrorStream(true);
@@ -246,20 +242,6 @@ public class TwoJvmGrpcTest {
                     System.err.println("Log file does not exist: " + logFile);
                 }
             }
-        }
-    }
-
-    /**
-     * Find an available port for binding.
-     *
-     * @return Available port number
-     */
-    private int findAvailablePort() {
-        try (var socket = new ServerSocket(0)) {
-            socket.setReuseAddress(true);
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to find available port", e);
         }
     }
 }

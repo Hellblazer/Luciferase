@@ -5,6 +5,9 @@
 
 package com.hellblazer.luciferase.simulation.integration;
 
+import java.io.InputStreamReader;
+import java.io.BufferedReader;
+import com.hellblazer.luciferase.simulation.ChildPorts;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.simulation.distributed.network.GrpcBubbleNetworkChannel;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
@@ -21,6 +24,8 @@ import java.util.concurrent.TimeUnit;
  *
  * Usage:
  *   java NodeProcess <name> <nodeId> <listenPort> <remoteNodeId> <remotePort>
+ *
+ * A remotePort of 0 asks for it on stdin, after this node has printed the port it bound (see ChildPorts).
  *
  * Example:
  *   java NodeProcess Node1 uuid1 9000 uuid2 9001
@@ -42,7 +47,7 @@ public class NodeProcess {
         var nodeId = UUID.fromString(args[1]);
         var listenPort = Integer.parseInt(args[2]);
         var remoteNodeId = UUID.fromString(args[3]);
-        var remotePort = Integer.parseInt(args[4]);
+        var remotePortArg = Integer.parseInt(args[4]);
 
         System.out.println("[" + name + "] Starting node " + nodeId + " on port " + listenPort);
 
@@ -52,7 +57,14 @@ public class NodeProcess {
         try {
             // Initialize this node's gRPC server
             channel.initialize(nodeId, "localhost:" + listenPort);
-            System.out.println("[" + name + "] gRPC server initialized on localhost:" + listenPort);
+            var boundAddress = channel.getLocalAddress();
+            System.out.println("[" + name + "] gRPC server initialized on " + boundAddress);
+            var remotePort = remotePortArg;
+            if (remotePort == 0) {
+                System.out.println("[" + name + "] LISTENING "
+                                   + boundAddress.substring(boundAddress.indexOf(':') + 1));
+                remotePort = ChildPorts.readPeerPort(new BufferedReader(new InputStreamReader(System.in)));
+            }
 
             // Register remote node
             channel.registerNode(remoteNodeId, "localhost:" + remotePort);
