@@ -186,6 +186,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
                 }
 
                 var currentTet = Tet.tetrahedron(nodeIndex);
+                if (currentTet.l() == 0) {
+                    continue; // the level 0 node is the whole root cube and has no other node in its cell
+                }
 
                 // For each entity in this tetrahedron
                 for (ID entityId : node.getEntityIds()) {

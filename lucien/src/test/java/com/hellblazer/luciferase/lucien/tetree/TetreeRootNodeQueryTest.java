@@ -226,4 +226,21 @@ class TetreeRootNodeQueryTest {
         assertEquals(1, tree.getSortedSpatialIndices().size(), "one node, at level 0");
         return new Fixture(tree, entities);
     }
+
+    /**
+     * Two entities of the level 0 node within the collision distance of one another, far from the type 0 tetrahedron.
+     * The level 0 node has no other node in its cell to look in.
+     */
+    @Test
+    void allCollisionsAreFoundBetweenEntitiesOfTheRootNode() {
+        var tree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 100, (byte) 21);
+        var a = tree.insert(new Point3f(100, 900, 500), (byte) 0, "a");
+        var b = tree.insert(new Point3f(100.03f, 900, 500), (byte) 0, "b");
+        tree.insert(new Point3f(700, 100, 300), (byte) 0, "far");
+
+        var pairs = tree.findAllCollisions();
+
+        assertEquals(1, pairs.size(), "one pair: " + pairs);
+        assertEquals(Set.of(a, b), Set.of(pairs.getFirst().entityId1(), pairs.getFirst().entityId2()));
+    }
 }
