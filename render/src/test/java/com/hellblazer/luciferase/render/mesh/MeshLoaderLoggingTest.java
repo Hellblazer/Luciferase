@@ -62,10 +62,7 @@ class MeshLoaderLoggingTest {
                 break;
             }
         }
-        if (sourceFile == null) {
-            // Cannot locate source in this environment — skip source scan
-            return;
-        }
+        assertNotNull(sourceFile, "MeshLoader.java not found from " + Path.of("").toAbsolutePath());
         String source = Files.readString(sourceFile);
         assertFalse(source.contains("System.out.println"),
                     "MeshLoader must not use System.out.println");

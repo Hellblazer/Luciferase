@@ -284,11 +284,7 @@ class RenderingServerTest {
         assertTrue(server.port() > 0, "Listener should be open after start()");
         var streamer = server.getRegionStreamer();
         assertNotNull(streamer, "RegionStreamer must be non-null after start()");
-        // RegionStreamer.start() sets streaming=true and starts the daemon thread.
-        // connectedClientCount() is only valid on a started streamer; calling it
-        // here exercises the streamer without reaching into its internals.
-        assertTrue(streamer.connectedClientCount() >= 0,
-                   "RegionStreamer must be started before listener accepts connections");
+        assertTrue(streamer.isStreaming(), "RegionStreamer must be started before listener accepts connections");
 
         server.stop();
     }
@@ -306,7 +302,13 @@ class RenderingServerTest {
                                  new java.net.http.WebSocket.Listener() {})
                        .join();
 
-        assertTrue(ws != null, "WebSocket should connect successfully");
+        // the server registers the session on its own thread
+        var streamer = server.getRegionStreamer();
+        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+        while (streamer.connectedClientCount() == 0 && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertEquals(1, streamer.connectedClientCount(), "the connection reaches the streamer");
 
         ws.sendClose(java.net.http.WebSocket.NORMAL_CLOSURE, "Test complete");
 

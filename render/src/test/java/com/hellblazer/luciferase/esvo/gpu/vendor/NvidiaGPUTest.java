@@ -29,6 +29,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.AfterEach;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -58,6 +59,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class NvidiaGPUTest {
 
     private DAGOctreeData testDAG;
+
+    private final java.util.List<DAGOpenCLRenderer> renderers = new java.util.ArrayList<>();
 
     @BeforeEach
     void setUp() {
@@ -230,7 +233,9 @@ class NvidiaGPUTest {
         }
 
         // All modern GPUs should support compute capability 7.0+
-        assertNotNull(deviceName, "Device name should be available");
+        var capabilities = detector.getCapabilities();
+        assertTrue(capabilities.computeUnits() > 0, "compute units: " + capabilities.computeUnits());
+        assertTrue(capabilities.openCLVersion().startsWith("OpenCL "), capabilities.openCLVersion());
     }
 
     // ==================== Tensor Core Tests ====================
@@ -255,7 +260,9 @@ class NvidiaGPUTest {
             System.out.println("GPU supports Tensor Cores: " + deviceName);
         }
 
-        assertNotNull(deviceName, "Device name should be available for Tensor Core detection");
+        var capabilities = detector.getCapabilities();
+        assertTrue(capabilities.computeUnits() > 0, "compute units: " + capabilities.computeUnits());
+        assertTrue(capabilities.openCLVersion().startsWith("OpenCL "), capabilities.openCLVersion());
     }
 
     // ==================== Memory Bandwidth Tests ====================
@@ -347,8 +354,8 @@ class NvidiaGPUTest {
         var renderer1 = createRendererForVendor(GPUVendor.NVIDIA);
         var renderer2 = createRendererForVendor(GPUVendor.NVIDIA);
 
-        assertNotNull(renderer1, "First renderer should initialize");
-        assertNotNull(renderer2, "Second renderer should initialize without context conflicts");
+        assertTrue(renderer1.isInitialized(), "First renderer should initialize");
+        assertTrue(renderer2.isInitialized(), "Second renderer should initialize without context conflicts");
     }
 
     // ==================== Performance Characteristics Tests ====================
@@ -424,8 +431,16 @@ class NvidiaGPUTest {
      * Create renderer configured for specific vendor
      */
     private DAGOpenCLRenderer createRendererForVendor(GPUVendor vendor) {
-        // Create renderer (note: actual GPU initialization requires GPU hardware)
-        return new DAGOpenCLRenderer(512, 512);
+        var renderer = new DAGOpenCLRenderer(512, 512);
+        renderers.add(renderer);
+        renderer.initialize();
+        return renderer;
+    }
+
+    @AfterEach
+    void disposeRenderers() {
+        renderers.forEach(DAGOpenCLRenderer::dispose);
+        renderers.clear();
     }
 
     /**

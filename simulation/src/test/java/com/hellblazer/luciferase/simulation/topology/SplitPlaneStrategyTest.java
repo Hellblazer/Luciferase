@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.simulation.topology;
 
+import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
 import org.junit.jupiter.api.Test;
 
@@ -278,11 +279,22 @@ class SplitPlaneStrategyTest {
      */
     @Test
     void testFactoryMethods_ReturnNonNull() {
-        assertNotNull(SplitPlaneStrategies.longestAxis());
-        assertNotNull(SplitPlaneStrategies.xAxis());
-        assertNotNull(SplitPlaneStrategies.yAxis());
-        assertNotNull(SplitPlaneStrategies.zAxis());
-        assertNotNull(SplitPlaneStrategies.cyclic());
+        var bounds = com.hellblazer.luciferase.simulation.bubble.BubbleBounds.fromEntityPositions(
+            java.util.List.of(new javax.vecmath.Point3f(0f, 0f, 0f), new javax.vecmath.Point3f(100f, 100f, 100f)));
+        // longest along Z
+        var entities = java.util.List.of(
+            new EnhancedBubble.EntityRecord("a", new javax.vecmath.Point3f(10f, 10f, 10f), null, 0L),
+            new EnhancedBubble.EntityRecord("b", new javax.vecmath.Point3f(20f, 30f, 40f), null, 0L));
+
+        assertEquals(SplitPlane.SplitAxis.Z, SplitPlaneStrategies.longestAxis().calculate(bounds, entities).axis());
+        assertEquals(SplitPlane.SplitAxis.X, SplitPlaneStrategies.xAxis().calculate(bounds, entities).axis());
+        assertEquals(SplitPlane.SplitAxis.Y, SplitPlaneStrategies.yAxis().calculate(bounds, entities).axis());
+        assertEquals(SplitPlane.SplitAxis.Z, SplitPlaneStrategies.zAxis().calculate(bounds, entities).axis());
+        var cyclic = SplitPlaneStrategies.cyclic();
+        for (var expected : new SplitPlane.SplitAxis[] { SplitPlane.SplitAxis.X, SplitPlane.SplitAxis.Y,
+                                                         SplitPlane.SplitAxis.Z, SplitPlane.SplitAxis.X }) {
+            assertEquals(expected, cyclic.calculate(bounds, entities).axis());
+        }
     }
 
     /**

@@ -66,8 +66,7 @@ class CompressibleOctreeDataTest {
 
         // Then: Can be assigned to SparseVoxelData (since CompressibleOctreeData extends it)
         assertDoesNotThrow(() -> {
-            var sparseData = (com.hellblazer.luciferase.sparse.core.SparseVoxelData<?>) compressible;
-            assertNotNull(sparseData);
+            assertInstanceOf(com.hellblazer.luciferase.sparse.core.SparseVoxelData.class, compressible);
         });
     }
 

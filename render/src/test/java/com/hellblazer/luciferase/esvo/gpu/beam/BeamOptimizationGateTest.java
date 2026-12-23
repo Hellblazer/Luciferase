@@ -204,9 +204,9 @@ class BeamOptimizationGateTest {
         var latencyThreshold = gate.getLatencyThreshold();
         var coherenceThreshold = gate.getCoherenceThreshold();
 
-        assertTrue(latencyThreshold > 0, "Latency threshold should be positive");
-        assertTrue(coherenceThreshold >= 0.0 && coherenceThreshold <= 1.0,
-                   "Coherence threshold should be in [0, 1]");
+        // The defaults: 100us and 0.5
+        assertEquals(100.0, latencyThreshold);
+        assertEquals(0.5, coherenceThreshold);
     }
 
     /**
@@ -218,11 +218,9 @@ class BeamOptimizationGateTest {
         var latency = 500.0;
         var coherence = 0.7;
 
-        // Should not throw when logging is enabled
-        assertDoesNotThrow(() -> {
-            gate.shouldEnableBeam(latency, coherence);
-            var reason = gate.getLastDecisionReason();
-            assertNotNull(reason, "Decision reason should be available");
-        });
+        assertTrue(gate.shouldEnableBeam(latency, coherence));
+
+        var reason = gate.getLastDecisionReason();
+        assertTrue(reason.startsWith("Beam optimization ENABLED:"), reason);
     }
 }

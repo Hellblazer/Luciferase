@@ -118,7 +118,8 @@ class ESVOOpenCLRendererBuildOptionsTest {
         var renderer = new ESVOOpenCLRenderer(800, 600);
         var options = renderer.buildOptionsForESVOTraversal();
 
-        assertNotNull(options, "Build options should not be null");
+        // Before initialization there is no tuning and no device: the mode flags, the default depth and fast math
+        assertEquals("-DESVO_MODE=1 -DRELATIVE_ADDRESSING=1 -DMAX_DEPTH=10 -cl-fast-relaxed-math", options);
     }
 
     @Test

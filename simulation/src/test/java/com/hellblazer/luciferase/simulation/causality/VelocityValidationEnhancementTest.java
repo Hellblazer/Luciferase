@@ -335,9 +335,10 @@ class VelocityValidationEnhancementTest {
         assertTrue(report.message().contains("Velocity delta"), "Message should mention velocity delta");
 
         // Velocity delta should be present (may be zero if velocity comparison not implemented yet)
-        assertTrue(report.velocityDelta() >= 0.0f, "Velocity delta should be non-negative");
+        // |ghost| = 8 sqrt(3) and |expected| = 10 sqrt(3), in the same direction
+        assertEquals(2.0f * (float) Math.sqrt(3.0), report.velocityDelta(), 1e-5f);
 
         // Velocity valid should be present
-        assertNotNull(report.velocityValid(), "Velocity valid flag should be present");
+        assertTrue(report.velocityValid(), "a slower ghost on the same heading is not a reversal");
     }
 }

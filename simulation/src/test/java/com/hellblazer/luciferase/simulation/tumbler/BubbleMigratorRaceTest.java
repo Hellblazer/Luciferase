@@ -28,6 +28,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -74,7 +75,7 @@ class BubbleMigratorRaceTest {
             factoryReached.countDown();
             try {
                 // Hang guard only: the test releases this as soon as its in-flight assertions are done.
-                releaseFactory.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS);
+                assertTrue(releaseFactory.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "timed out");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

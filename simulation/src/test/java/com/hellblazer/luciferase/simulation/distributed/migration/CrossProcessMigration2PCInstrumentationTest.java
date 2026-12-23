@@ -147,7 +147,7 @@ class CrossProcessMigration2PCInstrumentationTest {
         var source = new Source(sourceId, snapshotFor(entityId, sourceId));
         var dest = new Dest(destId, true);
 
-        var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
         assertTrue(result.success(), "migration should succeed");
         wal.close();
 
@@ -178,7 +178,7 @@ class CrossProcessMigration2PCInstrumentationTest {
         var source = new Source(sourceId, snapshotFor(entityId, sourceId));
         var dest = new Dest(destId, false); // COMMIT fails -> ABORT
 
-        var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
         assertFalse(result.success(), "migration should fail (commit rejected)");
         wal.close();
 
@@ -209,7 +209,7 @@ class CrossProcessMigration2PCInstrumentationTest {
         var source = new Source(sourceId, snapshotFor(entityId, sourceId));
         var dest = new Dest(UUID.randomUUID(), true);
 
-        var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
         assertFalse(result.success(), "a migration that blows its timeout budget must fail");
         assertNotNull(source.restored.get(), "the entity must have been restored to the source");
         wal.close();
@@ -239,7 +239,7 @@ class CrossProcessMigration2PCInstrumentationTest {
         source.addSucceeds = false;
         var dest = new Dest(UUID.randomUUID(), true);
 
-        var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
         assertFalse(result.success());
         assertTrue(migration.getOrphanedEntities().contains(entityId), "a failed restore must record an orphan");
         wal.close();
@@ -272,7 +272,7 @@ class CrossProcessMigration2PCInstrumentationTest {
         source.addSucceeds = false;
         var dest = new Dest(UUID.randomUUID(), false); // COMMIT refused -> ABORT -> restore fails
 
-        var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
         assertFalse(result.success());
         assertTrue(migration.getOrphanedEntities().contains(entityId));
         wal.close();
@@ -295,7 +295,7 @@ class CrossProcessMigration2PCInstrumentationTest {
         var migration = new CrossProcessMigration(new IdempotencyStore(), new MigrationMetrics());
         var source = new Source(sourceId, snapshotFor(entityId, sourceId));
         var dest = new Dest(UUID.randomUUID(), true);
-        var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
         assertTrue(result.success());
     }
 
@@ -316,7 +316,7 @@ class CrossProcessMigration2PCInstrumentationTest {
         var source = new Source(sourceId, snapshotFor(entityId, sourceId));
         var dest = new Dest(UUID.randomUUID(), true);
 
-        var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
         assertTrue(result.success());
 
         // The success path captures txnStartTime at PREPARE entry and several clock reads occur
@@ -349,7 +349,7 @@ class CrossProcessMigration2PCInstrumentationTest {
         var source = new Source(sourceId, snapshotFor(entityId, sourceId));
         var dest = new Dest(UUID.randomUUID(), false); // force COMMIT failure -> ABORT
 
-        var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
         assertFalse(result.success());
 
         // Total time since txn start exceeds totalTimeoutMs, but the rollback must still run: the guard

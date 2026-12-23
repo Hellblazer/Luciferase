@@ -7,6 +7,7 @@ package com.hellblazer.luciferase.esvo.dag.metrics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Locale;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -151,7 +152,7 @@ public class FileMetricsExporter implements MetricsExporter {
             headerWritten = true;
         }
 
-        var line = String.format("%d,%d,%d,%d,%d,%.2f,%.2f,%d,%d\n", metrics.timestamp(),
+        var line = String.format(Locale.ROOT, "%d,%d,%d,%d,%d,%.2f,%.2f,%d,%d\n", metrics.timestamp(),
                                  metrics.sourceNodeCount(), metrics.compressedNodeCount(),
                                  metrics.uniqueInternalNodes(), metrics.uniqueLeafNodes(), metrics.compressionRatio(),
                                  metrics.compressionPercent(), metrics.memorySavedBytes(),
@@ -167,6 +168,7 @@ public class FileMetricsExporter implements MetricsExporter {
         firstJsonEntry = false;
 
         var json = String.format(
+        Locale.ROOT,
         """
         {
           "timestamp": %d,
@@ -192,7 +194,7 @@ public class FileMetricsExporter implements MetricsExporter {
             headerWritten = true;
         }
 
-        var line = String.format("%d,%d,%d,%.4f\n", metrics.hitCount(), metrics.missCount(), metrics.evictionCount(),
+        var line = String.format(Locale.ROOT, "%d,%d,%d,%.4f\n", metrics.hitCount(), metrics.missCount(), metrics.evictionCount(),
                                  metrics.hitRate());
 
         Files.writeString(outputPath, line, StandardOpenOption.APPEND);
@@ -205,6 +207,7 @@ public class FileMetricsExporter implements MetricsExporter {
         firstJsonEntry = false;
 
         var json = String.format(
+        Locale.ROOT,
         """
         {
           "hitCount": %d,

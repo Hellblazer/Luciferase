@@ -16,6 +16,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
@@ -66,8 +67,10 @@ class BubbleCloseRaceTest {
                 t1.start();
                 t2.start();
                 start.countDown();  // release both simultaneously
-                t1.join(5_000);
-                t2.join(5_000);
+                t1.join(60_000);
+                assertFalse(t1.isAlive(), "thread did not finish");
+                t2.join(60_000);
+                assertFalse(t2.isAlive(), "thread did not finish");
 
                 assertEquals(1, leaveSends.get(),
                              "Leave must be broadcast exactly once even under concurrent close (trial " + trial + ")");

@@ -54,14 +54,14 @@ class BeamKernelSelectorTest {
 
     @Test
     void testSelectBoundaryCoherence() {
-        // Build tree with rays at coherence boundary
+        // A threshold equal to the tree's coherence selects the batch kernel; the next value up does not
         var tree = BeamTreeBuilder.from(rays).build();
-        var choice = selector.selectKernel(tree);
+        var coherence = tree.getStatistics().averageCoherence();
+        assertTrue(coherence < 1.0, "the spread rays are not perfectly coherent: " + coherence);
 
-        // Should make a valid choice (either is acceptable)
-        assertNotNull(choice);
-        assertTrue(choice == BeamKernelSelector.KernelChoice.BATCH ||
-                choice == BeamKernelSelector.KernelChoice.SINGLE_RAY);
+        assertEquals(BeamKernelSelector.KernelChoice.BATCH, new BeamKernelSelector(coherence).selectKernel(tree));
+        assertEquals(BeamKernelSelector.KernelChoice.SINGLE_RAY,
+                     new BeamKernelSelector(Math.nextUp(coherence)).selectKernel(tree));
     }
 
     @Test
@@ -78,7 +78,8 @@ class BeamKernelSelectorTest {
         var tree = BeamTreeBuilder.from(emptyRays).build();
         var choice = selector.selectKernel(tree);
 
-        assertNotNull(choice);
+        // One ray is coherent with itself
+        assertEquals(BeamKernelSelector.KernelChoice.BATCH, choice);
     }
 
     @Test
@@ -144,9 +145,10 @@ class BeamKernelSelectorTest {
         }
 
         var tree = BeamTreeBuilder.from(rays50).build();
-        var choice = selector2.selectKernel(tree);
 
-        assertNotNull(choice);
+        // One origin, directions fanned over a circle: more coherent than 0.5, less than perfectly
+        assertEquals(BeamKernelSelector.KernelChoice.BATCH, selector2.selectKernel(tree));
+        assertEquals(BeamKernelSelector.KernelChoice.SINGLE_RAY, new BeamKernelSelector(1.0).selectKernel(tree));
     }
 
     @Test

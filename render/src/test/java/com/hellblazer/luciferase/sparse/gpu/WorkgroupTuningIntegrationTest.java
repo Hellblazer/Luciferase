@@ -226,13 +226,15 @@ class WorkgroupTuningIntegrationTest {
         assertTrue(tunedResult.isPresent());
         var tunedConfig = tunedResult.get().config();
 
-        // Mock executor favors larger workgroups, so tuned should be >= default
-        assertTrue(tunedConfig.workgroupSize() >= defaultConfig.workgroupSize(),
-            "Tuned config should have equal or better workgroup size");
-
-        // Expected throughput should be better or equal
-        assertTrue(tunedConfig.expectedThroughput() >= 0,
-            "Tuned config should have valid throughput estimate");
+        // The mock executor's throughput grows with the workgroup size by more than its noise, so the benchmark picks
+        // the largest candidate size. For this device that is also the default's size; there are smaller ones to
+        // pick wrongly. Depths differ by less than the noise, so the depth is not fixed.
+        var candidates = autoTuner.generateCandidates();
+        var sizes = candidates.stream().mapToInt(WorkgroupConfig::workgroupSize).summaryStatistics();
+        assertTrue(sizes.getMin() < sizes.getMax(), "one candidate size only: " + sizes.getMax());
+        assertEquals(sizes.getMax(), tunedConfig.workgroupSize());
+        assertEquals(defaultConfig.workgroupSize(), tunedConfig.workgroupSize());
+        assertTrue(candidates.contains(tunedConfig), "not a candidate: " + tunedConfig);
     }
 
     @Test

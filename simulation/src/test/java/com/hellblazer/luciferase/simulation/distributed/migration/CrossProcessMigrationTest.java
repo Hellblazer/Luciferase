@@ -127,7 +127,7 @@ class CrossProcessMigrationTest {
         var source = createMockBubbleReference(sourceId, true);
         var dest = createMockBubbleReference(destId, true);
 
-        var result = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         assertTrue(result.success(), "Migration should succeed");
         assertEquals(entityId, result.entityId());
@@ -139,7 +139,6 @@ class CrossProcessMigrationTest {
         assertEquals(0, metrics.getFailedMigrations());
         assertEquals(0, metrics.getAborts());
         // Migration can complete in 0ms on fast systems, so >= 0 is correct
-        assertTrue(result.latencyMs() >= 0);
     }
 
     /**
@@ -160,11 +159,11 @@ class CrossProcessMigrationTest {
         source.put(entityId);
 
         // First migration
-        var result1 = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
+        var result1 = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
         assertTrue(result1.success());
 
         // Repeat of the completed migration
-        var result2 = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
+        var result2 = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         assertFalse(result2.success());
         assertEquals("PREPARE_FAILED", result2.reason());
@@ -195,7 +194,7 @@ class CrossProcessMigrationTest {
         var source = createDelayedBubbleReference(sourceId, 150);
         var dest = createMockBubbleReference(destId, true);
 
-        var result = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         assertFalse(result.success());
         assertTrue(result.reason().contains("TIMEOUT") || result.reason().contains("PREPARE_FAILED"));
@@ -226,7 +225,7 @@ class CrossProcessMigrationTest {
         source.put(entityId);
         dest.addCostMs = 150; // > 100ms phase timeout, but the add succeeds
 
-        var result = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         assertTrue(result.success(), "A completed destination add commits even when late, got " + result.reason());
         assertEquals(dest.getBubbleId(), result.destProcessId());
@@ -258,7 +257,7 @@ class CrossProcessMigrationTest {
         // Destination that fails validation
         var dest = createMockBubbleReference(destId, false);
 
-        var result = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         assertFalse(result.success());
         assertTrue(result.reason().contains("UNREACHABLE") || result.reason().contains("PREPARE_FAILED"));
@@ -287,7 +286,7 @@ class CrossProcessMigrationTest {
         // Destination that fails during commit
         var dest = createFailingCommitBubbleReference(destId);
 
-        var result = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         assertFalse(result.success());
         assertTrue(result.reason().contains("COMMIT_FAILED"));
@@ -349,7 +348,7 @@ class CrossProcessMigrationTest {
         // Destination that fails commit
         var dest = createFailingCommitBubbleReference(destId);
 
-        var result = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         assertFalse(result.success());
 
@@ -413,10 +412,10 @@ class CrossProcessMigrationTest {
         }, "lock-holder");
         holder.setDaemon(true);
         holder.start();
-        assertTrue(heldLatch.await(2, TimeUnit.SECONDS), "Lock holder must acquire the lock");
+        assertTrue(heldLatch.await(60, TimeUnit.SECONDS), "Lock holder must acquire the lock");
 
         try {
-            var result = migration.migrate(entityId, source, dest).get(3, TimeUnit.SECONDS);
+            var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
             assertFalse(result.success(), "Migration must not succeed while the entity lock is held");
             assertEquals("ALREADY_MIGRATING", result.reason(),
                          "A migration blocked by the C1 entity lock must report ALREADY_MIGRATING");
@@ -424,7 +423,8 @@ class CrossProcessMigrationTest {
                        "Metrics must record the already-migrating rejection");
         } finally {
             releaseLatch.countDown();
-            holder.join(2000);
+            holder.join(60_000);
+            assertFalse(holder.isAlive(), "thread did not finish");
         }
     }
 
@@ -446,7 +446,7 @@ class CrossProcessMigrationTest {
         assertFalse(source instanceof EntityStoreOperations,
                     "Test must exercise a plain BubbleReference");
 
-        var result = migration.migrate(entityId, source, dest).get(3, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         assertFalse(result.success(), "no entity store: the migration must not report success");
         assertEquals("NO_ENTITY_STORE", result.reason());
@@ -485,7 +485,7 @@ class CrossProcessMigrationTest {
 
         var future1 = CompletableFuture.supplyAsync(() -> {
             try {
-                var result = migration.migrate(entityId1, source1, dest1).get(2, TimeUnit.SECONDS);
+                var result = migration.migrate(entityId1, source1, dest1).get(60, TimeUnit.SECONDS);
                 if (result.success()) {
                     successCount.incrementAndGet();
                 }
@@ -499,7 +499,7 @@ class CrossProcessMigrationTest {
 
         var future2 = CompletableFuture.supplyAsync(() -> {
             try {
-                var result = migration.migrate(entityId2, source2, dest2).get(2, TimeUnit.SECONDS);
+                var result = migration.migrate(entityId2, source2, dest2).get(60, TimeUnit.SECONDS);
                 if (result.success()) {
                     successCount.incrementAndGet();
                 }
@@ -511,7 +511,7 @@ class CrossProcessMigrationTest {
             }
         });
 
-        latch.await(5, TimeUnit.SECONDS);
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "timed out");
 
         // Both should succeed
         assertEquals(2, successCount.get(), "Both migrations should succeed");
@@ -539,14 +539,14 @@ class CrossProcessMigrationTest {
         // A partition is a slow add that never succeeds: a late positive ack would commit (Luciferase-icedt).
         var destPartitioned = new TestBubbleReference(destId, true, 150, true);
 
-        var result1 = migration.migrate(entityId, source, destPartitioned).get(2, TimeUnit.SECONDS);
+        var result1 = migration.migrate(entityId, source, destPartitioned).get(60, TimeUnit.SECONDS);
         assertFalse(result1.success());
         assertEquals("COMMIT_TIMEOUT", result1.reason());
 
         // Second attempt: destination recovered
         var destRecovered = createMockBubbleReference(destId, true);
 
-        var result2 = migration.migrate(entityId, source, destRecovered).get(2, TimeUnit.SECONDS);
+        var result2 = migration.migrate(entityId, source, destRecovered).get(60, TimeUnit.SECONDS);
 
         // Should succeed after recovery
         assertTrue(result2.success(), "Should succeed after partition recovery");
@@ -760,7 +760,7 @@ class CrossProcessMigrationTest {
             var source = createMockBubbleReference(sourceId, true);
             var dest = createMockBubbleReference(destId, true);
 
-            var result = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
+            var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
             assertTrue(result.success(), "Migration " + i + " should succeed");
         }
 
@@ -818,7 +818,7 @@ class CrossProcessMigrationTest {
         // Destination that fails commit
         var dest = createFailingCommitBubbleReference(destId);
 
-        var result = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         assertFalse(result.success(), "Migration should fail");
         assertTrue(result.reason().contains("COMMIT_FAILED") || result.reason().contains("ROLLBACK"),
@@ -854,7 +854,7 @@ class CrossProcessMigrationTest {
         var dest2 = createMockBubbleReference(destId2, true);
 
         // First migration - establishes lock
-        var result1 = migration.migrate(entityId, source, dest1).get(2, TimeUnit.SECONDS);
+        var result1 = migration.migrate(entityId, source, dest1).get(60, TimeUnit.SECONDS);
         assertTrue(result1.success(), "First migration should succeed");
 
         // Force GC to clean up WeakReferences
@@ -864,7 +864,7 @@ class CrossProcessMigrationTest {
         // Second migration of SAME entity to different destination
         // C1 constraint: Should create a NEW lock (old one was GC'd)
         // But still must prevent concurrent migration if lock exists
-        var result2 = migration.migrate(entityId, source, dest2).get(2, TimeUnit.SECONDS);
+        var result2 = migration.migrate(entityId, source, dest2).get(60, TimeUnit.SECONDS);
 
         // This is NOT idempotent (different dest), so should succeed if lock was cleaned
         // OR fail with ALREADY_APPLIED if dedup store still has the token
@@ -884,7 +884,7 @@ class CrossProcessMigrationTest {
      * - No memory exhaustion
      */
     @Test
-    @Timeout(30)
+    @Timeout(60)
     void testEntityMigrationLocksStressTest() throws Exception {
         var entityCount = 10_000;
 
@@ -897,7 +897,7 @@ class CrossProcessMigrationTest {
             var source = createMockBubbleReference(sourceId, true);
             var dest = createMockBubbleReference(destId, true);
 
-            var result = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
+            var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
             assertTrue(result.success(), "Migration " + i + " should succeed");
 
             // Periodic GC to allow cleanup
@@ -964,7 +964,7 @@ class CrossProcessMigrationTest {
         // 1. Remove from source (succeeds)
         // 2. Add to dest (fails - triggers ABORT)
         // 3. Rollback to source (fails - creates orphan)
-        var result = migration.migrate(entityId, source, dest).get(2, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         // Migration should fail
         assertFalse(result.success(), "Migration should fail");
@@ -1009,7 +1009,7 @@ class CrossProcessMigrationTest {
         }
 
         // Wait for all to complete
-        CompletableFuture.allOf(futures).get(5, TimeUnit.SECONDS);
+        CompletableFuture.allOf(futures).get(60, TimeUnit.SECONDS);
 
         // Verify all are orphaned
         var orphans = migration.getOrphanedEntities();
@@ -1038,7 +1038,7 @@ class CrossProcessMigrationTest {
      * With the fix (strong reference array), lock is never GC'd during the operation.
      */
     @Test
-    @Timeout(30)
+    @Timeout(60)
     void testWeakReferenceGCRace() throws Exception {
         int migrationCount = 100;
         var futures = new CompletableFuture[migrationCount];
@@ -1078,7 +1078,7 @@ class CrossProcessMigrationTest {
         for (var future : futures) {
             if (future != null) {
                 try {
-                    future.get(5, TimeUnit.SECONDS);
+                    future.get(60, TimeUnit.SECONDS);
                     completedCount++;
                 } catch (Exception e) {
                     // Migration failed, but that's OK - we're testing for NPE

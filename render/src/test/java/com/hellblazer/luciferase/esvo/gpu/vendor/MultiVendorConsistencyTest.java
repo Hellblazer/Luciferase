@@ -30,7 +30,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.AfterEach;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -61,6 +63,8 @@ class MultiVendorConsistencyTest {
 
     private DAGOctreeData testDAG;
 
+    private final java.util.List<DAGOpenCLRenderer> renderers = new java.util.ArrayList<>();
+
     @BeforeEach
     void setUp() {
         testDAG = createMinimalTestDAG();
@@ -73,8 +77,9 @@ class MultiVendorConsistencyTest {
     void testAllVendorsHaveConfigurations() {
         for (var vendor : GPUVendor.values()) {
             var config = VendorKernelConfig.forVendor(vendor);
-            assertNotNull(config, "Vendor " + vendor + " should have configuration");
-            assertNotNull(config.getCompilerFlags(), "Vendor " + vendor + " should have compiler flags");
+            assertEquals(vendor, config.getVendor());
+            assertTrue(config.applyPreprocessorDefinitions("source").contains("#define GPU_VENDOR_" + vendor.name() + " 1"),
+                       "Vendor " + vendor + " should name itself to the kernel");
         }
     }
 
@@ -116,10 +121,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("Detected vendor kernel produces valid output")
     void testDetectedVendorKernelOutput() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
 
@@ -134,10 +136,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("Vendor workarounds maintain kernel correctness")
     void testVendorWorkaroundsMaintainCorrectness() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var vendor = detector.getVendor();
         var config = VendorKernelConfig.forVendor(vendor);
@@ -165,10 +164,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("Upload performance is within acceptable range")
     void testUploadPerformanceConsistency() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
 
@@ -192,10 +188,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("Detected vendor has sufficient memory for rendering")
     void testVendorMemorySufficiency() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var globalMemory = detector.getCapabilities().globalMemorySize();
         var localMemory = detector.getCapabilities().localMemorySize();
@@ -218,10 +211,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("Ray intersection produces consistent results")
     void testRayIntersectionConsistency() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
 
@@ -238,10 +228,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("DAG traversal depth is consistent")
     void testTraversalDepthConsistency() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
 
@@ -258,10 +245,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("Atomic operations produce consistent results across vendors")
     void testAtomicOperationConsistency() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
 
@@ -278,10 +262,7 @@ class MultiVendorConsistencyTest {
     @DisplayName("Floating-point precision is within acceptable tolerance")
     void testPrecisionConsistency() {
         var detector = GPUVendorDetector.getInstance();
-        if (!detector.getCapabilities().isValid()) {
-            System.out.println("No GPU detected - skipping test");
-            return;
-        }
+        assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
 
@@ -296,8 +277,8 @@ class MultiVendorConsistencyTest {
     @Test
     @DisplayName("MultiVendorConsistencyReport can be created")
     void testConsistencyReportCreation() {
-        var report = new MultiVendorConsistencyReport();
-        assertNotNull(report, "Consistency report should be created");
+        var report = new MultiVendorConsistencyReport().generateReport();
+        assertTrue(report.contains("- **Total Tests**: 0"), "a new report has no results: " + report);
     }
 
     @Test
@@ -396,7 +377,16 @@ class MultiVendorConsistencyTest {
      * Create renderer configured for specific vendor
      */
     private DAGOpenCLRenderer createRendererForVendor(GPUVendor vendor) {
-        return new DAGOpenCLRenderer(512, 512);
+        var renderer = new DAGOpenCLRenderer(512, 512);
+        renderers.add(renderer);
+        renderer.initialize();
+        return renderer;
+    }
+
+    @AfterEach
+    void disposeRenderers() {
+        renderers.forEach(DAGOpenCLRenderer::dispose);
+        renderers.clear();
     }
 
     /**

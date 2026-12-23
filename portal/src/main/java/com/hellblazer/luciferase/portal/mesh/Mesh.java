@@ -239,10 +239,10 @@ public class Mesh {
         outFile.createNewFile();
         try (FileWriter outWriter = new FileWriter(outFile)) {
             for (Vector3d vertexPos : vertexPositions) {
-                outWriter.write(String.format("v %f %f %f\n", vertexPos.x, vertexPos.y, vertexPos.z));
+                outWriter.write(String.format(Locale.ROOT, "v %f %f %f\n", vertexPos.x, vertexPos.y, vertexPos.z));
             }
             for (Vector3d normal : vertexNormals) {
-                outWriter.write(String.format("vn %f %f %f\n", normal.x, normal.y, normal.z));
+                outWriter.write(String.format(Locale.ROOT, "vn %f %f %f\n", normal.x, normal.y, normal.z));
             }
             for (Face face : faces) {
                 outWriter.write(face.toOBJString());

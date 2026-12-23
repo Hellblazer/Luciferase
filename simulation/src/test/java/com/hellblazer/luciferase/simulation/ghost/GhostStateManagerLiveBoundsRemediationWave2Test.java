@@ -1,5 +1,7 @@
 package com.hellblazer.luciferase.simulation.ghost;
 
+import com.hellblazer.luciferase.simulation.entity.StringEntityID;
+import com.hellblazer.luciferase.simulation.events.EntityUpdateEvent;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
 import org.junit.jupiter.api.Test;
@@ -42,7 +44,16 @@ class GhostStateManagerLiveBoundsRemediationWave2Test {
     @Test
     void valueConstructorStillSupportedForBackwardCompatibility() {
         var bounds = BubbleBounds.fromTetreeKey(TetreeKey.create((byte) 10, 0L, 0L));
-        var manager = new GhostStateManager(bounds, 100);
-        assertNotNull(manager.toString());
+        var manager = new GhostStateManager(bounds, 1);
+
+        // the value it was given bounds the positions it hands out, and the cap it was given holds
+        var id = new StringEntityID("ghost");
+        manager.updateGhost(java.util.UUID.randomUUID(),
+                            new EntityUpdateEvent(id, new Point3f(1f, 1f, 1f), new Point3f(1_000_000f, 0f, 0f), 1000L, 1L));
+        assertTrue(bounds.contains(manager.getGhostPosition(id, 1100L)), "extrapolation is clamped to the bounds");
+        manager.updateGhost(java.util.UUID.randomUUID(),
+                            new EntityUpdateEvent(new StringEntityID("second"), new Point3f(2f, 2f, 2f),
+                                                  new Point3f(0f, 0f, 0f), 1000L, 2L));
+        assertEquals(1, manager.getActiveGhostCount());
     }
 }

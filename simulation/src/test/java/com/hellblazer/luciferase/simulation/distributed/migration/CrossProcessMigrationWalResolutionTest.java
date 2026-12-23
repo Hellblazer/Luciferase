@@ -432,14 +432,14 @@ class CrossProcessMigrationWalResolutionTest {
         dest.onAdd = () -> {
             inAdd.countDown();
             try {
-                release.await(30, TimeUnit.SECONDS);
+                assertTrue(release.await(60, TimeUnit.SECONDS), "timed out");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
         };
         var running = java.util.concurrent.CompletableFuture.supplyAsync(
         () -> migration.migrate(ENTITY, source, dest).join());
-        assertTrue(inAdd.await(10, TimeUnit.SECONDS), "the migration reached the destination's add");
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS), "the migration reached the destination's add");
         var recovery = new MigrationRecovery(wal, () -> Map.of(source.id, source, dest.id, dest), migration);
 
         var resolutions = recovery.recover();
@@ -450,7 +450,7 @@ class CrossProcessMigrationWalResolutionTest {
         assertTrue(wal.loadResolutions().isEmpty(), "nothing was written");
 
         release.countDown();
-        assertTrue(running.get(10, TimeUnit.SECONDS).success());
+        assertTrue(running.get(60, TimeUnit.SECONDS).success());
         assertTrue(dest.holds(ENTITY) && !source.holds(ENTITY), "exactly one holder, the destination");
         assertEquals(TransactionState.MigrationPhase.COMMIT, wal.loadResolutions().values().iterator().next());
         assertEquals(0, source.addCalls.get());
@@ -685,21 +685,21 @@ class CrossProcessMigrationWalResolutionTest {
         dest.onAdd = () -> {
             inAdd.countDown();
             try {
-                release.await(30, TimeUnit.SECONDS);
+                assertTrue(release.await(60, TimeUnit.SECONDS), "timed out");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
         };
         var running = java.util.concurrent.CompletableFuture.supplyAsync(
         () -> migration.migrate(ENTITY, source, dest).join());
-        assertTrue(inAdd.await(10, TimeUnit.SECONDS), "the migration reached the destination's add");
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS), "the migration reached the destination's add");
 
         migration.triggerMaintenanceForTesting();
 
         assertEquals(0, metrics.getRecoveryEscalated(), "a running migration does not need attention");
         assertEquals(1, metrics.getRecoveryInFlight());
         release.countDown();
-        assertTrue(running.get(10, TimeUnit.SECONDS).success());
+        assertTrue(running.get(60, TimeUnit.SECONDS).success());
         migration.triggerMaintenanceForTesting();
         assertEquals(0, metrics.getRecoveryInFlight(), "the next pass finds it done");
     }
@@ -798,7 +798,7 @@ class CrossProcessMigrationWalResolutionTest {
             try (var hold = migration.tryHold(ENTITY)) {
                 if (hold != null) {
                     held.countDown();
-                    releaseHold.await(60, TimeUnit.SECONDS);
+                    assertTrue(releaseHold.await(60, TimeUnit.SECONDS), "timed out");
                 }
             } catch (Exception e) {
                 throw new IllegalStateException(e);
@@ -806,7 +806,7 @@ class CrossProcessMigrationWalResolutionTest {
         }, "entity-holder");
         holder.start();
         try {
-            assertTrue(held.await(30, TimeUnit.SECONDS), "the entity lock is held");
+            assertTrue(held.await(60, TimeUnit.SECONDS), "the entity lock is held");
 
             var result = await(migration.migrate(id, ENTITY, source, dest));
 
@@ -815,6 +815,7 @@ class CrossProcessMigrationWalResolutionTest {
         } finally {
             releaseHold.countDown();
             holder.join(60_000);
+            assertFalse(holder.isAlive(), "thread did not finish");
         }
 
         assertEquals(0, dedup.requestCount(), "the request id was freed");

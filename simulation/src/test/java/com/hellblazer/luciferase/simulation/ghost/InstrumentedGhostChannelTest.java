@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import com.hellblazer.luciferase.common.time.TestClock;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -30,6 +31,24 @@ class InstrumentedGhostChannelTest {
     private InstrumentedGhostChannel<TestEntityID, String> instrumented;
     private UUID targetBubbleId;
     private List<SimulationGhostEntity<TestEntityID, String>> testGhosts;
+
+    /** How long the timed delegate takes over one batch. */
+    private static final long SEND_NS = 7_000_000L;
+
+    /** A channel whose sends take exactly {@link #SEND_NS} on its clock. */
+    private InstrumentedGhostChannel<TestEntityID, String> timed(java.util.function.Consumer<Long> recorder) {
+        var clock = new TestClock(1000L);
+        var slow = new InMemoryGhostChannel<TestEntityID, String>(0) {
+            @Override
+            public void sendBatch(UUID target, List<SimulationGhostEntity<TestEntityID, String>> ghosts) {
+                clock.advance(SEND_NS / 1_000_000);
+                super.sendBatch(target, ghosts);
+            }
+        };
+        var channel = new InstrumentedGhostChannel<>(slow, recorder);
+        channel.setClock(clock);
+        return channel;
+    }
 
     @BeforeEach
     void setUp() {
@@ -58,7 +77,7 @@ class InstrumentedGhostChannelTest {
      */
     @Test
     void testLatencyRecordedOnSendBatch() {
-        instrumented = new InstrumentedGhostChannel<>(delegate);
+        instrumented = timed(null);
 
         // Send batch
         instrumented.sendBatch(targetBubbleId, testGhosts);
@@ -66,8 +85,9 @@ class InstrumentedGhostChannelTest {
         var stats = instrumented.getLatencyStats();
 
         assertEquals(1, stats.sampleCount(), "Should record exactly 1 sample");
-        assertTrue(stats.avgLatencyNs() >= 0, "Latency should be non-negative");
-        assertTrue(stats.minLatencyNs() <= stats.maxLatencyNs(), "Min <= Max");
+        assertEquals(SEND_NS, stats.avgLatencyNs());
+        assertEquals(SEND_NS, stats.minLatencyNs());
+        assertEquals(SEND_NS, stats.maxLatencyNs());
     }
 
     /**
@@ -78,7 +98,7 @@ class InstrumentedGhostChannelTest {
         var callbackInvoked = new AtomicLong(0);
         var recordedLatency = new AtomicLong(0);
 
-        instrumented = new InstrumentedGhostChannel<>(delegate, latencyNs -> {
+        instrumented = timed(latencyNs -> {
             callbackInvoked.incrementAndGet();
             recordedLatency.set(latencyNs);
         });
@@ -87,7 +107,7 @@ class InstrumentedGhostChannelTest {
         instrumented.sendBatch(targetBubbleId, testGhosts);
 
         assertEquals(1, callbackInvoked.get(), "Callback should be invoked exactly once");
-        assertTrue(recordedLatency.get() >= 0, "Recorded latency should be non-negative");
+        assertEquals(SEND_NS, recordedLatency.get(), "Recorded latency is the time the send took");
     }
 
     /**
@@ -95,7 +115,7 @@ class InstrumentedGhostChannelTest {
      */
     @Test
     void testGetLatencyStatsReturnsTrackerStats() {
-        instrumented = new InstrumentedGhostChannel<>(delegate);
+        instrumented = timed(null);
 
         // Initially empty
         var emptyStats = instrumented.getLatencyStats();
@@ -106,9 +126,9 @@ class InstrumentedGhostChannelTest {
 
         var stats = instrumented.getLatencyStats();
         assertEquals(1, stats.sampleCount(), "Should have 1 sample");
-        assertTrue(stats.avgLatencyNs() >= 0, "Average should be non-negative");
-        assertTrue(stats.p50LatencyNs() >= 0, "P50 should be non-negative");
-        assertTrue(stats.p99LatencyNs() >= 0, "P99 should be non-negative");
+        assertEquals(SEND_NS, stats.avgLatencyNs());
+        assertEquals(SEND_NS, stats.p50LatencyNs());
+        assertEquals(SEND_NS, stats.p99LatencyNs());
     }
 
     /**

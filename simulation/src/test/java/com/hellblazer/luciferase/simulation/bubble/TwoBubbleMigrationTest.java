@@ -105,11 +105,10 @@ class TwoBubbleMigrationTest {
         );
 
         // Create integration for target bubble (separate FSM and components)
-        var targetFsm2 = new EntityMigrationStateMachine(viewMonitor);
         var optimisticMigrator2 = new OptimisticMigratorImpl();
         targetIntegration = new EnhancedBubbleMigrationIntegration(
             targetBubble,
-            targetFsm2,
+            targetFsm,
             migrationOracle,
             optimisticMigrator2,
             viewMonitor,
@@ -219,15 +218,16 @@ class TwoBubbleMigrationTest {
                     new float[]{1.0f, 2.0f, 3.0f},
                     new float[]{0.0f, 0.0f, 0.0f});
         }
+        assertEquals(3, optimisticMigrator.getDeferredQueueSize(entityId));
 
         optimisticMigrator.flushDeferredUpdates(entityId);
 
-        // Target would send ViewSynchronyAck to source
-        // This is a placeholder for actual inter-bubble communication
-        var metrics = targetIntegration.getMetrics();
-        assertNotNull(metrics, "Integration tracks completion metrics");
-
-        log.info("ViewSynchronyAck coordination point validated");
+        // The flush is the completion the target acknowledges
+        var migrator = (OptimisticMigratorImpl) optimisticMigrator;
+        assertEquals(3, migrator.getTotalDeferredEventsFlushed());
+        assertEquals(1, migrator.getTotalMigrationsCompleted());
+        assertEquals(0, migrator.getTotalMigrationsRolledBack());
+        assertEquals(0, optimisticMigrator.getPendingDeferredCount());
     }
 
     @Test
@@ -313,26 +313,23 @@ class TwoBubbleMigrationTest {
     }
 
     @Test
-    @DisplayName("Source and target FSM coordination")
-    void testFsmCoordination() {
-        // Both bubbles have FSMs coordinating migrations
-        assertNotNull(sourceFsm);
-        assertNotNull(targetFsm);
-
-        // Initiate migration via source
+    @DisplayName("A migration begun at the migrator alone reaches neither integration nor state machine")
+    void testMigratorAloneDrivesNoStateMachine() {
         optimisticMigrator.initiateOptimisticMigration(entityId, targetBubbleId);
 
-        // Source processes migrations
         sourceIntegration.processMigrations();
-
-        // Target processes migrations
         targetIntegration.processMigrations();
 
-        // Both bubbles have integration components operational
-        assertNotNull(sourceIntegration);
-        assertNotNull(targetIntegration);
-
-        log.info("Source and target FSM coordination validated");
+        // The migrator only queues deferred updates and knows no state machine. The integrations drive the machines,
+        // and only for an entity their bubble holds, which neither does here
+        var idle = "EnhancedBubbleMigrationIntegration{initiated=0, completed=0, rolledBack=0, timeouts=0, pending=0}";
+        assertEquals(idle, sourceIntegration.getMetrics());
+        assertEquals(idle, targetIntegration.getMetrics());
+        assertNull(sourceFsm.getState(entityId));
+        assertNull(targetFsm.getState(entityId));
+        var migrator = (OptimisticMigratorImpl) optimisticMigrator;
+        assertEquals(1, migrator.getTotalMigrationsInitiated());
+        assertEquals(0, migrator.getTotalMigrationsCompleted());
     }
 
     @Test

@@ -200,8 +200,8 @@ class ESVTCommandLineTest {
     @Test
     void testModeDescriptions() {
         for (var mode : ESVTCommandLine.Mode.values()) {
-            assertNotNull(mode.getCommand(), "Mode should have command");
-            assertNotNull(mode.getDescription(), "Mode should have description");
+            assertEquals(mode.name().toLowerCase(java.util.Locale.ROOT), mode.getCommand());
+            assertFalse(mode.getDescription().isBlank(), "Mode should have description");
         }
     }
 

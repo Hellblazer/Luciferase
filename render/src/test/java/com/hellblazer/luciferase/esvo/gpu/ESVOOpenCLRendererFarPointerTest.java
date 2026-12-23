@@ -25,6 +25,7 @@ import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -50,6 +51,19 @@ class ESVOOpenCLRendererFarPointerTest {
     // Headless CPU-side correctness tests
     // -------------------------------------------------------------------------
 
+    /** Each node of these dense fixtures, its two descriptors in the device's byte order, and nothing more. */
+    private static void assertHoldsEveryNode(ESVOOctreeData data, ByteBuffer buffer) {
+        assertEquals(data.getNodeCount() * ESVONodeUnified.SIZE_BYTES, buffer.limit());
+        buffer.order(ByteOrder.nativeOrder());
+        for (var index : data.getNodeIndices()) {
+            var node = data.getNode(index);
+            assertEquals(node.getChildDescriptor(), buffer.getInt(index * ESVONodeUnified.SIZE_BYTES),
+                         "child descriptor of node " + index);
+            assertEquals(node.getContourDescriptor(), buffer.getInt(index * ESVONodeUnified.SIZE_BYTES + Integer.BYTES),
+                         "contour descriptor of node " + index);
+        }
+    }
+
     /**
      * A near-only octree (no far pointers) must NOT throw.
      */
@@ -61,10 +75,7 @@ class ESVOOpenCLRendererFarPointerTest {
         Method method = ESVOOpenCLRenderer.class.getDeclaredMethod("octreeToByteBuffer", ESVOOctreeData.class);
         method.setAccessible(true);
 
-        assertDoesNotThrow(() -> {
-            var buf = method.invoke(renderer, data);
-            assertNotNull(buf, "ByteBuffer must be non-null for near-only octree");
-        }, "Near-only octree must not throw");
+        assertHoldsEveryNode(data, (ByteBuffer) method.invoke(renderer, data));
     }
 
     /**
@@ -78,10 +89,7 @@ class ESVOOpenCLRendererFarPointerTest {
         Method method = ESVOOpenCLRenderer.class.getDeclaredMethod("octreeToByteBuffer", ESVOOctreeData.class);
         method.setAccessible(true);
 
-        assertDoesNotThrow(() -> {
-            var buf = method.invoke(renderer, data);
-            assertNotNull(buf, "ByteBuffer must be non-null for far-pointer octree");
-        }, "Far-pointer octree must not throw — far pointers are now supported");
+        assertHoldsEveryNode(data, (ByteBuffer) method.invoke(renderer, data));
     }
 
     /**
@@ -301,10 +309,7 @@ class ESVOOpenCLRendererFarPointerTest {
             disabledReason = "GPU test requires a real OpenCL device — set RUN_GPU_TESTS=true")
     void farPointerOctree_gpuRendersWithoutThrowing() {
         // This test requires OpenCL — guard gracefully even inside the env-var gate
-        if (!ESVOOpenCLRenderer.isOpenCLAvailable()) {
-            System.out.println("OpenCL not available on this machine — skipping GPU far-pointer render test");
-            return;
-        }
+        assumeTrue(ESVOOpenCLRenderer.isOpenCLAvailable(), "no OpenCL device");
 
         var data = buildFarPointerOctree();
 
@@ -372,10 +377,7 @@ class ESVOOpenCLRendererFarPointerTest {
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true",
             disabledReason = "GPU test requires a real OpenCL device — set RUN_GPU_TESTS=true; bead oceo6")
     void nearAndFarNodeAtNonZeroIndex_gpuParity() {
-        if (!ESVOOpenCLRenderer.isOpenCLAvailable()) {
-            System.out.println("OpenCL not available — skipping nearAndFarNodeAtNonZeroIndex_gpuParity");
-            return;
-        }
+        assumeTrue(ESVOOpenCLRenderer.isOpenCLAvailable(), "no OpenCL device");
 
         var data = new ESVOOctreeData(1024);
 

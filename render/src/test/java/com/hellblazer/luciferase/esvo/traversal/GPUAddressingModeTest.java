@@ -18,7 +18,6 @@ package com.hellblazer.luciferase.esvo.traversal;
 
 import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
-import com.hellblazer.luciferase.esvo.cpu.ESVOCPUTraversal;
 import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 import com.hellblazer.luciferase.esvo.gpu.ESVOOpenCLRenderer;
 import com.hellblazer.luciferase.sparse.core.PointerAddressingMode;
@@ -95,7 +94,7 @@ class GPUAddressingModeTest {
             "DAG should use ABSOLUTE addressing mode");
 
         // Verify data is preserved
-        assertTrue(dag.nodeCount() > 0, "DAG should have nodes");
+        assertEquals(2, dag.nodeCount(), "the two equal leaves are one node");
     }
 
     /**
@@ -119,12 +118,14 @@ class GPUAddressingModeTest {
                      dag.getAddressingMode(),
                      "DAG should use ABSOLUTE addressing");
 
-        // Both should be traversable
+        // Each mode leads from the root to the same two children
         var svoRoot = svo.getNode(0);
         var dagRoot = dag.getNode(0);
-
-        assertNotNull(svoRoot, "SVO root should exist");
-        assertNotNull(dagRoot, "DAG root should exist");
+        for (int octant : new int[] { 0, 7 }) {
+            var svoChild = svo.getNode(svoRoot.getChildIndex(octant, 0, null));
+            var dagChild = dag.getNode(dag.resolveChildIndex(0, dagRoot, octant));
+            assertEquals(svoChild.getChildDescriptor(), dagChild.getChildDescriptor(), "octant " + octant);
+        }
     }
 
 
@@ -261,29 +262,5 @@ class GPUAddressingModeTest {
         nodes[2].setValid(true);
 
         return ESVOOctreeData.fromNodes(nodes);
-    }
-
-    /**
-     * Convert SparseVoxelData to OctreeNode[] for CPU comparison.
-     */
-    private ESVOCPUTraversal.OctreeNode[] convertToOctreeNodes(
-        com.hellblazer.luciferase.sparse.core.SparseVoxelData<ESVONodeUnified> data) {
-
-        int nodeCount = data.nodeCount();
-        var nodes = new ESVOCPUTraversal.OctreeNode[nodeCount];
-
-        for (int i = 0; i < nodeCount; i++) {
-            var node = data.getNode(i);
-            if (node != null) {
-                nodes[i] = new ESVOCPUTraversal.OctreeNode(
-                    node.getChildDescriptor(),
-                    node.getContourDescriptor()
-                );
-            } else {
-                nodes[i] = new ESVOCPUTraversal.OctreeNode(0, 0);
-            }
-        }
-
-        return nodes;
     }
 }

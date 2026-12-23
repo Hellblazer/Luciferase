@@ -430,7 +430,9 @@ class BubbleDynamicsManagerTest {
         manager.processBucket(100L);
 
         // Verify manager ran checks (no specific assertions, just coverage)
-        assertNotNull(manager.getMergeCandidates(0.6f));
+        // A threshold of 0.5 asks for 50 interactions, which bubble2 has; 0.6 asks for 60, which no bubble has
+        assertEquals(java.util.List.of(bubble2), manager.getMergeCandidates(0.5f));
+        assertEquals(java.util.List.of(), manager.getMergeCandidates(0.6f));
     }
 
     @Test
