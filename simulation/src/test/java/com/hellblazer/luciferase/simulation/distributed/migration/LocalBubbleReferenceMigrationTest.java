@@ -61,7 +61,7 @@ class LocalBubbleReferenceMigrationTest {
 
     private final EnhancedBubble.EntityRecord original = new EnhancedBubble.EntityRecord(
     ENTITY, new Point3f(1.5f, 2.5f, 3.5f), "payload", 42L, new Vector3f(0.5f, -1f, 2f), EntityType.PREDATOR, 7.5f,
-    new BehaviourMemory("prey-9", 12, 34, 5, 61));
+    new BehaviourMemory("prey-9", 12, 34, 5, 61, 1_234_567));
 
     @BeforeEach
     void setUp() {

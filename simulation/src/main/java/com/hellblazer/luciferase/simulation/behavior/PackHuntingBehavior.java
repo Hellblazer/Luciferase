@@ -24,6 +24,10 @@ import java.util.Random;
  * A hunter is faster in a straight line than its prey and turns far worse ({@link #TURN_RATE}). Distances are measured
  * in prey body lengths ({@link DemoScale}).
  * <ul>
+ *   <li><b>Energy</b> is state. A hunter uses up a full hunter's energy in {@link #DRAIN_SECONDS} seconds and gets
+ *       {@link #MEAL_ENERGY} of it back for each prey it takes; with {@link #SATIATED_ENERGY} or more it does not hunt.</li>
+ *   <li><b>Striking</b>, a hunter close enough to its prey records a {@link Intent.Strike}. It takes the prey unless a
+ *       hunter with a lower id struck it on the same tick.</li>
  *   <li><b>Hunger</b> is state. A hunter that strikes is sated for {@link #SATED_SECONDS} seconds and cruises; a hungry one
  *       hunts. A hunter that chases for {@link #GIVE_UP_SECONDS} seconds without a strike gives up, however often it has
  *       changed quarry in that time, and one whose target
@@ -46,7 +50,7 @@ import java.util.Random;
  * to hold a target, hunger or stamina in.
  * <p>
  * It remembers ({@link BehaviourMemory}) its target, how long it has held it, how long the chase has run, the stamina
- * it has spent (in thirds of a tick), and the ticks before it is hungry or rested again.
+ * it has spent (in thirds of a tick), the ticks before it is hungry or rested again, and its energy.
  *
  * @author hal.hildebrand
  */
@@ -86,6 +90,21 @@ public class PackHuntingBehavior implements EntityBehavior {
 
     /** Seconds a hunter that has struck is sated. */
     public static final float SATED_SECONDS = 30.0f;
+
+    /** A full hunter's energy: energy is counted in millionths of it, in whole numbers, so that sums are exact. */
+    public static final int FULL_ENERGY = 1_000_000;
+
+    /** Seconds in which a hunter uses up a full hunter's energy. */
+    public static final float DRAIN_SECONDS = 120.0f;
+
+    /** What a prey taken gives back. */
+    public static final int MEAL_ENERGY = 800_000;
+
+    /** A hunter with this much energy or more does not hunt. */
+    public static final int SATIATED_ENERGY = 1_500_000;
+
+    /** The most energy a hunter holds. */
+    public static final int MAX_ENERGY = 2_000_000;
 
     /** Seconds of sprint a fresh hunter has; time not sprinting gives it back at a third of the rate. */
     public static final float STAMINA_SECONDS = 2.0f;
@@ -260,6 +279,23 @@ public class PackHuntingBehavior implements EntityBehavior {
         return next;
     }
 
+    /** The energy a hunter uses up in a step of {@code deltaTime} seconds. */
+    public static int drain(float deltaTime) {
+        return Math.round(FULL_ENERGY * (deltaTime / DRAIN_SECONDS));
+    }
+
+    /** The energy a hunter starts with: from half a full hunter's to all of it, set by its id. */
+    public static int initialEnergy(String entityId) {
+        // A second number from the id, apart from the one that sets the appetite.
+        return FULL_ENERGY / 2 + Math.round(Perception.temperament(entityId + "#energy") * (FULL_ENERGY / 2));
+    }
+
+    /** {@code memory} with a meal eaten. */
+    public static BehaviourMemory fed(BehaviourMemory memory) {
+        return new BehaviourMemory(memory.target(), memory.held(), memory.effort(), memory.recovery(), memory.chase(),
+                                   Math.min(MAX_ENERGY, memory.energy() + MEAL_ENERGY));
+    }
+
     @Override
     public Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
         var entityId = perception.entityId();
@@ -343,6 +379,8 @@ public class PackHuntingBehavior implements EntityBehavior {
         int recovery = memory.recovery();
         int heldTicks = memory.held();
         int chaseTicks = memory.chase();
+        int energy = perception.hasMemory() ? Math.max(0, memory.energy() - drain(deltaTime)) : memory.energy();
+        EnhancedBubble.EntityRecord struck = null;
         EnhancedBubble.EntityRecord target = null;
         if (!perception.hasMemory()) {
             if (nearestSq < chaseRange * chaseRange) {
@@ -350,8 +388,11 @@ public class PackHuntingBehavior implements EntityBehavior {
             }
         } else if (recovery > 0) {
             recovery--;
+        } else if (energy >= SATIATED_ENERGY) {
+            // Fed: it leaves the prey be until it has used some of that up.
         } else if (held != null && position.distanceSquared(held.position()) < strikeDistance * strikeDistance) {
             recovery = BehaviourMemory.ticks(SATED_SECONDS * appetite(entityId), deltaTime);
+            struck = held;
         } else if (held != null && chaseTicks >= BehaviourMemory.ticks(GIVE_UP_SECONDS, deltaTime)) {
             recovery = BehaviourMemory.ticks(BREATHER_SECONDS * appetite(entityId), deltaTime);
         } else if (memory.target() != null
@@ -386,7 +427,14 @@ public class PackHuntingBehavior implements EntityBehavior {
         }
         spent = sprinting ? spent + 3 : Math.max(0, spent - 1);
         perception.remember(BehaviourMemory.of(target == null ? null : target.id(), heldTicks, spent, recovery,
-                                               chaseTicks));
+                                               chaseTicks, energy));
+        if (struck != null) {
+            perception.intend(new Intent.Strike(struck.id(),
+                                                BehaviourMemory.of(struck.id(), memory.held() + 1, spent, 0,
+                                                                   memory.chase() + 1, energy)));
+        }
+        // Not hunting, whether it is drawing breath, digesting or full.
+        boolean sated = recovery > 0 || energy >= SATIATED_ENERGY;
 
         Vector3f want;
         float wantSpeed;
@@ -401,12 +449,12 @@ public class PackHuntingBehavior implements EntityBehavior {
             want.x += headingX;
             want.y += headingY;
             want.z += headingZ;
-            if (recovery == 0) {
+            if (!sated) {
                 add(want, towardPreyX, towardPreyY, towardPreyZ, PREY_PULL);
                 add(want, chaseX, chaseY, chaseZ, CHASER_PULL);
             }
             add(want, packX, packY, packZ, PACK_PULL);
-            wantSpeed = recovery > 0 ? maxSpeed * REST_SPEED_FRACTION : maxSpeed;
+            wantSpeed = sated ? maxSpeed * REST_SPEED_FRACTION : maxSpeed;
         }
         want.x += sepX;
         want.y += sepY;

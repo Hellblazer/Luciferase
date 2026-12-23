@@ -141,6 +141,20 @@ class PredatorPreyGridPageStatusPollTest {
         assertTrue(inFlight());
     }
 
+    /** Luciferase-rfxk9: what the hunters took and what was born and starved, when the status says. */
+    @Test
+    void thePredationCountersAreShownWhenTheStatusCarriesThem() {
+        poll();
+        host.getMember("answer").execute(0, json("{\"tick\":12,\"catches\":7,\"births\":2,\"starved\":1,\"bubbles\":[]}"));
+        var rows = host.getMember("rendered").getArrayElement(0);
+        var expected = new String[][] { { "Caught", "7" }, { "Born", "2" }, { "Starved", "1" } };
+        for (int i = 0; i < expected.length; i++) {
+            var row = rows.getArrayElement(i + 1);
+            assertEquals(expected[i][0], row.getArrayElement(0).asString());
+            assertEquals(expected[i][1], row.getArrayElement(1).asString());
+        }
+    }
+
     @Test
     void theFlagIsReleasedWhenARequestSucceedsAndTheRowsAreShown() {
         poll();

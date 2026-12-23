@@ -77,7 +77,7 @@ class PredatorPreyGridSimulationTest {
                 if (i % defaults.topologyCheckInterval() == 0) {
                     var p = sim.probe();
                     assertTrue(p.consistent(), "conservation broke at tick " + p.tick() + ": " + p);
-                    assertEquals(entities, p.accountantTotal());
+                    assertEquals(entities - sim.catches(), p.accountantTotal());
                     assertDisplayStatesFollowTheGrid(sim, defaults.splitThreshold());
                     assertEquals(0, sim.splitsFailed(), "no split may fail, tick " + i);
                     assertEquals(0, sim.collapsesFailed(), "no collapse may fail, tick " + i);
@@ -114,7 +114,8 @@ class PredatorPreyGridSimulationTest {
                 if (sim.currentTick() % SMALL.topologyCheckInterval() == 0) {
                     var p = sim.probe();
                     assertTrue(p.consistent(), "conservation broke at tick " + p.tick() + ": " + p);
-                    assertEquals(entities, p.accountantTotal(), "entity total changed at tick " + p.tick());
+                    assertEquals(entities - sim.catches(), p.accountantTotal(),
+                                 "an entity not taken as prey was lost at tick " + p.tick());
                     assertDisplayStatesFollowTheGrid(sim, SMALL.splitThreshold());
                 }
                 if (splitTick < 0 && sim.splitsSucceeded() > 0) {
@@ -183,7 +184,7 @@ class PredatorPreyGridSimulationTest {
                     checked++;
                 }
             }
-            assertEquals(entities, checked);
+            assertEquals(entities - sim.catches(), checked);
         }
     }
 

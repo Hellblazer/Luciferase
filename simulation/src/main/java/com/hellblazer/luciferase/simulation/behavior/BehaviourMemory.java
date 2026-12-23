@@ -24,15 +24,17 @@ package com.hellblazer.luciferase.simulation.behavior;
  * @param recovery ticks before a hunter may hunt again, or a prey may burst again
  * @param chase    a hunter's ticks on the chase it is in, which leaving one prey for another does not start again;
  *                 0 when it has no target
+ * @param energy   what a hunter has left to live on, in millionths of a full hunter
+ *                 ({@link PackHuntingBehavior#FULL_ENERGY}); 0 for a prey
  */
-public record BehaviourMemory(String target, int held, int effort, int recovery, int chase) {
+public record BehaviourMemory(String target, int held, int effort, int recovery, int chase, int energy) {
 
     /** Nothing remembered: what a new entity has. */
     public static final BehaviourMemory NONE = new BehaviourMemory(null, 0, 0, 0);
 
-    /** A memory of no chase in progress. */
+    /** A memory of no chase in progress and no energy. */
     public BehaviourMemory(String target, int held, int effort, int recovery) {
-        this(target, held, effort, recovery, 0);
+        this(target, held, effort, recovery, 0, 0);
     }
 
     /** The ticks of {@code deltaTime} seconds that make up {@code seconds}: at least one. */
@@ -42,14 +44,14 @@ public record BehaviourMemory(String target, int held, int effort, int recovery,
 
     /** {@link #NONE} when every value is its default, so an idle entity holds the shared instance. */
     static BehaviourMemory of(String target, int held, int effort, int recovery) {
-        return of(target, held, effort, recovery, 0);
+        return of(target, held, effort, recovery, 0, 0);
     }
 
-    /** As {@link #of(String, int, int, int)}, for a chase {@code chase} ticks old. */
-    static BehaviourMemory of(String target, int held, int effort, int recovery, int chase) {
-        if (target == null && held == 0 && effort == 0 && recovery == 0 && chase == 0) {
+    /** As {@link #of(String, int, int, int)}, for a chase {@code chase} ticks old and {@code energy} left. */
+    static BehaviourMemory of(String target, int held, int effort, int recovery, int chase, int energy) {
+        if (target == null && held == 0 && effort == 0 && recovery == 0 && chase == 0 && energy == 0) {
             return NONE;
         }
-        return new BehaviourMemory(target, held, effort, recovery, chase);
+        return new BehaviourMemory(target, held, effort, recovery, chase, energy);
     }
 }

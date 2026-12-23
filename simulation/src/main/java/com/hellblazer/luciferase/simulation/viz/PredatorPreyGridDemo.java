@@ -470,7 +470,8 @@ public final class PredatorPreyGridDemo {
      * and {@code entityBoxVolume} (the volume of {@code entityBox()}, 0 when it is empty or flat). The box is the
      * snapshot's, so it lags the entities by the moves of the tick's apply phase.
      * <p>
-     * For the run: {@code tick}, {@code topologyCheckInterval}, {@code rMax}, {@code movesRefusedNonFinite},
+     * For the run: {@code prey} and {@code hunters} now held, {@code catches}, {@code births} and {@code starved} so far,
+     * {@code tick}, {@code topologyCheckInterval}, {@code rMax}, {@code movesRefusedNonFinite},
      * {@code slackBeyondClearance}, {@code advertsFromNonCandidates}, and {@code splitsRefusedByClearance} with its
      * {@code total}, {@code thisTick} and {@code unit}. The unit of that count is a leaf-check, not a split: a crowded
      * leaf that cannot split adds 1 at every topology check, so the total depends on {@code topologyCheckInterval}.
@@ -510,6 +511,11 @@ public final class PredatorPreyGridDemo {
 
             var status = new LinkedHashMap<String, Object>();
             status.put("tick", simulation.currentTick());
+            status.put("prey", simulation.preyCount());
+            status.put("hunters", simulation.hunterCount());
+            status.put("catches", simulation.catches());
+            status.put("births", simulation.births());
+            status.put("starved", simulation.starved());
             status.put("topologyCheckInterval", simulation.config().topologyCheckInterval());
             status.put("rMax", simulation.maxSensingRadius());
             status.put("movesRefusedNonFinite", simulation.movesRefusedNonFinite());

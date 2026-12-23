@@ -101,6 +101,11 @@ export function statusRows(status) {
         ['Slack beyond clearance', show(status.slackBeyondClearance)],
         ['Adverts, non-candidate', show(status.advertsFromNonCandidates)]
     ];
+    // The predation counters, when the status carries them: the prey and hunters themselves are counted from the stream.
+    if (isNumber(status.catches)) {
+        rows.splice(1, 0, ['Caught', String(status.catches)], ['Born', show(status.births)],
+                    ['Starved', show(status.starved)]);
+    }
     const speed = playbackText(status.playback);
     if (speed !== null) {
         rows.splice(1, 0, ['Speed', speed]);

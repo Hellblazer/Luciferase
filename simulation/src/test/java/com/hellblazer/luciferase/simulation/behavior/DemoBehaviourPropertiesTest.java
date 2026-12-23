@@ -424,6 +424,45 @@ class DemoBehaviourPropertiesTest {
     }
 
     @Test
+    void aHunterUsesUpAFullHuntersEnergyInItsDrainTime() {
+        var sea = new Sea(OPEN_WATER);
+        var shark = sea.add("hunter", EntityType.PREDATOR, new Point3f(500, 512, 512), new Vector3f(36, 0, 0));
+        shark.memory = new BehaviourMemory(null, 0, 0, 0, 0, PackHuntingBehavior.MAX_ENERGY);
+        int steps = ticks(PackHuntingBehavior.DRAIN_SECONDS);
+        for (int t = 1; t <= steps; t++) {
+            sea.step();
+        }
+        int used = PackHuntingBehavior.MAX_ENERGY - shark.memory.energy();
+        assertEquals(steps * PackHuntingBehavior.drain(DT), used);
+        assertEquals(PackHuntingBehavior.FULL_ENERGY, used, PackHuntingBehavior.FULL_ENERGY / 500.0, "a full hunter's");
+    }
+
+    /** With enough to live on it neither heads for prey, nor chooses one, nor strikes one under its nose. */
+    @Test
+    void aHunterWithEnoughEnergyLeavesPreyBeUntilItHasUsedSomeUp() {
+        var sea = hunt();
+        var hunter = named(sea, "hunter");
+        var alone = hunt();
+        alone.animals.removeIf(a -> a.id.equals("first"));
+        int full = 10;
+        var memory = new BehaviourMemory(null, 0, 0, 0, 0,
+                                         PackHuntingBehavior.SATIATED_ENERGY + full * PackHuntingBehavior.drain(DT));
+        hunter.memory = memory;
+        named(alone, "hunter").memory = memory;
+        for (int t = 1; t <= full; t++) {
+            // A prey under its nose and off to one side, well within a strike.
+            stepKeeping(sea, hunter, "first", 8, 6, 0);
+            alone.step();
+            assertNull(hunter.memory.target(), "full, tick " + t);
+            assertEquals(0, hunter.memory.recovery(), "and it did not strike, tick " + t);
+            assertEquals(named(alone, "hunter").velocity, hunter.velocity,
+                         "it moves as if the prey were not there, tick " + t);
+        }
+        stepKeeping(sea, hunter, "first", 90, 0, 0);
+        assertEquals("first", hunter.memory.target(), "hungry: it takes up the prey");
+    }
+
+    @Test
     void aHunterThatCannotCatchItsTargetGivesUpAndDrawsBreath() {
         var chase = hunt();
         var hunter = named(chase, "hunter");

@@ -156,6 +156,7 @@ public record TransactionState(
      * @param memEffort         {@link BehaviourMemory#effort()}
      * @param memRecovery       {@link BehaviourMemory#recovery()}
      * @param memChase          {@link BehaviourMemory#chase()}; a record without it reads as zero
+     * @param memEnergy         {@link BehaviourMemory#energy()}; a record without it reads as zero
      */
     public record SerializedSnapshot(
         String entityId,
@@ -178,7 +179,8 @@ public record TransactionState(
         @JsonInclude(JsonInclude.Include.NON_NULL) Integer memHeld,
         @JsonInclude(JsonInclude.Include.NON_NULL) Integer memEffort,
         @JsonInclude(JsonInclude.Include.NON_NULL) Integer memRecovery,
-        @JsonInclude(JsonInclude.Include.NON_NULL) Integer memChase
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer memChase,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer memEnergy
     ) {
         @JsonCreator
         public SerializedSnapshot(
@@ -202,7 +204,8 @@ public record TransactionState(
             @JsonProperty("memHeld") Integer memHeld,
             @JsonProperty("memEffort") Integer memEffort,
             @JsonProperty("memRecovery") Integer memRecovery,
-            @JsonProperty("memChase") Integer memChase
+            @JsonProperty("memChase") Integer memChase,
+            @JsonProperty("memEnergy") Integer memEnergy
         ) {
             this.entityId = entityId;
             this.authorityBubbleId = authorityBubbleId;
@@ -225,13 +228,14 @@ public record TransactionState(
             this.memEffort = memEffort;
             this.memRecovery = memRecovery;
             this.memChase = memChase;
+            this.memEnergy = memEnergy;
         }
 
         /** An identity-only snapshot: no position, content or motion state. */
         public SerializedSnapshot(String entityId, UUID authorityBubbleId, long epoch, long version,
                                   long timestamp) {
             this(entityId, authorityBubbleId, epoch, version, timestamp, null, null, null, null, "NONE", null, null,
-                 null, null, 0f, 0L, null, null, null, null, null);
+                 null, null, 0f, 0L, null, null, null, null, null, null);
         }
 
         /**
@@ -265,7 +269,8 @@ public record TransactionState(
                                           snapshot.type() == null ? null : snapshot.type().name(),
                                           snapshot.sensingRadius(), snapshot.addedBucket(), memory.target(),
                                           remembers ? memory.held() : null, remembers ? memory.effort() : null,
-                                          remembers ? memory.recovery() : null, remembers ? memory.chase() : null);
+                                          remembers ? memory.recovery() : null, remembers ? memory.chase() : null,
+                                          remembers ? memory.energy() : null);
         }
 
         /**
@@ -296,7 +301,8 @@ public record TransactionState(
                                       new BehaviourMemory(memTarget, memHeld == null ? 0 : memHeld,
                                                           memEffort == null ? 0 : memEffort,
                                                           memRecovery == null ? 0 : memRecovery,
-                                                          memChase == null ? 0 : memChase));
+                                                          memChase == null ? 0 : memChase,
+                                                          memEnergy == null ? 0 : memEnergy));
         }
     }
 }

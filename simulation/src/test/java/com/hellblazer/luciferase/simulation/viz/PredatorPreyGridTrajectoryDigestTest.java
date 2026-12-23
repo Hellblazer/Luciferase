@@ -41,7 +41,7 @@ class PredatorPreyGridTrajectoryDigestTest {
     private static final int TICKS = 240;
 
     /** SHA-256 over {@link #TICKS} ticks of {@link PredatorPreyGridSimulationTest#SMALL} with ghosts on. */
-    private static final String SMALL_GHOSTS_ON = "7da8d089e1b73f68910e476827c46c358bd6e31f02557ea90187e46ce19b6f22";
+    private static final String SMALL_GHOSTS_ON = "ce573b58538ff60229c6f169bb09bebb872313329d65bab89b78b82e9b8119da";
 
     @Test
     void theSmallConfigurationTrajectoryDigestIsPinned() throws Exception {

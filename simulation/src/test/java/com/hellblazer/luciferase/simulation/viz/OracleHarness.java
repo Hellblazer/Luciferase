@@ -11,6 +11,7 @@ package com.hellblazer.luciferase.simulation.viz;
 import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.behavior.DemoScale;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
+import com.hellblazer.luciferase.simulation.behavior.Intent;
 import com.hellblazer.luciferase.simulation.behavior.PackHuntingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.behavior.PreyBehavior;
@@ -35,10 +36,11 @@ import java.util.function.UnaryOperator;
  * The unpartitioned oracle of RDR-024 step 3c (Luciferase-rfxk9.8): the demo's behaviours, run over ONE store that holds
  * every entity, compared tick by tick with the grid run of {@link PredatorPreyGridSimulation}.
  * <p>
- * <b>What the oracle is.</b> A flat array of every entity's state, with no bubble, no leaf, no snapshot index, no
+ * <b>What the oracle is.</b> A flat list of every entity's state, with no bubble, no leaf, no snapshot index, no
  * exchange, no ghost and no topology change. Each tick every entity senses the state as the tick began through a
  * {@link Perception} over a one-dimensional sweep of the whole store, decides its velocity with a fresh instance of the
- * same behaviour the demo binds, and every decision is then applied. The oracle writes the integration and the wall
+ * same behaviour the demo binds; each struck prey then goes to the lowest hunter id that struck it and leaves the list,
+ * and every remaining decision is applied. The oracle writes the taking of prey, the meal, the integration and the wall
  * reflection itself, from the demo's specification; it does not call the simulation's. Neither run steers a prey toward a point:
  * a pull added to the simulation alone is a trajectory difference.
  * <p>
@@ -61,7 +63,9 @@ import java.util.function.UnaryOperator;
  * <p>
  * <b>What is compared, in this order, so the first difference names its cause:</b> for every entity, the entities its
  * perception returns (ids, then each one's position and velocity as bits, then {@code nearest(6, R)}, then a query of
- * {@code R/2}); then every entity's velocity; then every entity's position. Floats are compared by their bits.
+ * {@code R/2}); then the ids each run still holds; then every entity's velocity; then every entity's position; then what
+ * it remembers, its energy included; then the number of prey taken and of contested strikes. Floats are compared by their
+ * bits.
  * A difference is a defect to find, never a tolerance: there is none here.
  * <p>
  * <b>What it cannot see, and where that is covered.</b> {@code Perception} is shared, so a defect in the radius filter, the
@@ -206,6 +210,8 @@ final class OracleHarness {
         Point3f position;
         Vector3f velocity;
         BehaviourMemory memory;
+        /** What it would have the world do on this tick, or null. */
+        Intent intent;
 
         Entity(String id, EntityType type, float radius, Point3f position, Vector3f velocity, BehaviourMemory memory) {
             this.id = id;
@@ -225,8 +231,11 @@ final class OracleHarness {
         private final PackHuntingBehavior predatorBehavior;
         final Recorder prey;
         final Recorder predator;
-        private final Entity[] entities;
+        /** In id order. */
+        private final List<Entity> entities;
         private long tick;
+        long catches;
+        long contested;
 
         Oracle(PredatorPreyGridSimulation.Config config, List<EntityRecord> initial,
                UnaryOperator<EntityBehavior> wrap) {
@@ -250,7 +259,7 @@ final class OracleHarness {
                                    new Point3f(r.position()), new Vector3f(r.velocity()), r.memory()));
             }
             all.sort(Comparator.comparing(e -> e.id));
-            this.entities = all.toArray(new Entity[0]);
+            this.entities = all;
         }
 
         long tick() {
@@ -258,18 +267,18 @@ final class OracleHarness {
         }
 
         int size() {
-            return entities.length;
+            return entities.size();
         }
 
-        /** One tick: every entity senses the state as the tick began, then every decision is applied. */
+        /** One tick: every entity senses the state as the tick began, then every decision is settled and applied. */
         void step() {
             tick++;
             prey.sensed.clear();
             predator.sensed.clear();
             // The state as the tick began: immutable records, and the same records sorted by x for the sweep.
-            var start = new EntityRecord[entities.length];
-            for (int i = 0; i < entities.length; i++) {
-                var e = entities[i];
+            var start = new EntityRecord[entities.size()];
+            for (int i = 0; i < start.length; i++) {
+                var e = entities.get(i);
                 start[i] = new EntityRecord(e.id, new Point3f(e.position), e.type, 0L, new Vector3f(e.velocity), e.type, e.radius,
                                             e.memory);
             }
@@ -293,19 +302,19 @@ final class OracleHarness {
                 return found;
             };
 
-            var velocities = new Vector3f[entities.length];
-            for (int i = 0; i < entities.length; i++) {
-                var e = entities[i];
+            var velocities = new HashMap<String, Vector3f>();
+            for (var e : entities) {
                 var behavior = e.type == EntityType.PREY ? prey : predator;
                 var perception = Perception.of(everyone, e.id, e.position, e.radius, tick, config.seed(), e.memory);
                 var v = behavior.computeVelocity(perception, new Vector3f(e.velocity), DELTA_TIME);
-                velocities[i] = v;
+                velocities.put(e.id, v);
                 // No other entity reads it, so it can be written while the rest still decide.
                 e.memory = perception.remembered();
+                e.intent = perception.intent();
             }
-            for (int i = 0; i < entities.length; i++) {
-                var e = entities[i];
-                var v = velocities[i];
+            takePrey();
+            for (var e : entities) {
+                var v = velocities.get(e.id);
                 var p = new Point3f(e.position.x + v.x * DELTA_TIME, e.position.y + v.y * DELTA_TIME,
                                     e.position.z + v.z * DELTA_TIME);
                 reflect(p, v);
@@ -315,6 +324,35 @@ final class OracleHarness {
                 e.position = p;
                 e.velocity = v;
             }
+        }
+
+        /**
+         * Each prey struck goes to the lowest hunter id that struck it, which gets a meal; every other hunter that struck
+         * it remembers that it missed; and the prey is gone.
+         */
+        private void takePrey() {
+            var takers = new HashMap<String, Entity>();
+            // The list is in id order, so the first hunter met for a prey is the lowest.
+            for (var e : entities) {
+                if (e.intent instanceof Intent.Strike strike) {
+                    if (takers.putIfAbsent(strike.preyId(), e) == null) {
+                        var m = e.memory;
+                        e.memory = new BehaviourMemory(m.target(), m.held(), m.effort(), m.recovery(), m.chase(),
+                                                       Math.min(PackHuntingBehavior.MAX_ENERGY,
+                                                                m.energy() + PackHuntingBehavior.MEAL_ENERGY));
+                    } else {
+                        e.memory = strike.missed();
+                        contested++;
+                    }
+                }
+            }
+            var before = entities.size();
+            entities.removeIf(e -> takers.containsKey(e.id));
+            if (before - entities.size() != takers.size()) {
+                throw new AssertionError("oracle: " + takers.size() + " prey struck at tick " + tick + " but "
+                                         + (before - entities.size()) + " removed");
+            }
+            catches += takers.size();
         }
 
         private static boolean finite(float x, float y, float z) {
@@ -382,7 +420,8 @@ final class OracleHarness {
                   int maxLevel, long sensingQueries, long neighbourObservations, long crossLeafObservations,
                   long ticksAfterEventWithCrossLeaf, long ticksAfterEvent, int maxGhostsHeld, long ghostsSent,
                   double maxLeafSlack, long slackBeyondClearance, long firstSplitTick, long firstCollapseTick,
-                  List<Long> eventTicks, java.util.Set<Long> crossLeafTicks, List<EventCheck> events) {
+                  List<Long> eventTicks, java.util.Set<Long> crossLeafTicks, List<EventCheck> events, long catches,
+                  long contestedStrikes) {
         @Override
         public String toString() {
             return name + ": ticks=" + ticks + " entities=" + entities + " splits=" + splits + " collapses=" + collapses
@@ -391,7 +430,7 @@ final class OracleHarness {
                    + " ticksAfterEvent=" + ticksAfterEvent + " (with cross-leaf sensing " + ticksAfterEventWithCrossLeaf + ")"
                    + " maxGhostsHeld=" + maxGhostsHeld + " ghostsSent=" + ghostsSent + " maxLeafSlack=" + maxLeafSlack
                    + " slackBeyondClearance=" + slackBeyondClearance + " firstSplit=" + firstSplitTick
-                   + " firstCollapse=" + firstCollapseTick;
+                   + " firstCollapse=" + firstCollapseTick + " catches=" + catches + " contested=" + contestedStrikes;
         }
     }
 
@@ -427,6 +466,7 @@ final class OracleHarness {
             initial.addAll(bubble.getAllEntityRecords());
         }
         var oracle = new Oracle(config, initial, oracleWrap);
+        var spawned = oracle.size();
         var gridPrey = new Recorder(gridWrap.apply(sim.behaviorFor(EntityType.PREY)));
         var gridPredator = new Recorder(gridWrap.apply(sim.behaviorFor(EntityType.PREDATOR)));
         sim.bindBehavior(EntityType.PREY, gridPrey);
@@ -515,6 +555,11 @@ final class OracleHarness {
                 }
             }
             compareState(tickNow, gridState, oracle.state());
+            if (sim.catches() != oracle.catches || sim.contestedStrikes() != oracle.contested) {
+                throw new AssertionError("tick " + tickNow + ": prey taken differ. grid " + sim.catches() + " (contested "
+                                         + sim.contestedStrikes() + "), oracle " + oracle.catches + " (contested "
+                                         + oracle.contested + ")");
+            }
             // What an entity remembers moved with it through every change of owner.
             var oracleMemories = oracle.memories();
             for (var entry : gridMemories.entrySet()) {
@@ -570,7 +615,8 @@ final class OracleHarness {
             recording.log.clear();
         }
         var probe = sim.probe();
-        if (!probe.consistent() || probe.accountantTotal() != oracle.size()) {
+        if (!probe.consistent() || probe.accountantTotal() != oracle.size()
+            || spawned - sim.catches() != oracle.size()) {
             throw new AssertionError("the grid run lost or duplicated an entity: " + probe + ", the oracle holds " + oracle.size());
         }
         if (sim.movesRefusedNonFinite() != 0 || sim.splitsFailed() != 0 || sim.collapsesFailed() != 0
@@ -579,11 +625,12 @@ final class OracleHarness {
                                      + ", failed splits " + sim.splitsFailed() + ", failed collapses " + sim.collapsesFailed()
                                      + ", adverts from non-candidates " + sim.advertsFromNonCandidates());
         }
-        return new Result(name, ticks, oracle.size(), sim.splitsSucceeded(), sim.collapsesSucceeded(), minBubbles, maxBubbles,
+        return new Result(name, ticks, spawned, sim.splitsSucceeded(), sim.collapsesSucceeded(), minBubbles, maxBubbles,
                           maxLevel, gridPrey.queries + gridPredator.queries, gridPrey.neighbourObservations
                                                                              + gridPredator.neighbourObservations,
                           crossLeaf, ticksAfterEventCross, ticksAfterEvent, maxGhostsHeld, ghostsSent, slack[0],
-                          sim.slackBeyondClearance(), firstSplit, firstCollapse, eventTicks, crossLeafTicks, events);
+                          sim.slackBeyondClearance(), firstSplit, firstCollapse, eventTicks, crossLeafTicks, events,
+                          sim.catches(), sim.contestedStrikes());
     }
 
     private static void compareSensed(long tick, Map<String, Sensed> grid, Map<String, Sensed> oracle) {
