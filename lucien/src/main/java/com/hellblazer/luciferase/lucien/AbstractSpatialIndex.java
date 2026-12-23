@@ -216,6 +216,15 @@ implements SpatialIndex<Key, ID, Content>,
             }
             answers.invalidateAll();
         });
+        // A node keeps the union of the bounds of its entities: forget it where an entity's bounds change in place
+        this.entityManager.addBoundsListener(id -> {
+            for (var key : this.entityManager.getEntityLocations(id)) {
+                var node = this.spatialIndex.get(key);
+                if (node != null) {
+                    node.invalidateBoundsUnion();
+                }
+            }
+        });
         // RDR-008 P0+P6: wrap the now-initialized seven-field nucleus (six immutable + the mutable
         // lockingStrategy) in a single shared view for feature-object collaborators. The initial locking strategy
         // is constructed inline; configureFineGrainedLocking later mutates the volatile field inside core.
@@ -1133,7 +1142,10 @@ implements SpatialIndex<Key, ID, Content>,
 
     // ===== Common Spatial Query Base =====
 
-    /** Find all entities exactly intersecting the plane. RDR-008 P4: delegates to {@link Culler}. */
+    /**
+     * Find all entities exactly intersecting the plane: the points on it and the boxes it crosses or touches.
+     * RDR-008 P4: delegates to {@link Culler}.
+     */
     public List<PlaneIntersection<ID, Content>> planeIntersectAll(Plane3D plane) {
         return culler.planeIntersectAll(plane);
     }
@@ -2841,9 +2853,10 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * Internal method to get entity position with caching
+     * The entity's position, cached. Every query reads it for each entity it tries, so a subclass that counts the calls
+     * sees how many entities a query tries.
      */
-    private Point3f getCachedEntityPosition(ID entityId) {
+    protected Point3f getCachedEntityPosition(ID entityId) {
         var position = entityCache.getPosition(entityId);
         if (position == null) {
             var readAt = entityManager.modificationCount();

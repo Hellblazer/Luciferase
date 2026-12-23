@@ -16,12 +16,15 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 
+import javax.vecmath.Point3f;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Function;
 
 /**
  * Implementation of SpatialNodeStorage providing common functionality for spatial index nodes. This class
@@ -46,6 +49,14 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     private int     splitDeclinedAtCount = 0;
     private SpatialKey<?> splitDeclinedChild = null;
     private boolean splitChildRetryUsed  = false;
+
+    // The union of the bounds of the entities listed here, computed when a query first needs it (see boundsUnion). The
+    // version changes with the list, and when the index says that the bounds of a listed entity changed.
+    private record Union(long version, EntityBounds box) {
+    }
+
+    private volatile long  unionVersion;
+    private volatile Union union;
 
     /**
      * Create a node with default max entities (10)
@@ -90,7 +101,46 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
             throw new IllegalArgumentException("Entity ID cannot be null");
         }
         entityIds.add(entityId);
+        invalidateBoundsUnion();
         return shouldSplit();
+    }
+
+    /**
+     * The union of the bounds of the entities listed here, or {@code null} when none of them has bounds. A query that
+     * goes by cells reaches an entity whose box reaches out of its cell through this box. The result is kept until the
+     * list changes or {@link #invalidateBoundsUnion} is called, so it costs the node's entities once per change and not
+     * once per query.
+     *
+     * @param boundsOf the bounds of an entity, {@code null} for one that has none
+     */
+    public EntityBounds boundsUnion(Function<ID, EntityBounds> boundsOf) {
+        var version = unionVersion;
+        var held = union;
+        if (held != null && held.version() == version) {
+            return held.box();
+        }
+        float loX = Float.MAX_VALUE, loY = Float.MAX_VALUE, loZ = Float.MAX_VALUE;
+        float hiX = -Float.MAX_VALUE, hiY = -Float.MAX_VALUE, hiZ = -Float.MAX_VALUE;
+        for (var entityId : entityIds) {
+            var bounds = boundsOf.apply(entityId);
+            if (bounds == null) {
+                continue;
+            }
+            loX = Math.min(loX, bounds.getMinX());
+            loY = Math.min(loY, bounds.getMinY());
+            loZ = Math.min(loZ, bounds.getMinZ());
+            hiX = Math.max(hiX, bounds.getMaxX());
+            hiY = Math.max(hiY, bounds.getMaxY());
+            hiZ = Math.max(hiZ, bounds.getMaxZ());
+        }
+        var box = loX > hiX ? null : new EntityBounds(new Point3f(loX, loY, loZ), new Point3f(hiX, hiY, hiZ));
+        union = new Union(version, box);
+        return box;
+    }
+
+    /** Forget the union of the bounds: the list, or the bounds of an entity on it, changed. */
+    public synchronized void invalidateBoundsUnion() {
+        unionVersion++;
     }
 
     /**
@@ -114,6 +164,7 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     @Override
     public void clearEntities() {
         entityIds.clear();
+        invalidateBoundsUnion();
         clearDeclinedSplit();
     }
 
@@ -193,6 +244,9 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
             return false;
         }
         var removed = entityIds.remove(entityId);
+        if (removed) {
+            invalidateBoundsUnion();
+        }
         // Removing an entity cannot make a declined split possible: the rest still share one child. But a node that
         // has shrunk to under half the declined count is a different node for the doubling rule, so start over.
         if (removed && splitDeclinedAtCount != 0 && entityIds.size() * 2 < splitDeclinedAtCount) {

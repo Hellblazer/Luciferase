@@ -106,11 +106,12 @@ back to the ray's origin, and against the ray's direction for a hit at the origi
 
 - Results are sorted by distance (`Collections.sort` in `Culler`).
 - `rayIntersectFirst` stops the traversal once a closest hit is found.
-- A query tests the entities of the nodes whose cell boxes (`CullGeometry.getCellBox`), grown by the point radius of
-  0.1, the ray meets, every entity with bounds wherever it is filed, and the entities a direct write moved. A node test
-  as tight as the cell would drop hits: a point is hit from outside its cell, and a box reaches beyond it.
-- The indices' own `getRayTraversalOrder`, `doesRayIntersectNode` and `getRayNodeIntersectionDistance` answer for the
-  cells alone. The entity queries do not use them.
+- A query tests the entities of the nodes of the index's `getRayTraversalOrder`, those of the nodes it leaves out
+  that the ray comes near all the same, and the entities a direct write moved. A node is near when the ray meets its cell
+  box (`CullGeometry.getCellBox`), or the union of its entities' bounds, each grown by the point radius of 0.1: a point
+  is hit from outside its cell, and a box is not limited to the cell it is filed in.
+- A node keeps the union of its entities' bounds until its entities or their bounds change. An index that has never held
+  a bounded entity does not compute it.
 
 No benchmark of ray queries is in the tree at this date, so this document gives no timings. Figures for the
 other index operations are in [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md).

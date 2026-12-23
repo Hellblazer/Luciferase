@@ -74,10 +74,13 @@ public List<PlaneIntersection<ID, Content>> planeIntersectWithinDistance(Plane3D
 
 Which entities are reported, each once:
 
-- With a tolerance above 0, every entity within it, whatever cell it is filed in. A box the plane crosses is within any
-  tolerance. The side queries report every entity of their side.
-- At tolerance 0 (`planeIntersectAll(plane)`), the entities of the cells the plane cuts, on either side of it (their
-  `intersectionType` says which), and every other entity with bounds whose box the plane meets.
+- A point is reported when it is within the tolerance of the plane, and always when it is within 1e-6 of it
+  (`ON_PLANE`).
+- An entity with bounds is reported when the plane crosses or touches its box, or when the whole box is within the
+  tolerance. A box the plane crosses is within any tolerance.
+- At tolerance 0 (`planeIntersectAll(plane)`) that leaves the points on the plane and the boxes it meets. Nothing off the
+  plane is reported.
+- The side queries report every entity of their side.
 
 `distanceFromPlane` of an entity whose box crosses the plane is that of the box's nearest corner.
 

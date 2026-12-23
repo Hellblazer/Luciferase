@@ -102,12 +102,56 @@ class PlaneEntityOracleTest {
             float distance = 100 + random.nextFloat() * 1500;
 
             // entities the plane passes through: found at any tolerance
-            check(wrong, i + " all", index.planeIntersectAll(plane), reach, r -> r.low < -1 && r.high > 1);
+            var all = index.planeIntersectAll(plane);
+            check(wrong, i + " all", all, reach, r -> r.low < -1 && r.high > 1);
+            // and nothing that is off it; the slack is that of the float arithmetic at these coordinates
+            var off = all.stream().filter(hit -> !reach.get(hit.entityId()).within(0.05)).count();
+            if (off > 0) {
+                wrong.add(i + " all: " + off + " off the plane of " + all.size());
+            }
             check(wrong, i + " within", index.planeIntersectWithinDistance(plane, distance), reach, r -> r.within(distance - 1));
             check(wrong, i + " positive", index.planeIntersectPositiveSide(plane), reach, r -> r.low > 1);
             check(wrong, i + " negative", index.planeIntersectNegativeSide(plane), reach, r -> r.high < -1);
         }
         assertEquals(List.of(), wrong.stream().limit(12).toList(), wrong.size() + " queries differ");
+    }
+
+    /**
+     * At tolerance 0 the answer is the points on the plane and the boxes it crosses or touches, however near the plane
+     * the others in the same cell are.
+     */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void atToleranceZeroOnlyWhatIsOnThePlaneIsReported(Index kind) {
+        var index = kind.create();
+        var level = (byte) kind.level;
+        var on = List.of(point(index, 0, 20_000, level), box(index, 1, 19_900, 20_000, level),
+                         box(index, 2, 20_000, 20_100, level), box(index, 3, 19_990, 20_010, level));
+        point(index, 4, 20_000.5f, level);
+        point(index, 5, 19_999, level);
+        box(index, 6, 20_001, 20_100, level);
+        box(index, 7, 19_900, 19_999, level);
+
+        var found = index.planeIntersectAll(Plane3D.parallelToYZ(20_000))
+                         .stream()
+                         .map(PlaneIntersection::entityId)
+                         .sorted()
+                         .toList();
+        assertEquals(on, found);
+    }
+
+    private static LongEntityID point(AbstractSpatialIndex<?, LongEntityID, String> index, int i, float x, byte level) {
+        var id = new LongEntityID(i);
+        index.insert(id, new Point3f(x, 3000 + 10 * i, 3000), level, "point");
+        return id;
+    }
+
+    private static LongEntityID box(AbstractSpatialIndex<?, LongEntityID, String> index, int i, float from, float to,
+                                    byte level) {
+        var id = new LongEntityID(i);
+        index.insert(id, new Point3f((from + to) / 2, 3000 + 10 * i, 3000), level, "box",
+                     new EntityBounds(new Point3f(from, 2995 + 10 * i, 2995), new Point3f(to, 3005 + 10 * i, 3005)));
+        return id;
     }
 
     /** Report the entities of {@code expected} the query left out, and those it reported more than once. */

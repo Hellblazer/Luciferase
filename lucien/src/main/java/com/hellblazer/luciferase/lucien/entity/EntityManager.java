@@ -70,6 +70,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
 
     // Told of every counted change, so that whatever caches entity data can drop it whichever way the change came
     private final List<Consumer<ID>> changeListeners = new CopyOnWriteArrayList<>();
+    private final List<Consumer<ID>> boundsListeners = new CopyOnWriteArrayList<>();
 
     // Entities whose position is in none of the cells that hold them: a spanning entity is stored by its bounds. A
     // search of the cells around a point does not reach them, so it has to look at them one by one.
@@ -170,6 +171,21 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         changeListeners.add(Objects.requireNonNull(listener, "listener cannot be null"));
     }
 
+    /**
+     * Call {@code listener} after a change to the bounds or the collision shape of an entity that is already held, with
+     * the id of the entity. The index uses it to forget what its nodes hold of the old bounds. It is called on the
+     * writing thread and must not write to this manager.
+     */
+    public void addBoundsListener(Consumer<ID> listener) {
+        boundsListeners.add(Objects.requireNonNull(listener, "listener cannot be null"));
+    }
+
+    private void boundsChanged(ID entityId) {
+        for (var listener : boundsListeners) {
+            listener.accept(entityId);
+        }
+    }
+
     private void changed(ID entityId) {
         modifications.incrementAndGet();
         for (var listener : changeListeners) {
@@ -254,6 +270,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             }
             if (bounds != null) {
                 entity.setBounds(bounds);
+                boundsChanged(entityId);
             }
         }
         changed(entityId);
@@ -466,6 +483,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.setBounds(bounds);
+            boundsChanged(entityId);
             changed(entityId);
         }
     }
@@ -480,6 +498,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.setCollisionShape(shape);
+            boundsChanged(entityId);
             changed(entityId);
         }
     }
