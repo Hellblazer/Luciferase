@@ -108,9 +108,9 @@ volume by its bounding box, touching included. `Tetree`, `PyramidIndex` and `Pri
 pyramid cell by its cube, and `Prism` the prism's bounding box.
 
 For `enclosing(Spatial)` a `PyramidIndex` cell is its cube, as it is to most of that index's queries: the two root
-pyramids cover two thirds of the domain, and a position in the rest is filed by cube. The node asked for is the one a
-point at the centre of the volume's bounding box is filed in, at the finest level whose cube holds the box, so the
-pyramid or tetrahedron that key names need not itself hold it. Where the box is flat on a face, the cell below the face
+pyramids cover two thirds of the domain, and a position in the rest is filed by cube. The node returned is, of those a
+point at the centre of the volume's bounding box is filed in, the finest occupied one whose cube holds the box: an empty
+cell sends the search coarser. The pyramid or tetrahedron that key names need not itself hold the box. Where the box is flat on a face, the cell below the face
 is asked too, on every index.
 
 ```java
