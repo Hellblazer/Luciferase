@@ -69,7 +69,9 @@ public interface BubbleNetworkChannel extends AutoCloseable {
      *
      * @return true once the peer has answered that it took the event; false when it refused or no answer came. In the
      *         second case it may still have taken it, so a caller that takes the entity back can leave two copies.
-     *         Never completes exceptionally.
+     *         Never completes exceptionally. Over gRPC the peer answers after its departure listener has returned, so
+     *         a listener that throws has not taken the event, and {@code close()} completes what is still unanswered
+     *         with false. A listener that outlasts the call's deadline is called again by the retry.
      */
     default CompletableFuture<Boolean> sendEntityDepartureConfirmed(UUID targetNodeId, EntityDepartureEvent event) {
         return CompletableFuture.completedFuture(sendEntityDeparture(targetNodeId, event));

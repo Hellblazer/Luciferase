@@ -229,13 +229,18 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
                     }
 
                     // A listener may have rolled it back from inside the notification (a failed dispatch does)
-                    if (migrationFsm.getState(entityId) != EntityMigrationState.MIGRATING_OUT) {
+                    var started = migrationFsm.getState(entityId);
+                    if (started != EntityMigrationState.MIGRATING_OUT && started != EntityMigrationState.DEPARTED
+                        && started != EntityMigrationState.GHOST) {
                         log.debug("Migration of {} to {} was taken back as it started", entityId, targetBubble);
                         continue;
                     }
 
-                    // Notify the destination that the entity is departing this bubble.
-                    sendEntityDepartureEvent(entityId, targetBubble);
+                    // Notify the destination that the entity is departing this bubble, unless a listener has seen it
+                    // all the way out already
+                    if (started == EntityMigrationState.MIGRATING_OUT) {
+                        sendEntityDepartureEvent(entityId, targetBubble);
+                    }
 
                     totalMigrationsInitiated.incrementAndGet();
 
@@ -426,6 +431,9 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
             // Migration rolled back - thaw physics
             thawEntityPhysics(uuid.toString());
             forgetMigration(uuid, "rolled_back");
+        } else if (toState == EntityMigrationState.DEPARTED) {
+            // The target has it: the updates queued while it left will not be applied here
+            optimisticMigrator.flushDeferredUpdates(uuid);
         } else if (toState == EntityMigrationState.GHOST && fromState == EntityMigrationState.MIGRATING_IN) {
             // Target abandoned migration - forget this entity
             forgetMigration(uuid, "abandoned");

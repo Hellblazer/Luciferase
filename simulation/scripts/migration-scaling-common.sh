@@ -58,12 +58,13 @@ require_free_ports() {
 # left in STARTED_PID.
 start_node() {
     cd "$SIM_DIR"
-    # Empty the log here, before the node starts: a wait must not find the READY of the step before
+    # Empty the log here, before the node starts: a wait must not find the READY of the step before. The node appends,
+    # so this is the only thing that empties it
     : > "$1"
     "$TIMEOUT" --kill-after=10 "$NODE_LIMIT" "$MVNW" -B -q process-classes exec:java -pl . \
       -Dexec.mainClass="com.hellblazer.luciferase.simulation.examples.benchmarks.SimpleMigrationNode" \
       -Dexec.args="$2 $3 $4 $5" \
-      > "$1" 2>&1 &
+      >> "$1" 2>&1 &
     STARTED_PID=$!
     echo "Started $2 (PID: $STARTED_PID)"
 }

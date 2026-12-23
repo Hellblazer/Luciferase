@@ -98,6 +98,9 @@ public class EntityMigrationStateMachine {
      */
     private final ConcurrentHashMap<Object, Integer> failedAttempts = new ConcurrentHashMap<>();
 
+    /** Recovered outbound entities a view change has already reported leaving alone. */
+    private final Set<Object> reportedRecovered = ConcurrentHashMap.newKeySet();
+
     /**
      * Migration context per entity (timestamp, source, destination, etc).
      */
@@ -687,6 +690,9 @@ public class EntityMigrationStateMachine {
                        && getState(entityId) == EntityMigrationState.DEPARTED) {
                 // Only once the listeners have let it stand: one of them may have taken it back
                 failedAttempts.remove(entityId);
+            } else if (newState == EntityMigrationState.GHOST && outcome.fromState == EntityMigrationState.DEPARTED) {
+                // A departure that held, moved on by a listener before it could be seen at rest above
+                failedAttempts.remove(entityId);
             }
         } else {
             totalFailedTransitions.incrementAndGet();
@@ -740,6 +746,7 @@ public class EntityMigrationStateMachine {
         // One notification per entity, with its identity: listeners would otherwise have to infer which entities to
         // abort from their own maps, and could miss one entering PREPARE_SENT concurrently (Luciferase-0frcy.61)
         var changes = new ArrayList<Change>();
+        var recovered = new ArrayList<Object>();
         failedAttempts.clear();
 
         for (var key : entityStates.keySet()) {
@@ -751,6 +758,9 @@ public class EntityMigrationStateMachine {
                     default -> null;
                 };
                 if (next == null) {
+                    if (state == EntityMigrationState.MIGRATING_OUT) {
+                        recovered.add(entityId);
+                    }
                     return state;
                 }
                 // The migration is over: its deadline must not be inherited by the entity's next one
@@ -758,6 +768,13 @@ public class EntityMigrationStateMachine {
                 changes.add(new Change(entityId, state, next));
                 return next;
             });
+        }
+
+        for (var entityId : recovered) {
+            if (reportedRecovered.add(entityId)) {
+                log.warn("View change: {} was recovered in MIGRATING_OUT and is left there; whether its destination "
+                         + "holds it is not known", entityId);
+            }
         }
 
         var rolledBackCount = 0;
@@ -967,6 +984,7 @@ public class EntityMigrationStateMachine {
         entityStates.clear();
         migrationContexts.clear();
         failedAttempts.clear();
+        reportedRecovered.clear();
         totalTransitions.set(0L);
         totalRollbacks.set(0L);
         totalFailedTransitions.set(0L);

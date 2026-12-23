@@ -1,23 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.simulation.causality;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.delos.MembershipView;
 import com.hellblazer.luciferase.simulation.persistence.MigrationRecoveryStateSink;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * A rolled-back migration ends OWNED, whatever rolled it back, and the entity can migrate again (Luciferase-8znoq.72).
@@ -156,28 +165,43 @@ class MigrationRollbackRecoveryTest {
         assertEquals(Set.of(first, second), Set.copyOf(fsm.checkTimeouts()), "Both still have a deadline");
     }
 
+    /**
+     * The acknowledgement is being applied, and holds the entry, when the view change comes to it. A view change that
+     * decided on the state it read before the entry was free would report a rollback of a migration that committed.
+     */
     @Test
-    void aCommitThatLandsAsTheViewChangesIsNotReportedAsRolledBack() {
-        // The acknowledgement arrives the first time the view change looks the entity up
-        var onLookup = new AtomicReference<Runnable>();
-        var id = new Object() {
-            @Override
-            public int hashCode() {
-                var hook = onLookup.getAndSet(null);
-                if (hook != null) {
-                    hook.run();
-                }
-                return 17;
-            }
-        };
-        fsm.initializeOwned(id);
-        assertTrue(fsm.transition(id, EntityMigrationState.MIGRATING_OUT).success);
-        var seen = new ArrayList<String>();
+    void aCommitThatLandsAsTheViewChangesIsNotReportedAsRolledBack() throws Exception {
+        var holding = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var view = mock(FirefliesViewMonitor.class);
+        when(view.checkStability()).thenAnswer(invocation -> {
+            holding.countDown();
+            assertTrue(release.await(30, TimeUnit.SECONDS));
+            return new FirefliesViewMonitor.ViewStabilityCheck(true, null);
+        });
+        fsm = new EntityMigrationStateMachine(view, EntityMigrationStateMachine.Configuration.defaultConfig(), clock);
+        var id = migratingOut();
+        var seen = new CopyOnWriteArrayList<String>();
         onTransition((entity, from, to) -> seen.add(from + ">" + to));
-        onLookup.set(() -> assertTrue(fsm.transition(id, EntityMigrationState.DEPARTED).success));
 
-        fsm.onViewChange();
+        var commit = new FutureTask<>(() -> fsm.transition(id, EntityMigrationState.DEPARTED).success);
+        var viewChange = new FutureTask<Void>(fsm::onViewChange, null);
+        var viewChanger = new Thread(viewChange, "view-change");
+        new Thread(commit, "commit").start();
+        try {
+            assertTrue(holding.await(30, TimeUnit.SECONDS), "The commit has the entry");
+            viewChanger.start();
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (viewChanger.getState() != Thread.State.BLOCKED) {
+                assertTrue(System.nanoTime() < deadline, "The view change must wait for the entry");
+                Thread.onSpinWait();
+            }
+        } finally {
+            release.countDown();
+        }
 
+        assertTrue(commit.get(30, TimeUnit.SECONDS));
+        viewChange.get(30, TimeUnit.SECONDS);
         assertEquals(EntityMigrationState.DEPARTED, fsm.getState(id));
         assertEquals(List.of("MIGRATING_OUT>DEPARTED"), seen);
         assertEquals(0, fsm.getTotalRollbacks());
@@ -193,6 +217,50 @@ class MigrationRollbackRecoveryTest {
 
         assertEquals(EntityMigrationState.MIGRATING_OUT, fsm.getState(id));
         assertEquals(0, fsm.getTotalRollbacks());
+    }
+
+    @Test
+    void aRecoveredOutboundEntityLeftAloneIsReportedOnce() {
+        var id = UUID.randomUUID().toString();
+        new MigrationRecoveryStateSink(fsm).onEntityDeparture(id, "source", "target");
+        var logger = (Logger) LoggerFactory.getLogger(EntityMigrationStateMachine.class);
+        var logged = new ListAppender<ILoggingEvent>();
+        logged.start();
+        logger.addAppender(logged);
+        try {
+            fsm.onViewChange();
+            fsm.onViewChange();
+        } finally {
+            logger.detachAppender(logged);
+        }
+
+        var warnings = logged.list.stream()
+                                  .filter(line -> line.getLevel() == Level.WARN)
+                                  .map(ILoggingEvent::getFormattedMessage)
+                                  .filter(line -> line.contains(id))
+                                  .toList();
+        assertEquals(1, warnings.size(), "" + logged.list);
+    }
+
+    @Test
+    void aDepartureThatAListenerMovesStraightOnStartsTheRetryCountAfresh() {
+        fsm = withRetries(1);
+        var id = UUID.randomUUID();
+        fsm.initializeOwned(id);
+        failOneMigration(id);
+        onTransition((entity, from, to) -> {
+            if (to == EntityMigrationState.DEPARTED) {
+                assertTrue(fsm.transition(entity, EntityMigrationState.GHOST).success);
+            }
+        });
+        assertTrue(fsm.transition(id, EntityMigrationState.MIGRATING_OUT).success);
+        assertTrue(fsm.transition(id, EntityMigrationState.DEPARTED).success);
+        assertTrue(fsm.transition(id, EntityMigrationState.MIGRATING_IN).success);
+        assertTrue(fsm.transition(id, EntityMigrationState.OWNED).success);
+
+        failOneMigration(id);
+
+        assertFalse(fsm.retriesExhausted(id), "The failure before the departure no longer counts");
     }
 
     @Test

@@ -38,6 +38,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
 
@@ -59,7 +60,11 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
      * pure address-registry liveness check reports it reachable forever; this failure-count gate marks
      * it unreachable so callers stop attempting delivery and can trigger rollback.
      */
-    private static final int UNREACHABLE_FAILURE_THRESHOLD = 3;
+    static final int UNREACHABLE_FAILURE_THRESHOLD = 3;
+    /** An unreachable node is sent one departure per interval, so that it can show it is back. */
+    static final long PROBE_INTERVAL_NS = TimeUnit.SECONDS.toNanos(1);
+    /** A node that departures do not get through to is reported once per interval. */
+    static final long COMPLAINT_INTERVAL_NS = TimeUnit.SECONDS.toNanos(5);
 
     private UUID localNodeId;
     private String localAddress;
@@ -69,17 +74,25 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     private volatile Thread shutdownHook;
     private final java.util.concurrent.atomic.AtomicBoolean shutdownHookRegistered =
         new java.util.concurrent.atomic.AtomicBoolean(false);
-    private final Map<UUID, ManagedChannel> remoteChannels = new ConcurrentHashMap<>();
-    private final Map<UUID, String> nodeAddresses = new ConcurrentHashMap<>();
+    // Package-private where a test has to put a send on a path that the network gives no way to choose
+    final Map<UUID, ManagedChannel> remoteChannels = new ConcurrentHashMap<>();
+    final Map<UUID, String> nodeAddresses = new ConcurrentHashMap<>();
     // Per-node consecutive terminal-failure counter for liveness gating (Luciferase-0frcy.99).
-    private final Map<UUID, java.util.concurrent.atomic.AtomicInteger> consecutiveFailures = new ConcurrentHashMap<>();
+    final Map<UUID, java.util.concurrent.atomic.AtomicInteger> consecutiveFailures = new ConcurrentHashMap<>();
+    private final Map<UUID, Throttle> probes = new ConcurrentHashMap<>();
+    // Errors and warnings apart: a warning must not keep the first error, which the scaling drivers look for, quiet
+    private final Map<UUID, Throttle> errors = new ConcurrentHashMap<>();
+    private final Map<UUID, Throttle> warnings = new ConcurrentHashMap<>();
+    // Confirmed departures nobody has answered yet: close() answers them
+    private final Set<CompletableFuture<Boolean>> pending = ConcurrentHashMap.newKeySet();
+    private volatile boolean closed;
     // Luciferase-zwyf2: bounded pool. newCachedThreadPool() is unbounded — under a migration/RPC
     // storm it spawns one thread per queued callback with no cap, risking thread/stack OOM. Cap at
     // 2x CPU cores; excess callbacks queue rather than spawning unbounded threads.
     private final ExecutorService executorService =
         Executors.newFixedThreadPool(Math.max(2, Runtime.getRuntime().availableProcessors() * 2));
     // Schedules retry attempts for transient RPC failures (Luciferase-0frcy.23).
-    private final ScheduledExecutorService retryScheduler =
+    final ScheduledExecutorService retryScheduler =
         Executors.newSingleThreadScheduledExecutor(r -> {
             var t = new Thread(r, "grpc-bubble-retry");
             t.setDaemon(true);
@@ -280,7 +293,10 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     @Override
     public CompletableFuture<Boolean> sendEntityDepartureConfirmed(UUID targetNodeId, EntityDepartureEvent event) {
         var delivered = new CompletableFuture<Boolean>();
-        if (!dispatchDeparture(targetNodeId, event, delivered)) {
+        pending.add(delivered);
+        delivered.whenComplete((answer, error) -> pending.remove(delivered));
+        // Read after the add: a close() that this misses finds the future in pending
+        if (closed || !dispatchDeparture(targetNodeId, event, delivered)) {
             delivered.complete(false);
         }
         return delivered;
@@ -294,8 +310,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
      */
     private boolean dispatchDeparture(UUID targetNodeId, EntityDepartureEvent event,
                                       CompletableFuture<Boolean> delivered) {
-        if (!isNodeReachable(targetNodeId)) {
-            log.warn("Target node {} unreachable", targetNodeId);
+        if (closed || !isNodeReachable(targetNodeId) && !probeDue(targetNodeId)) {
+            warnThrottled(targetNodeId, "Target node {} unreachable", targetNodeId);
             return false;
         }
 
@@ -313,8 +329,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                         log.debug("Migration initiated: {}", response.getEntityId());
                     } else {
                         // "Failed to send" is what the scaling drivers look for in a node's log
-                        log.error("Failed to send EntityDepartureEvent for {} to {}: the peer refused it",
-                                  event.getEntityId(), targetNodeId);
+                        errorThrottled(targetNodeId, "Failed to send EntityDepartureEvent for {} to {}: the peer refused it",
+                                       event.getEntityId(), targetNodeId);
                     }
                     delivered.complete(response.getAccepted());
                 },
@@ -323,8 +339,48 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             return true;
 
         } catch (Exception e) {
-            log.error("Failed to send EntityDepartureEvent to {}", targetNodeId, e);
+            errorThrottled(targetNodeId, "Failed to send EntityDepartureEvent to {}", targetNodeId, e);
             return false;
+        }
+    }
+
+    /** Whether it is time to try an unreachable node again. Only for a node whose address is known. */
+    private boolean probeDue(UUID nodeId) {
+        return nodeAddresses.containsKey(nodeId)
+               && probes.computeIfAbsent(nodeId, k -> new Throttle()).pass(clock.nanoTime(), PROBE_INTERVAL_NS) >= 0;
+    }
+
+    private void errorThrottled(UUID peerId, String message, Object... arguments) {
+        var held = errors.computeIfAbsent(peerId, k -> new Throttle()).pass(clock.nanoTime(), COMPLAINT_INTERVAL_NS);
+        if (held >= 0) {
+            log.error(held == 0 ? message : message + " (" + held + " more since the last report)", arguments);
+        }
+    }
+
+    private void warnThrottled(UUID peerId, String message, Object... arguments) {
+        var held = warnings.computeIfAbsent(peerId, k -> new Throttle()).pass(clock.nanoTime(), COMPLAINT_INTERVAL_NS);
+        if (held >= 0) {
+            log.warn(held == 0 ? message : message + " (" + held + " more since the last report)", arguments);
+        }
+    }
+
+    /** Lets one call through per interval and counts the ones it held. */
+    private static final class Throttle {
+        private boolean passed;
+        private long    last;
+        private int     held;
+
+        /** @return -1 to stay quiet, else the number held since the last that was let through */
+        synchronized int pass(long now, long interval) {
+            if (passed && now - last < interval) {
+                held++;
+                return -1;
+            }
+            passed = true;
+            last = now;
+            var count = held;
+            held = 0;
+            return count;
         }
     }
 
@@ -366,8 +422,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                 var transient_ = code == Status.Code.UNAVAILABLE || code == Status.Code.DEADLINE_EXCEEDED;
                 if (transient_ && attempt < MAX_RPC_RETRIES) {
                     long backoff = INITIAL_RETRY_BACKOFF_MS * (1L << attempt);
-                    log.warn("Transient failure sending {} to {} (attempt {}/{}, {}); retrying in {}ms",
-                             label, peerId, attempt + 1, MAX_RPC_RETRIES, code, backoff);
+                    warnThrottled(peerId, "Transient failure sending {} to {} (attempt {}/{}, {}); retrying in {}ms",
+                                  label, peerId, attempt + 1, MAX_RPC_RETRIES, code, backoff);
                     try {
                         retryScheduler.schedule(() -> {
                             try {
@@ -388,8 +444,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     var failures = consecutiveFailures
                         .computeIfAbsent(peerId, k -> new java.util.concurrent.atomic.AtomicInteger())
                         .incrementAndGet();
-                    log.error("Failed to send {} to {} after {} attempt(s): {} ({}); consecutive failures={}",
-                              label, peerId, attempt + 1, t.getMessage(), code, failures);
+                    errorThrottled(peerId, "Failed to send {} to {} after {} attempt(s): {} ({}); consecutive failures={}",
+                                   label, peerId, attempt + 1, t.getMessage(), code, failures);
                     onGiveUp.run();
                 }
             }
@@ -526,6 +582,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     @Override
     public void close() throws Exception {
         log.info("Shutting down gRPC channel: {}", localNodeId);
+        closed = true;
 
         // Deregister the JVM shutdown hook so it does not leak past close() (Luciferase-3l1b5). When close() is
         // itself running from the hook (JVM already shutting down), removeShutdownHook throws
@@ -579,6 +636,9 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             executorService.shutdownNow();
             Thread.currentThread().interrupt();
         }
+
+        // A retry dropped with the scheduler, or an answer arriving after the executor stopped, reaches nobody
+        pending.forEach(delivered -> delivered.complete(false));
 
         log.info("gRPC channel shutdown complete: {}", localNodeId);
     }
@@ -759,36 +819,46 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                 // Extract source node ID from request
                 var sourceNodeId = UUID.fromString(request.getSourceBubbleId());
 
-                // Dispatch to listener asynchronously
-                if (departureListener != null) {
-                    executorService.execute(() -> {
-                        try {
-                            var event = convertFromProto(request, sourceNodeId);
-                            departureListener.onEntityDeparture(sourceNodeId, event);
-                        } catch (Exception e) {
-                            log.error("Error dispatching EntityDepartureEvent", e);
+                // The answer follows the listener: the sender gives the entity up on a yes, so it is yes only once a
+                // listener has taken it
+                var listener = departureListener;
+                executorService.execute(() -> {
+                    var taken = false;
+                    try {
+                        if (listener != null) {
+                            listener.onEntityDeparture(sourceNodeId, convertFromProto(request, sourceNodeId));
+                            taken = true;
                         }
-                    });
-                }
-
-                // Send response. With nothing listening the entity goes nowhere, and the sender must not give it up.
-                var response = MigrationResponse.newBuilder()
-                    .setVersion(1)
-                    .setEntityId(request.getEntityId())
-                    .setSourceBubbleId(request.getSourceBubbleId())
-                    .setTargetBubbleId(request.getTargetBubbleId())
-                    .setAccepted(departureListener != null)
-                    .setResponseTimestamp(clock.currentTimeMillis())
-                    .build();
-
-                responseObserver.onNext(response);
-                responseObserver.onCompleted();
+                    } catch (Exception e) {
+                        log.error("Error dispatching EntityDepartureEvent", e);
+                    } finally {
+                        answer(request, taken, responseObserver);
+                    }
+                });
 
             } catch (Exception e) {
                 log.error("Error handling initiateMigration", e);
                 responseObserver.onError(Status.INTERNAL
                     .withDescription("Error processing migration: " + e.getMessage())
                     .asRuntimeException());
+            }
+        }
+
+        private void answer(com.hellblazer.luciferase.lucien.distributed.migration.proto.EntityDepartureEvent request,
+                            boolean taken, StreamObserver<MigrationResponse> responseObserver) {
+            try {
+                responseObserver.onNext(MigrationResponse.newBuilder()
+                                                         .setVersion(1)
+                                                         .setEntityId(request.getEntityId())
+                                                         .setSourceBubbleId(request.getSourceBubbleId())
+                                                         .setTargetBubbleId(request.getTargetBubbleId())
+                                                         .setAccepted(taken)
+                                                         .setResponseTimestamp(clock.currentTimeMillis())
+                                                         .build());
+                responseObserver.onCompleted();
+            } catch (RuntimeException e) {
+                // The caller stopped waiting
+                log.debug("No answer sent for {}: {}", request.getEntityId(), e.toString());
             }
         }
 

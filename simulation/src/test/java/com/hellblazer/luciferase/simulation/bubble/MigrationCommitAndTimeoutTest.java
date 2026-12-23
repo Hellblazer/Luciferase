@@ -162,7 +162,7 @@ class MigrationCommitAndTimeoutTest {
         assertEquals(EntityMigrationState.DEPARTED, fsm.getState(departed),
                      "A migration that succeeded must not be taken back: the target owns the entity");
         assertEquals(EntityMigrationState.OWNED, fsm.getState(rolledBack));
-        assertEquals(1, migrator.getDeferredQueueSize(departed), "Only the rolled-back migration is discarded");
+        assertEquals(1, migrator.getTotalMigrationsRolledBack(), "Only the rolled-back migration is discarded as one");
         assertEquals(1, fsm.getTotalTimeoutRollbacks());
         assertMetrics("timeouts=1,");
     }
@@ -235,6 +235,39 @@ class MigrationCommitAndTimeoutTest {
         assertEquals(EntityMigrationState.OWNED, fsm.getState(id));
         assertNull(integration.getLastDepartureEvent(), "Nothing to announce");
         assertMetrics("initiated=0,");
+    }
+
+    @Test
+    void aMigrationThatHasDepartedByTheTimeItStartsIsCounted() {
+        fsm.addListener(new MigrationStateListener() {
+            @Override
+            public void onEntityStateTransition(Object entityId, EntityMigrationState from, EntityMigrationState to,
+                                                EntityMigrationStateMachine.TransitionResult result) {
+                if (to == EntityMigrationState.MIGRATING_OUT) {
+                    fsm.transition(entityId, EntityMigrationState.DEPARTED);
+                }
+            }
+
+            @Override
+            public void onViewChangeRollback(int rolledBackCount, int ghostCount) {
+            }
+        });
+        var id = crossing();
+
+        tick(1);
+
+        assertEquals(EntityMigrationState.DEPARTED, fsm.getState(id));
+        assertNull(integration.getLastDepartureEvent(), "Nothing is left to announce");
+        assertMetrics("initiated=1,");
+    }
+
+    @Test
+    void aDepartureThatSucceedsKeepsNoQueuedUpdates() {
+        var id = outbound();
+
+        assertTrue(fsm.transition(id, EntityMigrationState.DEPARTED).success);
+
+        assertEquals(0, migrator.getDeferredQueueSize(id));
     }
 
     @Test
