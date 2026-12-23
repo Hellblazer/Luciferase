@@ -510,4 +510,62 @@ class PredatorPreyGridPageBoxesTest {
         entityBoxes(host).getMember("clear").execute();
         assertEquals(0, size(host, "hidden"));
     }
+
+    // ---- draw: between one frame's boxes and the next's ------------------------------------------------------------------
+
+    private static String box(String id, double minX, double maxX, double r) {
+        return "{\"id\":\"" + id + "\",\"empty\":false,\"min\":{\"x\":" + minX + ",\"y\":0,\"z\":0},"
+               + "\"max\":{\"x\":" + maxX + ",\"y\":10,\"z\":10},\"r\":" + r + "}";
+    }
+
+    private Value byId(String... entries) {
+        return call("boxesById", json("[" + String.join(",", entries) + "]"));
+    }
+
+    /** {low x, high x} of an outline, from its centre and its scale. */
+    private static double[] extentX(Value outline) {
+        double centre = member(member(outline, "position"), "x").asDouble();
+        double edge = member(member(outline, "scale"), "x").asDouble();
+        return new double[] { centre - edge / 2, centre + edge / 2 };
+    }
+
+    @Test
+    void aSideThatMovesOutIsInterpolatedAndOneThatMovesInIsHeldUntilTheNextFrame() {
+        var fakes = page.eval(FAKES);
+        var drawn = boxes.getMember("createEntityBoxes").execute(member(fakes, "deps"));
+        // The low side moves in (10 to 30), the high side out (50 to 90).
+        var from = byId(box("a", 10, 50, 2));
+        var to = byId(box("a", 30, 90, 6));
+        drawn.getMember("draw").execute(from, to, 0.5);
+        var white = member(member(fakes, "log"), "created").getArrayElement(0);
+        var reach = member(member(fakes, "log"), "created").getArrayElement(1);
+        assertArrayEquals(new double[] { 10, 70 }, extentX(white), 1e-9, "held low side, interpolated high side");
+        assertArrayEquals(new double[] { 10 - 4, 70 + 4 }, extentX(reach), 1e-9, "R interpolated");
+        drawn.getMember("draw").execute(from, to, 1.0);
+        assertArrayEquals(new double[] { 30, 90 }, extentX(white), 1e-9, "the second frame's box, once it is reached");
+        // And the other way round: the high side moves in, the low side out.
+        drawn.getMember("draw").execute(to, from, 0.25);
+        assertArrayEquals(new double[] { 25, 90 }, extentX(white), 1e-9);
+        assertEquals(1, drawn.getMember("count").execute().asInt(), "the same outlines all along");
+        assertEquals(2, member(member(fakes, "log"), "created").getArraySize());
+    }
+
+    @Test
+    void aLeafInOnlyOneOfTheTwoFramesIsDrawnAsItWasThereUntilTheOtherEndIsReached() {
+        var fakes = page.eval(FAKES);
+        var drawn = boxes.getMember("createEntityBoxes").execute(member(fakes, "deps"));
+        var from = byId(box("parent", 0, 100, 1));
+        var to = byId(box("left", 0, 40, 1), box("right", 60, 100, 1));
+        var count = drawn.getMember("count");
+        drawn.getMember("draw").execute(from, to, 0.0);
+        assertEquals(1, count.execute().asInt(), "at the first frame only its leaf");
+        drawn.getMember("draw").execute(from, to, 0.5);
+        assertEquals(3, count.execute().asInt(), "between the two, both");
+        drawn.getMember("draw").execute(from, to, 1.0);
+        assertEquals(2, count.execute().asInt(), "at the second only its leaves");
+        drawn.getMember("draw").execute(null, null, 0);
+        assertEquals(0, count.execute().asInt(), "nothing carried: nothing drawn");
+        assertEquals(member(member(fakes, "log"), "shown").getArraySize(),
+                     member(member(fakes, "log"), "hidden").getArraySize(), "every outline shown was taken out again");
+    }
 }

@@ -133,6 +133,36 @@
             transform: translateY(0);
         }
 
+        #notice {
+            position: fixed;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            max-width: 420px;
+            padding: 10px 16px;
+            border-radius: 8px;
+            background: rgba(90, 30, 30, 0.95);
+            color: #fff;
+            font-size: 13px;
+            z-index: 10;
+        }
+
+        #stat-shortfall {
+            margin-top: 6px;
+            font-size: 12px;
+            color: #fbbf24;
+        }
+
+        #body-size-label {
+            display: block;
+            margin: 8px 0;
+            font-size: 12px;
+        }
+
+        #body-size {
+            width: 100%;
+        }
+
         .legend {
             position: fixed;
             top: 20px;
@@ -166,6 +196,20 @@
             border-radius: 50%;
             margin-right: 10px;
             box-shadow: 0 0 8px rgba(255, 255, 255, 0.3);
+        }
+
+        .legend-color.fish {
+            height: 10px;
+            width: 20px;
+        }
+
+        .legend-color.shark {
+            height: 14px;
+            width: 28px;
+        }
+
+        .legend-color.fish + span {
+            flex: 1;
         }
 
         #density-panel {
@@ -436,6 +480,7 @@
             <span class="stat-label">Predators</span>
             <span class="stat-value red" id="stat-predators">0</span>
         </div>
+        <div id="stat-shortfall" hidden></div>
         <div class="stat-row">
             <span class="stat-label">FPS</span>
             <span class="stat-value" id="stat-fps">0</span>
@@ -451,24 +496,29 @@
         <label id="reach-toggle-label" title="Reach is each box grown by R, the largest sensing radius of its entities. It covers more than the ghost set.">
             <input type="checkbox" id="toggle-reach" autocomplete="off"> Show reach (an explanation, not the ghost set)
         </label>
+        <label id="body-size-label">Body size <span id="body-size-value">0.35x</span>
+            <input type="range" id="body-size" min="0.25" max="1.5" step="0.05" value="0.35" autocomplete="off">
+        </label>
         <button id="btn-record">🔴 Record Canvas</button>
         <button id="btn-stop-record">⏹ Stop</button>
         <button id="btn-record-window">🎬 Record Window</button>
         <button id="btn-stop-record-window">⏹ Stop</button>
     </div>
 
+    <div id="notice" role="status" hidden></div>
+
     <div class="legend">
         <h3>Entity Types</h3>
         <div class="legend-item">
-            <div class="legend-color" style="background: #4A90E2;"></div>
-            <span>Prey (Flocking)</span>
+            <div class="legend-color fish" style="background: linear-gradient(#1d4f8f, #4a90e2 50%, #e4f1ff);"></div>
+            <span>Prey fish (flocking)</span>
         </div>
         <div class="legend-item">
-            <div class="legend-color" style="background: #E74C3C; width: 20px; height: 20px;"></div>
-            <span>Predators (Pack Hunting)</span>
+            <div class="legend-color fish shark" style="background: linear-gradient(#7d1f16, #e74c3c 50%, #ffdcd3);"></div>
+            <span>Predator sharks (pack hunting)</span>
         </div>
         <div class="legend-item" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.1);">
-            <span style="font-size: 11px; color: #666;">Faint outlines: leaves. White boxes: each leaf's entity box, one tick behind the moves. Orange boxes: reach, when shown.</span>
+            <span style="font-size: 11px; color: #666;">Faint outlines: leaves. White boxes: each leaf's entity box, drawn at the same instant as the fish; a shrinking side follows one frame later. Orange boxes: reach, when shown.</span>
         </div>
     </div>
 
