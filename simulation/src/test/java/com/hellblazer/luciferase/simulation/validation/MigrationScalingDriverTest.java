@@ -1,24 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.simulation.validation;
 
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Runs {@code scripts/test-migration-scaling-extended.sh} against a stand-in {@code mvnw}, so the driver's handling of
- * its node processes is checked without a build or a benchmark (Luciferase-8znoq.64). The stand-in records which
- * process launched each node. Node2 reports READY and stays up; Node1 exits at once, which makes the driver give up.
+ * Runs the two migration scaling drivers against a stand-in {@code mvnw}, so their handling of the node processes and
+ * their exit status are checked without a build or a benchmark (Luciferase-8znoq.64). The stand-in records which
+ * process launched each node; Node2 reports READY and stays up, and Node1 does what {@code FAKE_NODE1} says. A
+ * stand-in {@code pkill} comes first on the path, so no run can end a process it did not start.
  */
 @Timeout(60)
 class MigrationScalingDriverTest {
+
+    private static final String SIMPLE   = "test-migration-scaling.sh";
+    private static final String EXTENDED = "test-migration-scaling-extended.sh";
 
     private static final String FAKE_MVNW = """
         #!/bin/sh
@@ -26,50 +34,142 @@ class MigrationScalingDriverTest {
         for arg in "$@"; do
             case "$arg" in -Dexec.args=*) node=${arg#-Dexec.args=}; node=${node%% *} ;; esac
         done
-        ps -o comm= -p "$PPID" > "$here/$node.parent"
-        echo $$ > "$here/$node.pid"
-        if [ "$node" = Node2 ]; then
-            echo READY
-            exec sleep 300
+        ps -o comm= -p "$PPID" >> "$here/$node.parent"
+        echo $$ >> "$here/$node.pid"
+        if [ "$node" = Node1 ] && [ "$FAKE_NODE1" = never-ready ]; then
+            exit 1
         fi
-        exit 1
+        echo READY
+        if [ "$FAKE_NODE1" = report ]; then
+            echo "[$node] MIGRATION_COUNT: 100"
+        fi
+        if [ "$node" = Node1 ] && [ "$FAKE_NODE1" = crash ]; then
+            exit 1
+        fi
+        exec sleep 300
         """;
 
-    @Test
-    void everyNodeRunsUnderATimeLimitAndNoneOutlivesTheDriver(@TempDir Path root) throws Exception {
-        var script = Files.readString(Path.of("scripts", "test-migration-scaling-extended.sh"));
-        var portCheck = "port_in_use() { (exec 3<>\"/dev/tcp/127.0.0.1/$1\") 2>/dev/null; }";
-        assertTrue(script.contains(portCheck), "The stand-in run replaces the port check; its text has changed");
-        var scripts = Files.createDirectories(root.resolve("simulation").resolve("scripts"));
-        var driver = scripts.resolve("driver.sh");
-        // The stand-in nodes open no ports, so whatever else listens on 9000 or 9001 does not matter
-        Files.writeString(driver, script.replace(portCheck, "port_in_use() { return 1; }"));
-        var mvnw = root.resolve("mvnw");
-        Files.writeString(mvnw, FAKE_MVNW);
-        assertTrue(mvnw.toFile().setExecutable(true));
+    private static final String FAKE_PKILL = """
+        #!/bin/sh
+        echo "$@" >> "$(dirname "$0")/../pkill.calls"
+        """;
 
-        var output = root.resolve("driver.log");
-        var process = new ProcessBuilder("bash", driver.toString()).redirectErrorStream(true)
-                                                                   .redirectOutput(output.toFile())
-                                                                   .start();
+    @ParameterizedTest
+    @ValueSource(strings = { SIMPLE, EXTENDED })
+    void aNodeThatNeverBecomesReadyFailsTheRun(String driver, @TempDir Path root) throws Exception {
+        var run = run(driver, "never-ready", root);
+
+        assertNotEquals(0, run.status, run.output);
+        assertTrue(run.output.contains("Node1 did not print READY"), run.output);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { SIMPLE, EXTENDED })
+    void aNodeThatCrashesFailsTheRun(String driver, @TempDir Path root) throws Exception {
+        var run = run(driver, "crash", root);
+
+        assertNotEquals(0, run.status, run.output);
+        assertTrue(run.output.contains("Node1 crashed"), run.output);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { SIMPLE, EXTENDED })
+    void nodesThatReportNoMigrationFailTheRun(String driver, @TempDir Path root) throws Exception {
+        var run = run(driver, "silent", root);
+
+        assertNotEquals(0, run.status, run.output);
+        assertTrue(run.output.contains("STALLED"), run.output);
+    }
+
+    /** The nodes report the same count at every step, so each driver's own stop rule ends the run at its second. */
+    @ParameterizedTest
+    @ValueSource(strings = { SIMPLE, EXTENDED })
+    void aRunThatReachesItsStopRuleSucceeds(String driver, @TempDir Path root) throws Exception {
+        var run = run(driver, "report", root);
+
+        assertEquals(0, run.status, run.output);
+        var second = driver.equals(SIMPLE) ? "200" : "25600";
+        assertTrue(run.output.contains("Testing with " + second + " entities"),
+                   "The first step has nothing to be compared with and must not end the run: " + run.output);
+        assertTrue(run.output.contains("STOPPED"), run.output);
+    }
+
+    private record Run(int status, String output) {
+    }
+
+    /**
+     * Run a copy of the driver, then check what every run owes: each node launched under {@code timeout}, none left
+     * alive, and no {@code pkill}.
+     */
+    private static Run run(String driver, String node1, Path root) throws Exception {
+        var scripts = Files.createDirectories(root.resolve("simulation").resolve("scripts"));
+        copyDrivers(scripts);
+        var mvnw = executable(root.resolve("mvnw"), FAKE_MVNW);
+        var bin = Files.createDirectories(root.resolve("bin"));
+        executable(bin.resolve("pkill"), FAKE_PKILL);
+        assertTrue(mvnw.toFile().canExecute());
+
+        var log = root.resolve("driver.log");
+        var builder = new ProcessBuilder("bash", scripts.resolve(driver).toString()).redirectErrorStream(true)
+                                                                                   .redirectOutput(log.toFile());
+        builder.environment().put("PATH", bin + File.pathSeparator + System.getenv("PATH"));
+        builder.environment().put("FAKE_NODE1", node1);
+        builder.environment().put("WINDOW_SECONDS", "1");
+        var process = builder.start();
         try {
-            assertTrue(process.waitFor(45, TimeUnit.SECONDS), () -> "The driver did not finish: " + read(output));
-            assertTrue(read(output).contains("Node1 did not print READY"),
-                       () -> "The driver must report Node1's failure: " + read(output));
+            assertTrue(process.waitFor(45, TimeUnit.SECONDS), () -> "The driver did not finish: " + read(log));
+            assertFalse(Files.exists(root.resolve("pkill.calls")),
+                        () -> "The driver must stop only the nodes it started; it ran pkill " + read(
+                        root.resolve("pkill.calls")));
             for (var node : new String[] { "Node2", "Node1" }) {
-                var parent = Files.readString(root.resolve(node + ".parent")).strip();
-                assertTrue(parent.endsWith("timeout"), node + " must run under timeout, its parent was " + parent);
+                for (var parent : lines(root.resolve(node + ".parent"))) {
+                    assertTrue(parent.endsWith("timeout"), node + " must run under timeout, its parent was " + parent);
+                }
+                for (var pid : lines(root.resolve(node + ".pid"))) {
+                    assertFalse(ProcessHandle.of(Long.parseLong(pid)).map(ProcessHandle::isAlive).orElse(false),
+                                "The driver must stop " + node);
+                }
             }
-            var node2 = Long.parseLong(Files.readString(root.resolve("Node2.pid")).strip());
-            assertFalse(ProcessHandle.of(node2).map(ProcessHandle::isAlive).orElse(false),
-                        "The driver must stop the node it left running");
+            return new Run(process.exitValue(), read(log));
         } finally {
             process.destroyForcibly();
-            var pid = root.resolve("Node2.pid");
-            if (Files.exists(pid)) {
-                ProcessHandle.of(Long.parseLong(Files.readString(pid).strip())).ifPresent(ProcessHandle::destroyForcibly);
+            for (var node : new String[] { "Node2", "Node1" }) {
+                for (var pid : lines(root.resolve(node + ".pid"))) {
+                    ProcessHandle.of(Long.parseLong(pid)).ifPresent(ProcessHandle::destroyForcibly);
+                }
             }
         }
+    }
+
+    /**
+     * Copy the drivers and what they source. The stand-in nodes open no ports, so the port check is replaced: whatever
+     * else listens on 9000 or 9001 does not matter.
+     */
+    private static void copyDrivers(Path target) throws IOException {
+        var portCheck = Pattern.compile("(?m)^port_in_use\\(\\).*$");
+        var replaced = false;
+        try (var sources = Files.newDirectoryStream(Path.of("scripts"), "*migration-scaling*.sh")) {
+            for (var source : sources) {
+                var text = Files.readString(source);
+                var matcher = portCheck.matcher(text);
+                if (matcher.find()) {
+                    text = matcher.replaceAll("port_in_use() { return 1; }");
+                    replaced = true;
+                }
+                Files.writeString(target.resolve(source.getFileName()), text);
+            }
+        }
+        assertTrue(replaced, "The stand-in run replaces port_in_use(); no driver defines it any more");
+    }
+
+    private static Path executable(Path path, String text) throws IOException {
+        Files.writeString(path, text);
+        assertTrue(path.toFile().setExecutable(true));
+        return path;
+    }
+
+    private static List<String> lines(Path file) throws IOException {
+        return Files.exists(file) ? Files.readAllLines(file).stream().map(String::strip).toList() : List.of();
     }
 
     private static String read(Path log) {

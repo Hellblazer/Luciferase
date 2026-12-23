@@ -22,6 +22,7 @@ import com.hellblazer.primeMover.runtime.Kairos;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.nio.charset.StandardCharsets;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -82,15 +83,17 @@ public class SimpleMigrationNode {
                 if (newPosition.x < minX || newPosition.x > maxX) {
                     // Migrate entity
                     var departureEvent = new EntityDepartureEvent(
-                        UUID.nameUUIDFromBytes(entityId.getBytes()),
+                        UUID.fromString(entityId),
                         bubble.id(),
                         peerNodeId,
                         EntityMigrationState.MIGRATING_OUT,
                         System.nanoTime()
                     );
-                    networkChannel.sendEntityDeparture(peerNodeId, departureEvent);
-                    bubble.removeEntity(entityId);
-                    migrationsOut.incrementAndGet();
+                    // An entity that cannot be sent stays, and is tried again next tick
+                    if (networkChannel.sendEntityDeparture(peerNodeId, departureEvent)) {
+                        bubble.removeEntity(entityId);
+                        migrationsOut.incrementAndGet();
+                    }
                 } else {
                     bubble.updateEntityPosition(entityId, newPosition);
                 }
@@ -152,7 +155,7 @@ public class SimpleMigrationNode {
 
         // Set up network listener
         networkChannel.setEntityDepartureListener((sourceNodeId, event) -> {
-            var entityId = "entity-" + Math.abs(event.getEntityId().hashCode() % 10000);
+            var entityId = event.getEntityId().toString();
             var x = (minX + maxX) / 2f;
             var position = new Point3f(x, RANDOM.nextFloat() * 50f, RANDOM.nextFloat() * 50f);
             var velocity = new Vector3f(
@@ -169,7 +172,7 @@ public class SimpleMigrationNode {
         // Spawn entities (if this is the spawning node)
         if (entityCount > 0) {
             for (int i = 0; i < entityCount; i++) {
-                var entityId = "entity-" + i;
+                var entityId = UUID.nameUUIDFromBytes(("entity-" + i).getBytes(StandardCharsets.UTF_8)).toString();
                 var position = new Point3f(
                     minX + RANDOM.nextFloat() * (maxX - minX),
                     RANDOM.nextFloat() * 50f,
