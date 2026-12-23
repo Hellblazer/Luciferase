@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.simulation.examples.benchmarks;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.simulation.distributed.network.GrpcBubbleNetworkChannel;
@@ -8,6 +12,7 @@ import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -202,6 +207,10 @@ class SimpleMigrationNodeTest {
     /** A send succeeds only when the peer has taken the entity: a peer with nothing listening has not. */
     @Test
     void aSendSucceedsOnlyIfThePeerTakesTheEntity() throws Exception {
+        var logger = (Logger) LoggerFactory.getLogger(GrpcBubbleNetworkChannel.class);
+        var logged = new ListAppender<ILoggingEvent>();
+        logged.start();
+        logger.addAppender(logged);
         try (var sender = channel(); var receiver = channel()) {
             var peer = UUID.randomUUID();
             sender.registerNode(peer, receiver.getLocalAddress());
@@ -210,10 +219,15 @@ class SimpleMigrationNodeTest {
 
             assertFalse(sender.sendEntityDepartureConfirmed(peer, event).get(30, TimeUnit.SECONDS),
                         "No departure listener: the entity went nowhere");
+            assertTrue(logged.list.stream().anyMatch(line -> line.getLevel() == Level.ERROR
+                                                             && line.getFormattedMessage().startsWith("Failed to send")),
+                       "A refusal must reach the line the scaling drivers look for: " + logged.list);
 
             receiver.setEntityDepartureListener((source, departure) -> {
             });
             assertTrue(sender.sendEntityDepartureConfirmed(peer, event).get(30, TimeUnit.SECONDS));
+        } finally {
+            logger.detachAppender(logged);
         }
     }
 

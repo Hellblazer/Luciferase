@@ -14,6 +14,7 @@ import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.simulation.distributed.network.GrpcBubbleNetworkChannel;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
+import com.hellblazer.luciferase.simulation.examples.benchmarks.Departures;
 import com.hellblazer.primeMover.annotations.Entity;
 import com.hellblazer.primeMover.annotations.NonEvent;
 import com.hellblazer.primeMover.api.Kronos;
@@ -43,6 +44,7 @@ public class SimpleMigrationNode {
     private static UUID nodeId;
     private static UUID peerNodeId;
     private static EnhancedBubble bubble;
+    private static Departures departures;
     private static GrpcBubbleNetworkChannel networkChannel;
     private static ConcurrentHashMap<String, Vector3f> velocities = new ConcurrentHashMap<>();
     private static PreyBehavior behavior;
@@ -60,6 +62,9 @@ public class SimpleMigrationNode {
         }
 
         public void simulationTick() {
+            // Sends finish on the channel's threads; their outcomes are applied here
+            migrationsOut.addAndGet(departures.settle());
+
             // Update entities
             var entities = bubble.getAllEntityRecords();
             for (var entity : entities) {
@@ -90,25 +95,20 @@ public class SimpleMigrationNode {
                         System.nanoTime()
                     );
                     // The entity is given up only once the peer has it; a send that fails puts it back
-                    bubble.removeEntity(entityId);
-                    networkChannel.sendEntityDepartureConfirmed(peerNodeId, departureEvent).thenAccept(delivered -> {
-                        if (delivered) {
-                            migrationsOut.incrementAndGet();
-                        } else {
-                            bubble.addEntity(entityId, position, EntityType.PREY);
-                        }
-                    });
+                    departures.depart(entityId, position,
+                                      networkChannel.sendEntityDepartureConfirmed(peerNodeId, departureEvent));
                 } else {
                     bubble.updateEntityPosition(entityId, newPosition);
                 }
             }
 
+            migrationsOut.addAndGet(departures.settle());
             tickCount++;
 
             // Emit migration count every 100 ticks
             if (tickCount % 100 == 0) {
                 System.out.println("[" + name + "] MIGRATION_COUNT: " + migrationsOut.get());
-                System.out.println("[" + name + "] ENTITY_COUNT: " + bubble.getAllEntityRecords().size());
+                System.out.println("[" + name + "] ENTITY_COUNT: " + departures.ids().size());
             }
 
             // Schedule next tick
@@ -156,6 +156,7 @@ public class SimpleMigrationNode {
         long targetFrameMs = 10;
         bubble = new EnhancedBubble(nodeId, spatialLevel, targetFrameMs);
         behavior = new PreyBehavior();
+        departures = new Departures(bubble);
 
         // Set up network listener
         networkChannel.setEntityDepartureListener((sourceNodeId, event) -> {

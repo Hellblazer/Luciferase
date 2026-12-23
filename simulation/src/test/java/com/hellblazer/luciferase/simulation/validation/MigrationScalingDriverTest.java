@@ -42,11 +42,14 @@ class MigrationScalingDriverTest {
         fi
         echo READY
         case "$FAKE_NODE1" in
-            report|send-failed) echo "[$node] MIGRATION_COUNT: 100" ;;
+            report|send-failed|send-refused) echo "[$node] MIGRATION_COUNT: 100" ;;
             one-silent) if [ "$node" = Node2 ]; then echo "[$node] MIGRATION_COUNT: 100"; fi ;;
         esac
         if [ "$node" = Node1 ] && [ "$FAKE_NODE1" = send-failed ]; then
             echo "ERROR c.h.l.s.d.n.GrpcBubbleNetworkChannel - Failed to send EntityDepartureEvent to x after 4 attempt(s)"
+        fi
+        if [ "$node" = Node1 ] && [ "$FAKE_NODE1" = send-refused ]; then
+            echo "ERROR c.h.l.s.d.n.GrpcBubbleNetworkChannel - Failed to send EntityDepartureEvent for e to x: the peer refused it"
         fi
         if [ "$node" = Node1 ] && [ "$FAKE_NODE1" = crash ]; then
             exit 1
@@ -99,6 +102,15 @@ class MigrationScalingDriverTest {
     @ValueSource(strings = { SIMPLE, EXTENDED })
     void aSendThatFailedFailsTheRun(String driver, @TempDir Path root) throws Exception {
         var run = run(driver, "send-failed", root);
+
+        assertNotEquals(0, run.status, run.output);
+        assertTrue(run.output.contains("SEND_FAILED"), run.output);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { SIMPLE, EXTENDED })
+    void aSendThePeerRefusedFailsTheRun(String driver, @TempDir Path root) throws Exception {
+        var run = run(driver, "send-refused", root);
 
         assertNotEquals(0, run.status, run.output);
         assertTrue(run.output.contains("SEND_FAILED"), run.output);

@@ -259,7 +259,12 @@ public class OptimisticMigratorImpl implements OptimisticMigrator {
 
         // Remove deferred queue without applying updates
         var queue = deferredQueues.remove(entityId);
-        int discardedCount = queue != null ? queue.size() : 0;
+        if (queue == null) {
+            // Never initiated here (an inbound migration, say): nothing was rolled back
+            log.debug("No migration of entity {} to roll back: reason={}", entityId, reason);
+            return;
+        }
+        int discardedCount = queue.size();
 
         log.info("Rolling back migration for entity {}: reason={}, discarded {} deferred updates",
                 entityId, reason, discardedCount);

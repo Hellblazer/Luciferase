@@ -67,7 +67,9 @@ public interface BubbleNetworkChannel extends AutoCloseable {
      * The default can only report what {@link #sendEntityDeparture} knows, that the event was dispatched; a channel
      * that hears from its peer overrides it.
      *
-     * @return true once the peer has taken the event, false when it cannot have; never completes exceptionally
+     * @return true once the peer has answered that it took the event; false when it refused or no answer came. In the
+     *         second case it may still have taken it, so a caller that takes the entity back can leave two copies.
+     *         Never completes exceptionally.
      */
     default CompletableFuture<Boolean> sendEntityDepartureConfirmed(UUID targetNodeId, EntityDepartureEvent event) {
         return CompletableFuture.completedFuture(sendEntityDeparture(targetNodeId, event));

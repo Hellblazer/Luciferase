@@ -180,6 +180,22 @@ class MigrationCommitAndTimeoutTest {
     }
 
     @Test
+    void onlyAMigrationTheMigratorHeldIsCountedAsRolledBackByIt() {
+        outbound();
+        // An arrival the migrator was never told of
+        var id = UUID.randomUUID();
+        fsm.initializeOwned(id);
+        assertTrue(fsm.transition(id, EntityMigrationState.MIGRATING_OUT).success);
+        assertTrue(fsm.transition(id, EntityMigrationState.DEPARTED).success);
+        assertTrue(fsm.transition(id, EntityMigrationState.GHOST).success);
+        assertTrue(fsm.transition(id, EntityMigrationState.MIGRATING_IN).success);
+
+        fsm.onViewChange();
+
+        assertEquals(1, migrator.getTotalMigrationsRolledBack());
+    }
+
+    @Test
     void anArrivalBroughtBackDuringAViewChangeStillCommits() {
         var first = inbound();
         var second = inbound();

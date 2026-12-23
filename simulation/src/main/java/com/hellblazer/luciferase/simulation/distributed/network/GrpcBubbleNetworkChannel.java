@@ -287,7 +287,9 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     }
 
     /**
-     * @param delivered completed with the peer's answer, or false once the retries are spent
+     * @param delivered completed true once the peer has answered that it took the event; false when it refused or no
+     *                  answer came. In the second case it may still have taken it, so a caller that takes the entity
+     *                  back can leave two copies.
      * @return false if nothing was dispatched, in which case {@code delivered} is left for the caller
      */
     private boolean dispatchDeparture(UUID targetNodeId, EntityDepartureEvent event,
@@ -307,7 +309,13 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     .initiateMigration(protoEvent, observer),
                 r -> {
                     var response = (MigrationResponse) r;
-                    log.debug("Migration initiated: {} accepted={}", response.getEntityId(), response.getAccepted());
+                    if (response.getAccepted()) {
+                        log.debug("Migration initiated: {}", response.getEntityId());
+                    } else {
+                        // "Failed to send" is what the scaling drivers look for in a node's log
+                        log.error("Failed to send EntityDepartureEvent for {} to {}: the peer refused it",
+                                  event.getEntityId(), targetNodeId);
+                    }
                     delivered.complete(response.getAccepted());
                 },
                 () -> delivered.complete(false));
