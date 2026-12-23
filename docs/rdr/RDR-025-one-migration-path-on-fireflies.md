@@ -967,6 +967,14 @@ bubbles that the placement map gives it and the entities that the ownership map
 gives it, from their snapshots, and starts to run those that the run rule
 allows. Both maps come back the same way, from the log or from the checkpoint.
 
+The node does not ask `CHOAM.active()` whether it has caught up. After a rejoin
+through a checkpoint that call turns true at the first reconfiguration block,
+possibly with later blocks still queued, and no call reports catch-up:
+`currentHeight()` is the height of the node's own head (Delos PR 117
+investigation, 2026-12-23, on Delos main `14642eae`; reported, not reproduced
+here). Phase 1 tests the rule above by comparing the node's height with the
+heights that other members report (A4).
+
 The log recovers less than a whole world. It gives back who owns each entity
 that ever changed nodes, and its state when it last changed. It does not give
 back what the entity did since, nor any entity that never moved. By D6 that
@@ -1413,6 +1421,15 @@ at the target, and both nodes run the entity for a moment.
 - **Risk**: CHOAM 0.5.1 loses its log when too few members stay up. **Mitigation**:
   accepted for now (D5). A restarted node uses an empty block store, no node
   forms a genesis by itself, and the fix belongs in Delos.
+- **Risk**: two limits of CHOAM beside D5's, reported by the Delos PR 117
+  investigation of 2026-12-23 on Delos main `14642eae` and not reproduced here.
+  A joining node that is two or more checkpoints behind fails for good; with one
+  checkpoint it does too, until PR 117 is merged and released. And a node that
+  failed to join was seated on the next committee without a consensus key, after
+  which no block was accepted, so one such node can stop transfers for the whole
+  world until a restart. **Mitigation**: none here. Phase 1 shows whether 0.5.1
+  does the same (A4), and the repair belongs in Delos, where the owner's
+  decision is pending.
 - **Risk**: phase 1 finds behaviour that this design cannot live with.
   **Mitigation**: phase 3 waits for E1 to E6 and A4, and nothing is removed
   before.
@@ -1928,7 +1945,13 @@ as described above, whatever E4 finds.
   checkpoint, and start it again with an empty block store and its identity read
   from disk. Show that it has the same member digest, that the restorer is
   called and that the member then holds the same state as the others. So far no
-  run has reached the restorer.
+  run has reached the restorer. Show also that the member has caught up when its
+  map holds its own first batch, by comparing its height with the heights that
+  the others report, since `active()` does not show it. Then repeat the rejoin
+  two checkpoints behind, and show whether the member joins and, if it does not,
+  whether the others still accept blocks after the next reconfiguration. Both
+  were reported to fail on Delos main (Delos PR 117 investigation, 2026-12-23),
+  with "Insufficient BFT validators: 3 remaining of 4"; not reproduced here.
 
 ### Required follow-up edits by the owner
 
@@ -2002,6 +2025,10 @@ The owner has not ruled on these. Accepting the RDR accepts them.
     receiving node is not in it (D10).
 15. A node that cannot apply a batch stops running every entity and exits, and a
     change of `format` needs a full stop and a new world.
+16. A node of phase 3 neither splits nor collapses its bubbles (D14).
+17. Two processes on copies of one identity directory are the second exception
+    to "at most one owner", after a reassignment while the lost node still runs
+    (D3, D17).
 
 ### Contradiction Check
 
