@@ -71,14 +71,23 @@ Exit 1 when
  15. the default test run of a module cannot select one of its test classes: the file's name
      matches no surefire <includes>, or an effective <excludes> pattern matches it
      (Luciferase-8znoq.70). check_test_floors.py expects such a class to have no report, so an
-     added <exclude> would drop its tests with only the module total to notice. A class has
-     tests when its file carries a test annotation or it extends or implements a type of the
-     module's test sources that has them. Abstract classes and interfaces are not selected by
-     surefire and are skipped. Allowed outside the default run: a class that carries a
+     added <exclude> would drop its tests with only the module total to notice. A top-level
+     class has tests when it, or a @Nested class in it, carries a test annotation, or it extends
+     or implements a type that has them. Allowed outside the default run: a class that carries a
      class-level @Tag("performance") and has a name -Pperformance selects (surefire's
      default patterns or *Benchmark.java), a file that
      SIMULATION_TEST_EXCLUSIONS or UNNAMED_TEST_ALLOWLIST names, or an UNSELECTED_ALLOWLIST
-     entry. A stale UNSELECTED_ALLOWLIST entry fails.
+     entry. Also fails: an abstract class or interface with tests that no concrete class in
+     any module's test sources extends or implements, and a member class with tests that is
+     not a non-static @Nested class (surefire excludes **/*$*, and JUnit reaches a member
+     class only through @Nested; a member of an interface is static). Either is listed as
+     path::Outer$Inner when deliberate. A stale UNSELECTED_ALLOWLIST entry fails.
+ 16. the selection configuration holds something check 15 does not model (surefire selection
+     elements, executions, profiles, compiler testExcludes, patterns that are not path globs,
+     -D selection on a workflow line or in .mvn, a -P outside ci-batch-N and ci-build), a CI
+     property excludes a class that .github/ci-gated-tests.json does not list, a listed
+     exception has an enabled test method the entry does not name, or an excluded tag runs in
+     no profile (Luciferase-8znoq.70).
 Exit 2 when an input cannot be read or parsed (a truncated pom, a missing file) or a
 non-vacuity floor is not met (a check that examined too little must not pass).
 
@@ -100,7 +109,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # python3 -I does not add the script's directory
-from ci_config import (DEFAULT_INCLUDES, NESTED_EXCLUDE, blank_string_literals, maven_args_outside_run, run_scripts, children, top_level_types, descend, effective_surefire, glob_to_regex, local,  # noqa: E402
+from ci_config import (NESTED_EXCLUDE, blank_string_literals, group_tags, matches, profile_id,  # noqa: E402
+                       profiles_of, selection_regex, maven_args_outside_run, run_scripts, children, top_level_types, descend, effective_surefire, glob_to_regex, local,  # noqa: E402
                        parse_xml, pom_properties, strip_java_comments, surefire_config, text,
                        workflow_properties)
 
@@ -143,7 +153,7 @@ UNNAMED_TEST_ALLOWLIST = [
     (_P + "animation/VolumeAnimatorBenchmark.java", _PERF),
     (_P + "viz/render/OctreeBuilderBenchmark.java", _PERF),
     (_P + "viz/PredatorPreyGridWebDemo.java",
-     "a manual launcher that serves the demo until the JVM is stopped; run by -Dtest"),
+     "a manual launcher that serves the demo until the JVM is stopped; run by -Dtest", ("runWebDemo",)),
 ]
 
 # --- Non-vacuity floors (today's counts, 2026-12-17) ----------------------------
@@ -177,9 +187,6 @@ UNSELECTED_ALLOWLIST = [
     ("lucien/src/test/java/com/hellblazer/luciferase/lucien/benchmark/DSOCBenchmarkRunner.java",
      "a manual JMH launcher whose only @Test is @Disabled; run by -Dtest"),
 ]
-
-# The <includes> of the root pom's performance profile, which also clears the root <excludes>.
-PERFORMANCE_INCLUDES = DEFAULT_INCLUDES + ["**/*Benchmark.java"]
 
 FAILSAFE_GOALS = {"failsafe:integration-test", "failsafe:verify", "integration-test", "verify"}
 TEST_GOALS = {"surefire:test", "test", "verify", "integration-test", "install", "package",
@@ -312,8 +319,10 @@ def parse_mvn(toks):
             mods |= {m for m in args[i + 1].split(",") if m}; i += 2; continue
         if a.startswith("--projects="):
             mods |= {m for m in a.split("=", 1)[1].split(",") if m}
-        elif a == "-P" and i + 1 < len(args):
+        elif a in ("-P", "--activate-profiles") and i + 1 < len(args):
             profs |= {p for p in args[i + 1].split(",") if p}; i += 2; continue
+        elif a.startswith("--activate-profiles="):
+            profs |= {p for p in a.split("=", 1)[1].split(",") if p}
         elif a.startswith("-P") and len(a) > 2:
             profs |= {p for p in a[2:].split(",") if p}
         elif a.startswith("-DskipTests"):
@@ -390,47 +399,329 @@ def class_name_mismatches(module_dir):
 PERF_TAG = re.compile(r'@(?:org\.junit\.jupiter\.api\.)?Tag\s*\(\s*"performance"\s*\)')
 
 
-def selectable_test_classes(module_dir):
-    """-> [(source root, path relative to it, class carries @Tag("performance"))] for every
-    concrete test class of a module's test sources: the file's top-level type of the file's name
-    is a class that is not abstract and has test methods, its own or inherited from a type of
-    the same module's test sources."""
-    seen = {}  # simple name -> [(sub, rel, kind, has annotation, supertype names, perf tag)]
-    for sub in ("src/test/java", "src/integration-test/java"):
-        base = module_dir / sub
-        if not base.is_dir():
+# (tag, reason): a tag CI excludes that no profile's <groups> runs.
+UNRUN_GROUPS = [
+    ("memory-intensive", "maven.yml excludes it from render on a 4-vCPU runner; a local run without that -D runs it"),
+    ("javafx", "maven.yml excludes it from portal (no JavaFX toolkit on the runner); a local run runs it"),
+]
+
+# a type declaration; `@interface` and `Foo.class` are not ones, and `record` is a word only before a name
+TYPE_DECL = re.compile(r"(?<![\w.@$])(?:(class|interface|enum)\s+([A-Za-z_$][\w$]*)"
+                       r"|(record)\s+([A-Za-z_$][\w$]*)(?=\s*[(<]))")
+DISABLED_ANNOTATION = re.compile(r"@(?:org\.junit\.jupiter\.api\.)?Disabled\b")
+METHOD_NAME = re.compile(r"(?<![@\w.$])([A-Za-z_$][\w$]*)\s*\(")
+NESTED_ANNOTATION = re.compile(r"@(?:org\.junit\.jupiter\.api\.)?Nested\b")
+ANNOTATION_OPEN = re.compile(r"@\s*[\w.]+\s*\(")
+
+
+def blank_annotation_args(code):
+    """code (strings already blanked) with the content of every annotation's parentheses replaced by
+    spaces, newlines kept: `@SuppressWarnings({"a"})` must not look like the end of a declaration."""
+    out, pos = list(code), 0
+    while True:
+        m = ANNOTATION_OPEN.search(code, pos)
+        if not m:
+            return "".join(out)
+        depth, i = 1, m.end()
+        while i < len(code) and depth:
+            depth += {"(": 1, ")": -1}.get(code[i], 0)
+            i += 1
+        for j in range(m.end(), i - 1):
+            if out[j] != "\n":
+                out[j] = " "
+        pos = i
+
+
+def declared_types(source, path):
+    """-> one dict per class, interface, enum and record declared in a Java source, outer ones first."""
+    src = strip_java_comments(source)
+    code = blank_annotation_args(blank_string_literals(src))  # same length: offsets in code index src
+    types = []
+
+    def innermost(offset):
+        for t in reversed(types):
+            if t["open"] < offset < t["close"]:
+                return t
+        return None
+
+    for m in TYPE_DECL.finditer(code):
+        opening = code.find("{", m.end())
+        if opening < 0:
             continue
-        for f in sorted(base.rglob("*.java")):
-            src = strip_java_comments(f.read_text(errors="replace"))
-            code = blank_string_literals(src)  # same length: offsets in code index src
-            kind, supers, perf = None, set(), False
-            for m in re.finditer(r"(?<![\w.@])(class|interface|enum|record)\s+" + re.escape(f.stem) + r"\b", code):
-                before = code[:m.start()]
-                if before.count("{") != before.count("}"):
-                    continue  # a member type of the same name
-                start = max(before.rfind(";"), before.rfind("}")) + 1
-                header = code[m.end():code.find("{", m.end())]
-                while "<" in header:
-                    stripped = re.sub(r"<[^<>]*>", " ", header)
-                    if stripped == header:
-                        break
-                    header = stripped
-                clause = re.search(r"\b(?:extends|implements)\b(.*)", header, re.S)
-                supers = set(re.findall(r"[A-Za-z_]\w*", clause.group(1))) if clause else set()
-                supers -= {"extends", "implements"}
-                abstract = bool(re.search(r"\babstract\b", code[start:m.start()]))
-                kind = "abstract" if abstract else m.group(1)
-                perf = bool(PERF_TAG.search(src[start:m.start()]))
+        depth, closing = 0, opening
+        for closing in range(opening, len(code)):
+            depth += {"{": 1, "}": -1}.get(code[closing], 0)
+            if depth == 0:
                 break
-            seen.setdefault(f.stem, []).append(
-                (sub, f.relative_to(base).as_posix(), kind, bool(TEST_ANNOTATION.search(code)), supers, perf))
+        before = code[:m.start()]
+        start = max(before.rfind(";"), before.rfind("{"), before.rfind("}")) + 1
+        header = code[m.end():opening]
+        while "<" in header:
+            stripped = re.sub(r"<[^<>]*>", " ", header)
+            if stripped == header:
+                break
+            header = stripped
+        clause = re.search(r"\b(?:extends|implements)\b(.*?)(?:\bpermits\b|$)", header, re.S)
+        supers = {n.split(".")[-1] for n in re.findall(r"[A-Za-z_$][\w$.]*", clause.group(1))} if clause else set()
+        parent = innermost(m.start())
+        t = {"path": path, "name": m.group(2) or m.group(4), "kind": m.group(1) or m.group(3),
+             "open": opening, "close": closing, "parent": parent, "children": [],
+             "static": bool(re.search(r"\bstatic\b", code[start:m.start()])),
+             "abstract": bool(re.search(r"\babstract\b", code[start:m.start()])),
+             "nested": bool(NESTED_ANNOTATION.search(code[start:m.start()])),
+             "perf": bool(PERF_TAG.search(src[start:m.start()])),
+             "disabled": bool(DISABLED_ANNOTATION.search(code[start:m.start()])),
+             "supers": supers - {"extends", "implements"}, "direct": False, "methods": []}
+        if parent is not None:
+            parent["children"].append(t)
+        types.append(t)
+    for m in TEST_ANNOTATION.finditer(code):
+        owner = innermost(m.start())
+        if owner is None:
+            continue
+        owner["direct"] = True
+        before = code[:m.start()]
+        start = max(before.rfind(";"), before.rfind("{"), before.rfind("}")) + 1
+        ends = [e for e in (code.find("{", m.end()), code.find(";", m.end())) if e >= 0]
+        end = min(ends) if ends else len(code)
+        named = METHOD_NAME.search(code, m.end(), end)
+        owner["methods"].append((named.group(1) if named else "?",
+                                 bool(DISABLED_ANNOTATION.search(code[start:end])),
+                                 bool(PERF_TAG.search(src[start:end]))))
+    return types
 
-    def has(name, path):
-        return any(annotated or any(has(s, path | {name}) for s in supers if s not in path | {name})
-                   for _, _, _, annotated, supers, _ in seen.get(name, ()))
 
-    return [(sub, rel, perf) for name, entries in seen.items() if has(name, frozenset())
-            for sub, rel, kind, _, _, perf in entries if kind in ("class", "record")]
+def qualified_name(t):
+    return t["name"] if t["parent"] is None else qualified_name(t["parent"]) + "$" + t["name"]
+
+
+def is_abstract(t):
+    return t["abstract"] or t["kind"] == "interface"
+
+
+def runs_as_nested(t):
+    """Does JUnit run this member class through its outer class? Only a non-static @Nested class; a
+    member of an interface is static whatever it says."""
+    return (t["kind"] == "class" and t["nested"] and not t["static"] and not t["abstract"]
+            and t["parent"]["kind"] != "interface")
+
+
+def test_selection(root, modules):
+    """-> (classes, unrun, counts, methods) over the test sources of the modules.
+    classes: [(module, source root, path relative to it, class carries @Tag("performance"))] for every
+    concrete top-level class named after its file that has tests: its own, in @Nested classes, or
+    inherited. unrun: [(module, path, qualified name, why)] for the types with tests that selecting a
+    class by its file cannot reach: an abstract class or interface nothing concrete extends, and a member
+    class that is not a non-static @Nested. methods maps a class's path (and path::Outer$Inner for
+    an unrun type) to its (name, @Disabled, tagged performance) test methods, inherited ones included."""
+    types, names, everywhere = {}, {}, {}
+    for m in modules:
+        types[m], names[m] = [], {}
+        for sub in ("src/test/java", "src/integration-test/java"):
+            base = root / m / sub
+            if not base.is_dir():
+                continue
+            for f in sorted(base.rglob("*.java")):
+                rel = f.relative_to(base).as_posix()
+                for t in declared_types(f.read_text(errors="replace"), f"{m}/{sub}/{rel}"):
+                    t.update(sub=sub, rel=rel, stem=f.stem)
+                    types[m].append(t)
+                    names[m].setdefault(t["name"], []).append(t)
+                    everywhere.setdefault(t["name"], []).append(t)
+
+    def supertypes(m, t):
+        # the module's own types first; a test-jar base comes from another module
+        return [s for n in t["supers"] for s in (names[m].get(n) or everywhere.get(n, ())) if s is not t]
+
+    def has_tests(m, t, seen=frozenset()):
+        if id(t) in seen:
+            return False
+        seen = seen | {id(t)}
+        return (t["direct"] or any(runs_as_nested(c) and has_tests(m, c, seen) for c in t["children"])
+                or any(has_tests(m, s, seen) for s in supertypes(m, t)))
+
+    def tagged(m, t, seen=frozenset()):
+        """@Tag("performance") on the class, its enclosing classes or, being @Inherited, a superclass."""
+        if t is None or id(t) in seen:
+            return False
+        seen = seen | {id(t)}
+        return t["perf"] or tagged(m, t["parent"], seen) or any(tagged(m, s, seen) for s in supertypes(m, t))
+
+    def test_methods(m, t, seen=frozenset()):
+        if id(t) in seen:
+            return []
+        seen = seen | {id(t)}
+        found = list(t["methods"])
+        for c in t["children"]:
+            if runs_as_nested(c):
+                found += test_methods(m, c, seen)
+        for s in supertypes(m, t):
+            found += test_methods(m, s, seen)
+        outer, off = t, False
+        while outer is not None:
+            off, outer = off or outer["disabled"], outer["parent"]
+        return [(name, disabled or off, perf or tagged(m, t)) for name, disabled, perf in found]
+
+    extended = set()  # ids of the types some concrete class extends or implements, at any distance
+    for m in modules:
+        for t in types[m]:
+            if is_abstract(t):
+                continue
+            queue = supertypes(m, t)
+            while queue:
+                s = queue.pop()
+                if id(s) not in extended:
+                    extended.add(id(s))
+                    queue.extend(supertypes(m, s))
+
+    classes, unrun, counts, methods = [], [], {"members": 0, "abstract": 0}, {}
+    for m in modules:
+        for t in types[m]:
+            if not has_tests(m, t):
+                continue
+            if is_abstract(t):
+                counts["abstract"] += 1
+                if id(t) not in extended:
+                    methods[f"{t['path']}::{qualified_name(t)}"] = test_methods(m, t)
+                    unrun.append((m, t["path"], qualified_name(t),
+                                  "it is abstract and no concrete class extends or implements it"))
+            elif t["parent"] is not None:
+                counts["members"] += 1
+                if not runs_as_nested(t):
+                    methods[f"{t['path']}::{qualified_name(t)}"] = test_methods(m, t)
+                    unrun.append((m, t["path"], qualified_name(t),
+                                  "it is a member class that is not a non-static @Nested class, and surefire "
+                                  "excludes **/*$*"))
+            elif t["name"] == t["stem"] and t["kind"] in ("class", "record"):
+                classes.append((m, t["sub"], t["rel"], tagged(m, t)))
+                methods[t["path"]] = test_methods(m, t)
+    return classes, unrun, counts, methods
+
+
+# ---- selection configuration these guards cannot model: fail on it (Luciferase-8znoq.70) ----
+
+# profiles whose surefire configuration never applies to the default run CI makes
+UNRUN_PROFILES = re.compile(r"^(?:performance(?:-[\w-]+)?|explicit-test-selection)$")
+BATCH_PROFILE = re.compile(r"^ci-batch-\d+$")
+CI_COMMAND_PROFILE = re.compile(r"^(?:ci-batch-\d+|ci-build)$")
+SUREFIRE_MODELLED = {"includes", "include", "excludes", "exclude", "excludedGroups"}
+SUREFIRE_SELECTION = SUREFIRE_MODELLED | {"groups", "test", "excludesFile", "includesFile", "skip", "skipTests",
+                                          "skipExec", "suiteXmlFiles", "testClassesDirectory",
+                                          "dependenciesToScan"}
+COMPILER_SELECTION = {"testExcludes", "testExclude", "testIncludes", "testInclude"}
+# pom or command-line properties surefire reads on its own
+SUREFIRE_USER_PROPERTY = (r"surefire\.(?:excludes\w*|includes\w*|groups|excludedGroups|suiteXmlFiles)|groups|"
+                          r"excludedGroups|test|maven\.test\.skip(?:\.exec)?|skipTests")
+COMMAND_SELECTION = re.compile(r"(?<![\w-])-D\s*(surefire\.(?:excludes\w*|includes\w*|groups|excludedGroups|"
+                               r"suiteXmlFiles)|groups|excludedGroups|maven\.test\.skip(?:\.exec)?)(?![\w.])")
+MAVEN_CONFIG_SELECTION = re.compile(r"(?<![\w-])(-P|--activate-profiles|-s(?![\w])|--settings|"
+                                    r"-D\s*(?:" + SUREFIRE_USER_PROPERTY + r")(?![\w.]))")
+
+
+def selection_properties(poms):
+    """Names of the ${properties} that an include, exclude or group of any surefire configuration reads."""
+    names = set()
+
+    def walk(el, surefire):
+        for c in el:
+            inside = surefire or (local(c.tag) == "plugin"
+                                  and any(text(a) == "maven-surefire-plugin" for a in children(c, "artifactId")))
+            if inside and local(c.tag) in ("include", "exclude", "excludedGroups", "groups"):
+                names.update(re.findall(r"\$\{([^}]+)\}", text(c)))
+            walk(c, inside)
+
+    for _, pom_root in poms:
+        walk(pom_root, False)
+    return names
+
+
+def unmodelled_selection(poms):
+    """-> messages for every part of the poms that changes which tests CI runs in a way these guards
+    do not model. poms: [(path for the message, parsed root)]."""
+    found, referenced = [], selection_properties(poms)
+
+    def check_properties(where, element, profile):
+        for q in element:
+            name, value = local(q.tag), text(q)
+            if value in ("", "false"):
+                continue
+            if re.fullmatch(SUREFIRE_USER_PROPERTY, name):
+                found.append(f"{where}: property {name}={value} is read by surefire itself and changes which "
+                             "tests run")
+            elif profile not in (None, "ci-build") and name in referenced:
+                found.append(f"{where}: profile '{profile}' gives {name}, which a surefire include, exclude or "
+                             f"group reads, the value '{value}': only ci-build is modelled")
+
+    def walk(el, where, profile, plugin, execution):
+        for c in el:
+            tag = local(c.tag)
+            if tag == "profile":
+                pid = profile_id(c)
+                if not UNRUN_PROFILES.match(pid):
+                    walk(c, where, pid, None, False)
+                    continue
+                # skipped only because nothing in CI turns it on by itself
+                activation = [(local(e.tag), text(e)) for a in children(c, "activation") for e in a.iter()]
+                if activation and not (pid == "explicit-test-selection"
+                                       and activation[1:] == [("property", ""), ("name", "test")]):
+                    found.append(f"{where}: profile '{pid}' has an <activation>, so CI can turn it on; its "
+                                 "surefire configuration is only skipped when it is activated by name")
+                continue
+            if tag == "plugin":
+                walk(c, where, profile, next((text(a) for a in children(c, "artifactId")), ""), False)
+                continue
+            if tag == "properties" and plugin is None:
+                check_properties(where, c, profile)
+                continue
+            if tag == "testSourceDirectory":
+                found.append(f"{where}: <testSourceDirectory> moves the tests these guards read")
+            here = f"profile '{profile}'" if profile else "the main build"
+            if plugin == "maven-compiler-plugin" and tag in COMPILER_SELECTION:
+                found.append(f"{where}: <{tag}> in {here} keeps test sources from being compiled")
+            if plugin == "maven-surefire-plugin":
+                combine = sorted(k for k in c.attrib if k.startswith("combine."))
+                if combine:
+                    found.append(f"{where}: <{tag} {combine[0]}> in {here} changes how configurations merge")
+                if tag in SUREFIRE_SELECTION:
+                    if profile and BATCH_PROFILE.match(profile):
+                        # checks 2 and 3 model a batch's includes and excludes, as **/...java paths
+                        if tag not in ("includes", "include", "excludes", "exclude"):
+                            found.append(f"{where}: <{tag}> in {here}: a batch profile may only include and exclude")
+                        elif tag in ("include", "exclude") and not re.fullmatch(r"\*\*/[^%#!\[\],]+\.java", text(c)):
+                            found.append(f"{where}: <{tag}>{text(c)}</{tag}> in {here}: the batch checks read "
+                                         "only **/...java paths")
+                    elif profile:
+                        found.append(f"{where}: <{tag}> in {here}: surefire selection in a profile that is "
+                                     "not modelled")
+                    elif execution:
+                        found.append(f"{where}: <{tag}> in a surefire <execution> is not modelled")
+                    elif tag not in SUREFIRE_MODELLED:
+                        found.append(f"{where}: <{tag}> in the surefire configuration is not modelled")
+            walk(c, where, profile, plugin, execution or tag == "execution")
+
+    for where, pom_root in poms:
+        walk(pom_root, where, None, None, False)
+    return found
+
+
+def command_line_selection(root):
+    """-> messages for surefire selection given where the guards do not model it: a -D on a workflow
+    line, or anything in .mvn that selects tests or activates a profile."""
+    found = []
+    for wf in (".github/workflows/maven.yml", ".github/workflows/weekly-integration.yml"):
+        if (root / wf).is_file():
+            for n, line in enumerate((root / wf).read_text().splitlines(), 1):
+                if not line.lstrip().startswith("#"):
+                    for hit in COMMAND_SELECTION.finditer(line):
+                        found.append(f"{wf}:{n}: -D{hit.group(1)} selects tests in a way the guards do not model")
+    for config in (".mvn/maven.config", ".mvn/jvm.config"):
+        if (root / config).is_file():
+            for n, line in enumerate((root / config).read_text().splitlines(), 1):
+                if not line.lstrip().startswith("#"):
+                    for hit in MAVEN_CONFIG_SELECTION.finditer(line):
+                        found.append(f"{config}:{n}: {hit.group(1)} applies to every Maven run and the guards "
+                                     "do not model it")
+    return found
 
 
 ARGS = r'\s*\(((?:[^()"]|"(?:[^"\\]|\\.)*")*)\)'
@@ -741,6 +1032,9 @@ def main(argv):
         unnamed = [tuple(e) for e in j.get("unnamed", [])]
         skipped_in_ci = [tuple(e) for e in j.get("skipped_in_ci", [])]
         unselected = [tuple(e) for e in j.get("unselected", [])]
+    unrun_groups = UNRUN_GROUPS
+    if a.exclusions_json:
+        unrun_groups = [tuple(e) for e in j.get("unrun_groups", [])]
 
     root = Path(a.root)
     for rel in ("pom.xml", ".github/workflows/maven.yml", "simulation/pom.xml"):
@@ -838,8 +1132,8 @@ def main(argv):
 
     un_paths = set()
     for e in unnamed:
-        if len(e) != 2 or not all(str(x).strip() for x in e):
-            fail(f"UNNAMED_TEST_ALLOWLIST entry {e!r} needs (path, reason)"); continue
+        if len(e) not in (2, 3) or not all(str(x).strip() for x in e[:2]):
+            fail(f"UNNAMED_TEST_ALLOWLIST entry {e!r} needs (path, reason[, methods])"); continue
         un_paths.add(e[0])
         if e[0] not in files or not files[e[0]][1] or e[0].endswith("Test.java") or covered(e[0]):
             fail(f"UNNAMED_TEST_ALLOWLIST entry '{e[0]}' is stale (missing, no @Test, named *Test.java, "
@@ -1034,40 +1328,142 @@ def main(argv):
                  "on the mvnw command line")
 
     # 15. the default run of every module selects each of its test classes (Luciferase-8znoq.70)
-    allowed = {}
+    poms = [(rel, parse_xml(root / rel)) for rel in ["pom.xml"] + [f"{m}/pom.xml" for m in modules]
+            if (root / rel).is_file()]
+    for message in unmodelled_selection(poms) + command_line_selection(root):
+        fail(message)
+    for c in cmds:
+        if c[2]:
+            for prof in sorted(c[1]):
+                if not CI_COMMAND_PROFILE.match(prof):
+                    fail(f"a test command of maven.yml activates the profile '{prof}': only ci-batch-N and "
+                         "ci-build are modelled")
+
+    allowed, launchers = {}, {}
     for e in unselected:
-        if len(e) != 2 or not all(str(x).strip() for x in e):
+        if len(e) not in (2, 3) or not all(str(x).strip() for x in e[:2]):
             fail(f"UNSELECTED_ALLOWLIST entry {e!r} needs (path, reason)"); continue
         allowed[e[0]] = e[1]
+        launchers[e[0]] = set(e[2]) if len(e) == 3 else set()
+    for e in unnamed:
+        if len(e) in (2, 3):
+            launchers[f"simulation/src/test/java/{e[0]}"] = set(e[2]) if len(e) == 3 else set()
+
     selection_examined, outside_tagged, outside_listed, used = 0, 0, 0, set()
-    perf_re = [glob_to_regex(g) for g in PERFORMANCE_INCLUDES]
+    outside_gated, unmodelled = 0, set()
+    has_performance = any(profile_id(pr) == "performance" for _, x in poms[:1] for pr in profiles_of(x))
+    gated_files = set()
+    if (root / ".github/ci-gated-tests.json").is_file():
+        gated_files = set(json.loads((root / ".github/ci-gated-tests.json").read_text()).get("files", {}))
+
+    def compiled(m, patterns):
+        out = []
+        for g in patterns:
+            r = selection_regex(g)
+            if r is None:
+                unmodelled.add((m, g))
+            else:
+                out.append((g, r))
+        return out
+
+    classes, unrun, selection_counts, methods = test_selection(root, with_tests)
+
+    def listed(key, runs_under_performance):
+        """A listed class runs only as far as its list entry says: every other test method is @Disabled,
+        or tagged performance in a class -Pperformance runs."""
+        for name, disabled, perf in methods.get(key, ()):
+            if not (disabled or name in launchers.get(key, ()) or (perf and runs_under_performance)):
+                fail(f"listed test class '{key}' has the test method '{name}', which no run executes: mark it "
+                     "@Disabled with its reason, move it to a class that runs, or name it in the entry")
+
+    default, performance = {}, {}
     for m in with_tests:
         eff = effective_surefire(root, m, wf_props)
-        includes = [glob_to_regex(g) for g in eff["includes"]]
-        excludes = [(g, glob_to_regex(g)) for g in eff["excludes"]]
-        for sub, rel, perf in selectable_test_classes(root / m):
+        default[m] = (compiled(m, eff["includes"]), compiled(m, eff["excludes"]), eff["property_excludes"])
+        performance[m] = None
+        if has_performance:
+            perf_eff = effective_surefire(root, m, wf_props, "performance")
+            if "performance" in perf_eff["only_groups"]:
+                performance[m] = (compiled(m, perf_eff["includes"]), compiled(m, perf_eff["excludes"]))
+
+    def under_performance(m, rel):
+        if performance[m] is None:
+            return False
+        inc, exc = performance[m]
+        return matches([r for _, r in inc], rel) and not matches([r for _, r in exc], rel)
+
+    for m, path, name, why in unrun:
+        key = f"{path}::{name}"
+        if key in allowed:
+            outside_listed += 1
+            used.add(key)
+            listed(key, False)
+        else:
+            fail(f"tests of '{name}' in '{path}' never run: {why} (give them a concrete top-level or "
+                 f"@Nested home, or add an UNSELECTED_ALLOWLIST entry '{key}')")
+    for m in with_tests:
+        includes, excludes, from_property = default[m]
+        for _, sub, rel, perf in (c for c in classes if c[0] == m):
             selection_examined += 1
-            hit = [g for g, r in excludes if r.match(rel)]
-            if not hit and any(r.match(rel) for r in includes):
+            hit = [g for g, r in excludes if matches([r], rel)]
+            if not hit and matches([r for _, r in includes], rel):
                 continue
             path = f"{m}/{sub}/{rel}"
-            if perf and any(r.match(rel) for r in perf_re):
+            if perf and under_performance(m, rel):
                 outside_tagged += 1
-            elif m == "simulation" and (any(r.match(rel) for _, r in excl_re) or rel in un_paths):
+                if m == "simulation" and rel in un_paths:
+                    listed(path, True)
+            elif m == "simulation" and any(r.match(rel) for _, r in excl_re):
                 outside_listed += 1
+            elif m == "simulation" and rel in un_paths:
+                outside_listed += 1
+                listed(path, under_performance(m, rel))
             elif path in allowed:
                 outside_listed += 1
                 used.add(path)
+                listed(path, under_performance(m, rel))
+            elif hit and set(hit) <= from_property and path in gated_files:
+                outside_gated += 1
             else:
-                why = (f"the effective surefire <excludes> pattern {', '.join(hit)} matches it" if hit
-                       else "its name matches no surefire <includes>")
+                if hit and set(hit) <= from_property:
+                    why = (f"a property makes it a surefire exclude in CI ({', '.join(hit)}), and it is not in "
+                           ".github/ci-gated-tests.json")
+                elif hit:
+                    why = f"the effective surefire <excludes> pattern {', '.join(hit)} matches it"
+                else:
+                    why = "its name matches no surefire <includes>"
                 fail(f"test class '{path}' is outside the default test run of module '{m}': {why}, so its "
                      "tests would not run; rename the class or narrow the pattern (a deliberate exception "
-                     "is a class-level @Tag(\"performance\") on a class -Pperformance selects, or an "
+                     "is a class-level @Tag(\"performance\") on a class -Pperformance runs, or an "
                      "UNSELECTED_ALLOWLIST entry)")
     for path in sorted(set(allowed) - used):
         fail(f"UNSELECTED_ALLOWLIST entry '{path}' is stale (missing, has no tests, is selected by the "
              "default run, or runs under -Pperformance)")
+    for m, pattern in sorted(unmodelled):
+        fail(f"module '{m}': surefire pattern '{pattern}' is a form these guards do not model; write it as a "
+             "path glob (**/Name*.java)")
+
+    # a tag that CI excludes is run by some profile's <groups>, or is listed with its reason
+    profile_groups = set()
+    for _, pom_root in poms:
+        for pr in profiles_of(pom_root):
+            for el in pr.iter():
+                if local(el.tag) == "groups":
+                    profile_groups |= group_tags(text(el))
+    excluded_tags = {}
+    for m in with_tests:
+        eff = effective_surefire(root, m, wf_props)
+        if re.search(r"[!&()]", eff["groups_expression"]):
+            fail(f"module '{m}': excludedGroups '{eff['groups_expression']}' is a tag expression these guards "
+                 "do not model; separate tags with |")
+        for tag in eff["groups"]:
+            excluded_tags.setdefault(tag, set()).add(m)
+    listed_groups = {e[0] for e in unrun_groups if len(e) == 2 and str(e[1]).strip()}
+    for tag in sorted(set(excluded_tags) - profile_groups - listed_groups):
+        fail(f"tag '{tag}' is excluded in module(s) {', '.join(sorted(excluded_tags[tag]))} and no profile's "
+             "<groups> runs it: add a profile that does, or list the tag in UNRUN_GROUPS with its reason")
+    for tag in sorted(listed_groups - set(excluded_tags)):
+        fail(f"UNRUN_GROUPS entry '{tag}' is stale (no module excludes it)")
 
     # non-vacuity floors
     for key, have in (("modules", len(modules)), ("modules_with_tests", len(with_tests)),
@@ -1092,7 +1488,7 @@ def main(argv):
           f"conditions={sum(v['conditions'] for v in inv.values())} CI policy reads={policy['count']}; "
           f"unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}; "
           f"test classes selection-checked={selection_examined} outside-default-run: "
-          f"performance-tagged={outside_tagged} listed={outside_listed}")
+          f"performance-tagged={outside_tagged} listed={outside_listed} ci-gated-by-property={outside_gated}; member classes with tests={selection_counts['members']} abstract test types={selection_counts['abstract']}")
     for m in errors:
         print("ERROR:", m, file=sys.stderr)
     if errors:

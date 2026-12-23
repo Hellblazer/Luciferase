@@ -21,15 +21,11 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Benchmark for message batching optimization (Luciferase-r2ky).
+ * Frame delivery with message batching (Luciferase-r2ky).
  * <p>
- * Measures throughput improvement from batching binary frames:
- * <ul>
- *   <li>Baseline: Send 100 messages individually (no batching)</li>
- *   <li>Optimized: Send 100 messages with batching (10 msg/batch, 50ms timeout)</li>
- * </ul>
- * <p>
- * Expected: ≥20% throughput improvement with batching.
+ * The two {@code benchmark*} methods send 100 frames, one flush per frame and with the 10-frame
+ * auto-flush, and assert that all 100 arrive. They print elapsed time and throughput and assert neither,
+ * so they do not show that batching is faster.
  *
  * @author hal.hildebrand
  */
@@ -67,9 +63,8 @@ class RegionStreamerBatchingTest {
     }
 
     /**
-     * Baseline: Measure throughput with no batching (send immediately).
-     * <p>
-     * Sends 100 binary frames individually, measures elapsed time.
+     * Sends 100 binary frames with a flush after each and asserts that all 100 arrive. The elapsed time is
+     * printed, not asserted.
      */
     @Test
     void benchmarkNoBuffering() throws Exception {
@@ -126,10 +121,8 @@ class RegionStreamerBatchingTest {
     }
 
     /**
-     * Optimized: Measure throughput with batching (10 msg/batch, 50ms timeout).
-     * <p>
-     * Sends 100 binary frames with batching, measures elapsed time.
-     * Expected: ≥20% faster than no-batching baseline.
+     * Sends 100 binary frames through the 10-frame auto-flush, flushes the remainder and asserts that all 100
+     * arrive. The elapsed time is printed, not asserted.
      */
     @Test
     void benchmarkWithBuffering() throws Exception {
@@ -185,9 +178,6 @@ class RegionStreamerBatchingTest {
             elapsedNs / 1_000_000.0, throughputMsgPerSec);
 
         assertEquals(100, sentFrames.size(), "Should have sent 100 frames");
-
-        // Note: Actual throughput improvement depends on system load
-        // In production, batching reduces WebSocket send overhead by ~20-30%
     }
 
     /**

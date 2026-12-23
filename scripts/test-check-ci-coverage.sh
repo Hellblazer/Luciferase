@@ -37,7 +37,15 @@ make_fixture() {
 <build><pluginManagement><plugins><plugin>
   <artifactId>maven-surefire-plugin</artifactId>
   <configuration><excludes><exclude>**/*$*</exclude></excludes></configuration>
-</plugin></plugins></pluginManagement></build></project>
+</plugin></plugins></pluginManagement></build>
+<profiles><profile><id>performance</id><build><plugins><plugin>
+  <artifactId>maven-surefire-plugin</artifactId>
+  <configuration>
+    <includes><include>**/*Test.java</include><include>**/*Benchmark.java</include></includes>
+    <groups>performance</groups>
+    <excludes combine.self="override"/>
+  </configuration>
+</plugin></plugins></build></profile></profiles></project>
 X
   echo 'class ATest {}' > "$d/alpha/src/test/java/ATest.java"
   echo 'class B {}' > "$d/beta/src/main/java/B.java"
@@ -248,7 +256,7 @@ expect "@Test in a file no include matches fails" 1 "$D" "ThingBenchmark.java' c
 new unok;      printf 'class ThingBenchmark {\n  @Test void t() {}\n}\n' > "$S/ThingBenchmark.java"
 cat > "$D/lists.json" <<'X'
 {"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]],
- "unnamed": [["p/ThingBenchmark.java", "benchmark harness"]]}
+ "unnamed": [["p/ThingBenchmark.java", "benchmark harness", ["t"]]]}
 X
 expect "allowlisted @Test file passes" 0 "$D"
 new unstale;   cat > "$D/lists.json" <<'X'
@@ -650,7 +658,7 @@ new selgen;   echo 'class Helper { @Test void t() {} }' > "$D/$A/Helper.java"
 echo 'class DropTest extends java.util.ArrayList<Helper> {}' > "$D/$A/DropTest.java"
 alpha_excludes '**/DropTest.java' '**/Helper.java'
 expect "a type argument is not a supertype" 1 "$D" "selection-checked=1 "
-new selperf;  printf '@Tag("performance")\nclass DropTest { @Test void t() {} }\n' > "$D/$A/DropTest.java"; alpha_excludes '**/DropTest.java'
+new selperf;  printf '@Tag("performance")\nclass DropTest { @Test void t() {} }\n' > "$D/$A/DropTest.java"; edit "$RP" "<exclude>**/*\$*</exclude>" "<exclude>**/*\$*</exclude><exclude>**/DropTest.java</exclude>"
 expect "an excluded class that is tagged performance as a whole passes" 0 "$D" "performance-tagged=1"
 new selperfn; printf '@Tag("performance")\nclass Runner { @Test void t() {} }\n' > "$D/$A/Runner.java"
 expect "a performance tag does not excuse a name -Pperformance cannot select" 1 "$D" "Runner.java' is outside"
@@ -659,7 +667,7 @@ expect "a tagged *Benchmark class outside the default run passes" 0 "$D" "perfor
 new selperfm; printf 'class DropTest {\n  @Tag("performance") @Test void slow() {}\n  @Test void t() {}\n}\n' > "$D/$A/DropTest.java"; alpha_excludes '**/DropTest.java'
 expect "a method-level performance tag does not excuse the class" 1 "$D" "DropTest.java' is outside"
 new sellist;  echo 'class Drop { @Test void t() {} }' > "$D/$A/Drop.java"
-echo '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unselected": [["alpha/src/test/java/Drop.java", "why"]]}' > "$D/lists.json"
+echo '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unselected": [["alpha/src/test/java/Drop.java", "why", ["t"]]]}' > "$D/lists.json"
 expect "a listed class outside the default run passes" 0 "$D" "listed=1"
 new selstale
 echo '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unselected": [["alpha/src/test/java/Gone.java", "why"]]}' > "$D/lists.json"
@@ -667,6 +675,120 @@ expect "a stale unselected entry fails" 1 "$D" "UNSELECTED_ALLOWLIST entry 'alph
 new selbad
 echo '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unselected": [["alpha/src/test/java/Gone.java"]]}' > "$D/lists.json"
 expect "an unselected entry without a reason fails" 1 "$D" "needs \\(path, reason\\)"
+# tests in types that selecting a class by its file cannot reach
+new selabs;   echo 'abstract class Contract { @Test void t() {} }' > "$D/$A/Contract.java"
+expect "an abstract test class with no subclass fails" 1 "$D" "tests of 'Contract' in 'alpha/src/test/java/Contract.java' never run: it is abstract"
+new selabsok; echo 'abstract class Contract { @Test void t() {} }' > "$D/$A/Contract.java"
+echo 'class ImplTest extends Contract {}' > "$D/$A/ImplTest.java"
+expect "an abstract test class with a concrete subclass passes" 0 "$D" "abstract test types=1"
+new selabs2;  echo 'abstract class Root { @Test void t() {} }' > "$D/$A/Root.java"
+echo 'abstract class Middle extends Root {}' > "$D/$A/Middle.java"
+expect "an abstract chain that ends in no concrete class fails at each link" 1 "$D" "2 problem"
+new selifc;   echo 'interface Contract { @Test default void t() {} }' > "$D/$A/Contract.java"
+expect "a test interface nothing implements fails" 1 "$D" "tests of 'Contract' in .* never run: it is abstract"
+new selxmod;  echo 'abstract class Contract { @Test void t() {} }' > "$D/$A/Contract.java"
+echo 'class ImplTest extends Contract {}' > "$S/bubble/ImplTest.java"
+expect "a concrete subclass in another module (a test-jar base) counts" 0 "$D" "abstract test types=1"
+new selstat;  printf 'class ATest {\n  static class Inner { @Test void t() {} }\n}\n' > "$D/$A/ATest.java"
+expect "a static nested class with a test fails" 1 "$D" "tests of 'ATest.Inner' .* never run: it is a member class"
+new selns;    printf 'class ATest {\n  @Nested static class Inner { @Test void t() {} }\n}\n' > "$D/$A/ATest.java"
+expect "a @Nested static class with a test fails" 1 "$D" "tests of 'ATest.Inner' .* never run"
+new selin;    printf 'class ATest {\n  class Inner { @Test void t() {} }\n}\n' > "$D/$A/ATest.java"
+expect "an inner class without @Nested fails" 1 "$D" "tests of 'ATest.Inner' .* never run"
+new selrec;   printf 'class ATest {\n  record Probe(int a) { @Test void t() {} }\n}\n' > "$D/$A/ATest.java"
+expect "a member record with a test fails" 1 "$D" "tests of 'ATest.Probe' .* never run"
+new selnif;   printf 'class ATest {\n  interface Group { @Nested class Inner { @Test void t() {} } }\n}\n' > "$D/$A/ATest.java"
+expect "a @Nested class inside an interface is static and fails" 1 "$D" "tests of 'ATest.Group.Inner' .* never run"
+new selnest;  printf 'class DropTest {\n  @Nested class Outer {\n    @Nested @DisplayName("a {b}") class Inner { @Test void t() {} }\n  }\n}\n' > "$D/$A/DropTest.java"
+expect "@Nested inner classes at any depth pass and make the outer class a test class" 0 "$D" "selection-checked=1 .*member classes with tests=2"
+new selnestx; printf 'class DropTest {\n  @Nested class Inner { @Test void t() {} }\n}\n' > "$D/$A/DropTest.java"; alpha_excludes '**/DropTest.java'
+expect "a dropped class whose tests are all @Nested fails" 1 "$D" "DropTest.java' is outside"
+new selnstab; printf 'class DropTest {\n  abstract static class Base { @Test void t() {} }\n  @Nested class Inner extends Base {}\n}\n' > "$D/$A/DropTest.java"
+expect "an abstract member base with a @Nested subclass passes" 0 "$D" "abstract test types=1"
+new selmlist; printf 'class ATest {\n  static class Inner { @Test void t() {} }\n}\n' > "$D/$A/ATest.java"
+echo '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unselected": [["alpha/src/test/java/ATest.java::ATest$Inner", "run by a launcher", ["t"]]]}' > "$D/lists.json"
+expect "a listed member class passes" 0 "$D" "listed=1"
+# an annotation argument with braces between the class tag and the class must not hide the tag
+new selperfa; printf '@Tag("performance") @SuppressWarnings({"unused"})\nclass FooBenchmark { @Test void t() {} }\n' > "$D/$A/FooBenchmark.java"
+expect "an annotation with braces after the performance tag keeps the tag" 0 "$D" "performance-tagged=1"
+# --- every way of dropping a class that the review of check 15 planted (Luciferase-8znoq.70) ---
+S1='<plugin><artifactId>maven-surefire-plugin</artifactId>'
+# alpha_pom BUILD_PLUGINS [PROFILES]
+alpha_pom() { printf '<project><build><plugins>%s</plugins></build><profiles>%s</profiles></project>' "$1" "${2:-}" > "$D/alpha/pom.xml"; }
+ex() { printf '%s<configuration><excludes><exclude>%s</exclude><exclude>**/*$*</exclude></excludes></configuration></plugin>' "$S1" "$1"; }
+drop() { echo 'class DropTest { @Test void t() {} }' > "$D/$A/DropTest.java"; }
+CIB='<profile><id>ci-build</id><activation><property><name>env.CI</name><value>true</value></property></activation><properties><ci.slow.test.excludes>**/DropTest.java</ci.slow.test.excludes></properties></profile>'
+new p1; drop; alpha_pom "$(ex '${ci.slow.test.excludes}')" "$CIB"
+expect "plant: a ci-build property that excludes a class fails" 1 "$D" "DropTest.java' is outside .*a property makes it a surefire exclude in CI"
+new p1g; printf 'class DropTest {\n  @Test void t() {}\n  @Test @Disabled("why") void off() {}\n}\n' > "$D/$A/DropTest.java"; alpha_pom "$(ex '${ci.slow.test.excludes}')" "$CIB"; write_gates "$D"
+expect "the same class passes once ci-gated-tests.json lists it" 0 "$D" "ci-gated-by-property=1"
+new p2; drop; alpha_pom "$(ex '**/DropTest.class')"
+expect "plant: a .class exclude fails" 1 "$D" "DropTest.java' is outside"
+new p3; drop; alpha_pom "$(ex '**/DropTest')"
+expect "plant: an exclude with no extension fails" 1 "$D" "DropTest.java' is outside"
+new p3b; mkdir -p "$D/$A/a/b"; echo 'class DropTest { @Test void t() {} }' > "$D/$A/a/b/DropTest.java"; alpha_pom "$(ex 'b/DropTest')"
+expect "plant: an exclude without a leading **/ matches in any directory, as surefire reads it" 1 "$D" "a/b/DropTest.java' is outside"
+new p4; drop; alpha_pom "$(ex '%regex[.*Drop.*]')"
+expect "plant: a %regex exclude fails as unmodelled" 1 "$D" "pattern '%regex\[\.\*Drop\.\*\]' is a form these guards do not model"
+new p5; drop; alpha_pom "$(ex '**/Other.java, **/DropTest.java')"
+expect "plant: a comma-separated exclude fails" 1 "$D" "DropTest.java' is outside"
+new p6; drop; alpha_pom "$S1<configuration><excludesFile>skip.txt</excludesFile></configuration></plugin>"
+expect "plant: <excludesFile> fails" 1 "$D" "<excludesFile> in the surefire configuration is not modelled"
+new p7; drop; alpha_pom "<plugin><artifactId>maven-compiler-plugin</artifactId><configuration><testExcludes><testExclude>**/DropTest.java</testExclude></testExcludes></configuration></plugin>"
+expect "plant: compiler <testExcludes> fails" 1 "$D" "<testExcludes> in the main build keeps test sources from being compiled"
+new p8; drop; alpha_pom "$S1<executions><execution><id>default-test</id><configuration><excludes><exclude>**/DropTest.java</exclude></excludes></configuration></execution></executions></plugin>"
+expect "plant: excludes in the default-test execution fail" 1 "$D" "<excludes> in a surefire <execution> is not modelled"
+new p9; drop; edit "$RP" "<profiles>" "<profiles><profile><id>quick</id><build><plugins>$(ex '**/DropTest.java')</plugins></build></profile>"
+edit "$W" "-pl alpha --file" "-pl alpha -Pquick --file"
+expect "plant: a new root profile on the CI command fails" 1 "$D" "activates the profile 'quick'"
+new p9b; drop; edit "$W" "-pl alpha --file" "-pl alpha --activate-profiles=performance --file"
+expect "plant: a performance profile on a CI test command fails" 1 "$D" "activates the profile 'performance'"
+new p10; drop; alpha_pom "" "<profile><id>onci</id><activation><property><name>env.CI</name></property></activation><build><plugins>$(ex '**/DropTest.java')</plugins></build></profile>"
+expect "plant: an env.CI profile with <excludes> fails" 1 "$D" "<excludes> in profile 'onci': surefire selection in a profile that is not modelled"
+new p10b; drop; alpha_pom "$(ex '${ci.slow.test.excludes}')" "<profile><id>onci</id><activation><property><name>env.CI</name></property></activation><properties><ci.slow.test.excludes>**/DropTest.java</ci.slow.test.excludes></properties></profile>"
+expect "plant: an env.CI profile that sets a referenced property fails" 1 "$D" "profile 'onci' gives ci.slow.test.excludes"
+new p10c; drop; alpha_pom "" "<profile><id>performance-ci</id><activation><property><name>env.CI</name></property></activation><build><plugins>$(ex '**/DropTest.java')</plugins></build></profile>"
+expect "plant: a performance profile that env.CI activates fails" 1 "$D" "profile 'performance-ci' has an <activation>"
+new p10d; alpha_pom "" "<profile><id>explicit-test-selection</id><activation><property><name>test</name></property></activation></profile>"
+expect "explicit-test-selection activated by -Dtest passes" 0 "$D"
+new p11; drop; edit "$W" "-pl alpha --file" "-pl alpha -Dsurefire.excludesFile=skip.txt --file"
+expect "plant: -Dsurefire.excludesFile on a CI command fails" 1 "$D" "maven.yml:[0-9]*: -Dsurefire.excludesFile selects tests"
+new p11b; drop; edit "$W" "-pl alpha --file" "-pl alpha -Dgroups=fast --file"
+expect "plant: -Dgroups on a CI command fails" 1 "$D" "-Dgroups selects tests"
+new p11c; drop; edit "$W" "-pl alpha --file" "-pl alpha \"-Dsurefire.excludes=**/DropTest.java\" --file"
+expect "plant: a quoted -Dsurefire.excludes fails" 1 "$D" "-Dsurefire.excludes selects tests"
+new p12; drop; mkdir -p "$D/.mvn"; echo '-Dsurefire.excludesFile=skip.txt' > "$D/.mvn/maven.config"
+expect "plant: -Dsurefire.excludesFile in .mvn/maven.config fails" 1 "$D" "maven.config:1: -Dsurefire.excludesFile applies to every Maven run"
+new p12b; drop; mkdir -p "$D/.mvn"; echo '-Pquick' > "$D/.mvn/maven.config"
+expect "plant: a profile activated in .mvn/maven.config fails" 1 "$D" "maven.config:1: -P applies"
+new p13; drop; alpha_pom "" ""; edit "$D/alpha/pom.xml" "<project>" "<project><properties><surefire.excludesFile>skip.txt</surefire.excludesFile></properties>"
+expect "plant: a surefire user property in a pom fails" 1 "$D" "property surefire.excludesFile=skip.txt is read by surefire itself"
+new p14; drop; alpha_pom "$S1<configuration><groups>fast</groups></configuration></plugin>"
+expect "plant: <groups> in the default run fails" 1 "$D" "<groups> in the surefire configuration is not modelled"
+new p15; drop; alpha_pom "$S1<configuration><excludes combine.children=\"append\"><exclude>**/*\$*</exclude></excludes></configuration></plugin>"
+expect "plant: a combine attribute fails" 1 "$D" "combine.children> in the main build changes how configurations merge"
+new p16; drop; edit "$SP" "<include>**/bubble/**/*Test.java</include>" "<include>**/bubble/**/*Test.java</include></includes><excludes><exclude>**/DeepTest.class</exclude></excludes><includes>"
+expect "plant: a batch exclude that the batch checks cannot read fails" 1 "$D" "the batch checks read only"
+new p17; drop; alpha_pom "$S1<configuration><excludedGroups>nightly</excludedGroups></configuration></plugin>"
+expect "plant: a new excluded tag that no profile runs fails" 1 "$D" "tag 'nightly' is excluded in module\(s\) alpha"
+new p17b; drop; alpha_pom "$S1<configuration><excludedGroups>performance</excludedGroups></configuration></plugin>"
+expect "a tag the performance profile runs passes" 0 "$D"
+new p17c; drop; alpha_pom "$S1<configuration><excludedGroups>!fast</excludedGroups></configuration></plugin>"
+expect "plant: a negated excluded tag expression fails" 1 "$D" "is a tag expression these guards do not model"
+new p17d; drop; echo '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unrun_groups": [["nightly", "why"]]}' > "$D/lists.json"
+expect "a stale unrun-groups entry fails" 1 "$D" "UNRUN_GROUPS entry 'nightly' is stale"
+new p18; printf '@Tag("performance")\nclass FooBenchmark { @Test void t() {} }\n' > "$D/$A/FooBenchmark.java"; alpha_pom "$(ex '**/*Benchmark.java')"
+expect "plant: an exclude that survives -Pperformance removes the performance excuse" 1 "$D" "FooBenchmark.java' is outside"
+new p19; printf '@Tag("performance")\nclass FooBenchmark { @Test void t() {} }\n' > "$D/$A/FooBenchmark.java"; edit "$RP" "<include>**/*Benchmark.java</include>" ""
+expect "plant: the performance excuse follows the performance profile's includes" 1 "$D" "FooBenchmark.java' is outside"
+LIST='{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unselected": [["alpha/src/test/java/Drop.java", "why"]]}'
+new p20; printf 'class Drop {\n  @Test @Disabled("manual") void run() {}\n  @Test void fails() { fail(); }\n}\n' > "$D/$A/Drop.java"; echo "$LIST" > "$D/lists.json"; write_gates "$D"
+expect "plant: an enabled test added to a listed class fails" 1 "$D" "listed test class 'alpha/src/test/java/Drop.java' has the test method 'fails'"
+new p20b; printf 'class Drop {\n  @Test @Disabled("manual") void run() {}\n}\n' > "$D/$A/Drop.java"; echo "$LIST" > "$D/lists.json"; write_gates "$D"
+expect "a listed class whose tests are all @Disabled passes" 0 "$D" "listed=1"
+new p20c; printf 'class Drop {\n  @Test void serve() {}\n}\n' > "$D/$A/Drop.java"; echo '{"exclusions": [["p/integration/multiprocess/MpTest.java", "failsafe only", "Luciferase-1.1"]], "unselected": [["alpha/src/test/java/Drop.java", "launcher", ["serve"]]]}' > "$D/lists.json"
+expect "a launcher method the entry names passes" 0 "$D" "listed=1"
+
 new selnone;  expect "no selected test classes is exit 2 when a floor is set" 2 "$D" "selection classes" --min-selection-classes 1
 
 # --- surefire settings set outside a run: line are refused (Luciferase-8znoq.61) ---
