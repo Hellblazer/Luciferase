@@ -136,7 +136,7 @@ class CrashDetectionCoordinatorTest {
         void fireViewChange(List<UUID> joined, List<UUID> left) {
             members.addAll(joined);
             members.removeAll(left);
-            var change = new ViewChange<>(joined, left);
+            var change = new ViewChange<>(joined, left, null);
             listeners.forEach(l -> l.accept(change));
         }
     }

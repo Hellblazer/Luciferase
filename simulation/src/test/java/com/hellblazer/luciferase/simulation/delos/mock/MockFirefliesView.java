@@ -50,7 +50,7 @@ public class MockFirefliesView<M> implements MembershipView<M> {
     public void addMember(M member) {
         inactive.remove(member);
         if (members.add(member)) {
-            notifyListeners(new ViewChange<>(List.of(member), List.of()));
+            notifyListeners(new ViewChange<>(List.of(member), List.of(), null));
         }
     }
 
@@ -62,7 +62,7 @@ public class MockFirefliesView<M> implements MembershipView<M> {
     public void removeMember(M member) {
         inactive.remove(member);
         if (members.remove(member)) {
-            notifyListeners(new ViewChange<>(List.of(), List.of(member)));
+            notifyListeners(new ViewChange<>(List.of(), List.of(member), null));
         }
     }
 

@@ -20,13 +20,11 @@ package com.hellblazer.luciferase.simulation.consensus.committee;
 import com.hellblazer.luciferase.simulation.causality.FirefliesViewMonitor;
 import com.hellblazer.luciferase.simulation.delos.MembershipView;
 import com.hellblazer.luciferase.simulation.delos.fireflies.FirefliesMembershipView;
-import com.hellblazer.delos.context.DynamicContext;
+import com.hellblazer.luciferase.simulation.delos.mock.DelosViewDouble;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
-import com.hellblazer.delos.fireflies.View;
 import com.hellblazer.delos.membership.Member;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -35,7 +33,7 @@ import static org.mockito.Mockito.*;
  * Integration tests for FirefliesViewMonitor getCurrentViewId() wrapper.
  *
  * Tests cover:
- * - getCurrentViewId() returns view ID correctly
+ * - getCurrentViewId() returns the identifier of the last view change, and null before the first
  * - View ID changes on view change
  * - getCurrentViewId() thread safety
  *
@@ -43,50 +41,58 @@ import static org.mockito.Mockito.*;
  */
 class FirefliesViewMonitorIntegrationTest {
 
+    private final DelosViewDouble delos = new DelosViewDouble();
+
     @Test
     void testGetCurrentViewId() {
-        // Given: FirefliesViewMonitor with real FirefliesMembershipView
+        // Given: FirefliesViewMonitor with a FirefliesMembershipView over a Delos view
+        var monitor = new FirefliesViewMonitor(new FirefliesMembershipView(delos.view()));
+        assertNull(monitor.getCurrentViewId(), "no identifier before the first view change");
+
+        // When: Delos delivers a view change
         var viewId = DigestAlgorithm.DEFAULT.random();
-        var membershipView = createMockFirefliesView(viewId);
-        var monitor = new FirefliesViewMonitor(membershipView);
+        delos.deliver(viewId);
 
-        // When: Getting current view ID
-        var result = monitor.getCurrentViewId();
-
-        // Then: Returns correct view ID
-        assertEquals(viewId, result, "getCurrentViewId() must return view context ID");
+        // Then: the identifier is the view change's, not the context's
+        assertEquals(viewId, monitor.getCurrentViewId(), "getCurrentViewId() must return the view's identifier");
+        assertNotEquals(delos.contextId(), monitor.getCurrentViewId());
     }
 
     @Test
     void testViewIdChangesOnViewChange() {
-        // Given: FirefliesViewMonitor with initial view
+        // Given: FirefliesViewMonitor with a first view
+        var monitor = new FirefliesViewMonitor(new FirefliesMembershipView(delos.view()));
         var viewId1 = DigestAlgorithm.DEFAULT.random();
-        var membershipView = createMockFirefliesView(viewId1);
-        var monitor = new FirefliesViewMonitor(membershipView);
+        delos.deliver(viewId1);
+        assertEquals(viewId1, monitor.getCurrentViewId());
 
-        // When: View ID before change
-        var idBefore = monitor.getCurrentViewId();
+        // When: the view changes
+        var viewId2 = DigestAlgorithm.DEFAULT.random();
+        delos.deliver(viewId2);
 
-        // Then: Simulate view change (in real scenario, Fireflies would update context)
-        // For this test, we verify that getCurrentViewId() calls through to FirefliesMembershipView
-        assertEquals(viewId1, idBefore);
-        // Note: Full view change testing is in FirefliesMembershipViewTest
+        // Then: so does the identifier
+        assertEquals(viewId2, monitor.getCurrentViewId());
     }
 
     @Test
     void testGetCurrentViewIdThreadSafety() {
-        // Given: FirefliesViewMonitor
-        var viewId = DigestAlgorithm.DEFAULT.random();
-        var membershipView = createMockFirefliesView(viewId);
-        var monitor = new FirefliesViewMonitor(membershipView);
+        // Given: FirefliesViewMonitor with a first view
+        var monitor = new FirefliesViewMonitor(new FirefliesMembershipView(delos.view()));
+        var views = java.util.stream.IntStream.range(0, 100)
+                                              .mapToObj(i -> DigestAlgorithm.DEFAULT.digest("view-" + i))
+                                              .toList();
+        delos.deliver(views.getFirst());
 
-        // When: Multiple threads access getCurrentViewId() concurrently
+        // When: threads read the identifier while view changes arrive on another
         var failures = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
         var reads = new java.util.concurrent.atomic.AtomicInteger();
         Runnable reader = () -> {
             try {
+                var newest = 0;
                 for (int i = 0; i < 100; i++) {
-                    assertEquals(viewId, monitor.getCurrentViewId());
+                    var seen = views.indexOf(monitor.getCurrentViewId());
+                    assertTrue(seen >= newest, "read view " + seen + " after view " + newest);
+                    newest = seen;
                     reads.incrementAndGet();
                 }
             } catch (Throwable t) {
@@ -97,8 +103,9 @@ class FirefliesViewMonitorIntegrationTest {
         var thread2 = new Thread(reader);
         thread1.start();
         thread2.start();
+        views.subList(1, views.size()).forEach(delos::deliver);
 
-        // Then: every read sees the current view
+        // Then: every read sees a delivered view, never an older one than before
         for (var thread : new Thread[] { thread1, thread2 }) {
             try {
                 thread.join(60_000);
@@ -109,6 +116,7 @@ class FirefliesViewMonitorIntegrationTest {
         }
         assertEquals(java.util.List.of(), java.util.List.copyOf(failures));
         assertEquals(200, reads.get());
+        assertEquals(views.getLast(), monitor.getCurrentViewId());
     }
 
     @Test
@@ -123,18 +131,5 @@ class FirefliesViewMonitorIntegrationTest {
 
         // Then: Returns null (mock view doesn't expose ID)
         assertNull(result, "Mock views should return null for getCurrentViewId()");
-    }
-
-    // Helper to create mock FirefliesMembershipView
-    @SuppressWarnings("unchecked")
-    private FirefliesMembershipView createMockFirefliesView(Digest viewId) {
-        var mockView = mock(View.class);
-        var mockContext = mock(DynamicContext.class);
-        when(mockView.getContext()).thenReturn((DynamicContext) mockContext);
-        when(mockContext.getId()).thenReturn(viewId);
-        when(mockContext.allMembers()).thenReturn(java.util.stream.Stream.empty());
-
-
-        return new FirefliesMembershipView(mockView);
     }
 }
