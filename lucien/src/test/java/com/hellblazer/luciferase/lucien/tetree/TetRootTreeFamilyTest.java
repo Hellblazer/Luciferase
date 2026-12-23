@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.tetree;
 
+import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.balancing.TreeBalancer;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
@@ -9,39 +10,45 @@ import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3f;
 import javax.vecmath.Point3i;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Parents and families in all six root trees. The six tetrahedra of type 0-5 at level 0 fill the root cube; a cell's
- * parent at level 0 is the one of its own tree. The oracle is the refinement that made the cell, checked against the
- * cell's vertices.
+ * Parents and families in all six root trees. The six tetrahedra of type 0-5 at level 0 fill the root cube, and each
+ * level 1 cell lies in one of them. The oracle is geometric: a root tetrahedron is the level 1 tetrahedron of its type
+ * at the origin, twice the size.
  *
  * @author hal.hildebrand
  */
 class TetRootTreeFamilyTest {
 
+    private static final int HALF = Constants.lengthAtLevel((byte) 1);
+
     @Test
-    void theParentOfEveryCellIsTheCellThatWasRefinedToMakeIt() {
+    void theParentOfEveryCellContainsIt() {
         var random = new Random(17);
         var wrong = new ArrayList<String>();
-        for (byte tree = 0; tree < 6; tree++) {
-            for (int path = 0; path < 50; path++) {
-                var cell = root(tree);
-                for (int level = 1; level <= 10; level++) {
+        var trees = levelOneCells();
+        for (var tree : trees.entrySet()) {
+            assertEquals(8, tree.getValue().size(), "level 1 cells of tree " + tree.getKey());
+            for (var levelOne : tree.getValue()) {
+                var parent = levelOne.parent();
+                if (parent.l() != 0 || parent.type() != tree.getKey() || !holds(parent, centroid(levelOne))) {
+                    wrong.add(levelOne + " of tree " + tree.getKey() + " has parent " + parent);
+                }
+                var cell = levelOne;
+                for (int level = 2; level <= 10; level++) {
                     var child = cell.child(random.nextInt(8));
                     assertTrue(holds(cell, centroid(child)), child + " lies in " + cell);
-                    if (!child.parent().equals(cell)) {
-                        wrong.add("tree " + tree + " " + child + " parent " + child.parent() + " not " + cell);
-                    }
+                    assertEquals(cell, child.parent());
                     cell = child;
                 }
             }
@@ -51,52 +58,54 @@ class TetRootTreeFamilyTest {
 
     @Test
     void theFamilyOfALevelOneCellIsInItsOwnTree() {
-        for (byte tree = 0; tree < 6; tree++) {
-            var root = root(tree);
-            var children = new Tet[8];
-            for (int i = 0; i < 8; i++) {
-                children[i] = root.child(i);
+        levelOneCells().forEach((tree, cells) -> {
+            var indexes = new HashSet<Integer>();
+            for (var cell : cells) {
+                assertEquals(cells, new HashSet<>(Arrays.asList(TetreeFamily.getSiblings(cell))),
+                             "siblings in tree " + tree);
+                indexes.add(TetreeFamily.getChildIndex(cell));
             }
-            for (int i = 0; i < 8; i++) {
-                assertArrayEquals(children, TetreeFamily.getSiblings(children[i]), "siblings in tree " + tree);
-                assertEquals(i, TetreeFamily.getChildIndex(children[i]), "child index in tree " + tree);
-                assertTrue(TetreeFamily.isParentOf(root, children[i]));
-                assertEquals(tree == 0, TetreeFamily.isParentOf(root((byte) 0), children[i]));
-            }
-            assertTrue(TetreeFamily.isFamily(children));
-        }
+            assertEquals(Set.of(0, 1, 2, 3, 4, 5, 6, 7), indexes, "child indexes in tree " + tree);
+            assertTrue(TetreeFamily.isFamily(cells.toArray(new Tet[0])));
+        });
     }
 
     /** Cells of different root trees meet only in the root cube, which the type 0 root stands for. */
     @Test
-    void theCommonAncestorOfTwoTreesIsTheRoot() {
-        for (byte tree = 1; tree < 6; tree++) {
-            var here = root(tree).child(2).child(5);
-            var there = root((byte) 0).child(1);
-            assertEquals(root((byte) 0), TetreeFamily.findCommonAncestor(here, there));
-            assertEquals(root(tree), TetreeFamily.findCommonAncestor(here, root(tree).child(0)));
-            assertFalse(TetreeFamily.isAncestorOf(root((byte) 0), here));
-        }
+    void theCommonAncestorHoldsBothCells() {
+        var trees = levelOneCells();
+        var cube = new Tet(0, 0, 0, (byte) 0, (byte) 0);
+        trees.forEach((tree, cells) -> {
+            var first = cells.iterator().next().child(2);
+            var second = cells.stream().skip(1).findFirst().orElseThrow();
+            var common = TetreeFamily.findCommonAncestor(first, second);
+            assertEquals(0, common.l());
+            assertTrue(holds(common, centroid(first)) && holds(common, centroid(second)),
+                       common + " holds " + first + " and " + second);
+            if (tree != 0) {
+                var there = trees.get((byte) 0).iterator().next();
+                assertEquals(cube, TetreeFamily.findCommonAncestor(first, there));
+                assertFalse(TetreeFamily.isAncestorOf(cube, first));
+            }
+        });
     }
 
     @Test
     void siblingIteratorReturnsTheNodesOfTheCellsOwnTree() {
         var tetree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 100, (byte) 10);
+        var trees = levelOneCells();
         Map<Byte, Set<LongEntityID>> byTree = new LinkedHashMap<>();
-        for (byte tree = 0; tree < 6; tree++) {
-            for (int i = 0; i < 8; i++) {
-                byTree.computeIfAbsent(tree, k -> new HashSet<>())
-                      .add(tetree.insert(centroid(root(tree).child(i)), (byte) 1, "e"));
-            }
-        }
-        for (byte tree = 0; tree < 6; tree++) {
+        trees.forEach((tree, cells) -> cells.forEach(
+        cell -> byTree.computeIfAbsent(tree, k -> new HashSet<>())
+                      .add(tetree.insert(centroid(cell), (byte) 1, "e"))));
+        trees.forEach((tree, cells) -> {
             var found = new HashSet<LongEntityID>();
-            tetree.siblingIterator(root(tree).child(3).tmIndex())
+            tetree.siblingIterator(cells.iterator().next().tmIndex())
                   .forEachRemaining(node -> found.addAll(node.getEntityIds()));
             var own = byTree.get(tree);
             assertTrue(own.containsAll(found), "only tree " + tree);
             assertTrue(found.size() >= 7, "the seven siblings of tree " + tree + ", found " + found.size());
-        }
+        });
     }
 
     /** The one level-0 node holds entities of all six trees; splitting it must file every one of them. */
@@ -110,7 +119,7 @@ class TetRootTreeFamilyTest {
                                 random.nextFloat() * 2_000_000);
             entities.put(tetree.insert(p, (byte) 0, "e"), p);
         }
-        var rootKey = root((byte) 0).tmIndex();
+        var rootKey = new Tet(0, 0, 0, (byte) 0, (byte) 0).tmIndex();
         TreeBalancer<TetreeKey<? extends TetreeKey<?>>, LongEntityID> balancer = tetree.createTreeBalancer();
 
         var children = balancer.splitNode(rootKey, (byte) 0);
@@ -126,8 +135,33 @@ class TetRootTreeFamilyTest {
         assertEquals(0, lost.size(), () -> lost.size() + " entities lost, first " + lost.getFirst());
     }
 
-    private static Tet root(byte type) {
-        return Tet.rootTetrahedron(type);
+    /** The 48 level 1 cells, by the root tree whose tetrahedron holds them. */
+    private static Map<Byte, Set<Tet>> levelOneCells() {
+        var trees = new LinkedHashMap<Byte, Set<Tet>>();
+        for (int anchor = 0; anchor < 8; anchor++) {
+            for (byte type = 0; type < 6; type++) {
+                var cell = new Tet((anchor & 1) * HALF, (anchor >> 1 & 1) * HALF, (anchor >> 2 & 1) * HALF, (byte) 1,
+                                   type);
+                var holders = new ArrayList<Byte>();
+                for (byte tree = 0; tree < 6; tree++) {
+                    if (holds(rootCorners(tree), centroid(cell))) {
+                        holders.add(tree);
+                    }
+                }
+                assertEquals(1, holders.size(), cell + " lies in one root tetrahedron, found " + holders);
+                trees.computeIfAbsent(holders.getFirst(), k -> new HashSet<>()).add(cell);
+            }
+        }
+        return trees;
+    }
+
+    private static Point3i[] rootCorners(byte type) {
+        var corners = new Tet(0, 0, 0, (byte) 1, type).coordinates();
+        var root = new Point3i[4];
+        for (int i = 0; i < 4; i++) {
+            root[i] = new Point3i(2 * corners[i].x, 2 * corners[i].y, 2 * corners[i].z);
+        }
+        return root;
     }
 
     private static Point3f centroid(Tet tet) {
@@ -138,7 +172,10 @@ class TetRootTreeFamilyTest {
 
     /** Barycentric containment from the four vertices. */
     private static boolean holds(Tet tet, Point3f p) {
-        var v = tet.coordinates();
+        return holds(tet.coordinates(), p);
+    }
+
+    private static boolean holds(Point3i[] v, Point3f p) {
         var whole = determinant(v[0], v[1], v[2], v[3]);
         var q = new double[] { p.x, p.y, p.z };
         for (int i = 0; i < 4; i++) {
