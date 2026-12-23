@@ -24,8 +24,8 @@ package com.hellblazer.luciferase.lucien;
  */
 public class BulkOperationConfig {
 
-    private boolean                           deferSubdivision         = true;
-    private boolean                           preSortByMorton          = true;
+    private boolean                           deferSubdivision         = false;
+    private boolean                           preSortByMorton          = false;
     private boolean                           enableParallel           = false;
     private int                               batchSize                = 1000;
     private int                               parallelThreshold        = 10000;
@@ -100,8 +100,10 @@ public class BulkOperationConfig {
     }
 
     /**
-     * Whether to defer node subdivision until after all bulk insertions are complete. This is meant to avoid repeated tree
-     * restructuring; the gain has not been measured.
+     * Whether to defer node subdivision until after all bulk insertions are complete. Off by default: a deferred node is
+     * split once, by one level, after the load, so the tree differs from the one that inserting one by one builds, and a
+     * child can be left over its capacity. Measured at level 14 on 1,000 to 50,000 entities (hellmini, 2026-12-23), it
+     * moved the load time by less than 10% either way.
      */
     public boolean isDeferSubdivision() {
         return deferSubdivision;
@@ -116,8 +118,10 @@ public class BulkOperationConfig {
     }
 
     /**
-     * Whether to pre-sort entities by Morton code before insertion. This improves cache locality and reduces tree
-     * traversal.
+     * Whether to pre-sort entities by their spatial key before insertion. Off by default: the order of insertion decides
+     * which nodes split, so a sorted load builds a different tree from the one that inserting in the order given builds.
+     * Measured at level 14 (hellmini, 2026-12-23), sorting made a load of 50,000 entities about 10% faster and loads of
+     * 1,000 and 10,000 entities up to 15% slower.
      */
     public boolean isPreSortByMorton() {
         return preSortByMorton;

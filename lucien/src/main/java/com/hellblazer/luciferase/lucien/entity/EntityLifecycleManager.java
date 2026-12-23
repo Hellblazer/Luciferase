@@ -329,22 +329,13 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             return;
         }
 
-        // Use bulk mode if enough entities
-        if (entities.size() >= host.bulkConfig().getBatchSize()) {
+        // A large batch is one change to the tree for the ghost layer, and defers its splits when asked to
+        var large = entities.size() >= host.bulkConfig().getBatchSize() && !host.bulkLoadingMode();
+        var deferHere = large && host.bulkConfig().isDeferSubdivision();
+        if (deferHere) {
             host.enableBulkLoading();
-            try {
-                for (var data : entities) {
-                    if (data.bounds() != null) {
-                        insert(data.id(), data.position(), data.level(), data.content(), data.bounds());
-                    } else {
-                        insert(data.id(), data.position(), data.level(), data.content());
-                    }
-                }
-            } finally {
-                host.finalizeBulkLoading();
-            }
-        } else {
-            // Insert individually for small batches
+        }
+        try {
             for (var data : entities) {
                 if (data.bounds() != null) {
                     insert(data.id(), data.position(), data.level(), data.content(), data.bounds());
@@ -352,13 +343,21 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                     insert(data.id(), data.position(), data.level(), data.content());
                 }
             }
+        } finally {
+            if (deferHere) {
+                host.finalizeBulkLoading();
+            } else if (large) {
+                host.triggerGhostUpdateAfterAdaptation();
+            }
         }
     }
 
     /**
-     * Bulk position+content batch insert. Uses the stack-based tree builder for sufficiently large batches,
-     * otherwise the bulk-processor's group/direct strategy. Triggers ghost updates on completion. A batch that throws,
-     * in the storing or in the ghost update after it, stores nothing: what it had stored is taken out again.
+     * Bulk position+content batch insert. Uses the stack-based tree builder for sufficiently large batches when one is
+     * configured, otherwise stores each entity at the key computed for it in preprocessing. With the default
+     * configuration (no pre-sorting, no deferred subdivision) the index built is the one that inserting the entities one
+     * by one in the order given would build. Triggers ghost updates on completion. A batch that throws, in the storing or
+     * in the ghost update after it, stores nothing: what it had stored is taken out again.
      */
     public List<ID> insertBatch(List<Point3f> positions, List<Content> contents, byte level) {
         validateBatchInputs(positions, contents);
@@ -369,6 +368,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         var effectiveLevel = determineBatchInsertionLevel(positions, level);
         var startTime = clock.nanoTime();
         var insertedIds = ObjectPools.<ID>borrowArrayList(positions.size()); // every id the batch may have stored
+        var treeChanged = false; // whether the ghost layer has yet to be told of this batch's change to the tree
         try {
 
             core.lock().writeLock().lock();
@@ -388,16 +388,16 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                         host.enableBulkLoading();
                     }
 
-                    try {
-                        // Preprocess entities with spatial optimization
-                        var mortonEntities = preprocessBatchEntities(positions, contents, effectiveLevel);
+                    // A batch that defers is reported by finalizeBulkLoading, and one inside the caller's bulk
+                    // loading by the caller's
+                    treeChanged = !enabledHere && !host.bulkLoadingMode();
 
-                        // Insert entities using appropriate strategy
-                        if (positions.size() > host.bulkConfig().getBatchSize()) {
-                            insertGroupedEntities(mortonEntities, effectiveLevel, insertedIds);
-                        } else {
-                            insertDirectEntities(mortonEntities, level, insertedIds);
-                        }
+                    try {
+                        // A batch no larger than the configured batch size is stored at the level asked for, whatever
+                        // level dynamic selection names
+                        var storeLevel = positions.size() > host.bulkConfig().getBatchSize() ? effectiveLevel : level;
+                        insertPreprocessed(preprocessBatchEntities(positions, contents, storeLevel), storeLevel,
+                                           insertedIds);
                     } finally {
                         // Restore bulk mode state, also when the batch fails
                         if (enabledHere) {
@@ -421,6 +421,9 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             // Trigger ghost updates after successful bulk insertion
             var updated = false;
             try {
+                if (treeChanged) {
+                    host.triggerGhostUpdateAfterAdaptation();
+                }
                 host.triggerGhostUpdateAfterBulkInsert();
                 updated = true;
             } finally {
@@ -494,6 +497,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         var startTime = clock.nanoTime();
         List<ID> insertedIds = new ArrayList<>(bounds.size());
 
+        var treeChanged = false; // as in insertBatch
         core.lock().writeLock().lock();
         try {
             // Enable bulk loading mode if configured
@@ -501,6 +505,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             if (enabledHere) {
                 host.enableBulkLoading();
             }
+            treeChanged = !enabledHere && !host.bulkLoadingMode();
 
             try {
                 // Process each entity with bounds
@@ -539,6 +544,9 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
         } finally {
             core.lock().writeLock().unlock();
+            if (treeChanged) {
+                host.triggerGhostUpdateAfterAdaptation();
+            }
         }
 
         var elapsedTime = clock.nanoTime() - startTime;
@@ -784,8 +792,11 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * pre-extraction facade.
      */
     public void insertAtPosition(ID entityId, Point3f position, byte level) {
-        var spatialIndex = callback.calculateSpatialIndex(position, level);
+        insertAtKey(entityId, callback.calculateSpatialIndex(position, level), position, level);
+    }
 
+    /** {@link #insertAtPosition} for a caller that already holds the key of {@code position} at {@code level}. */
+    private void insertAtKey(ID entityId, Key spatialIndex, Point3f position, byte level) {
         // Get or create node directly - no need for ancestor nodes in SFC-based implementation. Verbatim
         // port of the pre-extraction insertAtPosition: go through nodePool.acquire() so pool-warmed nodes are
         // reused (SpatialNodePoolIntegrationTest pins this). The pool's factory in turn calls the facade's
@@ -961,31 +972,15 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         return shouldUseMortonSort;
     }
 
-    private void insertDirectEntities(List<BulkOperationProcessor.SfcEntity<Key, Content>> mortonEntities, byte level,
-                                      List<ID> insertedIds) {
+    private void insertPreprocessed(List<BulkOperationProcessor.SfcEntity<Key, Content>> entities, byte level,
+                                    List<ID> insertedIds) {
         // Ids follow the order of the input, whatever order the entities are stored in
-        var ids = core.entityManager().generateEntityIds(mortonEntities.size());
+        var ids = core.entityManager().generateEntityIds(entities.size());
         insertedIds.addAll(ids);
-        for (var entity : mortonEntities) {
+        for (var entity : entities) {
             var entityId = ids.get(entity.originalIndex);
             core.entityManager().fileEntity(entityId, entity.content, entity.position, null);
-            insertAtPosition(entityId, entity.position, level);
-        }
-    }
-
-    private void insertGroupedEntities(List<BulkOperationProcessor.SfcEntity<Key, Content>> mortonEntities, byte level,
-                                       List<ID> insertedIds) {
-        var grouped = host.bulkProcessor().groupByNode(mortonEntities, level);
-
-        // Ids follow the order of the input, whatever order the entities are stored in
-        var ids = core.entityManager().generateEntityIds(mortonEntities.size());
-        insertedIds.addAll(ids);
-        for (var entry : grouped.getGroups().entrySet()) {
-            for (var entity : entry.getValue()) {
-                var entityId = ids.get(entity.originalIndex);
-                core.entityManager().fileEntity(entityId, entity.content, entity.position, null);
-                insertAtPosition(entityId, entity.position, level);
-            }
+            insertAtKey(entityId, entity.sfcIndex, entity.position, level);
         }
     }
 

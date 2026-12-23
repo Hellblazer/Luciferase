@@ -109,6 +109,9 @@ public interface EntityLifecycleHost<Key extends SpatialKey<Key>, ID extends Ent
     /** Notify the ghost coordinator that a bulk insert just landed (triggers the configured update strategy). */
     void triggerGhostUpdateAfterBulkInsert();
 
+    /** Tell the ghost layer that the tree changed, as {@link #finalizeBulkLoading} does for a deferred batch. */
+    void triggerGhostUpdateAfterAdaptation();
+
     /** Run the auto-balancing check after a structural mutation; no-op when auto-balance is disabled. */
     void checkAutoBalance();
 

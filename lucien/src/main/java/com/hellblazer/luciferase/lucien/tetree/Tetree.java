@@ -699,47 +699,15 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     }
 
     /**
-     * Parallel batch insertion with pre-computation for maximum performance on multi-core systems. This method
-     * leverages parallel streams to pre-compute spatial indices concurrently, then performs sequential insertion to
-     * maintain thread safety.
+     * Batch insertion that computes the TM keys on the common pool first, which leaves them in the key cache for the
+     * insertion that follows. The entities are then stored as {@link #insertBatchWithPrecomputation} stores them.
      *
      * @param entities List of EntityData to insert
-     * @return List of inserted entity IDs
+     * @return List of inserted entity IDs, in the order given
      */
     public List<ID> insertBatchParallel(List<EntityData<ID, Content>> entities) {
-        if (entities.isEmpty()) {
-            return Collections.emptyList();
-        }
-
-        // Phase 1: Parallel pre-computation of TetreeKeys
-        List<TetEntry<ID, Content>> entries = entities.parallelStream().map(data -> {
-            Tet tet = locate(data.position(), data.level());
-            TetreeKey<? extends TetreeKey<?>> key = tet.tmIndex();
-            return new TetEntry<>(data, tet, key);
-        }).collect(java.util.stream.Collectors.toList());
-
-        // Phase 2: Sort by ExtendedTetreeKey for better cache locality
-        entries.sort(Comparator.comparing(e -> e.key));
-
-        // Phase 3: Sequential insertion (required due to shared state)
-        boolean wasBulkLoading = bulkLoadingMode;
-        bulkLoadingMode = true;
-
-        List<ID> insertedIds = new ArrayList<>(entries.size());
-
-        try {
-            lock.writeLock().lock();
-
-            for (TetEntry<ID, Content> entry : entries) {
-                insert(entry.data.id(), entry.data.position(), entry.data.level(), entry.data.content());
-                insertedIds.add(entry.data.id());
-            }
-        } finally {
-            lock.writeLock().unlock();
-            bulkLoadingMode = wasBulkLoading;
-        }
-
-        return insertedIds;
+        entities.parallelStream().forEach(data -> locate(data.position(), data.level()).tmIndex());
+        return insertBatchWithPrecomputation(entities);
     }
 
     /**
@@ -759,47 +727,23 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     }
 
     /**
-     * Advanced batch insert with pre-computation and spatial locality optimization. This method implements the
-     * recommendations from TETREE_PRACTICAL_OPTIMIZATIONS.md for maximum bulk loading performance.
+     * Insert the entities under one hold of the write lock, one by one in the order given, so that the index built is
+     * the one that {@link #insert} builds.
      *
      * @param entities List of EntityData containing ID, position, level, and content
-     * @return List of inserted entity IDs
+     * @return List of inserted entity IDs, in the order given
      */
     public List<ID> insertBatchWithPrecomputation(List<EntityData<ID, Content>> entities) {
-        if (entities.isEmpty()) {
-            return Collections.emptyList();
-        }
+        List<ID> insertedIds = new ArrayList<>(entities.size());
 
-        // Phase 1: Pre-compute all Tet objects and TetreeKeys
-        List<TetEntry<ID, Content>> entries = new ArrayList<>(entities.size());
-
-        for (EntityData<ID, Content> data : entities) {
-            Tet tet = locate(data.position(), data.level());
-            TetreeKey<? extends TetreeKey<?>> key = tet.tmIndex(); // Compute once
-            entries.add(new TetEntry<>(data, tet, key));
-        }
-
-        // Phase 2: Sort by ExtendedTetreeKey for better cache locality (using natural ordering)
-        entries.sort(Comparator.comparing(e -> e.key));
-
-        // Phase 3: Enable bulk loading mode
-        boolean wasBulkLoading = bulkLoadingMode;
-        bulkLoadingMode = true;
-
-        List<ID> insertedIds = new ArrayList<>(entries.size());
-
+        lock.writeLock().lock();
         try {
-            lock.writeLock().lock();
-
-            // Phase 4: Insert using pre-computed keys
-            for (TetEntry<ID, Content> entry : entries) {
-                // Use the standard insert method to ensure proper entity content handling
-                insert(entry.data.id(), entry.data.position(), entry.data.level(), entry.data.content());
-                insertedIds.add(entry.data.id());
+            for (var data : entities) {
+                insert(data.id(), data.position(), data.level(), data.content());
+                insertedIds.add(data.id());
             }
         } finally {
             lock.writeLock().unlock();
-            bulkLoadingMode = wasBulkLoading;
         }
 
         return insertedIds;
@@ -2905,13 +2849,6 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      * Data record for batch insertion with pre-computation.
      */
     public record EntityData<ID extends EntityID, Content>(ID id, Point3f position, byte level, Content content) {
-    }
-
-    /**
-     * Internal record for batch processing with pre-computed spatial data.
-     */
-    private record TetEntry<ID extends EntityID, Content>(EntityData<ID, Content> data, Tet tet,
-                                                          TetreeKey<? extends TetreeKey<?>> key) {
     }
 
     /**

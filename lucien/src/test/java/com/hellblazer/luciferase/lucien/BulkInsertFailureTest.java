@@ -40,7 +40,10 @@ class BulkInsertFailureTest {
             }
             return new LongEntityID(next.incrementAndGet());
         };
-        return new Octree<>(generator, 2, (byte) 21);
+        var index = new Octree<LongEntityID, String>(generator, 2, (byte) 21);
+        // the batches under test turn bulk loading on only when subdivision is deferred
+        index.configureBulkOperations(new BulkOperationConfig().withDeferredSubdivision(true));
+        return index;
     }
 
     private static List<Point3f> positions() {

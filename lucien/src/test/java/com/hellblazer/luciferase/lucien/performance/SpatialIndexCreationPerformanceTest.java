@@ -40,6 +40,10 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
      */
     private static final byte DEFAULT_LEVEL = 14;
 
+    /** Entities each path of the bulk comparison inserts before it is timed, and the timings taken of each. */
+    private static final int WARMUP_INSERTS = 200_000;
+    private static final int SAMPLES        = 15;
+
     // createTestContent is now abstract in parent class
 
     static Stream<Arguments> spatialDistributions() {
@@ -256,21 +260,76 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
                                          parallelSpeedup));
             }
 
-            // Assert optimizations provide meaningful improvements
-            // Bulk insertion must not be much slower than a loop of single inserts. The earlier bound, bulk at least
-            // 1.5x incremental, was never met: with the ratio computed the right way round and the baseline warmed
-            // up, bulk measured about 1.0x incremental at level 14 (a loaded laptop, 2026-12-20; Octree 0.74x and
-            // Tetree 1.37x in the last run). The 0.8 bound is set from that figure and is pending re-measurement
-            // on a quiet host (2026-12-20). The optimized (2.0x) and parallel (2.0x) bounds below are as unsupported:
-            // the optimized path measured 0.25x to 0.37x, and the parallel path has not been measured, because this
-            // assertion failed first.
-            assertTrue(bulkSpeedup >= 0.8,
-                       String.format("Bulk insertion should be at least 0.8x the incremental rate. Actual: %.2fx",
-                                     bulkSpeedup));
+            // Assert optimizations provide meaningful improvements. Bulk against incremental is bounded by
+            // testBulkKeepsUpWithIncremental. The optimized (2.0x) and parallel (2.0x) bounds are unsupported: the
+            // optimized path measured 0.25x to 0.37x, and the parallel path has not been measured (2026-12-20).
             assertTrue(optimizedSpeedup > 2.0,
                        String.format("Optimized bulk insertion should provide 2x+ speedup. Actual: %.2fx",
                                      optimizedSpeedup));
         }
+    }
+
+    /**
+     * Bulk insertion must not be much slower than a loop of single inserts. Both paths build the same index
+     * (BulkIncrementalEquivalenceTest). A single timing after three warm-up passes does not compare them: at 1,000
+     * entities a pass takes under a millisecond and the code is still being compiled, which read 0.35x to 0.41x on
+     * hellmini where warmed medians read 0.76x (Tetree) and 1.24x (Octree) on the same code (2026-12-23). So each path
+     * is warmed by the number of entities it has inserted, the two are sampled alternately, so that what drifts during
+     * the run falls on both, and their medians are compared.
+     */
+    @Test
+    @DisplayName("Test bulk insertion keeps up with incremental insertion")
+    void testBulkKeepsUpWithIncremental() {
+        for (int size : new int[] { 1000, 10000, 50000 }) {
+            List<TestEntity> entities = generateTestEntities(size, SpatialDistribution.UNIFORM_RANDOM);
+            List<Point3f> positions = new ArrayList<>();
+            List<Content> contents = new ArrayList<>();
+            for (TestEntity entity : entities) {
+                positions.add(entity.position);
+                contents.add((Content) entity.content);
+            }
+
+            Runnable incremental = () -> {
+                SpatialIndex<Key, ID, Content> index = createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH);
+                for (TestEntity entity : entities) {
+                    index.insert((ID) entity.id, entity.position, DEFAULT_LEVEL, (Content) entity.content);
+                }
+            };
+            Runnable bulk = () -> createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH).insertBatch(positions, contents,
+                                                                                                   DEFAULT_LEVEL);
+
+            for (int i = 0; i < Math.max(WARMUP_ITERATIONS, WARMUP_INSERTS / size); i++) {
+                incremental.run();
+                bulk.run();
+            }
+
+            var incrementalNanos = new long[SAMPLES];
+            var bulkNanos = new long[SAMPLES];
+            for (int i = 0; i < SAMPLES; i++) {
+                // alternate which goes first
+                for (int j = 0; j < 2; j++) {
+                    if ((i + j) % 2 == 0) {
+                        incrementalNanos[i] = measure("incremental_insertion", size, incremental).getElapsedNanos();
+                    } else {
+                        bulkNanos[i] = measure("bulk_insertion", size, bulk).getElapsedNanos();
+                    }
+                }
+            }
+
+            var ratio = median(incrementalNanos) / (double) median(bulkNanos);
+            System.out.printf("%s bulk against incremental, %d entities: incremental %.3fms, bulk %.3fms, %.2fx%n",
+                              getImplementationName(), size, median(incrementalNanos) / 1e6, median(bulkNanos) / 1e6,
+                              ratio);
+            assertTrue(ratio >= 0.8,
+                       String.format("Bulk insertion should be at least 0.8x the incremental rate at %d. Actual: %.2fx",
+                                     size, ratio));
+        }
+    }
+
+    private static long median(long[] samples) {
+        var sorted = samples.clone();
+        java.util.Arrays.sort(sorted);
+        return sorted[sorted.length / 2];
     }
 
     @Test

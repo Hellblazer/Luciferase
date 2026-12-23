@@ -90,6 +90,11 @@ The `with*` methods return the config for chaining. The setters that exist are: 
 
 The code has no `balanced()` preset.
 
+A new `BulkOperationConfig` defers nothing and sorts nothing, so `insertBatch` and `insertAll` build the index that
+inserting the same entities one by one in the same order builds. A preset that defers subdivision or pre-sorts builds a
+different tree: a deferred node is split once, by one level, after the load, and the order of insertion decides which
+nodes split.
+
 ### Bulk loading mode
 
 ```java

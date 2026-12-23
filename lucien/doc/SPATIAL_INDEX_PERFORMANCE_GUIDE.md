@@ -37,12 +37,14 @@ Defaults, from the fields in `BulkOperationConfig.java`:
 | Setting | Default | Setter |
 |---------|---------|--------|
 | batch size | 1000 | `withBatchSize` |
-| defer subdivision | true | `withDeferredSubdivision` |
-| pre-sort by Morton code | true | `withPreSortByMorton` |
+| defer subdivision | false | `withDeferredSubdivision` |
+| pre-sort by Morton code | false | `withPreSortByMorton` |
 | parallel processing | false | `withParallelProcessing` |
 | parallel threshold | 10000 | `withParallelThreshold` |
 | stack-based builder | false | `withStackBasedBuilder` |
 | stack builder threshold | 10000 | `withStackBuilderThreshold` |
+
+With the defaults, `insertBatch` and `insertAll` build the index that inserting the same entities one by one in the same order builds. Deferred subdivision splits a node once, by one level, after the load, and pre-sorting changes the order that decides which nodes split, so either one builds a different tree. Measured at level 14 (hellmini, 2026-12-23): deferral moved the load time by less than 10% either way; sorting made a load of 50,000 entities about 10% faster and loads of 1,000 and 10,000 entities up to 15% slower.
 
 Presets: `BulkOperationConfig.highPerformance()` turns on deferred subdivision, pre-sorting, parallel processing, the stack-based builder, dynamic level selection and adaptive subdivision, with batch size 5000. `lowLatency()` turns deferral, pre-sorting and parallelism off, with batch size 100. `memoryEfficient()` keeps deferral and pre-sorting on, with parallelism off and batch size 500.
 
@@ -98,5 +100,5 @@ Size the heap for the entity count. The lucien surefire base argument line sets 
 ## Troubleshooting
 
 - High memory use: check how many nodes are nearly empty. Pre-allocate with `preAllocateNodes` for a bulk load, and use `SpatialNodePool` where the code creates nodes repeatedly.
-- Slow bulk load: confirm pre-sorting is on, and consider the stack-based builder for large batches.
+- Slow bulk load: measure before turning an option on. The stack-based builder is meant for large batches.
 - Slow queries: check whether the workload matches the index chosen in the table above.

@@ -551,31 +551,30 @@ implements SpatialIndex<Key, ID, Content>,
         try {
             this.bulkLoadingMode = false;
 
-            // Process all deferred subdivisions using the manager
-            if (bulkConfig.isDeferSubdivision()) {
-                var result = subdivisionManager.processAll(
-                new DeferredSubdivisionManager.SubdivisionProcessor<Key, ID, SpatialNodeImpl<ID>>() {
-                    @Override
-                    public Result subdivideNode(Key nodeIndex, SpatialNodeImpl<ID> node, byte level) {
-                        var initialCount = spatialIndex.size();
-                        var entityCount = node.getEntityCount();
+            // Process whatever was deferred while loading, whatever the configuration says now: a split not made here
+            // is never made
+            var result = subdivisionManager.processAll(
+            new DeferredSubdivisionManager.SubdivisionProcessor<Key, ID, SpatialNodeImpl<ID>>() {
+                @Override
+                public Result subdivideNode(Key nodeIndex, SpatialNodeImpl<ID> node, byte level) {
+                    var initialCount = spatialIndex.size();
+                    var entityCount = node.getEntityCount();
 
-                        // Only subdivide if still over threshold
-                        if (entityCount > maxEntitiesPerNode && level < maxDepth) {
-                            handleNodeSubdivision(nodeIndex, level, node);
-                            var newNodes = spatialIndex.size() - initialCount;
-                            return new Result(true, newNodes, entityCount);
-                        }
-                        return new Result(false, 0, 0);
+                    // Only subdivide if still over threshold
+                    if (entityCount > maxEntitiesPerNode && level < maxDepth) {
+                        handleNodeSubdivision(nodeIndex, level, node);
+                        var newNodes = spatialIndex.size() - initialCount;
+                        return new Result(true, newNodes, entityCount);
                     }
-                });
-
-                // Log deferred subdivision results
-                if (result.nodesProcessed > 0) {
-                    log.debug("Deferred subdivisions: {} processed, {} subdivided, {} new nodes in {}ms",
-                              result.nodesProcessed, result.nodesSubdivided, result.newNodesCreated,
-                              result.getProcessingTimeMs());
+                    return new Result(false, 0, 0);
                 }
+            });
+
+            // Log deferred subdivision results
+            if (result.nodesProcessed > 0) {
+                log.debug("Deferred subdivisions: {} processed, {} subdivided, {} new nodes in {}ms",
+                          result.nodesProcessed, result.nodesSubdivided, result.newNodesCreated,
+                          result.getProcessingTimeMs());
             }
 
             // Trigger ghost updates after tree adaptation
@@ -1983,6 +1982,11 @@ implements SpatialIndex<Key, ID, Content>,
         @Override
         public void triggerGhostUpdateAfterBulkInsert() {
             AbstractSpatialIndex.this.triggerGhostUpdateAfterBulkInsert();
+        }
+
+        @Override
+        public void triggerGhostUpdateAfterAdaptation() {
+            AbstractSpatialIndex.this.triggerGhostUpdateAfterAdaptation();
         }
 
         @Override
