@@ -210,24 +210,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      */
     public Entity<Key, Content> createOrUpdateEntity(ID entityId, Content content, Point3f position,
                                                      EntityBounds bounds) {
-        var held = entities.get(entityId);
-        var version = held != null ? held.positionVersion() : 0;
-        var moved = held != null && !held.getLocations().isEmpty() && !held.getPosition().equals(position);
-        // This write files the entity nowhere, so one that was away from its nodes still is
-        var wasAway = awayFromNodes.contains(entityId);
-        // Recorded before the position is written, so that no query finds the entity in neither place. The write below
-        // counts the change.
-        if (moved) {
-            recordAway(entityId);
-        }
-        var entity = writeEntity(entityId, content, position, bounds, false);
-        // A position written by another thread since it was read above (an index move, the apply of a deferred one)
-        // may have left the nodes somewhere else than this write has put the entity
-        var overtaken = held != null && entity == held && held.positionVersion() != version + 1;
-        if (wasAway || moved || overtaken) {
-            markAwayFromNodes(entityId);
-        }
-        return entity;
+        return writeEntity(entityId, content, position, bounds, false);
     }
 
     /** {@link #createOrUpdateEntity} for the index, which files the entity in the nodes of the position it gives. */
@@ -250,17 +233,25 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         }
         var entity = entities.get(entityId);
         boolean isNew = (entity == null);
-        // Before the position is written: a direct write that comes between then records the entity again
-        if (filed) {
-            awayFromNodes.remove(entityId);
-        }
 
         if (isNew) {
+            if (filed) {
+                awayFromNodes.remove(entityId);
+            }
             entity = bounds != null ? new Entity<>(content, position, bounds) : new Entity<>(content, position);
             entities.put(entityId, entity);
         } else {
-            // Update existing entity
-            entity.setPosition(position);
+            // The record and the position change together, under the monitor every writer of a position takes: an
+            // index move comes before both or after both. A rewrite that finds the position it gives already there
+            // leaves the record as it is; any other has not filed the entity where it puts it.
+            synchronized (entity) {
+                if (filed) {
+                    awayFromNodes.remove(entityId);
+                } else if (!entity.getPosition().equals(position)) {
+                    recordAway(entityId);
+                }
+                entity.setPosition(position);
+            }
             if (bounds != null) {
                 entity.setBounds(bounds);
             }
@@ -524,14 +515,15 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         if (entity == null) {
             throw new IllegalArgumentException("Entity not found: " + entityId);
         }
-        // An index move drops the record before it writes, so that a direct write coming between records it again. A
-        // direct write records after it writes.
-        if (!away) {
-            awayFromNodes.remove(entityId);
-        }
-        entity.setPosition(newPosition);
-        if (away) {
-            recordAway(entityId);
+        // As in writeEntity: the record and the position change together, so that a direct write and an index move
+        // cannot come between each other's two steps
+        synchronized (entity) {
+            if (away) {
+                recordAway(entityId);
+            } else {
+                awayFromNodes.remove(entityId);
+            }
+            entity.setPosition(newPosition);
         }
         changed(entityId);
 

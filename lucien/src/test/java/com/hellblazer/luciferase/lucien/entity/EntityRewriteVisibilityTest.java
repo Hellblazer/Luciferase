@@ -52,21 +52,51 @@ class EntityRewriteVisibilityTest {
     }
 
     /**
+     * An index move leaves the entity in no node between taking it out of the old ones and filing it in the new one. A
+     * rewrite that starts there has moved the entity all the same, and the index files it at the move's target.
+     */
+    @Test
+    void aRewriteStartedWhileAnIndexMoveHasTheEntityUnfiledIsFound() {
+        var id = index.insert(FILED, LEVEL, "e");
+        var target = new Point3f(900_000, 900_000, 900_000);
+        var mover = Thread.currentThread();
+        var rewrite = new Thread(() -> manager().createOrUpdateEntity(id, "rewritten", MOVED, null));
+        manager().addChangeListener(changed -> {
+            if (Thread.currentThread() == mover && rewrite.getState() == Thread.State.NEW
+            && manager().getEntityLocations(changed).isEmpty()) {
+                rewrite.start();
+                try {
+                    rewrite.join(TimeUnit.SECONDS.toMillis(30));
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+            }
+        });
+
+        index.updateEntity(id, target, LEVEL);
+
+        assertEquals(Thread.State.TERMINATED, rewrite.getState(), "the rewrite ran inside the move");
+        assertEquals(MOVED, index.getEntityPosition(id));
+        assertTrue(manager().entitiesAwayFromNodes().contains(id), "the entity is away from the nodes that hold it");
+        assertEquals(List.of(id), index.kNearestNeighbors(MOVED, 1, 10f));
+    }
+
+    /**
      * The second of two rewrites to one position reads the position the first has written and finds nothing to record.
      * It must not then drop the record the first one makes.
      */
     @Test
     void twoRacingRewritesLeaveTheEntityRecorded() throws Exception {
         var id = index.insert(FILED, LEVEL, "e");
-        var secondHasRead = new CountDownLatch(1);
+        var secondHasStarted = new CountDownLatch(1);
         var firstIsDone = new CountDownLatch(1);
         var second = new Thread(() -> manager().createOrUpdateEntity(id, "second", MOVED, null));
         var first = Thread.currentThread();
 
-        // Called inside fileEntity, after createOrUpdateEntity has read what it decides on
+        // Called before the second rewrite reads the position, which it does when the first has written it
         manager().setEntityResetListener(entity -> {
             if (Thread.currentThread() == second) {
-                secondHasRead.countDown();
+                secondHasStarted.countDown();
                 await(firstIsDone);
             }
         });
@@ -74,7 +104,7 @@ class EntityRewriteVisibilityTest {
         manager().addChangeListener(entity -> {
             if (Thread.currentThread() == first && second.getState() == Thread.State.NEW) {
                 second.start();
-                await(secondHasRead);
+                await(secondHasStarted);
             }
         });
 

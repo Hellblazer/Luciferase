@@ -32,9 +32,11 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * The entity-lifecycle feature object for a spatial index (RDR-008 P6 — the final phase).
@@ -355,7 +357,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
     /**
      * Bulk position+content batch insert. Uses the stack-based tree builder for sufficiently large batches,
-     * otherwise the bulk-processor's group/direct strategy. Triggers ghost updates on completion.
+     * otherwise the bulk-processor's group/direct strategy. Triggers ghost updates on completion. A batch that throws,
+     * in the storing or in the ghost update after it, stores nothing: what it had stored is taken out again.
      */
     public List<ID> insertBatch(List<Point3f> positions, List<Content> contents, byte level) {
         validateBatchInputs(positions, contents);
@@ -365,36 +368,47 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
         var effectiveLevel = determineBatchInsertionLevel(positions, level);
         var startTime = clock.nanoTime();
-        var insertedIds = ObjectPools.<ID>borrowArrayList(positions.size());
+        var insertedIds = ObjectPools.<ID>borrowArrayList(positions.size()); // every id the batch may have stored
         try {
 
             core.lock().writeLock().lock();
             try {
-                // Check if we should use stack-based builder for this bulk operation
-                if (shouldUseStackBasedBuilder(positions.size())) {
-                    return performStackBasedBulkInsert(positions, contents, effectiveLevel);
-                }
-
-                // Enable bulk loading mode if configured
-                var enabledHere = host.bulkConfig().isDeferSubdivision() && !host.bulkLoadingMode();
-                if (enabledHere) {
-                    host.enableBulkLoading();
-                }
-
+                var stored = false;
                 try {
-                    // Preprocess entities with spatial optimization
-                    var mortonEntities = preprocessBatchEntities(positions, contents, effectiveLevel);
-
-                    // Insert entities using appropriate strategy
-                    if (positions.size() > host.bulkConfig().getBatchSize()) {
-                        insertGroupedEntities(mortonEntities, effectiveLevel, insertedIds);
-                    } else {
-                        insertDirectEntities(mortonEntities, level, insertedIds);
+                    // Check if we should use stack-based builder for this bulk operation
+                    if (shouldUseStackBasedBuilder(positions.size())) {
+                        var ids = performStackBasedBulkInsert(positions, contents, effectiveLevel, insertedIds::add);
+                        stored = true;
+                        return ids;
                     }
-                } finally {
-                    // Restore bulk mode state, also when the batch fails
+
+                    // Enable bulk loading mode if configured
+                    var enabledHere = host.bulkConfig().isDeferSubdivision() && !host.bulkLoadingMode();
                     if (enabledHere) {
-                        host.finalizeBulkLoading();
+                        host.enableBulkLoading();
+                    }
+
+                    try {
+                        // Preprocess entities with spatial optimization
+                        var mortonEntities = preprocessBatchEntities(positions, contents, effectiveLevel);
+
+                        // Insert entities using appropriate strategy
+                        if (positions.size() > host.bulkConfig().getBatchSize()) {
+                            insertGroupedEntities(mortonEntities, effectiveLevel, insertedIds);
+                        } else {
+                            insertDirectEntities(mortonEntities, level, insertedIds);
+                        }
+                    } finally {
+                        // Restore bulk mode state, also when the batch fails
+                        if (enabledHere) {
+                            host.finalizeBulkLoading();
+                        }
+                    }
+                    stored = true;
+                } finally {
+                    // Under the same lock as the store, so no reader of the lock sees a part of a failed batch
+                    if (!stored) {
+                        removeFailedBatch(insertedIds);
                     }
                 }
 
@@ -405,12 +419,53 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             logBatchPerformance(positions.size(), startTime);
 
             // Trigger ghost updates after successful bulk insertion
-            host.triggerGhostUpdateAfterBulkInsert();
+            var updated = false;
+            try {
+                host.triggerGhostUpdateAfterBulkInsert();
+                updated = true;
+            } finally {
+                if (!updated) {
+                    removeFailedBatch(insertedIds);
+                }
+            }
 
             // Return a copy to avoid returning pooled object
             return new ArrayList<>(insertedIds);
         } finally {
             ObjectPools.returnArrayList(insertedIds);
+        }
+    }
+
+    /**
+     * Takes out whatever a failed batch stored. The nodes are searched rather than the entities' locations, since the
+     * failure may have come between the two records of one of them; and a change listener that failed the batch may
+     * throw again here, which does not stop the removal.
+     */
+    private void removeFailedBatch(List<ID> ids) {
+        if (ids.isEmpty()) {
+            return;
+        }
+        var batch = new HashSet<>(ids);
+        core.lock().writeLock().lock();
+        try {
+            for (var entry : core.spatialIndex().entrySet()) {
+                var node = entry.getValue();
+                var held = node.getEntityIds().stream().filter(batch::contains).toList();
+                if (!held.isEmpty()) {
+                    held.forEach(node::removeEntity);
+                    callback.cleanupEmptyNode(entry.getKey(), node);
+                }
+            }
+            for (var id : batch) {
+                core.entityCache().remove(id);
+                try {
+                    core.entityManager().removeEntity(id); // gone before the listeners are told
+                } catch (RuntimeException | Error e) {
+                    log.warn("A change listener failed while {} of a failed batch was removed: {}", id, e.toString());
+                }
+            }
+        } finally {
+            core.lock().writeLock().unlock();
         }
     }
 
@@ -910,12 +965,12 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                                       List<ID> insertedIds) {
         // Ids follow the order of the input, whatever order the entities are stored in
         var ids = core.entityManager().generateEntityIds(mortonEntities.size());
+        insertedIds.addAll(ids);
         for (var entity : mortonEntities) {
             var entityId = ids.get(entity.originalIndex);
             core.entityManager().fileEntity(entityId, entity.content, entity.position, null);
             insertAtPosition(entityId, entity.position, level);
         }
-        insertedIds.addAll(ids);
     }
 
     private void insertGroupedEntities(List<BulkOperationProcessor.SfcEntity<Key, Content>> mortonEntities, byte level,
@@ -924,6 +979,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
         // Ids follow the order of the input, whatever order the entities are stored in
         var ids = core.entityManager().generateEntityIds(mortonEntities.size());
+        insertedIds.addAll(ids);
         for (var entry : grouped.getGroups().entrySet()) {
             for (var entity : entry.getValue()) {
                 var entityId = ids.get(entity.originalIndex);
@@ -931,7 +987,6 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 insertAtPosition(entityId, entity.position, level);
             }
         }
-        insertedIds.addAll(ids);
     }
 
     private void logBatchPerformance(int batchSize, long startTime) {
@@ -948,14 +1003,16 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * reference for the {@code buildTree} call — the host's {@code treeBuilder()} returns the current builder
      * (read-each-call to pick up any {@code configureTreeBuilder} swap).
      */
-    private List<ID> performStackBasedBulkInsert(List<Point3f> positions, List<Content> contents, byte level) {
+    private List<ID> performStackBasedBulkInsert(List<Point3f> positions, List<Content> contents, byte level,
+                                                 Consumer<ID> onNewId) {
         host.configureTreeBuilder(host.bulkConfig().getStackBuilderConfig());
 
         // RDR-008 P6 follow-up (Luciferase-ts8): the builder now takes a {@link
         // com.hellblazer.luciferase.lucien.StackBuilderHost} (narrow named seam) instead of the concrete
         // {@code AbstractSpatialIndex}. Resolving the builder reference and the target through the host re-reads
         // the current values, picking up any configureTreeBuilder swap that just happened above.
-        var buildResult = host.treeBuilder().buildTree(stackBasedBuilderTarget(), positions, contents, level);
+        var buildResult = host.treeBuilder().buildTree(stackBasedBuilderTarget(), positions, contents, level,
+                                                       onNewId);
 
         log.debug("Stack-based bulk insertion completed: {} entities in {}ms, {} nodes created",
                   buildResult.entitiesProcessed, buildResult.timeTaken, buildResult.nodesCreated);

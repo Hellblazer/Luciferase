@@ -302,7 +302,7 @@ implements SpatialIndex<Key, ID, Content>,
         lock.readLock().lock();
         try {
             // Must collect results inside lock to avoid concurrent modification
-            var results = spatialRangeQuery(bounds, true).filter(
+            var results = boundingCandidates(bounds).filter(
             entry -> doesNodeIntersectVolume(entry.getKey(), volume)).map(
             entry -> new SpatialIndex.SpatialNode<Key, ID>(entry.getKey(),
                                                            new HashSet<>(entry.getValue().getEntityIds()))).toList();
@@ -976,7 +976,15 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * Parallel bulk insert. RDR-008 P6: delegates to {@code EntityLifecycleManager}. The result's ids are in the order
-     * of the input, with {@code null} for an input that was not inserted.
+     * of the input, with {@code null} for an input that was not inserted; none of those is in the index.
+     *
+     * <p>A batch of fewer than {@code threadCount * taskThreshold} inputs is stored by one {@link #insertBatch} call,
+     * and the lock timeout does not apply to it. In a larger batch a region that has not begun is given up when the
+     * call has made no progress for the lock timeout, and one that has begun is waited for. An interrupt gives up the
+     * regions not yet begun, waits for the rest and leaves the interrupt status set; {@link InterruptedException} is
+     * declared but not thrown. A caller that holds a monitor which a change listener also takes will hang on a batch
+     * large enough to be split. See
+     * {@link ParallelBulkOperations#insertBatchParallel}.
      */
     public ParallelBulkOperations.ParallelOperationResult<ID> insertBatchParallel(List<Point3f> positions,
                                                                                   List<Content> contents, byte level)
@@ -2728,6 +2736,21 @@ implements SpatialIndex<Key, ID, Content>,
                     return isNodeContainedInVolume(entry.getKey(), createSpatialFromBounds(bounds));
                 }
             });
+    }
+
+    /**
+     * The nodes {@link #bounding} tests against its volume, given the volume's bounding box. The default is the range
+     * query's answer, which may hold nodes well away from the box.
+     */
+    protected Stream<Map.Entry<Key, SpatialNodeImpl<ID>>> boundingCandidates(VolumeBounds box) {
+        return spatialRangeQuery(box, true);
+    }
+
+    /** Whether the cell meets or touches the box. */
+    protected static boolean isCubeMeeting(Spatial.Cube cube, VolumeBounds box) {
+        return cube.originX() <= box.maxX() && cube.originX() + cube.extent() >= box.minX()
+        && cube.originY() <= box.maxY() && cube.originY() + cube.extent() >= box.minY()
+        && cube.originZ() <= box.maxZ() && cube.originZ() + cube.extent() >= box.minZ();
     }
 
     /**

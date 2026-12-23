@@ -385,6 +385,19 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
         return false;
     }
 
+    /**
+     * The cells that meet or touch the box. The range query over-includes, which the collision queries built on it rely
+     * on, so the cut to the box is made here and not in it. It is asked to reach a step below the box, since a cell that
+     * only touches the box from below is outside the range of the box's own corners.
+     */
+    @Override
+    protected Stream<Map.Entry<MortonKey, SpatialNodeImpl<ID>>> boundingCandidates(VolumeBounds box) {
+        var reach = new VolumeBounds(Math.nextDown(box.minX()), Math.nextDown(box.minY()), Math.nextDown(box.minZ()),
+                                     box.maxX(), box.maxY(), box.maxZ());
+        return spatialRangeQuery(reach, true).filter(
+        entry -> isCubeMeeting((Spatial.Cube) getNodeBounds(entry.getKey()), box));
+    }
+
     @Override
     protected boolean doesPlaneIntersectNode(MortonKey nodeIndex, Plane3D plane) {
         var cube = getCubeFromIndex(nodeIndex);

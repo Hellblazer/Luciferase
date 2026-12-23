@@ -11,8 +11,11 @@ import javax.vecmath.Point3f;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A direct write of a position holds no index lock, so it can come between the steps of an index move or a removal.
@@ -30,9 +33,10 @@ class EntityManagerAwayRaceTest {
     private static final Point3f FILED  = new Point3f(2, 2, 2);
     private static final Point3f DIRECT = new Point3f(3, 3, 3);
 
-    /** Runs a hook once, when the entity is next looked up or when its position is next written. */
+    /** Runs a hook once, when the entity is next looked up, or before or after its position is next written. */
     private static final class Interleaving extends ConcurrentHashMap<LongEntityID, Entity<MortonKey, String>> {
         private Runnable afterLookup;
+        private Runnable beforePositionWrite;
         private Runnable afterPositionWrite;
 
         @Override
@@ -51,6 +55,11 @@ class EntityManagerAwayRaceTest {
             return super.put(key, new Entity<MortonKey, String>(value.getContent(), value.getPosition()) {
                 @Override
                 public void setPosition(Point3f position) {
+                    var before = beforePositionWrite;
+                    beforePositionWrite = null;
+                    if (before != null) {
+                        before.run();
+                    }
                     super.setPosition(position);
                     var hook = afterPositionWrite;
                     afterPositionWrite = null;
@@ -94,5 +103,57 @@ class EntityManagerAwayRaceTest {
         manager.updateEntityPosition(ID, DIRECT);
 
         assertEquals(Set.of(), manager.entitiesAwayFromNodes());
+    }
+
+    /**
+     * A rewrite of the position the entity has records nothing. An index move between its read of that position and its
+     * write would leave the entity unrecorded where the index did not file it.
+     */
+    @Test
+    void anIndexMoveBesideARewriteInPlaceLeavesNoEntityUnrecordedOffItsNodes() {
+        var storage = new Interleaving();
+        var manager = manager(storage);
+        var move = new Thread(() -> manager.moveWithNodes(ID, FILED, false));
+        storage.beforePositionWrite = () -> runUntilDoneOrBlocked(move);
+
+        manager.createOrUpdateEntity(ID, "e", FIRST, null);
+        join(move);
+
+        assertTrue(FILED.equals(manager.getEntityPosition(ID)) || manager.entitiesAwayFromNodes().contains(ID),
+                   "at " + manager.getEntityPosition(ID) + ", filed at " + FILED + " and not recorded");
+    }
+
+    /** The record a rewrite makes holds from before its position is written, whatever index move runs beside it. */
+    @Test
+    void anIndexMoveBesideARewriteNeverDropsItsRecord() {
+        var storage = new Interleaving();
+        var manager = manager(storage);
+        var move = new Thread(() -> manager.moveWithNodes(ID, FILED, false));
+        var recordedAtTheWrite = new AtomicBoolean();
+        storage.beforePositionWrite = () -> {
+            runUntilDoneOrBlocked(move);
+            storage.afterPositionWrite = () -> recordedAtTheWrite.set(manager.entitiesAwayFromNodes().contains(ID));
+        };
+
+        manager.createOrUpdateEntity(ID, "e", DIRECT, null);
+        join(move);
+
+        assertTrue(recordedAtTheWrite.get(), "recorded when the new position was written");
+    }
+
+    private static void runUntilDoneOrBlocked(Thread thread) {
+        thread.start();
+        while (thread.isAlive() && thread.getState() != Thread.State.BLOCKED) {
+            Thread.yield();
+        }
+    }
+
+    private static void join(Thread thread) {
+        try {
+            thread.join(TimeUnit.SECONDS.toMillis(30));
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+        assertFalse(thread.isAlive(), "the other writer finished");
     }
 }
