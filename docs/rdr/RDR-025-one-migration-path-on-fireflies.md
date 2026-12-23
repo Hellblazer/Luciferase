@@ -2,7 +2,8 @@
 title: "One Migration Path: Entity Ownership Transfer on the Fireflies Layer"
 id: RDR-025
 type: Architecture
-status: draft
+status: accepted
+accepted_date: 2026-12-23
 priority: high
 author: self
 reviewed-by: self
@@ -2151,3 +2152,4 @@ be cut: D7 puts drift outside every phase.
 - 2026-12-23: Gate round 1 — BLOCKED (2 Critical, 7 Significant, 2 ship-blocker(s)); blob `04cead1b6717`; critique `Luciferase_rdr/025-gate-critique-2026-12-23-r1`.
 - 2026-12-23: Gate round 2 — PASSED (0 Critical, 3 Significant, 0 ship-blocker(s)); blob `a089f1840267`; critique `Luciferase_rdr/025-gate-critique-2026-12-23-r2`.
 - 2026-12-23: Gate round 3 — PASSED (0 Critical, 4 Significant, 0 ship-blocker(s)); blob `58232c214285`; critique `Luciferase_rdr/025-gate-critique-2026-12-23-r3`.
+- 2026-12-23: Accepted by the owner ("accept RDR-025, phase 3 waits for the Delos release"). That sentence also rules the A4 gate: if phase 1 finds either joiner failure on the Delos version in use, phase 3 waits for a Delos release that repairs it. Round 3 residuals dispositioned by `675c921d`, `50c6e33d`, `8cb2d837` and `4704bd41`; fix checks `Luciferase_rdr/025-fix-check-29b09516ee81` and `Luciferase_rdr/025-fix-check-0b6cdffa9f9f`.
