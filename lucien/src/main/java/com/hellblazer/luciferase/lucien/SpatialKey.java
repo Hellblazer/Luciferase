@@ -61,7 +61,8 @@ public interface SpatialKey<K extends SpatialKey<K>> extends Comparable<K> {
      * static methods {@code MortonKey.estimateSFCRange} / {@code TetreeKey.estimateSFCRange} so {@code KnnSearcher}
      * can dispatch through the interface instead of {@code instanceof}.
      *
-     * <p>Implementations decide how many ranges to return:
+     * <p>The ranges must hold every key of a node that holds an entity within {@code radius} of {@code center}: the
+     * k-NN search scans nothing else. Implementations decide how many ranges to return:
      * <ul>
      *     <li>{@code MortonKey} returns one range per distinct storage level present in the index — required
      *         because {@code MortonKey.compareTo} orders keys by level first, so a subMap query at level L only
@@ -70,7 +71,7 @@ public interface SpatialKey<K extends SpatialKey<K>> extends Comparable<K> {
      *         because its ordering is level-first (see the ordering contract above), so a {@code subMap} bounded at
      *         level L only returns level-L keys. The level set is collected from {@code indexKeys} (Luciferase-6gnb).</li>
      *     <li>Implementations without an SFC range estimator (e.g. {@code PrismKey}) return the default empty
-     *         iterable, signaling {@code KnnSearcher} to fall back to the breadth-first search path.</li>
+     *         iterable, signaling {@code KnnSearcher} to scan every node.</li>
      * </ul>
      *
      * @param center     k-NN query point

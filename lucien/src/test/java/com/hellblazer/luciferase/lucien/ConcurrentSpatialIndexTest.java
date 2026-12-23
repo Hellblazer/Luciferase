@@ -26,9 +26,11 @@ import org.junit.jupiter.api.Timeout;
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Queue;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -90,12 +92,19 @@ public class ConcurrentSpatialIndexTest {
         performConcurrentMixedOperations(tetree, "Tetree");
     }
 
+    private static void assertNoFailures(Queue<Throwable> failures, String workload) {
+        var first = failures.peek();
+        if (first != null) {
+            fail(failures.size() + " failures on worker threads during " + workload + ", the first: " + first, first);
+        }
+    }
+
     private void performConcurrentInserts(SpatialIndex<?, LongEntityID, String> index, String indexType)
     throws InterruptedException {
         CountDownLatch startLatch = new CountDownLatch(1);
         CountDownLatch endLatch = new CountDownLatch(THREAD_COUNT);
         AtomicInteger successCount = new AtomicInteger(0);
-        AtomicInteger errorCount = new AtomicInteger(0);
+        Queue<Throwable> failures = new ConcurrentLinkedQueue<>();
         Set<LongEntityID> insertedIds = ConcurrentHashMap.newKeySet();
 
         // Create threads
@@ -117,9 +126,8 @@ public class ConcurrentSpatialIndexTest {
 
                             insertedIds.add(id);
                             successCount.incrementAndGet();
-                        } catch (Exception e) {
-                            errorCount.incrementAndGet();
-                            e.printStackTrace();
+                        } catch (Throwable t) {
+                            failures.add(t); // an assertion failure on this thread must fail the test
                         }
                     }
                 } catch (InterruptedException e) {
@@ -140,7 +148,7 @@ public class ConcurrentSpatialIndexTest {
         assertTrue(endLatch.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS), "Threads did not complete in time");
 
         // Verify results
-        assertEquals(0, errorCount.get(), "No errors should occur during concurrent inserts");
+        assertNoFailures(failures, "concurrent inserts");
         assertEquals(THREAD_COUNT * OPERATIONS_PER_THREAD, successCount.get(), "All inserts should succeed");
         assertEquals(THREAD_COUNT * OPERATIONS_PER_THREAD, index.entityCount(),
                      "Entity count should match successful inserts");
@@ -167,7 +175,7 @@ public class ConcurrentSpatialIndexTest {
         CountDownLatch startLatch = new CountDownLatch(1);
         CountDownLatch endLatch = new CountDownLatch(THREAD_COUNT);
         AtomicInteger successCount = new AtomicInteger(0);
-        AtomicInteger errorCount = new AtomicInteger(0);
+        Queue<Throwable> failures = new ConcurrentLinkedQueue<>();
 
         // Create threads for k-NN searches
         List<Thread> threads = new ArrayList<>();
@@ -202,9 +210,8 @@ public class ConcurrentSpatialIndexTest {
                             }
 
                             successCount.incrementAndGet();
-                        } catch (Exception e) {
-                            errorCount.incrementAndGet();
-                            e.printStackTrace();
+                        } catch (Throwable t) {
+                            failures.add(t); // an assertion failure on this thread must fail the test
                         }
                     }
                 } catch (InterruptedException e) {
@@ -221,8 +228,8 @@ public class ConcurrentSpatialIndexTest {
         startLatch.countDown();
         assertTrue(endLatch.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS), "Threads did not complete in time");
 
-        assertEquals(0, errorCount.get(), "No errors should occur during k-NN searches");
-        assertTrue(successCount.get() > 0, "At least some k-NN searches should succeed");
+        assertNoFailures(failures, "k-NN searches");
+        assertEquals(THREAD_COUNT * (OPERATIONS_PER_THREAD / 10), successCount.get(), "Every k-NN search should succeed");
     }
 
     private void performConcurrentMixedOperations(SpatialIndex<?, LongEntityID, String> index, String indexType)
@@ -235,7 +242,7 @@ public class ConcurrentSpatialIndexTest {
         CountDownLatch startLatch = new CountDownLatch(1);
         CountDownLatch endLatch = new CountDownLatch(THREAD_COUNT);
         AtomicInteger operationCount = new AtomicInteger(0);
-        AtomicInteger errorCount = new AtomicInteger(0);
+        Queue<Throwable> failures = new ConcurrentLinkedQueue<>();
 
         // Create threads with mixed operations
         List<Thread> threads = new ArrayList<>();
@@ -279,9 +286,8 @@ public class ConcurrentSpatialIndexTest {
                             }
 
                             operationCount.incrementAndGet();
-                        } catch (Exception e) {
-                            errorCount.incrementAndGet();
-                            e.printStackTrace();
+                        } catch (Throwable t) {
+                            failures.add(t); // an assertion failure on this thread must fail the test
                         }
                     }
                 } catch (InterruptedException e) {
@@ -299,7 +305,7 @@ public class ConcurrentSpatialIndexTest {
         assertTrue(endLatch.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS), "Threads did not complete in time");
 
         // Verify no errors
-        assertEquals(0, errorCount.get(), "No errors should occur during mixed operations");
+        assertNoFailures(failures, "mixed operations");
         assertEquals(THREAD_COUNT * OPERATIONS_PER_THREAD, operationCount.get(), "All operations should complete");
 
         // Verify index is still consistent

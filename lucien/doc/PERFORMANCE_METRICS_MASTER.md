@@ -21,7 +21,7 @@ revision; the dates tell you how old each figure is. Code changes after a run ca
 | Ray traversal, contour memory, rendering baselines | none | 2025-12-08 | Source does not exist in the tree; no numbers recorded |
 | 12-DOP containment | none named | 2026-03 | Unverified; no benchmark class named |
 | AABT traversal | none named | undated | Unverified |
-| k-NN cache and concurrency | none named | 2025-12-06 | Unverified; no benchmark class named |
+| k-NN cache and concurrency | none named | 2025-12-06 | Invalid: produced by a cache that returned other points' answers (note of 2026-12-22) |
 | Ghost layer | `lucien-distributed/src/test/java/com/hellblazer/luciferase/lucien/ghost/GhostPerformanceBenchmark.java` | 2025-07-13 | Source exists |
 
 ## Four-way comparison (2025-12-25)
@@ -54,8 +54,16 @@ Each cell is the time relative to the fastest index for that row (1.00x is faste
 | Range Query | 3.25x | 3.38x | 1.00x (fastest) |
 | K-NN | 3.37x | 5.16x | 1.00x (fastest) |
 
+**2026-12-22: the K-NN rows of this comparison are invalid.** The Tetree of that code missed neighbours: in the
+benchmark's own setup its answers differed from a brute-force scan for 34, 32 and 20 of the 100 queries at 1,000,
+10,000 and 50,000 entities (checked 2026-12-22 on `main` at 1dd01235, before the fix; Octree and SFCArrayIndex were right there).
+Iterations 2 to 5 of the benchmark were hits of the k-NN cache on the same 100 points, and that cache keyed answers by
+the level-15 cell of the query point, so a second point in a cell got the first one's answer. Both are fixed (the key
+is the exact point, and the ranges hold every cell within the distance). The k-NN rows, and "Tetree fastest at 50K
+k-NN", have not been re-measured.
+
 In this run SFCArrayIndex was fastest at small scale (under 10K entities), and Tetree was fastest at 50K entities
-for range queries and k-NN.
+for range queries and k-NN (the k-NN half is invalid; see the note of 2026-12-22 above).
 
 ### LITMAX/BIGMIN cells(Q) by index
 
@@ -180,10 +188,15 @@ See `AABT_12DOP_EXACT_CONTAINMENT.md` and `12DOP_SLAB_RANGES.md`.
 
 ## k-NN results and caching (2025-12-06)
 
-The source for these figures is not named in the original record. Treat them as unverified.
+**2026-12-22: these figures are invalid.** They were produced by a cache that returned other points' answers: the key was
+the spatial cell of the query point, so every query in a cell got the answer computed for the first. The key is now the
+exact query point, `k` and `maxDistance`, so a hit needs an exact repeat with no write in between. Hit latency,
+speedup and throughput have not been re-measured.
+
+The source for these figures is not named in the original record.
 
 Caching: version-based invalidation through a global `AtomicLong`, LRU eviction through a `LinkedHashMap`
-with access order, and a synchronised map wrapper. The cache key is the spatial cell of the query point.
+with access order, and a synchronised map wrapper. The cache key was the spatial cell of the query point.
 
 Reported figures (10,000 entities, k=20, maxDistance=100.0f):
 
@@ -198,7 +211,9 @@ The code that holds this state is `cache/KNNCache`, `cache/KNNQueryKey` and `cac
 
 `kNearestNeighbors(point, k, Float.MAX_VALUE)` returned no results. The SFC range was computed at level 0 while
 entities were stored at a finer level, and Morton codes at different levels are incompatible. The fix is a full scan
-when `maxDistance >= Constants.MAX_COORD`, implemented as `performFullScanKNN` in `cache/KnnSearcher.java`.
+when `maxDistance >= Constants.MAX_COORD`, implemented then as `performFullScanKNN` in `cache/KnnSearcher.java`. Since
+2026-12-22 that method is `performNearestCellsKNN`, which visits node cells nearest first and stops at the k-th
+distance.
 
 Tests covering the fix: `OctreeKNearestNeighborTest.testKNNPerformance`, `OctreeBalancingTest.testNodeSplitting`,
 `SpatialIndexKNNGeometricValidationTest.testAdaptiveRadiusExpansion`.
@@ -226,7 +241,9 @@ These follow from the sections above and carry the same dates and caveats.
 - SFCArrayIndex: small to medium datasets (under 10K entities), write-heavy or static data, memory-constrained use.
   No run in this file records SFCArrayIndex memory.
 - Octree: range-query-critical loads and medium datasets (1K to 50K) where cubic subdivision is preferred.
-- Tetree: large datasets (50K and above) and update-heavy loads, per the 2025-08-03 and 2025-12-25 runs.
+- Tetree: large datasets (50K and above) and update-heavy loads, per the 2025-08-03 and 2025-12-25 runs (their k-NN
+  figures excepted; see the note of 2026-12-22 under the four-way comparison).
 - Prism: insertion-heavy loads of anisotropic or layered data, at the cost of higher memory (in the 2025-08-03 run,
   4-27% more than Octree and 28-30% more than Tetree).
-- k-NN cache: repeated k-NN queries over a mostly static scene. Hit behaviour is unverified; see the section above.
+- k-NN cache: helps only where the same query point, `k` and distance repeat between writes. Not re-measured since the
+  key changed (2026-12-22).

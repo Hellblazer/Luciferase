@@ -44,6 +44,10 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
 
     /**
      * Get all nodes completely contained within a bounding volume
+     * <p>
+     * The coordinate domain starts at 0 on each axis. For a volume that begins below it, {@code Tetree} throws
+     * {@code IllegalArgumentException}; the other indices answer for the part inside the domain. The same holds for
+     * {@link #bounding} and {@link #entitiesInRegion}.
      *
      * @param volume the bounding volume
      * @return stream of nodes contained within the volume
@@ -388,7 +392,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * @param positions the positions of entities to insert
      * @param contents  the contents to store (must be same length as positions)
      * @param level     the refinement level for all insertions
-     * @return list of generated entity IDs in the same order as inputs
+     * @return the generated entity IDs, the i-th for the i-th position. The list is empty when the batch goes to the
+     *         stack-based builder and its configuration has {@code trackInsertedIds} off
      */
     List<ID> insertBatch(List<Point3f> positions, List<Content> contents, byte level);
 
@@ -410,8 +415,9 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      *
      * @param queryPoint  the query point
      * @param k           the number of neighbors to find
-     * @param maxDistance maximum distance to search
-     * @return list of entity IDs sorted by distance
+     * @param maxDistance maximum distance to search, inclusive; 0 finds the entities exactly at the point
+     * @return list of entity IDs sorted by distance, equal distances in ascending id order
+     * @throws IllegalArgumentException if maxDistance is negative and k is positive
      */
     List<ID> kNearestNeighbors(Point3f queryPoint, int k, float maxDistance);
 

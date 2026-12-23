@@ -86,7 +86,7 @@ same level. `CHILDREN` is 8.
 | `parent()`, `root()`, `child(int)`, `getChildIndex()` | Hierarchy; `child` takes 0-7 |
 | `contains(float x, float y, float z)` | Containment test on normalized coordinates |
 | `getCentroid()`, `getVolume()`, `getWorldBounds()` | Geometry |
-| `estimateDistanceTo(float x, float y, float z)` | Distance estimate used by k-NN |
+| `estimateDistanceTo(float x, float y, float z)` | Distance estimate. k-NN does not use it: it prunes cells by the distance to their bounding boxes |
 | `getTriangle()`, `getLine()` | Components |
 
 `compareTo` orders all S0 keys before all S1 keys, so a full-cube range query reads two contiguous blocks.

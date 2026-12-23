@@ -96,6 +96,11 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
         entitiesProcessed.set(0);
         maxDepthReached = 0;
 
+        if (config.isTrackInsertedIds()) {
+            // One slot for each input: the entities are built in another order
+            insertedIds.addAll(Collections.nCopies(positions.size(), null));
+        }
+
         // Phase 1: Prepare entities
         var phaseStart = clock.currentTimeMillis();
         var mortonEntities = prepareEntities(index, positions, contents, startLevel);
@@ -171,7 +176,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
             for (var entity : nodeEntities) {
                 var id = index.getEntityManager().generateEntityId();
                 if (config.isTrackInsertedIds()) {
-                    insertedIds.add(id);
+                    insertedIds.set(entity.originalIndex, id); // ids in input order
                 }
                 node.addEntity(id);
                 index.getEntityManager().createOrUpdateEntity(id, entity.content, entity.position, null);
@@ -375,7 +380,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
         for (var entity : entities) {
             var id = index.getEntityManager().generateEntityId();
             if (config.isTrackInsertedIds()) {
-                insertedIds.add(id);
+                insertedIds.set(entity.originalIndex, id); // ids in input order
             }
             node.addEntity(id);
             index.getEntityManager().createOrUpdateEntity(id, entity.content, entity.position, null);
@@ -493,7 +498,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
 
             // Track inserted ID (only if configured to do so)
             if (config.isTrackInsertedIds()) {
-                insertedIds.add(id);
+                insertedIds.set(entity.originalIndex, id); // ids in input order
             }
 
             // Add to node

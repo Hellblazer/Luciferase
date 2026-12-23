@@ -44,8 +44,8 @@ class TetreeKnnSfcRangeTest {
 
     /**
      * Direct, deterministic guard: with index keys present at several distinct levels, the ranges returned must
-     * cover EVERY occupied level — one lower-bound per level. The old single-range implementation returned exactly
-     * one range (at the radius-estimated level), so this assertion fails against it.
+     * cover EVERY occupied level, and no other level. The old single-range implementation returned exactly one range
+     * (at the radius-estimated level), so this assertion fails against it.
      */
     @Test
     void sfcRangesCoverEveryOccupiedLevel() {
@@ -71,10 +71,8 @@ class TetreeKnnSfcRangeTest {
 
         // Collect the levels of the lower bounds actually produced.
         var coveredLevels = new HashSet<Byte>();
-        int rangeCount = 0;
         for (var range : ranges) {
             coveredLevels.add(range.lower().getLevel());
-            rangeCount++;
         }
 
         var expected = new HashSet<Byte>();
@@ -83,8 +81,6 @@ class TetreeKnnSfcRangeTest {
         }
         assertEquals(expected, coveredLevels,
                      "sfcRangesForKNN must emit a range for every occupied storage level (Luciferase-6gnb)");
-        assertEquals(occupiedLevels.length, rangeCount,
-                     "exactly one range per occupied level expected, got " + rangeCount);
     }
 
     /**
@@ -99,14 +95,85 @@ class TetreeKnnSfcRangeTest {
     }
 
     /**
+     * The ranges prune: a small box in a large domain takes at most 48 ranges per occupied level (six tetrahedra in
+     * each of at most eight cubes) while the levels hold few keys, and no range reaches a key far from the box.
+     */
+    @Test
+    void sfcRangesLeaveFarKeysOut() {
+        byte[] occupiedLevels = { 6, 10, 15 };
+        var indexKeys = new TreeSet<TetreeKey<? extends TetreeKey<?>>>();
+        var far = new java.util.ArrayList<TetreeKey<? extends TetreeKey<?>>>();
+        for (byte level : occupiedLevels) {
+            var near = Tet.locatePointBeyRefinementFromRoot(50_100, 50_100, 50_100, level);
+            var distant = Tet.locatePointBeyRefinementFromRoot(1_500_000, 1_200_000, 1_800_000, level);
+            indexKeys.add(near.tmIndex());
+            indexKeys.add(distant.tmIndex());
+            far.add(distant.tmIndex());
+        }
+
+        var perLevel = new java.util.HashMap<Byte, Integer>();
+        for (var range : TetreeKey.getRoot().sfcRangesForKNN(new Point3f(50_000, 50_000, 50_000), 500f, indexKeys)) {
+            perLevel.merge(range.lower().getLevel(), 1, Integer::sum);
+            for (var key : far) {
+                assertTrue(key.compareTo(range.lower()) < 0 || key.compareTo(range.upper()) >= 0,
+                           "the range " + range + " reaches the far key " + key);
+            }
+        }
+        assertEquals(occupiedLevels.length, perLevel.size(), "levels covered");
+        perLevel.forEach((level, count) -> assertTrue(count <= 48, count + " ranges at level " + level));
+    }
+
+    /**
+     * Where a range holds many keys the cover is refined and the parts outside the search sphere are dropped. It
+     * still holds every key whose cube cell comes within the radius.
+     */
+    @Test
+    void theRefinedCoverHoldsEveryCellWithinTheRadius() {
+        var rnd = new Random(0x2EF1AEL);
+        var indexKeys = new TreeSet<TetreeKey<? extends TetreeKey<?>>>();
+        var cells = new java.util.ArrayList<Tet>();
+        for (int i = 0; i < 20_000; i++) {
+            byte level = (byte) (i % 2 == 0 ? 10 : 14);
+            var tet = Tet.locatePointBeyRefinementFromRoot(rnd.nextInt(100_000), rnd.nextInt(100_000),
+                                                           rnd.nextInt(100_000), level);
+            if (indexKeys.add(tet.tmIndex())) {
+                cells.add(tet);
+            }
+        }
+
+        int refined = 0;
+        for (int query = 0; query < 200; query++) {
+            var center = new Point3f(rnd.nextInt(110_000), rnd.nextInt(110_000), rnd.nextInt(110_000));
+            float radius = 500 + rnd.nextInt(60_000);
+            var ranges = new java.util.ArrayList<com.hellblazer.luciferase.lucien.SpatialKey.SFCRange<TetreeKey<? extends TetreeKey<?>>>>();
+            TetreeKey.getRoot().sfcRangesForKNN(center, radius, indexKeys).forEach(ranges::add);
+            if (ranges.size() > 2 * 48) {
+                refined++;
+            }
+            var covered = new HashSet<TetreeKey<? extends TetreeKey<?>>>();
+            for (var range : ranges) {
+                covered.addAll(indexKeys.subSet(range.lower(), true, range.upper(), false));
+            }
+            for (var tet : cells) {
+                var nearest = new Point3f(Math.max(tet.x(), Math.min(center.x, tet.x() + tet.length())),
+                                          Math.max(tet.y(), Math.min(center.y, tet.y() + tet.length())),
+                                          Math.max(tet.z(), Math.min(center.z, tet.z() + tet.length())));
+                if (nearest.distance(center) <= radius) {
+                    assertTrue(covered.contains(tet.tmIndex()),
+                               "cell " + tet + " is within " + radius + " of " + center + " and in no range");
+                }
+            }
+        }
+        assertTrue(refined > 20, "only " + refined + " queries had a refined cover");
+    }
+
+    /**
      * End-to-end: a k-NN query against a Tetree holding entities at many distinct levels must actually scan more
      * than one level (proving the per-level ranges reach the whole index), and every returned entity must be a
      * genuine in-range result (precision). Deterministic via a seeded RNG.
      *
-     * <p>Note on scope: this does NOT assert pruned-k-NN == full-scan-k-NN. Even with per-level coverage the
-     * Tetree SFC range is a conservative min/max-corner estimate that is not SFC-contiguous <em>within</em> a
-     * level, so exact recall is a separate (pre-existing) limitation outside Luciferase-6gnb's scope. What 6gnb
-     * fixes — and what this test pins — is that no occupied level is silently excluded from the scan.
+     * <p>Pruned k-NN equals a brute-force scan: {@code KnnCacheCorrectnessTest} checks that over random inputs. What
+     * this test pins is that no occupied level is silently excluded from the scan.
      */
     @Test
     void prunedKnnScansMultipleLevelsAndStaysPrecise() {
@@ -144,11 +211,8 @@ class TetreeKnnSfcRangeTest {
                        "k-NN returned an out-of-range entity: " + id);
         }
 
-        // Multi-level reach: the returned entities span at least two distinct inserted levels. This is a
-        // supplementary end-to-end signal, NOT the authoritative guard — KnnSearcher's expanding-radius fallback
-        // (fires when SFC candidates < k) could in principle also surface other levels. The rigorous, fallback-
-        // independent regression guard is sfcRangesCoverEveryOccupiedLevel above, which asserts one range per
-        // occupied level directly on sfcRangesForKNN.
+        // Multi-level reach: the returned entities span at least two distinct inserted levels. The direct guard is
+        // sfcRangesCoverEveryOccupiedLevel above, which asserts coverage per level on sfcRangesForKNN.
         var returnedLevels = new HashSet<Byte>();
         for (var id : pruned) {
             returnedLevels.add(insertedLevel.get(id));

@@ -24,6 +24,9 @@ import com.hellblazer.luciferase.lucien.collision.CollisionShape;
 import javax.vecmath.Point3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -61,6 +64,17 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     // volatile the JMM permits a stale read across that unsynchronized write (Luciferase-3rvaj).
     private volatile boolean autoDynamicsEnabled = false;
 
+    // Counts the changes to what a search can see: the entities, their positions, bounds and locations. Each mutator
+    // counts after its change. Cached query answers carry the count they were computed under.
+    private final AtomicLong modifications = new AtomicLong();
+
+    // Told of every counted change, so that whatever caches entity data can drop it whichever way the change came
+    private final List<Consumer<ID>> changeListeners = new CopyOnWriteArrayList<>();
+
+    // Entities whose position is in none of the cells that hold them: a spanning entity is stored by its bounds. A
+    // search of the cells around a point does not reach them, so it has to look at them one by one.
+    private final Set<ID> awayFromNodes = ConcurrentHashMap.newKeySet();
+
     /**
      * Create an entity manager with thread-safe storage
      */
@@ -88,6 +102,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.addLocation(spatialIndex);
+            changed(entityId);
         }
     }
 
@@ -106,8 +121,60 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * Clear all entities
      */
     public void clear() {
-        entities.clear();
+        synchronized (awayFromNodes) {
+            entities.clear();
+            awayFromNodes.clear();
+        }
         entityDynamics.clear();
+        changed(null);
+    }
+
+    /**
+     * Record that the cells holding the entity may not contain its position, so queries that go by cells test it
+     * directly. The record lasts until the index files the entity again or moves it, or it is removed. An id no entity
+     * has is not recorded.
+     */
+    public void markAwayFromNodes(ID entityId) {
+        recordAway(entityId);
+        changed(entityId);
+    }
+
+    /** Adds the record under the lock a removal takes, so a write that races one leaves no id without an entity. */
+    private void recordAway(ID entityId) {
+        synchronized (awayFromNodes) {
+            if (entities.containsKey(entityId)) {
+                awayFromNodes.add(entityId);
+            }
+        }
+    }
+
+    /** The entities recorded by {@link #markAwayFromNodes}; a live, unmodifiable view. */
+    public Set<ID> entitiesAwayFromNodes() {
+        return Collections.unmodifiableSet(awayFromNodes);
+    }
+
+    /**
+     * How many changes have been made to the entities, their positions and their locations through this manager. It
+     * only grows: an answer computed under one count is current while the count is the same.
+     */
+    public long modificationCount() {
+        return modifications.get();
+    }
+
+    /**
+     * Call {@code listener} after every change to an entity, its position, bounds, collision shape or locations, with
+     * the id of the entity, or {@code null} when all of them were cleared. It is called on the writing thread and must
+     * not write to this manager.
+     */
+    public void addChangeListener(Consumer<ID> listener) {
+        changeListeners.add(Objects.requireNonNull(listener, "listener cannot be null"));
+    }
+
+    private void changed(ID entityId) {
+        modifications.incrementAndGet();
+        for (var listener : changeListeners) {
+            listener.accept(entityId);
+        }
     }
 
     // ===== Entity Retrieval =====
@@ -119,6 +186,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.clearLocations();
+            changed(entityId);
         }
     }
 
@@ -140,6 +208,19 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      */
     public Entity<Key, Content> createOrUpdateEntity(ID entityId, Content content, Point3f position,
                                                      EntityBounds bounds) {
+        var held = entities.get(entityId);
+        var moved = held != null && !held.getLocations().isEmpty() && !held.getPosition().equals(position);
+        // This write files the entity nowhere, so one that was away from its nodes still is
+        var wasAway = awayFromNodes.contains(entityId);
+        var entity = fileEntity(entityId, content, position, bounds);
+        if (wasAway || moved) {
+            markAwayFromNodes(entityId);
+        }
+        return entity;
+    }
+
+    /** {@link #createOrUpdateEntity} for the index, which files the entity in the nodes of the position it gives. */
+    Entity<Key, Content> fileEntity(ID entityId, Content content, Point3f position, EntityBounds bounds) {
         if (bounds != null) {
             anyBounds = true;
         }
@@ -149,7 +230,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         }
         var entity = entities.get(entityId);
         boolean isNew = (entity == null);
-        
+        // Before the position is written: a direct write that comes between then records the entity again
+        awayFromNodes.remove(entityId);
+
         if (isNew) {
             entity = bounds != null ? new Entity<>(content, position, bounds) : new Entity<>(content, position);
             entities.put(entityId, entity);
@@ -160,7 +243,8 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
                 entity.setBounds(bounds);
             }
         }
-        
+        changed(entityId);
+
         // Update dynamics if they exist (for existing entities) and auto-dynamics is enabled.
         // Always use wall-clock ms: EntityDynamics.calculateVelocity divides deltaTime by 1000 to
         // get seconds, so it requires milliseconds. Frame numbers (small ints) must NOT be used here.
@@ -190,10 +274,39 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     }
 
     /**
-     * Generate a new entity ID
+     * The next id of the generator that no entity of this manager has: an entity inserted under an id of the caller's
+     * choosing is not replaced by a later insert that asks for a new one.
+     *
+     * @throws IllegalStateException if the generator yields no free id in one try more than there are ids taken
      */
     public ID generateEntityId() {
-        return idGenerator.generateID();
+        return freeId(Set.of());
+    }
+
+    /**
+     * {@code count} distinct ids that no entity of this manager has, in the order the generator gave them: for a batch,
+     * which numbers its entities before it stores any.
+     *
+     * @throws IllegalStateException as {@link #generateEntityId}
+     */
+    List<ID> generateEntityIds(int count) {
+        var ids = new LinkedHashSet<ID>();
+        while (ids.size() < count) {
+            ids.add(freeId(ids));
+        }
+        return new ArrayList<>(ids);
+    }
+
+    private ID freeId(Set<ID> reserved) {
+        var taken = (long) entities.size() + reserved.size();
+        for (var attempt = 0L; attempt <= taken; attempt++) {
+            var id = idGenerator.generateID();
+            if (!entities.containsKey(id) && !reserved.contains(id)) {
+                return id;
+            }
+        }
+        throw new IllegalStateException(
+        "The id generator repeats ids that are taken: no free id in " + (taken + 1) + " tries");
     }
 
     /**
@@ -308,7 +421,13 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             listener.accept(entityId);
         }
         entityDynamics.remove(entityId);
-        return entities.remove(entityId);
+        Entity<Key, Content> removed;
+        synchronized (awayFromNodes) {
+            removed = entities.remove(entityId);
+            awayFromNodes.remove(entityId);
+        }
+        changed(entityId);
+        return removed;
     }
 
     // ===== Spatial Region Queries =====
@@ -320,6 +439,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.removeLocation(spatialIndex);
+            changed(entityId);
         }
     }
 
@@ -333,6 +453,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.setBounds(bounds);
+            changed(entityId);
         }
     }
 
@@ -346,27 +467,51 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.setCollisionShape(shape);
+            changed(entityId);
         }
     }
 
     /**
-     * Update an entity's position
+     * Update an entity's position. This writes the manager only: the nodes of an index still hold the entity at its old
+     * place, so it is recorded as away from them ({@link #entitiesAwayFromNodes}) until the index moves or re-inserts
+     * it. Bounds and collision shape are not moved with it.
      */
     public void updateEntityPosition(ID entityId, Point3f newPosition) {
         updateEntityPosition(entityId, newPosition, true);
     }
 
     /**
-     * Update an entity's position; {@code recordDynamics} says whether the update is also a sample for the entity's
-     * dynamics. It is not when the dynamics have the sample already: the move was deferred, and
+     * As {@link #updateEntityPosition(ID, Point3f)}; {@code recordDynamics} says whether the update is also a sample for
+     * the entity's dynamics. It is not when the dynamics have the sample already: the move was deferred, and
      * {@link #recordDynamicsSample} took it at the time of the update.
      */
     public void updateEntityPosition(ID entityId, Point3f newPosition, boolean recordDynamics) {
+        setPosition(entityId, newPosition, recordDynamics, true);
+    }
+
+    /**
+     * The position write of a move the index makes, which takes the entity out of its old nodes and files it in new
+     * ones: nothing is away.
+     */
+    void moveWithNodes(ID entityId, Point3f newPosition, boolean recordDynamics) {
+        setPosition(entityId, newPosition, recordDynamics, false);
+    }
+
+    private void setPosition(ID entityId, Point3f newPosition, boolean recordDynamics, boolean away) {
         var entity = entities.get(entityId);
         if (entity == null) {
             throw new IllegalArgumentException("Entity not found: " + entityId);
         }
+        // An index move drops the record before it writes, so that a direct write coming between records it again. A
+        // direct write records after it writes.
+        if (!away) {
+            awayFromNodes.remove(entityId);
+        }
         entity.setPosition(newPosition);
+        if (away) {
+            recordAway(entityId);
+        }
+        changed(entityId);
 
         if (recordDynamics) {
             recordDynamicsSample(entityId, newPosition);

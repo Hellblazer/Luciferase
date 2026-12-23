@@ -126,7 +126,7 @@ Figures come from [lucien/doc/PERFORMANCE_METRICS_MASTER.md](lucien/doc/PERFORMA
 |-----------|--------|----------------|
 | Tetree insertions vs Octree | 1.8x to 5.7x faster, 100 to 10,000 entities. History: 2025-08-03 run, which predates later code changes | "Octree, Tetree and Prism comparison (2025-08-03)", Insertion table |
 | Octree range queries vs Tetree | 3.2x to 8.3x faster, same run. History | "Octree, Tetree and Prism comparison (2025-08-03)", Range query table |
-| k-NN cache hit | 50-102x speedup. Unverified: the file names no benchmark class for it | "k-NN results and caching (2025-12-06)" |
+| k-NN cache hit | No figure. The 50-102x of 2025-12-06 came from a cache that returned other points' answers (noted 2026-12-22); a hit now needs the same query point repeated with no write in between, and has not been re-measured | "k-NN results and caching (2025-12-06)" |
 | 12-DOP tet-vs-tet filter (`mayIntersectTet12DOP`) | No speedup claim. The 27.5x figure compared a conservative filter with an exact SAT test, and no benchmark in the tree reproduces it | "12-DOP exact containment (RDR-002, March 2026)" |
 | 12-DOP point containment | About 4.2 ns (11 ops). Unverified, as above | "12-DOP exact containment (RDR-002, March 2026)" |
 | CI test jobs | 5 test batches plus one job for the other modules, run in parallel | [.github/CI_PERFORMANCE_METRICS.md](.github/CI_PERFORMANCE_METRICS.md); runtime of 9-12 minutes from runs dated 2026-01-13 |

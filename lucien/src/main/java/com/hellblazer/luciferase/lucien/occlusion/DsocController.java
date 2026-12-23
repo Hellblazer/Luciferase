@@ -338,10 +338,11 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
 
     /**
      * A move the index has not applied: where the entity is stored now, and where it is going, with the level to
-     * apply it at. The box it will occupy there is the entity's current box translated by the difference, worked out
+     * apply it at, and how many times the position had been written when it was deferred: a later write overtakes the
+     * move. The box it will occupy there is the entity's current box translated by the difference, worked out
      * when it is needed (a bounds or collision-shape change while the move is pending counts).
      */
-    private record DeferredMove(Point3f stored, Point3f position, byte level) {
+    private record DeferredMove(Point3f stored, long version, Point3f position, byte level) {
     }
 
     /** Applies a pending move to the index, under the index's write lock, without deferring it again. */
@@ -375,7 +376,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
      * under the index's write lock, when the entity is visible at the new position, when its TBV expires or its quality
      * falls below the refresh threshold (checked at {@code nextFrame()} and in the cull), when DSOC is switched off or
      * replaced, when a cull takes the standard path, and on the entity's next update. A pending move is dropped when
-     * the entity is removed or inserted again, and when the index is cleared.
+     * the entity is removed, inserted again or its position is written by anything else, and when the index is cleared.
      * <p>
      * The entity's dynamics (velocity and acceleration, when auto-dynamics is on and the entity has them) take the
      * position at the time of this call, as an applied update would give it, so a deferral does not turn into one step
@@ -397,11 +398,12 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             || tbv.getQuality((int) currentFrame) < config.getTbvRefreshThreshold()) {
             return false;
         }
-        var stored = core.entityManager().getEntityPosition(entityId);
-        if (stored == null) {
+        var entity = core.entityManager().getEntity(entityId);
+        if (entity == null) {
             return false;
         }
-        deferredMoves.put(entityId, new DeferredMove(new Point3f(stored), new Point3f(newPosition), level));
+        deferredMoves.put(entityId, new DeferredMove(new Point3f(entity.getPosition()), entity.positionVersion(),
+                                                     new Point3f(newPosition), level));
         core.entityManager().recordDynamicsSample(entityId, newPosition);
         // A move is pending again, so a cull with DSOC off must drain once more (the shared configuration can be
         // switched back on and off by its owner).
@@ -416,8 +418,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         if (move == null) {
             return null;
         }
-        var current = core.entityManager().getEntityPosition(entityId);
-        if (current == null || !current.equals(move.stored())) {
+        var entity = core.entityManager().getEntity(entityId);
+        if (entity == null || entity.positionVersion() != move.version() || !entity.getPosition().equals(
+        move.stored())) {
             deferredMoves.remove(entityId, move); // the entity was removed, replaced or moved since
             endedDeferrals.remove(entityId);
             return null;
@@ -747,6 +750,7 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                 var explicitBounds = new ArrayList<EntityBounds>();
                 var positions = new ArrayList<Point3f>();
 
+                var away = core.entityManager().entitiesAwayFromNodes();
                 for (Key nodeIndex : frustumNodes) {
                     var node = core.spatialIndex().get(nodeIndex);
                     if (node == null || node.isEmpty()) {
@@ -764,6 +768,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                     for (ID entityId : node.getEntityIds()) {
                         if (anyDeferred && pendingFor(entityId) != null) {
                             continue; // tested at its new position below
+                        }
+                        if (away.contains(entityId)) {
+                            continue; // moved by a direct write: tested on its own below
                         }
                         var entityPos = callback.getCachedEntityPosition(entityId);
                         if (entityPos == null) {
@@ -819,6 +826,19 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
                         }
                         testEntity(frame, entityId, content, positions.get(i), explicitBounds.get(i), frustum,
                                    cameraPosition, intersections);
+                    }
+                }
+
+                // Entities a direct write moved are not in the nodes around their positions
+                for (ID entityId : away) {
+                    if (anyDeferred && pendingFor(entityId) != null) {
+                        continue;
+                    }
+                    var entityPos = callback.getCachedEntityPosition(entityId);
+                    var content = core.entityManager().getEntityContent(entityId);
+                    if (entityPos != null && content != null && visitedEntities.add(entityId)) {
+                        testEntity(frame, entityId, content, entityPos, core.entityManager().getEntityBounds(entityId),
+                                   frustum, cameraPosition, intersections);
                     }
                 }
 

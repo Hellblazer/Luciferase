@@ -21,7 +21,6 @@ import com.hellblazer.luciferase.lucien.SpatialKey;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.NavigableSet;
 import java.util.Objects;
@@ -558,35 +557,18 @@ public final class MortonKey implements SpatialKey<MortonKey> {
             Math.min(maxCoord, center.z + radius + expansion)
         );
 
-        // Morton codes are NOT monotonic along the AABB diagonal: the Z-order curve
-        // re-enters the box, so cells geometrically inside the AABB can have Morton
-        // codes outside [morton(min-corner), morton(max-corner)].  Checking only the
-        // two diagonal corners UNDERESTIMATES the range and causes missed cells in
-        // k-NN (false negatives).  Improved conservative approximation (Luciferase-7wzml.137):
-        // check all 8 AABB corners for true min/max Morton code over the bounding box.
-        // Exhaustively verified correct at level 3; NOT a general proof for all 21 levels —
-        // Z-order interior can theoretically dip below the 8-corner min at fine levels,
-        // so residual under-inclusion risk is acknowledged for deep levels.
-        float[] xs = { min.x, max.x };
-        float[] ys = { min.y, max.y };
-        float[] zs = { min.z, max.z };
-
-        long minMortonCode = Long.MAX_VALUE;
-        long maxMortonCode = Long.MIN_VALUE;
-        for (float cx : xs) {
-            for (float cy : ys) {
-                for (float cz : zs) {
-                    long m = Constants.calculateMortonIndex(new Point3f(cx, cy, cz), storageLevel);
-                    if (m < minMortonCode) minMortonCode = m;
-                    if (m > maxMortonCode) maxMortonCode = m;
-                }
-            }
-        }
+        // A Morton code interleaves the bits of the three cell indices, so it grows with each index while the other
+        // two are held: of the codes of the cells in the box, the least is that of its min corner and the greatest
+        // that of its max corner. The range holds every cell of the box (and others between them on the curve).
+        long minMortonCode = Constants.calculateMortonIndex(min, storageLevel);
+        long maxMortonCode = Constants.calculateMortonIndex(max, storageLevel);
 
         var lowerBound = new MortonKey(minMortonCode, storageLevel);
 
-        long upperMortonCode = (maxMortonCode == Long.MAX_VALUE) ? Long.MAX_VALUE : maxMortonCode + 1;
-        var upperBound = new MortonKey(upperMortonCode, storageLevel);
+        // The upper bound is exclusive. The far corner cell of the domain has the largest code there is, so the bound
+        // after it is the first key of the next level: keys order by level before code.
+        var upperBound = maxMortonCode == Long.MAX_VALUE ? new MortonKey(0L, (byte) (storageLevel + 1))
+                                                         : new MortonKey(maxMortonCode + 1, storageLevel);
 
         return new SFCRange(lowerBound, upperBound);
     }
@@ -603,15 +585,26 @@ public final class MortonKey implements SpatialKey<MortonKey> {
     @Override
     public Iterable<SpatialKey.SFCRange<MortonKey>> sfcRangesForKNN(Point3f center, float radius,
                                                                     NavigableSet<MortonKey> indexKeys) {
-        var levels = new LinkedHashSet<Byte>();
-        for (var key : indexKeys) {
-            levels.add(key.getLevel());
-        }
+        var levels = occupiedLevels(indexKeys);
         List<SpatialKey.SFCRange<MortonKey>> ranges = new ArrayList<>(levels.size());
         for (var level : levels) {
-            var range = estimateSFCRange(center, radius, level);
+            // at least one unit: the range estimate takes no empty sphere, and a wider one still holds its cells
+            var range = estimateSFCRange(center, Math.max(radius, 1), level);
             ranges.add(new SpatialKey.SFCRange<>(range.lower(), range.upper()));
         }
         return ranges;
+    }
+
+    // Keys sort by level first: one jump per level, whatever the number of keys
+    private static List<Byte> occupiedLevels(NavigableSet<MortonKey> keys) {
+        var levels = new ArrayList<Byte>();
+        var key = keys.isEmpty() ? null : keys.first();
+        while (key != null) {
+            var level = key.getLevel();
+            levels.add(level);
+            key = level >= Constants.getMaxRefinementLevel() ? null
+                                                             : keys.ceiling(new MortonKey(0L, (byte) (level + 1)));
+        }
+        return levels;
     }
 }

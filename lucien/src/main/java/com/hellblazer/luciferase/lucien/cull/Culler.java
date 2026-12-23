@@ -36,6 +36,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -93,6 +94,14 @@ implements FrustumCullProvider<Key, ID, Content> {
         try {
             var visibleEntities = new ArrayList<ID>();
             var visitedEntities = new HashSet<ID>();
+            java.util.function.Consumer<ID> test = entityId -> {
+                if (visitedEntities.add(entityId)) {
+                    var entityPos = callback.getCachedEntityPosition(entityId);
+                    if (entityPos != null && frustum.containsPoint(entityPos)) {
+                        visibleEntities.add(entityId);
+                    }
+                }
+            };
             core.spatialIndex().forEach((nodeIndex, node) -> {
                 if (node == null || node.isEmpty()) {
                     return;
@@ -100,15 +109,9 @@ implements FrustumCullProvider<Key, ID, Content> {
                 if (!callback.doesFrustumIntersectNode(nodeIndex, frustum)) {
                     return;
                 }
-                for (ID entityId : node.getEntityIds()) {
-                    if (visitedEntities.add(entityId)) {
-                        var entityPos = callback.getCachedEntityPosition(entityId);
-                        if (entityPos != null && frustum.containsPoint(entityPos)) {
-                            visibleEntities.add(entityId);
-                        }
-                    }
-                }
+                node.getEntityIds().forEach(test);
             });
+            core.entityManager().entitiesAwayFromNodes().forEach(test);
             return visibleEntities;
         } finally {
             core.lock().readLock().unlock();
@@ -127,6 +130,22 @@ implements FrustumCullProvider<Key, ID, Content> {
             var intersections = ObjectPools.<FrustumIntersection<ID, Content>>borrowArrayList();
             var visitedEntities = ObjectPools.<ID>borrowHashSet();
             try {
+                java.util.function.Consumer<ID> test = entityId -> {
+                    if (!visitedEntities.add(entityId)) {
+                        return;
+                    }
+                    var content = core.entityManager().getEntityContent(entityId);
+                    if (content == null) {
+                        return;
+                    }
+                    var entityPos = callback.getCachedEntityPosition(entityId);
+                    var bounds = callback.getCachedEntityBounds(entityId);
+                    var intersection = calculateFrustumEntityIntersection(frustum, cameraPosition, entityId, content,
+                                                                          entityPos, bounds);
+                    if (intersection != null && intersection.isVisible()) {
+                        intersections.add(intersection);
+                    }
+                };
                 callback.getFrustumTraversalOrder(frustum, cameraPosition).forEach(nodeIndex -> {
                     var node = core.spatialIndex().get(nodeIndex);
                     if (node == null || node.isEmpty()) {
@@ -135,23 +154,10 @@ implements FrustumCullProvider<Key, ID, Content> {
                     if (!frustumAdmitsNode(nodeIndex, node.getEntityIds(), frustum)) {
                         return;
                     }
-                    for (ID entityId : node.getEntityIds()) {
-                        if (!visitedEntities.add(entityId)) {
-                            continue;
-                        }
-                        var content = core.entityManager().getEntityContent(entityId);
-                        if (content == null) {
-                            continue;
-                        }
-                        var entityPos = callback.getCachedEntityPosition(entityId);
-                        var bounds = callback.getCachedEntityBounds(entityId);
-                        var intersection = calculateFrustumEntityIntersection(frustum, cameraPosition, entityId,
-                                                                              content, entityPos, bounds);
-                        if (intersection != null && intersection.isVisible()) {
-                            intersections.add(intersection);
-                        }
-                    }
+                    node.getEntityIds().forEach(test);
                 });
+                // Entities a direct write moved are not in the nodes around their positions
+                core.entityManager().entitiesAwayFromNodes().forEach(test);
                 Collections.sort(intersections);
                 return new ArrayList<>(intersections);
             } finally {
@@ -210,6 +216,22 @@ implements FrustumCullProvider<Key, ID, Content> {
         core.lock().readLock().lock();
         try {
             var intersections = new ArrayList<PlaneIntersection<ID, Content>>();
+            // Entities a direct write moved are not in the nodes around their positions: the walk leaves them to be
+            // tested one by one
+            var away = core.entityManager().entitiesAwayFromNodes();
+            java.util.function.Consumer<ID> test = entityId -> {
+                var content = core.entityManager().getEntityContent(entityId);
+                if (content == null) {
+                    return;
+                }
+                var entityPos = callback.getCachedEntityPosition(entityId);
+                var bounds = core.entityManager().getEntityBounds(entityId);
+                var intersection = calculatePlaneEntityIntersection(plane, entityId, content, entityPos, bounds,
+                                                                    tolerance);
+                if (intersection != null) {
+                    intersections.add(intersection);
+                }
+            };
             callback.getPlaneTraversalOrder(plane).forEach(nodeIndex -> {
                 var node = core.spatialIndex().get(nodeIndex);
                 if (node == null || node.isEmpty()) {
@@ -219,19 +241,12 @@ implements FrustumCullProvider<Key, ID, Content> {
                     return;
                 }
                 for (ID entityId : node.getEntityIds()) {
-                    var content = core.entityManager().getEntityContent(entityId);
-                    if (content == null) {
-                        continue;
-                    }
-                    var entityPos = callback.getCachedEntityPosition(entityId);
-                    var bounds = core.entityManager().getEntityBounds(entityId);
-                    var intersection = calculatePlaneEntityIntersection(plane, entityId, content, entityPos, bounds,
-                                                                        tolerance);
-                    if (intersection != null) {
-                        intersections.add(intersection);
+                    if (!away.contains(entityId)) {
+                        test.accept(entityId);
                     }
                 }
             });
+            away.forEach(test);
             Collections.sort(intersections);
             return intersections;
         } finally {
@@ -273,6 +288,26 @@ implements FrustumCullProvider<Key, ID, Content> {
         try {
             var intersections = new ArrayList<RayIntersection<ID, Content>>();
             var visitedEntities = new HashSet<ID>();
+            java.util.function.Consumer<ID> test = entityId -> {
+                if (!visitedEntities.add(entityId)) {
+                    return;
+                }
+                var entityPos = callback.getCachedEntityPosition(entityId);
+                if (entityPos == null) {
+                    return;
+                }
+                var distance = getRayEntityDistance(ray, entityId, entityPos);
+                if (distance >= 0 && ray.isWithinDistance(distance)) {
+                    var content = core.entityManager().getEntityContent(entityId);
+                    var bounds = callback.getCachedEntityBounds(entityId);
+                    var intersectionPoint = ray.pointAt(distance);
+                    var normal = new Vector3f();
+                    normal.sub(ray.origin(), intersectionPoint);
+                    normal.normalize();
+                    intersections.add(
+                    new RayIntersection<>(entityId, content, distance, intersectionPoint, normal, bounds));
+                }
+            };
             callback.getRayTraversalOrder(ray).forEach(nodeIndex -> {
                 var node = core.spatialIndex().get(nodeIndex);
                 if (node == null || node.isEmpty()) {
@@ -281,27 +316,10 @@ implements FrustumCullProvider<Key, ID, Content> {
                 if (!callback.doesRayIntersectNode(nodeIndex, ray)) {
                     return;
                 }
-                for (ID entityId : node.getEntityIds()) {
-                    if (!visitedEntities.add(entityId)) {
-                        continue;
-                    }
-                    var entityPos = callback.getCachedEntityPosition(entityId);
-                    if (entityPos == null) {
-                        continue;
-                    }
-                    var distance = getRayEntityDistance(ray, entityId, entityPos);
-                    if (distance >= 0 && ray.isWithinDistance(distance)) {
-                        var content = core.entityManager().getEntityContent(entityId);
-                        var bounds = callback.getCachedEntityBounds(entityId);
-                        var intersectionPoint = ray.pointAt(distance);
-                        var normal = new Vector3f();
-                        normal.sub(ray.origin(), intersectionPoint);
-                        normal.normalize();
-                        intersections.add(
-                        new RayIntersection<>(entityId, content, distance, intersectionPoint, normal, bounds));
-                    }
-                }
+                node.getEntityIds().forEach(test);
             });
+            // Entities a direct write moved are not in the nodes around their positions
+            core.entityManager().entitiesAwayFromNodes().forEach(test);
             // Spanning sweep — spanning entities can live in nodes outside the ray's path but still have bounds the
             // ray hits. Verbatim preservation from the pre-extraction façade.
             if (callback.isSpanningEnabled()) {
@@ -360,25 +378,14 @@ implements FrustumCullProvider<Key, ID, Content> {
                     continue;
                 }
                 for (ID entityId : node.getEntityIds()) {
-                    if (!visitedEntities.add(entityId)) {
-                        continue;
-                    }
-                    var entityPos = callback.getCachedEntityPosition(entityId);
-                    if (entityPos == null) {
-                        continue;
-                    }
-                    var distance = getRayEntityDistance(ray, entityId, entityPos);
-                    if (distance >= 0 && distance < closestDistance && ray.isWithinDistance(distance)) {
-                        var content = core.entityManager().getEntityContent(entityId);
-                        var bounds = callback.getCachedEntityBounds(entityId);
-                        var intersectionPoint = ray.pointAt(distance);
-                        var normal = new Vector3f();
-                        normal.sub(ray.origin(), intersectionPoint);
-                        normal.normalize();
-                        closest = new RayIntersection<>(entityId, content, distance, intersectionPoint, normal, bounds);
-                        closestDistance = distance;
-                    }
+                    closest = nearer(ray, entityId, visitedEntities, closest);
+                    closestDistance = closest == null ? Float.MAX_VALUE : closest.distance();
                 }
+            }
+            // Entities a direct write moved are not in the nodes around their positions
+            for (ID entityId : core.entityManager().entitiesAwayFromNodes()) {
+                closest = nearer(ray, entityId, visitedEntities, closest);
+                closestDistance = closest == null ? Float.MAX_VALUE : closest.distance();
             }
             // Spanning sweep (mirrors rayIntersectAll). Verbatim preservation.
             if (callback.isSpanningEnabled()) {
@@ -415,6 +422,30 @@ implements FrustumCullProvider<Key, ID, Content> {
         }
     }
 
+    /** The nearer of {@code closest} and the hit of the ray on the entity's position, if it has not been tried yet. */
+    private RayIntersection<ID, Content> nearer(Ray3D ray, ID entityId, Set<ID> visitedEntities,
+                                                RayIntersection<ID, Content> closest) {
+        if (!visitedEntities.add(entityId)) {
+            return closest;
+        }
+        var entityPos = callback.getCachedEntityPosition(entityId);
+        if (entityPos == null) {
+            return closest;
+        }
+        var distance = getRayEntityDistance(ray, entityId, entityPos);
+        if (distance < 0 || distance >= (closest == null ? Float.MAX_VALUE : closest.distance())
+        || !ray.isWithinDistance(distance)) {
+            return closest;
+        }
+        var content = core.entityManager().getEntityContent(entityId);
+        var bounds = callback.getCachedEntityBounds(entityId);
+        var intersectionPoint = ray.pointAt(distance);
+        var normal = new Vector3f();
+        normal.sub(ray.origin(), intersectionPoint);
+        normal.normalize();
+        return new RayIntersection<>(entityId, content, distance, intersectionPoint, normal, bounds);
+    }
+
     /** Find all entities the ray intersects within {@code maxDistance}, sorted by ray-distance. */
     public List<RayIntersection<ID, Content>> rayIntersectWithin(Ray3D ray, float maxDistance) {
         if (maxDistance <= 0) {
@@ -425,6 +456,26 @@ implements FrustumCullProvider<Key, ID, Content> {
         try {
             var intersections = new ArrayList<RayIntersection<ID, Content>>();
             var visitedEntities = new HashSet<ID>();
+            java.util.function.Consumer<ID> test = entityId -> {
+                if (!visitedEntities.add(entityId)) {
+                    return;
+                }
+                var entityPos = callback.getCachedEntityPosition(entityId);
+                if (entityPos == null) {
+                    return;
+                }
+                float distance = getRayEntityDistance(boundedRay, entityId, entityPos);
+                if (distance >= 0 && distance <= maxDistance) {
+                    var content = core.entityManager().getEntityContent(entityId);
+                    var bounds = callback.getCachedEntityBounds(entityId);
+                    var intersectionPoint = boundedRay.pointAt(distance);
+                    var normal = new Vector3f();
+                    normal.sub(boundedRay.origin(), intersectionPoint);
+                    normal.normalize();
+                    intersections.add(
+                    new RayIntersection<>(entityId, content, distance, intersectionPoint, normal, bounds));
+                }
+            };
             callback.getRayTraversalOrder(boundedRay).forEach(nodeIndex -> {
                 float nodeDistance = callback.getRayNodeIntersectionDistance(nodeIndex, boundedRay);
                 if (nodeDistance > maxDistance) {
@@ -437,27 +488,10 @@ implements FrustumCullProvider<Key, ID, Content> {
                 if (!callback.doesRayIntersectNode(nodeIndex, boundedRay)) {
                     return;
                 }
-                for (ID entityId : node.getEntityIds()) {
-                    if (!visitedEntities.add(entityId)) {
-                        continue;
-                    }
-                    var entityPos = callback.getCachedEntityPosition(entityId);
-                    if (entityPos == null) {
-                        continue;
-                    }
-                    float distance = getRayEntityDistance(boundedRay, entityId, entityPos);
-                    if (distance >= 0 && distance <= maxDistance) {
-                        var content = core.entityManager().getEntityContent(entityId);
-                        var bounds = callback.getCachedEntityBounds(entityId);
-                        var intersectionPoint = boundedRay.pointAt(distance);
-                        var normal = new Vector3f();
-                        normal.sub(boundedRay.origin(), intersectionPoint);
-                        normal.normalize();
-                        intersections.add(
-                        new RayIntersection<>(entityId, content, distance, intersectionPoint, normal, bounds));
-                    }
-                }
+                node.getEntityIds().forEach(test);
             });
+            // Entities a direct write moved are not in the nodes around their positions
+            core.entityManager().entitiesAwayFromNodes().forEach(test);
             // Spanning sweep within the bounded distance (mirrors rayIntersectAll). Verbatim preservation.
             if (callback.isSpanningEnabled()) {
                 for (var entry : core.spatialIndex().entrySet()) {

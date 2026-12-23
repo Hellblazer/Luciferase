@@ -130,7 +130,7 @@ implements SpatialIndex<Key, ID, Content>,
     protected       SubdivisionStrategy<Key, ID, Content>            subdivisionStrategy;
     protected       StackBasedTreeBuilder<Key, ID, Content>          treeBuilder;
     
-    // k-NN caching (Phase 2 design target: 20-30× speedup for cached hits; see KNNCacheBenchmarkTest, not a measured result)
+    // k-NN answers by exact query, emptied by every change the entity manager counts
     private final   java.util.concurrent.atomic.AtomicLong           spatialVersion = new java.util.concurrent.atomic.AtomicLong(0);
     private final   com.hellblazer.luciferase.lucien.cache.KNNCache<Key, ID> knnCache;
     // RDR-008: shared storage+concurrency nucleus handed to feature-object collaborators. Additive view over the six
@@ -203,7 +203,19 @@ implements SpatialIndex<Key, ID, Content>,
         this.subdivisionStrategy = createDefaultSubdivisionStrategy();
         this.treeBuilder = new StackBasedTreeBuilder<>(StackBasedTreeBuilder.defaultConfig(), indexClock);
         this.entityCache = new EntityCache<>(10000); // Cache up to 10k entities
-        this.knnCache = new com.hellblazer.luciferase.lucien.cache.KNNCache<>(); // k-NN result caching
+        this.knnCache = new com.hellblazer.luciferase.lucien.cache.KNNCache<>(
+        point -> calculateSpatialIndex(point, (byte) 15)); // k-NN result caching
+        // Whichever way an entity changes, directly through getEntityManager() included, what is cached of it goes
+        var positions = this.entityCache;
+        var answers = this.knnCache;
+        this.entityManager.addChangeListener(id -> {
+            if (id == null) {
+                positions.clear();
+            } else {
+                positions.remove(id);
+            }
+            answers.invalidateAll();
+        });
         // RDR-008 P0+P6: wrap the now-initialized seven-field nucleus (six immutable + the mutable
         // lockingStrategy) in a single shared view for feature-object collaborators. The initial locking strategy
         // is constructed inline; configureFineGrainedLocking later mutates the volatile field inside core.
@@ -315,6 +327,7 @@ implements SpatialIndex<Key, ID, Content>,
                 spatialIndex.clear();
                 // spatialIndex.clear() is handled above
                 entityManager.clear();
+                entityCache.clear();
             }
 
             // Build tree (RDR-008 P6 follow-up Luciferase-ts8: builder takes StackBuilderHost, not the concrete
@@ -469,6 +482,9 @@ implements SpatialIndex<Key, ID, Content>,
                     uniqueEntities.addAll(entry.getValue().getEntityIds());
                 }
             });
+
+            // An entity a direct write moved is not in the nodes around its position; the filter below reads where it is
+            uniqueEntities.addAll(entityManager.entitiesAwayFromNodes());
 
             // IMPORTANT: For spanning entities, we also need to check ALL entities that have bounds
             // This is because a spanning entity might be stored in nodes outside the query region
@@ -957,7 +973,10 @@ implements SpatialIndex<Key, ID, Content>,
         return entityLifecycle.insertBatch(positions, contents, level);
     }
 
-    /** Parallel bulk insert. RDR-008 P6: delegates to {@code EntityLifecycleManager}. */
+    /**
+     * Parallel bulk insert. RDR-008 P6: delegates to {@code EntityLifecycleManager}. The result's ids are in the order
+     * of the input, with {@code null} for an input that was not inserted.
+     */
     public ParallelBulkOperations.ParallelOperationResult<ID> insertBatchParallel(List<Point3f> positions,
                                                                                   List<Content> contents, byte level)
     throws InterruptedException {
@@ -984,8 +1003,8 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * Find k nearest neighbors to a query point using spatial locality optimization.
-     * <p>RDR-008 P3: delegates to {@link KnnSearcher}; the cluster (cache, version pinning, SFC range pruning,
-     * expanding-radius fallback, full-domain sweep, legacy BFS fallback) lives there.
+     * <p>RDR-008 P3: delegates to {@link KnnSearcher}; the cluster (cache, version check, SFC ranges, nearest cells)
+     * lives there.
      * <p>Luciferase-us4zr: held under the global read lock. {@link KnnSearcher} traverses the index via the
      * fine-grained per-node locking strategy, which is independent of this {@code lock}; all write paths (single
      * insert/remove and batch) take {@code lock.writeLock()}, so without this outer read guard a concurrent kNN
@@ -2074,6 +2093,11 @@ implements SpatialIndex<Key, ID, Content>,
         public byte maxDepth() {
             return AbstractSpatialIndex.this.maxDepth;
         }
+
+        @Override
+        public Spatial getKnnCellBounds(Key nodeIndex) {
+            return AbstractSpatialIndex.this.getKnnCellBounds(nodeIndex);
+        }
     }
 
     /**
@@ -2215,21 +2239,8 @@ implements SpatialIndex<Key, ID, Content>,
     protected abstract float getCellSizeAtLevel(byte level);
 
     /**
-     * Whether {@code kNearestNeighbors} must perform a final full-domain sweep when the
-     * expanding-radius fallback leaves it short of {@code k}.
-     *
-     * <p>Default {@code false}: the integer-coordinate indices (Octree, Tetree, SFCArrayIndex) reach
-     * completeness through their dedicated SFC range-pruning path ({@code performKNNSFCRangePruning}
-     * and its Morton/Tetree variants), which derives the Morton/TM interval of an AABB covering the
-     * whole {@code maxDistance} sphere and so already sees every in-range neighbor — the
-     * expanding-radius search is only a fallback there, not the guarantee. A domain-spanning sweep
-     * for them would be redundant, and worse: a large/unbounded search box drives their
-     * {@code findNodesIntersectingBounds} (LITMAX/BIGMIN interval walk) non-terminating. Indices whose
-     * coordinate space defeats the incremental expansion AND lack a fractional SFC-range path (e.g.
-     * Prism's normalized [0,1) coordinates route to the generic BFS + expanding-radius fallback, and
-     * a sub-unit initial radius cannot span the world within the cap) override this to {@code true};
-     * their {@code findNodesIntersectingBounds} is an O(n) scan, so the sweep is cheap and bounded.
-     * (Luciferase-h65)</p>
+     * Not consulted by {@code kNearestNeighbors}: its search covers every node within {@code maxDistance}, from SFC
+     * ranges or by scanning every node, so there is no partial search for a sweep to complete.
      */
     protected boolean knnRequiresFullDomainSweep() {
         return false;
@@ -2335,6 +2346,11 @@ implements SpatialIndex<Key, ID, Content>,
      * @return stream of node indices ordered by distance from camera
      */
     protected abstract Stream<Key> getFrustumTraversalOrder(Frustum3D frustum, Point3f cameraPosition);
+
+    /** The box k-NN may prune the node by, {@code null} for none: see {@code KnnGeometry#getKnnCellBounds}. */
+    protected Spatial getKnnCellBounds(Key nodeIndex) {
+        return getNodeBounds(nodeIndex);
+    }
 
     /**
      * Get the spatial bounds of a node
@@ -2671,7 +2687,24 @@ implements SpatialIndex<Key, ID, Content>,
         return entityManager.generateEntityId();
     }
 
-    // Accessible to sub-packages (e.g. lucien.octree.OctreeBalancer) and tests
+    /**
+     * The manager of this index's entities, for sub-packages (e.g. {@code octree.OctreeBalancer}) and tests.
+     * <p>
+     * A write through it does not move the entity between nodes. After a direct {@code updateEntityPosition} the queries
+     * that read positions give answers for the new one, testing each such entity on its own: k-NN, the entity range
+     * queries, ray, frustum, plane and collision queries. The queries that answer from node membership still see the
+     * old place: {@code lookup}, the node queries ({@code bounding}, {@code boundedBy}), neighbor searches, visitors and
+     * the Prism region and layer searches.
+     * <p>
+     * An entity so moved stays marked until the index files it again ({@code updateEntity} or an insert under its id)
+     * or it is removed; writing it where it was does not unmark it. Every marked id is paid for on each query: k-NN
+     * measures its distance (once per computed answer), the range, ray, frustum and plane queries each test it,
+     * {@code findCollisions} of one entity checks it against it (and against every entity if the one asked for is a
+     * marked point), {@code findCollisionsInRegion} tests whether it is in the region and pairs those that are, and
+     * {@code findAllCollisions} checks each marked point against every entity, so its cost is the marked points times
+     * the entities. Move through the index. Writes to an {@code Entity} object are not seen at all, and a direct
+     * {@code removeEntity} leaves the id in its nodes.
+     */
     public EntityManager<Key, ID, Content> getEntityManager() {
         return entityManager;
     }
@@ -2698,10 +2731,11 @@ implements SpatialIndex<Key, ID, Content>,
     private EntityBounds getCachedEntityBounds(ID entityId) {
         var bounds = entityCache.getBounds(entityId);
         if (bounds == null) {
+            var readAt = entityManager.modificationCount();
             bounds = entityManager.getEntityBounds(entityId);
             if (bounds != null) {
                 var position = entityManager.getEntityPosition(entityId);
-                entityCache.put(entityId, position, bounds);
+                entityCache.putUnlessChanged(entityId, position, bounds, entityManager::modificationCount, readAt);
             }
         }
         return bounds;
@@ -2713,10 +2747,11 @@ implements SpatialIndex<Key, ID, Content>,
     private Point3f getCachedEntityPosition(ID entityId) {
         var position = entityCache.getPosition(entityId);
         if (position == null) {
+            var readAt = entityManager.modificationCount();
             position = entityManager.getEntityPosition(entityId);
             if (position != null) {
                 var bounds = entityManager.getEntityBounds(entityId);
-                entityCache.put(entityId, position, bounds);
+                entityCache.putUnlessChanged(entityId, position, bounds, entityManager::modificationCount, readAt);
             }
         }
         return position;

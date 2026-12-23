@@ -139,6 +139,12 @@ reads off this comparison directly.
 
 ## simulation-von-aoi-tetree-2026-05.json
 
+**2026-12-22: throughout this section, the `findKNearest` rows, the thresholds that rest on them, and the statement that the cache-hit latency is
+real for production VoN are invalid.** The k-NN cache then keyed answers by the level-15 cell of the query point, so a
+query was answered with the neighbours of whichever point in that cell had been computed first. It now keys on the exact
+point, and a hit needs that exact point again with no write in between. Nothing here has been re-measured.
+`SpatialNeighborIndex.findKNearest` has used a linear scan since RDR-003's Phase 0 Step 5.
+
 **Scope**: RDR-003 Phase 0 Step 3 (bead `Luciferase-sc4`).
 
 **What's measured**: Same parameter matrix and methods as the baseline above,
@@ -254,6 +260,8 @@ The k-NN cache (`AbstractSpatialIndex.java:1429-1438`) keys queries at level 15
 cycles 128 query centers across `QUERY_CENTER_COUNT=128` → mean cache reuse ≈ 2×.
 After warmup every measurement iteration hits the cache. The 0.55 μs measurement
 is the cache lookup latency, not the cost of a cold k-NN computation.
+
+(2026-12-22: the next sentences are wrong. What that latency delivered was another point's answer.)
 
 This is REAL for production VoN: at 60 Hz tick and bubble speed << 64 units/tick,
 consecutive AoI queries from the same bubble stay in the same level-15 cell, and
