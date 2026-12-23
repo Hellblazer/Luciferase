@@ -548,13 +548,14 @@ For each entity that was ever moved, the map holds the owning node, the bubble,
 the version, the node that created it, and the last snapshot from the log. For
 an entity that was removed it holds a *tombstone*: the identifier, the version,
 the creator and the height of the block with the removal. For each node it holds
-the current run, which batches of that run have been applied and their `seen`,
-and the runs that are closed. Applying a batch follows fixed rules:
+the current run, the padding mark from the batch 0 of that run, which batches of
+the run have been applied and their `seen`, and the runs that are closed.
+Applying a batch follows fixed rules:
 
 1. If the batch was applied before, or its run is closed, ignore it. If it opens
-   a run, close the node's current run and make this one current. Any other
-   batch counts only if its run is the current one. Then apply its placement
-   entries, by the rules under "The placement map".
+   a run, close the node's current run, make this one current and record its
+   padding mark. Any other batch counts only if its run is the current one. Then
+   apply its placement entries, by the rules under "The placement map".
 2. For each move, compare the version with the map. An entity that is not in
    the map has version 0 and belongs to the node that created it. That is the
    source of its first move, and the new entry records it as the creator. If the
@@ -653,6 +654,11 @@ it counts padding members like any other.
   the log and ignores every later one. A node then builds the bubbles that are
   placed on it, with the identifiers from the entries, because
   `TetreeBubbleGrid` gives each new bubble a random one (`:178`, `:421`).
+- *Check.* The seed leaves out padding members by the deployment's list, and the
+  mark in the map shows what each node says of itself. The two are compared when
+  a seed is applied and when a batch 0 is, since either can come first. If a
+  bubble is placed on a node with the mark, every node reports it and no node
+  runs the bubble. The deployment corrects its list and starts again.
 - *Change.* A view change does nothing to the map. The only change that this
   RDR makes is the one in an operator's reassignment, where the entry also holds
   the lost node and its `source_run`. It is skipped if that run has changed, if
@@ -683,6 +689,19 @@ local, and it gives the guarantee that matters:
   batches holds a move or a removal of the entity at its current version; and
   only if the placement map gives the entity's bubble to this node.**
 
+The second and third conditions apply in a world with a log. In one without,
+nothing is transferred, and a node runs the entities of the bubbles that its
+configuration gives it (see "Fewer than four nodes").
+
+The *entity's bubble* in the third condition is the placement entry whose cell
+covers the cell of the bubble that holds the entity. The entity's own position
+does not count. An entity that has left its cell and is not proposed, because of
+back-pressure, too few members or an absent target, goes on running. The bubbles
+that a split makes lie inside the cell of the entry and resolve to it, and so
+does the parent that a collapse puts back. A collapse stops at the cell of an
+entry, as the demo's stops at its base cells
+(`viz/PredatorPreyGridSimulation.java:743`).
+
 *Run* means that the node computes behaviour, moves the entity, or lets
 anything act on it. The source stops running the entity before it submits. The
 target starts after the block that decides. No node runs it in between, so no
@@ -691,7 +710,13 @@ fails in one case, when an operator reassigns the entities of a node that is cut
 off and still running; see "Reassigning a lost node's entities".
 
 A node that owns an entity whose bubble is placed on another node keeps it
-frozen and proposes it to that node. This happens after a reassignment only.
+frozen and proposes it to that node. The entity is *frozen for placement*. This
+happens after a reassignment only. A node that comes back after one may host no
+bubble that could hold the entity. It keeps such entities in a list of its own,
+built from the snapshots in the map, and proposes them from there. The target
+bubble is the entry that the ownership map names for the entity or, if it never
+moved, the entry that covers the bubble that held it; the target node is the one
+on which that entry is placed.
 
 #### The entity between proposal and decision
 
@@ -808,18 +833,20 @@ splits and merges in a cluster to their own RDR.
 #### Per tick: batching and back-pressure
 
 - A node submits at most one batch per tick, at the end of the apply phase. A
-  tick without crossings and removals submits nothing, unless a tombstone waits
-  for the node (rule 5).
+  tick without crossings and removals submits nothing, with two exceptions: a
+  tombstone waits for the node (rule 5), or the node has an entity that is
+  frozen for placement and in no undecided batch.
 - With a decision at 40 to 140 ticks, a node with crossings in every tick has
-  that many batches undecided. A limit on undecided batches, set from the
-  phase 1 measurement, keeps this bounded. At the limit a node stops proposing.
-  Its entities keep running at the source outside their cell and enter a later
-  batch. RDR-024 allows for that with the *leaf slack*, the largest distance of
-  an owned entity from its leaf, while the slack is small. Once sensing radius
-  and slack together reach the clearance of a leaf (its cube edge divided by the
-  square root of 3), bubbles whose leaves do not touch can miss each other's
-  entities. The simulation counts that case (bead `Luciferase-dfwrc`) and does
-  not refuse it.
+  that many batches undecided. A limit on undecided batches, set from the phase
+  1 measurement, keeps this bounded. At the limit a node stops proposing.
+  Entities that have crossed keep running at the source outside their cell and
+  enter a later batch. RDR-024 allows for that with the *leaf slack*, the
+  largest distance of an owned entity from its leaf, while the slack is small.
+  Once sensing radius and slack together reach the clearance of a leaf (its cube
+  edge divided by the square root of 3), bubbles whose leaves do not touch can
+  miss each other's entities. The simulation counts that case (bead
+  `Luciferase-dfwrc`) and does not refuse it. Entities frozen for placement stay
+  frozen at the limit and go into the first batch that is made after it.
 - An entity whose crossing would only just count is not proposed: it has to be
   a small distance beyond the face. Otherwise an entity that hovers at a face
   pauses again and again.
@@ -835,9 +862,12 @@ harmless. The entities stay frozen: a timer never gives an entity back, because
 the first submission may still be decided.
 
 The source can change its mind through the log. If the target leaves the view
-while the batch is undecided, the source submits a second batch that moves the
-same entities, at the same version, to itself. Whichever batch comes first
-takes the version, and the moves of the other are skipped.
+while the batch is undecided, the source submits a *withdrawal*: a second batch
+that moves the same entities, at the same version, to itself. Its target bubble
+is the placement entry that covers the bubble holding the entity, which the
+source hosts. If that entry has been placed on another node in the meantime, the
+entity is proposed to that node instead. Whichever batch comes first takes the
+version, and the moves of the other are skipped.
 
 #### View changes
 
@@ -994,16 +1024,24 @@ demo and most tests, which keep their in-process movers.
 
 Two or three nodes cannot form a committee. The path refuses to transfer in such
 a cluster (D9): entities stay at their source beyond their cell, and the refusal
-is counted. A cluster that never had four members has no log and so no placement
-map; its nodes take their bubbles from their own configuration, as the two
-processes of `examples/TwoNodeExample.java` do now. No other way of deciding is
-offered, since that would be the second path D1 rules out. The leaf slack
-described above then grows as far as entities wander, so such a cluster suits
-only a world whose entities stay near their nodes. The check reads the current
-Fireflies view, and it applies to a larger cluster that shrinks below four as
-well. It stops new moves to another node. A node still submits an undecided
-batch again, and still submits a withdrawal or a removal, in case the log
-decides them.
+is counted. A cluster that starts with fewer than four members runs without a
+log and so has no placement map; its nodes take their bubbles from their own
+configuration, as the two processes of `examples/TwoNodeExample.java` do now. No
+other way of deciding is offered, since that would be the second path D1 rules
+out. The leaf slack described above then grows as far as entities wander, so
+such a cluster suits only a world whose entities stay near their nodes. The
+check reads the current Fireflies view, and it applies to a larger cluster that
+shrinks below four as well. It stops new moves to another node. A node still
+submits an undecided batch again, and still submits a withdrawal or a removal,
+in case the log decides them.
+
+A world is started with a log or without one, and stays that way. When a fourth
+member joins a cluster that runs without a log, transfers stay refused. A log
+begun there would need a seed that places every bubble on the node that already
+hosts it, and no node can write one: each knows only the bubbles of its own
+configuration. The entities of such a world also have identifiers that can
+repeat (see "Entity identifiers"). To get transfers, the cluster is stopped and
+started as a new world with four members or more.
 
 A deployment that needs transfers on fewer than four machines can add padding
 members, which host no bubbles, on any of the machines. That is a choice at
@@ -1342,8 +1380,9 @@ reading of phase 1's results.
 Two source nodes and one target, each with its own store and map, share a
 scripted log in one process. The test chooses the order of batches, repeats
 them, loses submissions, delays any node's view of the log and restarts any
-node. After every step at most one node runs the entity, and at the end every
-map is equal and every entity is run by its owner or reported.
+node. After every step at most one node runs the entity. At the end every map is
+equal and every entity in it is run by its owner or reported. An entity that
+never moved and whose node was restarted is gone (D6).
 
 ### Phase 0: The real view identifier
 
@@ -1481,11 +1520,15 @@ Invariants, stated so that a test can check them after every step:
 
 - **I1**: at most one node runs an entity. The one exception is a reassignment
   while the lost node still runs (D10).
-- **I2**: an entity that was not removed is run by one node, or frozen at the
-  owner by an undecided batch, or owned in the map by a node that has not
-  caught up or is absent, with its snapshot in the map.
-- **I3**: once nodes run and the log accepts submissions, every batch is applied
-  or belongs to a closed run, and no entity stays frozen.
+- **I2**: an entity that is in the map and was not removed is run by one node,
+  or frozen at the owner by an undecided batch, or frozen for placement at the
+  owner without one, or owned in the map by a node that has not caught up or is
+  absent, with its snapshot in the map. An entity that is not in the map is run
+  or frozen by its creator until that node stops, and is then lost (D6) unless a
+  queued batch still moves it. A duplicate is rejected and reported.
+- **I3**: once the nodes run and the log accepts submissions, every batch is
+  applied or belongs to a closed run, and no entity stays frozen, by a batch or
+  for placement.
 - **I4**: a batch that is repeated, or comes late, changes nothing.
 - **I5**: two nodes that applied the same blocks have maps with equal bytes, and
   a map restored from a checkpoint equals one built by replay.
@@ -1559,6 +1602,18 @@ or a time.
 - **Scenario**: two nodes put different seeds into the log, and a third applies
   them late. **Verify**: every map holds the first seed, and no bubble is placed
   on a padding member.
+- **Scenario**: the seed places a bubble on a node whose batch 0 has the padding
+  mark. Both orders, and once from a checkpoint. **Verify**: every node reports
+  it and none runs the bubble.
+- **Scenario**: a bubble splits while its node holds entities inside and outside
+  the cell, one of them beyond the cell of the placement entry; then the
+  children collapse. Once with the log deciding, once with it stopped.
+  **Verify**: every entity goes on running on its node, apart from those in an
+  undecided batch, and a move from another node lands in the child that contains
+  it.
+- **Scenario**: three nodes start without a log, and a fourth joins. **Verify**:
+  each node runs the bubbles of its configuration before and after, and
+  transfers stay refused.
 - **Scenario**: members join and leave. **Verify**: the placement map does not
   change, and an entity that enters the region of an absent node stays with its
   source.
@@ -1566,8 +1621,9 @@ or a time.
   orders. **Verify**: the entity ends on the receiving node, and one node runs
   it.
 - **Scenario**: a reassignment in two batches, and the lost node comes back
-  between them. **Verify**: it runs no entity of a bubble placed elsewhere, and
-  the entities it still owns reach the receiving node.
+  between them, once with its limit on undecided batches reached. **Verify**: it
+  hosts no bubble and runs no entity of one placed elsewhere, the entities it
+  still owns reach the receiving node, and the command stops and says so.
 - **Scenario**: two nodes create an entity with the same identifier, and each
   proposes a move of it. Both orders, and with a tombstone in place of the first
   entity. **Verify**: one entity is run under that identifier, the other is not
@@ -1768,8 +1824,10 @@ The owner has not ruled on these. Accepting the RDR accepts them.
 8. The operator's entry point is an HTTP server on each node, on the loopback
    address and without a credential; reports go to the log and to that server
    (D3, D10).
-9. The node ticks all its bubbles in one tick, built in phase 3 in
-   `DistributedBubbleNode`.
+9. A world has a log from its start or not at all. A cluster that grows to four
+   members gets one by being started again as a new world (D9).
+10. The node ticks all its bubbles in one tick, built in phase 3 in
+    `DistributedBubbleNode`.
 
 ### Contradiction Check
 
