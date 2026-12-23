@@ -51,14 +51,17 @@ class CompressionMetricsCollectorTest {
 
         var summary = collector.getSummary();
         assertEquals(1, summary.totalCompressions());
-        assertTrue(summary.totalTimeMs() >= 0);
-        assertTrue(summary.averageTimeMs() >= 0);
-        assertEquals(summary.minTimeMs(), summary.maxTimeMs()); // Single compression
+        var buildMs = result.getMetadata().buildTime().toMillis();
+        assertEquals(buildMs, summary.totalTimeMs());
+        assertEquals(buildMs, summary.averageTimeMs(), 0.0);
+        assertEquals(buildMs, summary.minTimeMs());
+        assertEquals(buildMs, summary.maxTimeMs());
     }
 
     @Test
     void testRecordMultipleCompressions() throws Exception {
         var collector = new CompressionMetricsCollector();
+        var buildMs = new java.util.ArrayList<Long>();
 
         for (int i = 0; i < 5; i++) {
             var octree = createSimpleOctree();
@@ -68,14 +71,16 @@ class CompressionMetricsCollectorTest {
                 .withValidation(false)
                 .build();
             collector.recordCompression(octree, result);
+            buildMs.add(result.getMetadata().buildTime().toMillis());
         }
 
         var summary = collector.getSummary();
         assertEquals(5, summary.totalCompressions());
-        assertTrue(summary.totalTimeMs() >= 0);
-        assertTrue(summary.averageTimeMs() >= 0);
-        assertTrue(summary.minTimeMs() >= 0);
-        assertTrue(summary.maxTimeMs() >= summary.minTimeMs());
+        var total = buildMs.stream().mapToLong(Long::longValue).sum();
+        assertEquals(total, summary.totalTimeMs());
+        assertEquals(total / 5.0, summary.averageTimeMs(), 1e-9);
+        assertEquals(java.util.Collections.min(buildMs), summary.minTimeMs());
+        assertEquals(java.util.Collections.max(buildMs), summary.maxTimeMs());
     }
 
     @Test
@@ -164,6 +169,8 @@ class CompressionMetricsCollectorTest {
     void testGetAllMetrics() throws Exception {
         var collector = new CompressionMetricsCollector();
 
+        var buildTimes = new java.util.ArrayList<java.time.Duration>();
+
         for (int i = 0; i < 3; i++) {
             var octree = createSimpleOctree();
             var result = DAGBuilder.from(octree)
@@ -172,15 +179,16 @@ class CompressionMetricsCollectorTest {
                 .withValidation(false)
                 .build();
             collector.recordCompression(octree, result);
+            buildTimes.add(result.getMetadata().buildTime());
         }
 
         var allMetrics = collector.getAllMetrics();
         assertEquals(3, allMetrics.size());
+        assertEquals(buildTimes, allMetrics.stream().map(m -> m.buildTime()).toList(), "in the order recorded");
 
         // Each metric should have valid data
         for (var metric : allMetrics) {
             assertTrue(metric.sourceNodeCount() > 0);
-            assertTrue(metric.buildTime().toMillis() >= 0);
             assertNotNull(metric.strategy());
         }
     }

@@ -40,7 +40,7 @@ class LifecycleSchedulingTickRemediationWave2Test {
 
         @Override protected void doStart() throws Exception {
             enteredStart.countDown();
-            releaseStart.await(5, TimeUnit.SECONDS);
+            assertTrue(releaseStart.await(60, TimeUnit.SECONDS), "timed out");
         }
 
         @Override protected void doStop() { stopped.set(true); }
@@ -89,7 +89,7 @@ class LifecycleSchedulingTickRemediationWave2Test {
             // Rendezvous with the test thread, which then fires stop() and releases the barrier so
             // the start()-completion CAS and stop()'s CAS race.
             try {
-                raceBarrier.await(5, TimeUnit.SECONDS);
+                raceBarrier.await(60, TimeUnit.SECONDS);
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }
@@ -116,7 +116,7 @@ class LifecycleSchedulingTickRemediationWave2Test {
         var stopFuture = adapter.stop();
 
         // Release the barrier so doStart() returns and start() races to RUNNING against stop().
-        adapter.raceBarrier.await(5, TimeUnit.SECONDS);
+        adapter.raceBarrier.await(60, TimeUnit.SECONDS);
 
         startFuture.get(5, TimeUnit.SECONDS);
         stopFuture.get(5, TimeUnit.SECONDS);

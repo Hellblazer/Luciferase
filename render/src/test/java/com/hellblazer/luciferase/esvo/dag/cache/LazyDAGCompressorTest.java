@@ -115,8 +115,11 @@ class LazyDAGCompressorTest {
         var future1 = compressor.compressAsync(source1);
         var future2 = compressor.compressAsync(source2);
 
-        assertNotNull(future1.get(5, TimeUnit.SECONDS));
-        assertNotNull(future2.get(5, TimeUnit.SECONDS));
+        var result1 = assertInstanceOf(DAGOctreeData.class, future1.get(60, TimeUnit.SECONDS));
+        var result2 = assertInstanceOf(DAGOctreeData.class, future2.get(60, TimeUnit.SECONDS));
+        assertNotSame(result1, result2, "each source gets its own DAG");
+        assertEquals(1, result1.nodeCount());
+        assertEquals(1, result2.nodeCount());
     }
 
     @Test

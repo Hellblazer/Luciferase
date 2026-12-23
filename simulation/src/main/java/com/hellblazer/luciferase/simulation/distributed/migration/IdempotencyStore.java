@@ -76,15 +76,21 @@ public class IdempotencyStore {
     }
 
     /**
-     * A migration request: its future, and when it completed ({@code -1} while it runs, or before the
-     * completion has been recorded).
+     * A migration request: its future, and the time its outcome is kept from ({@code -1} until there is one to keep).
+     * That is when the outcome was recorded, which the coordinator does before it completes the future. A success that
+     * was completed and never recorded gets the time a claim or cleanup first sees it. A success is kept; a failure is
+     * kept only if a caller was told the outcome was unknown, until a repeat has read it.
      */
     private static final class RequestEntry {
         final CompletableFuture<MigrationResult> future = new CompletableFuture<>();
+        // What callers' futures are taken from while the request runs. The coordinator running it completes it with
+        // the outcome, or earlier with "unknown" if it gives up on it, so repeats at any coordinator learn that too
+        final CompletableFuture<MigrationResult> answer = new CompletableFuture<>();
         final String entityId;
         final UUID   sourceId;
         final UUID   destId;
         volatile long completedAt = -1L;
+        volatile boolean awaited;  // a caller was told the outcome is unknown and will repeat the request to learn it
 
         RequestEntry(String entityId, UUID sourceId, UUID destId) {
             this.entityId = entityId;
@@ -99,6 +105,19 @@ public class IdempotencyStore {
         boolean succeeded() {
             return future.isDone() && !future.isCompletedExceptionally() && future.join().success();
         }
+
+        /** Whether the finished request is one to keep for the time to live. */
+        boolean kept() {
+            return succeeded() || (awaited && future.isDone() && !future.isCompletedExceptionally());
+        }
+
+        /** The time the outcome is kept from, set now if it was never recorded so that it cannot live forever. */
+        long keptFrom(long now) {
+            if (completedAt < 0) {
+                completedAt = now;
+            }
+            return completedAt;
+        }
     }
 
     /**
@@ -109,6 +128,16 @@ public class IdempotencyStore {
      * @param owner  true when the caller is the first to claim the id and must run the migration
      */
     public record RequestClaim(CompletableFuture<MigrationResult> future, boolean owner) {
+    }
+
+    /**
+     * The coordinator's view of a claim or of a remembered request.
+     *
+     * @param future the request's future, as in {@link RequestClaim}: done once the outcome is recorded
+     * @param answer what callers' futures are taken from while {@code future} is not done
+     * @param owner  true when the caller must run the migration
+     */
+    record Claim(CompletableFuture<MigrationResult> future, CompletableFuture<MigrationResult> answer, boolean owner) {
     }
 
     /**
@@ -243,7 +272,9 @@ public class IdempotencyStore {
      * <p>
      * The first claim of an id owns the request and gets a future to complete. A claim of an id that is
      * running, or that succeeded less than the TTL ago, gets that request's future. A claim of an id that
-     * failed, or whose success is older than the TTL, starts a new request.
+     * failed, or whose success is older than the TTL, starts a new request. One exception: if a caller was told the
+     * outcome of a request was unknown ({@link MigrationResult#outcomeUnknown()}) and it then failed, the next claim
+     * gets that failure, and the one after it starts a new request.
      * <p>
      * An id belongs to one migration: a claim of a live id for a different entity, source or destination
      * gets an already-failed future with reason {@code REQUEST_ID_REUSED} and is not the owner, so the stored
@@ -256,45 +287,92 @@ public class IdempotencyStore {
      * @return the future, and whether the caller must run the migration
      */
     public RequestClaim claimRequest(UUID requestId, String entityId, UUID sourceId, UUID destId) {
-        var now = clock.currentTimeMillis();
-        var claim = new RequestClaim[1];
+        var claim = claim(requestId, entityId, sourceId, destId, now());
+        return new RequestClaim(claim.future(), claim.owner());
+    }
+
+    /** The store's clock: {@link CrossProcessMigration} takes a request's acceptance time from it. */
+    long now() {
+        return clock.currentTimeMillis();
+    }
+
+    /** {@link #claimRequest} at a time the caller has read from {@link #now}, with the request's answer. */
+    Claim claim(UUID requestId, String entityId, UUID sourceId, UUID destId, long now) {
+        var claim = new Claim[1];
         requests.compute(requestId, (id, existing) -> {
             if (existing != null && reusable(existing, now)) {
-                if (existing.sameMigration(entityId, sourceId, destId)) {
-                    claim[0] = new RequestClaim(existing.future, false);
-                } else {
-                    claim[0] = new RequestClaim(
-                    CompletableFuture.completedFuture(MigrationResult.failure(entityId, "REQUEST_ID_REUSED")), false);
-                }
-                return existing;
+                claim[0] = repeatOf(existing, entityId, sourceId, destId);
+                // A failure held for a repeat has now been read: forget it, so the next claim starts again
+                var read = existing.future.isDone() && !existing.succeeded()
+                           && existing.sameMigration(entityId, sourceId, destId);
+                return read ? null : existing;
             }
             var fresh = new RequestEntry(entityId, sourceId, destId);
-            claim[0] = new RequestClaim(fresh.future, true);
+            claim[0] = new Claim(fresh.future, fresh.answer, true);
             return fresh;
         });
         return claim[0];
+    }
+
+    /** What a repeat of {@code requestId} would get, claiming nothing: null if the id is not remembered. */
+    Claim remembered(UUID requestId, String entityId, UUID sourceId, UUID destId) {
+        var existing = requests.get(requestId);
+        if (existing == null || !reusable(existing, now())) {
+            return null;
+        }
+        return repeatOf(existing, entityId, sourceId, destId);
+    }
+
+    /**
+     * A caller of this request is about to be told its outcome is unknown: keep a failure until a repeat has read it,
+     * so that the repeat learns it instead of starting the move again.
+     *
+     * @return false if the request that {@code future} belongs to is no longer remembered
+     */
+    boolean holdForRepeat(UUID requestId, CompletableFuture<MigrationResult> future) {
+        var held = new boolean[1];
+        requests.computeIfPresent(requestId, (id, entry) -> {
+            if (entry.future == future) {
+                entry.awaited = true;
+                held[0] = true;
+            }
+            return entry;
+        });
+        return held[0];
+    }
+
+    private static Claim repeatOf(RequestEntry existing, String entityId, UUID sourceId, UUID destId) {
+        if (existing.sameMigration(entityId, sourceId, destId)) {
+            return new Claim(existing.future, existing.answer, false);
+        }
+        var reused = CompletableFuture.completedFuture(MigrationResult.failure(entityId, "REQUEST_ID_REUSED"));
+        return new Claim(reused, reused, false);
     }
 
     private boolean reusable(RequestEntry entry, long now) {
         if (!entry.future.isDone()) {
             return true;
         }
-        if (!entry.succeeded()) {
-            return false;
-        }
-        var completedAt = entry.completedAt;
-        return completedAt < 0 || (now - completedAt) <= ttlMs;
+        return entry.kept() && (now - entry.keptFrom(now)) <= ttlMs;
     }
 
     /**
      * Record how a claimed request ended: a success is kept for the TTL and returned to repeats of the id; a
-     * failure, or no result, is forgotten so that the id can be used again. Only the claim that {@code future}
+     * failure, or no result, is forgotten so that the id can be used again (a failure whose outcome a caller was told
+     * was unknown is first kept for one repeat to read, at most for the TTL). Only the claim that {@code future}
      * belongs to is touched: a late completion of an old claim cannot drop the entry of a newer one stored
      * under the same id.
+     * <p>
+     * Call it before completing {@code future}, so that whoever sees the future complete finds the request
+     * recorded. The time to live of a success starts at its first record; recording it again changes nothing.
+     * <p>
+     * Precondition: the attempt that owns the claim has ended. The call does not look at whether {@code future} is
+     * done, and a failure frees the id at once, so a call for an attempt that is still running would let a duplicate
+     * start a second one.
      *
      * @param requestId the id passed to {@link #claimRequest}
      * @param future    the future {@link #claimRequest} returned to the owner
-     * @param result    the result the request's future completed with, or null if it completed exceptionally
+     * @param result    the result the request's future completes with, or null if it completes exceptionally
      */
     public void completeRequest(UUID requestId, CompletableFuture<MigrationResult> future, MigrationResult result) {
         var now = clock.currentTimeMillis();
@@ -302,11 +380,13 @@ public class IdempotencyStore {
             if (entry.future != future) {
                 return entry;
             }
-            if (result != null && result.success() && entry.future.isDone()) {
-                entry.completedAt = now;
+            if (result != null && (result.success() || entry.awaited)) {
+                if (entry.completedAt < 0) {
+                    entry.completedAt = now;
+                }
                 return entry;
             }
-            return entry.future.isDone() ? null : entry;
+            return null;
         });
     }
 
@@ -364,7 +444,7 @@ public class IdempotencyStore {
      * <p>
      * Thread-safe: Concurrent iteration and removal are safe with ConcurrentHashMap.
      * <p>
-     * It also forgets the migration requests that finished: failed ones, and successes older than the TTL.
+     * It also forgets the migration requests that finished: failed ones, and outcomes kept longer than the TTL.
      * {@link CrossProcessMigration} calls it every 60 seconds (Luciferase-x42ck), so the request table is bounded
      * by the migrations of one TTL.
      */
@@ -394,7 +474,7 @@ public class IdempotencyStore {
             if (!value.future.isDone()) {
                 return false;
             }
-            return !value.succeeded() || (value.completedAt >= 0 && (currentTime - value.completedAt) > ttlMs);
+            return !value.kept() || (currentTime - value.keptFrom(currentTime)) > ttlMs;
         });
 
         if (removed > 0) {

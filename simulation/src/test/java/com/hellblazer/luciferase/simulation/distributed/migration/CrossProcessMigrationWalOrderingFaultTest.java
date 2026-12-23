@@ -130,7 +130,7 @@ class CrossProcessMigrationWalOrderingFaultTest {
         var source = new Source(sourceId, entityId);
         var dest = new Dest(destId);
 
-        var result = migration.migrate(entityId, source, dest).get(5, TimeUnit.SECONDS);
+        var result = migration.migrate(entityId, source, dest).get(60, TimeUnit.SECONDS);
 
         // Migration must fail because PREPARE could not be durably recorded.
         assertFalse(result.success(), "migration must fail when WAL PREPARE append fails");

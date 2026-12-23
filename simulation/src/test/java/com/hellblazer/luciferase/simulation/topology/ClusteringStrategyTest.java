@@ -154,7 +154,9 @@ class ClusteringStrategyTest {
         var plane = strategy.calculate(bounds, entities);
 
         // Should fall back to longest axis strategy
-        assertThat(plane).isNotNull();
+        // the longest axis of the two entities is X, split at their centre
+        assertThat(plane.axis()).isEqualTo(SplitPlane.SplitAxis.X);
+        assertThat(plane.distance()).isEqualTo(50.0f);
         // Result depends on LongestAxisStrategy behavior
     }
 
@@ -171,7 +173,11 @@ class ClusteringStrategyTest {
         var plane = strategy.calculate(bounds, entities);
 
         // Should return valid plane (either clustering or fallback)
-        assertThat(plane).isNotNull();
+        // Two-means always finds two halves in spread data; only a separation requirement they cannot meet (20% of
+        // 500 is more than the set is wide) leaves the split to the longest axis: x spans 10..90, y 10..70
+        plane = new ClusteringStrategy(3, 500.0f).calculate(bounds, entities);
+        assertThat(plane.axis()).isEqualTo(SplitPlane.SplitAxis.X);
+        assertThat(plane.distance()).isEqualTo(50.0f);
     }
 
     @Test
@@ -179,7 +185,7 @@ class ClusteringStrategyTest {
         var plane = strategy.calculate(bounds, List.of());
 
         // Should fall back and use bounds
-        assertThat(plane).isNotNull();
+        assertThat(plane).isEqualTo(SplitPlane.alongLongestAxis(bounds));
     }
 
     // ========== Diagonal Cluster Tests ==========

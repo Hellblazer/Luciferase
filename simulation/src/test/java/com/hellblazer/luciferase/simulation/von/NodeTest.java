@@ -183,11 +183,11 @@ public class NodeTest {
 
         var bounds = vonNode.bounds();
         assertNotNull(bounds, "VON node bounds should not be null");
-        assertNotNull(bounds.rootKey(), "Bounds rootKey should not be null");
-
-        // Verify TetreeKey can be obtained (routing uses this)
-        var tetreeKey = bounds.rootKey();
-        assertNotNull(tetreeKey, "TetreeKey should be available for routing");
+        assertNotNull(bounds.rootKey(), "a router needs the key");
+        // The key routes for the whole node, so the node's bounds cover every entity it holds
+        for (int i = 0; i < 100; i++) {
+            assertTrue(bounds.contains(new Point3f(10.0f + i, 10.0f + i, 10.0f)), "entity " + i);
+        }
     }
 
     /**

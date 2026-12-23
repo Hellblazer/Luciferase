@@ -89,11 +89,13 @@ class RegionStreamerTest {
             }
             """;
 
+        regionManager.updateEntity("e1", 512f, 512f, 512f, "PREY");
         streamer.onMessageInternal(ctx, registerJson);
 
         // ViewportTracker should have the viewport registered
         var visible = viewportTracker.visibleRegions("session-2");
-        assertNotNull(visible, "Should have visibility info after registration");
+        assertEquals(java.util.List.of(regionManager.regionForPosition(512f, 512f, 512f)),
+                     visible.stream().map(v -> v.regionId()).toList(), "the registered viewport sees the region ahead");
     }
 
     /**
@@ -163,6 +165,7 @@ class RegionStreamerTest {
                 }
             }
             """;
+        regionManager.updateEntity("e1", 512f, 512f, 512f, "PREY");
         streamer.onMessageInternal(ctx, registerJson);
 
         // Then update viewport
@@ -185,7 +188,11 @@ class RegionStreamerTest {
 
         // ViewportTracker should have updated viewport
         var visible = viewportTracker.visibleRegions("session-4");
-        assertNotNull(visible, "Should have visibility info after update");
+        assertEquals(1, visible.size(), "the region stays in view");
+        var bounds = regionManager.boundsForRegion(regionManager.regionForPosition(512f, 512f, 512f));
+        float dx = bounds.centerX() - 256f, dy = bounds.centerY() - 256f, dz = bounds.centerZ() - 50f;
+        assertEquals((float) Math.sqrt(dx * dx + dy * dy + dz * dz), visible.get(0).distance(), 1e-3f,
+                     "distance is measured from the updated eye");
     }
 
     /**

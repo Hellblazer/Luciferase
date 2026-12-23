@@ -372,7 +372,6 @@ class AdaptiveRegionManagerTest {
 
         // Verify queue depth is reasonable
         int queueDepth = builder.getQueueDepth();
-        assertTrue(queueDepth >= 0, "Queue depth should be non-negative");
         assertTrue(queueDepth <= 50, "Queue depth should not exceed max");
 
         // Cleanup

@@ -24,6 +24,7 @@ import com.hellblazer.luciferase.esvo.gpu.beam.StreamCPerformanceEvaluation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import com.hellblazer.luciferase.esvo.gpu.beam.BeamOptimizationGate;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -66,14 +67,15 @@ class StreamCPhase5aValidationTest {
         var rayCount = 100_000;
 
         // Run evaluation in mock mode (doesn't require GPU)
-        assertDoesNotThrow(() -> {
-            var result = evaluation.evaluate(testDAG, rayCount, true);
+        var result = evaluation.evaluate(testDAG, rayCount, true);
 
-            // Verify all metrics are collected
-            assertNotNull(result.baseline(), "Baseline metrics should be collected");
-            assertNotNull(result.optimized(), "Optimized metrics should be collected");
-            assertNotNull(result.coherence(), "Coherence metrics should be collected");
-        }, "Performance evaluation should complete successfully");
+        assertEquals(rayCount, result.baseline().rayCount());
+        assertEquals(rayCount, result.optimized().rayCount());
+        // The sampled rays met the tree: the root and at least the leaf each ray stops in
+        var coherence = result.coherence();
+        assertTrue(coherence.uniqueNodesVisited() > 1, "nodes visited: " + coherence.uniqueNodesVisited());
+        assertTrue(coherence.totalNodeVisits() > coherence.uniqueNodesVisited(),
+                   "the rays share at least the root: " + coherence.totalNodeVisits() + " visits");
     }
 
     /**
@@ -219,13 +221,16 @@ class StreamCPhase5aValidationTest {
         var coherence = result.coherence();
 
         double score = coherence.coherenceScore();
-        boolean shouldActivate = score >= 0.5;
+        // With a latency over the gate's 100us, only coherence decides
+        var gate = new BeamOptimizationGate();
+        boolean shouldActivate = gate.shouldEnableBeam(500.0, score);
 
         System.out.println("Coherence score: " + score);
         System.out.println("Batch kernel activation: " + (shouldActivate ? "YES" : "NO"));
 
-        // This validates the activation logic matches DAGOpenCLRenderer.updateCoherenceIfNeeded()
-        assertTrue(score >= 0.0 && score <= 1.0, "Coherence must be in valid range");
+        assertEquals(score >= 0.5, shouldActivate);
+        assertTrue(gate.shouldEnableBeam(500.0, 0.5), "the threshold itself enables");
+        assertFalse(gate.shouldEnableBeam(500.0, 0.4999));
     }
 
     // ==================== Helper Methods ====================

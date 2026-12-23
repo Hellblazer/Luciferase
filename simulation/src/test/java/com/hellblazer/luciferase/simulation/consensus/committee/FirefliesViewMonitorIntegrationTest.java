@@ -81,24 +81,34 @@ class FirefliesViewMonitorIntegrationTest {
         var monitor = new FirefliesViewMonitor(membershipView);
 
         // When: Multiple threads access getCurrentViewId() concurrently
-        var thread1 = new Thread(() -> {
-            for (int i = 0; i < 100; i++) {
-                assertNotNull(monitor.getCurrentViewId());
+        var failures = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        Runnable reader = () -> {
+            try {
+                for (int i = 0; i < 100; i++) {
+                    assertEquals(viewId, monitor.getCurrentViewId());
+                    reads.incrementAndGet();
+                }
+            } catch (Throwable t) {
+                failures.add(t);
             }
-        });
-        var thread2 = new Thread(() -> {
-            for (int i = 0; i < 100; i++) {
-                assertNotNull(monitor.getCurrentViewId());
-            }
-        });
+        };
+        var thread1 = new Thread(reader);
+        var thread2 = new Thread(reader);
+        thread1.start();
+        thread2.start();
 
-        // Then: No concurrent modification exceptions
-        assertDoesNotThrow(() -> {
-            thread1.start();
-            thread2.start();
-            thread1.join();
-            thread2.join();
-        });
+        // Then: every read sees the current view
+        for (var thread : new Thread[] { thread1, thread2 }) {
+            try {
+                thread.join(60_000);
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+            assertFalse(thread.isAlive(), "reader finished");
+        }
+        assertEquals(java.util.List.of(), java.util.List.copyOf(failures));
+        assertEquals(200, reads.get());
     }
 
     @Test

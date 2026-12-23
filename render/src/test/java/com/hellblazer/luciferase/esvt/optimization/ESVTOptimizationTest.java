@@ -384,7 +384,6 @@ class ESVTOptimizationTest {
         // Report should have steps
         var report = result.report();
         assertFalse(report.steps().isEmpty());
-        assertTrue(report.totalTimeMs() >= 0);
         assertEquals(1.0f, report.overallImprovement(), "no ESVT stage reports an improvement factor it did not measure");
     }
 
@@ -397,7 +396,6 @@ class ESVTOptimizationTest {
 
         assertNotNull(stats);
         assertEquals(4, stats.get("totalOptimizers"));
-        assertTrue((Float) stats.get("totalOptimizationTimeMs") >= 0);
     }
 
     @Test
@@ -418,12 +416,11 @@ class ESVTOptimizationTest {
 
         var result = profiler.profileOptimization(data, pipeline);
 
-        assertNotNull(result);
-        assertNotNull(result.getInputData());
-        assertNotNull(result.getOptimizedData());
-        assertNotNull(result.getPhaseDurations());
-        assertNotNull(result.getMetrics());
-        assertTrue(result.getTotalDurationMs() >= 0);
+        assertSame(data, result.getInputData());
+        assertEquals(data.nodeCount(), result.getOptimizedData().nodeCount());
+        assertEquals(100.0f, result.getMetrics().get("inputNodeCount"));
+        assertEquals(100.0f, result.getMetrics().get("outputNodeCount"));
+        assertEquals(pipeline.getPipelineStats().get("totalOptimizers"), result.getPhaseDurations().size());
     }
 
     @Test

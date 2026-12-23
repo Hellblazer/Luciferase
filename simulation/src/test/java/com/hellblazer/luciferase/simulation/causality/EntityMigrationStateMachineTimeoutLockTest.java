@@ -74,7 +74,7 @@ class EntityMigrationStateMachineTimeoutLockTest {
                                                 EntityMigrationStateMachine.TransitionResult result) {
                 listenerEntered.countDown();
                 try {
-                    releaseListener.await(5, TimeUnit.SECONDS);
+                    assertTrue(releaseListener.await(60, TimeUnit.SECONDS), "timed out");
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }

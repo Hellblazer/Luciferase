@@ -299,7 +299,14 @@ class GhostStateManagerNullSafetyTest {
         });
 
         // Verify ghost still exists and position is not null (null safety check)
-        var pos = manager.getGhostPosition(entityId, 2000L);
-        assertNotNull(pos, "Ghost position should not be null after update");
+        // A ghost at rest works the 10 unit error off over 30 ticks, never passing the new position
+        for (int tick = 0; tick <= 32; tick++) {
+            var expected = 10f + 10f * Math.min(tick, 30) / 30;
+            var pos = manager.getGhostPosition(entityId, 2000L);
+            assertEquals(expected, pos.x, 1e-4f);
+            assertEquals(expected, pos.y, 1e-4f);
+            assertEquals(expected, pos.z, 1e-4f);
+            manager.tick(2000L);
+        }
     }
 }

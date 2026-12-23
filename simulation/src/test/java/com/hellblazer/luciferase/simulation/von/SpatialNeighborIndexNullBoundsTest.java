@@ -17,6 +17,7 @@ import javax.vecmath.Point3f;
 import java.util.Set;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -67,7 +68,7 @@ class SpatialNeighborIndexNullBoundsTest {
         index.insert(populated);
 
         // Pre-fix: NPE on the null-bounds node. Post-fix: skipped cleanly.
-        assertDoesNotThrow(() -> index.findOverlapping(query));
+        assertEquals(java.util.Set.of(populated), index.findOverlapping(query));
     }
 
     @Test

@@ -36,9 +36,8 @@ class RetentionPolicyTest {
 
     @Test
     void testEnumValuesDefined() {
-        assertNotNull(RetentionPolicy.DISCARD);
-        assertNotNull(RetentionPolicy.RETAIN);
-        assertNotNull(RetentionPolicy.CACHE);
+        assertArrayEquals(new RetentionPolicy[] { RetentionPolicy.DISCARD, RetentionPolicy.RETAIN, RetentionPolicy.CACHE },
+                          RetentionPolicy.values());
     }
 
     @Test

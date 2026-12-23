@@ -137,8 +137,14 @@ class ESVTQualityValidatorTest {
         var data = builder.build(tetree);
         var balance = validator.analyzeBalance(data);
 
-        assertTrue(balance.avgChildrenPerNode() >= 0);
-        assertTrue(balance.branchingFactor() >= 0);
+        // Every node of a built tree is reachable, so the average is over all nodes that have children
+        var expected = java.util.Arrays.stream(data.nodes())
+                                       .filter(node -> node.getChildMask() != 0)
+                                       .mapToInt(node -> Integer.bitCount(node.getChildMask()))
+                                       .average()
+                                       .orElseThrow();
+        assertEquals(expected, balance.avgChildrenPerNode(), 1e-9);
+        assertEquals(expected, balance.branchingFactor(), 1e-9);
     }
 
     @Test

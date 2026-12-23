@@ -85,7 +85,8 @@ class RegionStreamerSlowReaderTest {
     void tearDown() throws Exception {
         draining.set(false);
         if (drainer != null) {
-            drainer.join(10_000);
+            drainer.join(60_000);
+            assertFalse(drainer.isAlive(), "thread did not finish");
         }
         if (peer != null) {
             peer.close();

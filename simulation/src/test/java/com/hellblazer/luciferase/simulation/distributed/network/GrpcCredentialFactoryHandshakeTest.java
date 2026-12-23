@@ -61,7 +61,10 @@ class GrpcCredentialFactoryHandshakeTest {
     }
 
     private static final class HealthImpl extends BubbleMigrationServiceGrpc.BubbleMigrationServiceImplBase {
+        static final java.util.concurrent.atomic.AtomicReference<String> CALLER = new java.util.concurrent.atomic.AtomicReference<>();
+
         @Override public void healthCheck(HealthCheckRequest req, StreamObserver<HealthCheckResponse> obs) {
+            CALLER.set(com.hellblazer.luciferase.common.grpc.PeerAuthInterceptor.PEER_IDENTITY.get());
             obs.onNext(HealthCheckResponse.newBuilder().build());
             obs.onCompleted();
         }
@@ -86,11 +89,11 @@ class GrpcCredentialFactoryHandshakeTest {
         try {
             ch = mtlsChannel(server.getPort());
             var stub = BubbleMigrationServiceGrpc.newBlockingStub(ch).withDeadlineAfter(10, TimeUnit.SECONDS);
-            var resp = stub.healthCheck(HealthCheckRequest.newBuilder().build());
-            // Reaching here means the real TLS handshake completed AND the server authenticated the client
-            // (any handshake/auth failure throws StatusRuntimeException before this returns). A non-null
-            // response is the completion proof.
-            assertNotNull(resp, "healthCheck must return a response after a successful mTLS handshake");
+            HealthImpl.CALLER.set(null);
+            stub.healthCheck(HealthCheckRequest.newBuilder().build());
+            // Any handshake or authentication failure throws StatusRuntimeException above; the handler
+            // then sees the identity the verifier gave this caller.
+            assertEquals("authorized-member", HealthImpl.CALLER.get());
         } finally {
             if (ch != null) { ch.shutdownNow(); ch.awaitTermination(2, TimeUnit.SECONDS); }
             server.shutdownNow(); server.awaitTermination(2, TimeUnit.SECONDS);

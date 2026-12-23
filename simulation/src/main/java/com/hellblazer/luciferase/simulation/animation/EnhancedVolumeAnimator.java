@@ -73,11 +73,21 @@ public class EnhancedVolumeAnimator {
 
     /**
      * Create an EnhancedVolumeAnimator for an EnhancedBubble.
+     * <p>
+     * The controller must be the bubble's own ({@link EnhancedBubble#getRealTimeController}). A ghost's correction
+     * advances on that controller's ticks and nowhere else, so read against another clock the ghost would move in
+     * time while its correction stood still. While the bubble's controller is not running, simulation time stands
+     * still and so does every ghost, pending correction included; {@link #tick} does not advance it.
      *
      * @param bubble     EnhancedBubble to animate
-     * @param controller RealTimeController for simulation time
+     * @param controller the bubble's RealTimeController
+     * @throws IllegalArgumentException if the controller is not the bubble's
      */
     public EnhancedVolumeAnimator(EnhancedBubble bubble, RealTimeController controller) {
+        if (controller != bubble.getRealTimeController()) {
+            throw new IllegalArgumentException("the animator needs the bubble's controller: ghost corrections advance "
+                                               + "on its ticks (bubble " + bubble.id() + ")");
+        }
         this.bubble = bubble;
         this.controller = controller;
         log.debug("EnhancedVolumeAnimator created: bubble={}", bubble.id());

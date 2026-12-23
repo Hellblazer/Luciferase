@@ -89,7 +89,8 @@ class RefusedMoveLogTest {
         }
         start.countDown();
         for (var worker : workers) {
-            worker.join(10_000);
+            worker.join(60_000);
+            assertFalse(worker.isAlive(), "thread did not finish");
         }
 
         assertEquals(threads * perThread, log.total());

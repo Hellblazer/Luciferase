@@ -39,7 +39,6 @@ class BeamTreeTest {
 
         var batches = tree.getCoherentRayBatches(16);
 
-        assertNotNull(batches);
         assertFalse(batches.isEmpty());
     }
 
@@ -92,10 +91,11 @@ class BeamTreeTest {
 
         var stats = tree.getStatistics();
 
-        assertGreater(stats.totalBeams(), 0);
-        assertGreaterOrEqual(stats.averageCoherence(), 0.0);
-        assertLessOrEqual(stats.averageCoherence(), 1.0);
-        assertGreaterOrEqual(stats.maxDepth(), 0);
+        // The 10x10 grid splits into four beams of 25, and each of those, being over 20, into four
+        assertEquals(21, stats.totalBeams());
+        assertEquals(2, stats.maxDepth());
+        assertTrue(stats.averageCoherence() > 0.5 && stats.averageCoherence() < 1.0,
+                   "parallel rays from different origins: " + stats.averageCoherence());
     }
 
     @Test
@@ -106,13 +106,19 @@ class BeamTreeTest {
                 .build();
 
         var visitCount = new int[1];
+        var leafRays = new int[1];
         tree.traverse((node, depth) -> {
             visitCount[0]++;
-            assertNotNull(node);
-            assertGreaterOrEqual(depth, 0);
+            assertEquals(depth, node.getDepth());
+            if (node.isLeaf()) {
+                assertLessOrEqual(node.getRayCount(), 16, "leaf beam");
+                leafRays[0] += node.getRayCount();
+            }
         });
 
-        assertGreater(visitCount[0], 0);
+        // Four beams of 25, each split in four once more; the leaves hold every ray
+        assertEquals(21, visitCount[0]);
+        assertEquals(100, leafRays[0]);
     }
 
     @Test
@@ -143,24 +149,26 @@ class BeamTreeTest {
                 .build();
 
         var stats = tree.getStatistics();
-        assertGreaterOrEqual(stats.averageCoherence(), 0.0);
-        assertLessOrEqual(stats.averageCoherence(), 1.0);
-        assertTrue(stats.totalBeams() > 0);
+        // 64 rays fit one beam; parallel, from origins at most 0.015 apart
+        assertEquals(1, stats.totalBeams());
+        assertTrue(stats.averageCoherence() > 0.99 && stats.averageCoherence() <= 1.0,
+                   "coherence: " + stats.averageCoherence());
     }
 
     @Test
     void testLowCoherenceScene() {
         // Rays with diverse origins and directions
         var diverseRays = new Ray[50];
+        var random = new java.util.Random(42);
         for (int i = 0; i < 50; i++) {
-            var x = (float) Math.random();
-            var y = (float) Math.random();
-            var z = (float) Math.random();
+            var x = random.nextFloat();
+            var y = random.nextFloat();
+            var z = random.nextFloat();
             var origin = new Point3f(x, y, z);
 
-            var dx = (float) (Math.random() - 0.5);
-            var dy = (float) (Math.random() - 0.5);
-            var dz = (float) (Math.random() - 0.5);
+            var dx = random.nextFloat() - 0.5f;
+            var dy = random.nextFloat() - 0.5f;
+            var dz = random.nextFloat() - 0.5f;
             var direction = new Vector3f(dx, dy, dz);
             direction.normalize();
 
@@ -206,33 +214,13 @@ class BeamTreeTest {
         int totalRays = 0;
         for (var batch : batches) {
             totalRays += batch.length;
-            assertLessOrEqual(batch.length, 8);
+            assertLessOrEqual(batch.length, 8, "Batch should respect max size");
         }
         assertEquals(100, totalRays);
     }
 
     // Helper methods
-    private static void assertGreater(int actual, int threshold) {
-        assertTrue(actual > threshold, "expected > " + threshold + " but got " + actual);
-    }
-
-    private static void assertGreater(double actual, double threshold) {
-        assertTrue(actual > threshold, "expected > " + threshold + " but got " + actual);
-    }
-
-    private static void assertGreaterOrEqual(int actual, int threshold) {
-        assertTrue(actual >= threshold, "expected >= " + threshold + " but got " + actual);
-    }
-
-    private static void assertGreaterOrEqual(double actual, double threshold) {
-        assertTrue(actual >= threshold, "expected >= " + threshold + " but got " + actual);
-    }
-
     private static void assertLessOrEqual(int actual, int threshold, String message) {
         assertTrue(actual <= threshold, message + ": expected <= " + threshold + " but got " + actual);
-    }
-
-    private static void assertLessOrEqual(double actual, double threshold) {
-        assertTrue(actual <= threshold, "expected <= " + threshold + " but got " + actual);
     }
 }

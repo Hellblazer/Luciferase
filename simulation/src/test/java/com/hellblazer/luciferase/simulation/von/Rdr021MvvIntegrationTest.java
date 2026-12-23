@@ -168,7 +168,6 @@ class Rdr021MvvIntegrationTest {
         assertThat(recovered.cascadeTriggered())
             .as("no cascade: single partition, no recovery dependencies")
             .isFalse();
-        assertThat(recovered.recoveryTimeMs()).isGreaterThanOrEqualTo(0L);
     }
 
     /** Entities establish spatial bounds so Bubble.position() is the entity centroid. */

@@ -424,16 +424,20 @@ class SplitCooldownTest {
         failureThread.start();
         successThread.start();
 
-        failureThread.join();
-        successThread.join();
+        failureThread.join(60_000);
+        successThread.join(60_000);
+        assertFalse(failureThread.isAlive(), "failure thread must finish");
+        assertFalse(successThread.isAlive(), "success thread must finish");
 
         // Verify all operations completed
         assertEquals(iterations, failureCount.get(), "All failures should be recorded");
         assertEquals(iterations, successCount.get(), "All successes should be recorded");
 
-        // Final state is non-deterministic due to race, but should be valid
-        // (either on cooldown or not, but no crash)
-        assertDoesNotThrow(() -> tracker.isOnCooldown(bubbleId), "Should not crash after concurrent operations");
+        // The last call of the race decides the state it leaves; the tracker then has to follow the next calls
+        tracker.recordFailure(bubbleId);
+        assertTrue(tracker.isOnCooldown(bubbleId), "a failure after the race starts a cooldown");
+        tracker.recordSuccess(bubbleId);
+        assertFalse(tracker.isOnCooldown(bubbleId), "a success after the race clears it");
     }
 
     @Test
@@ -447,23 +451,36 @@ class SplitCooldownTest {
 
         var threads = new Thread[numThreads];
         var completedOperations = new java.util.concurrent.atomic.AtomicInteger(0);
+        var failed = java.util.concurrent.ConcurrentHashMap.<UUID>newKeySet();
+        var succeeded = java.util.concurrent.ConcurrentHashMap.<UUID>newKeySet();
+        var errors = new java.util.concurrent.ConcurrentLinkedQueue<Throwable>();
 
-        // Each thread performs random operations on random bubbles
+        // Each thread performs seeded random operations on random bubbles
         for (int t = 0; t < numThreads; t++) {
+            var random = new java.util.Random(t);
             threads[t] = new Thread(() -> {
-                var random = new java.util.Random();
-                for (int i = 0; i < 100; i++) {
-                    var bubbleId = bubbles[random.nextInt(numBubbles)];
-                    var operation = random.nextInt(3);
+                try {
+                    for (int i = 0; i < 100; i++) {
+                        var bubbleId = bubbles[random.nextInt(numBubbles)];
+                        var operation = random.nextInt(3);
 
-                    switch (operation) {
-                        case 0 -> tracker.recordFailure(bubbleId);
-                        case 1 -> tracker.recordSuccess(bubbleId);
-                        case 2 -> tracker.isOnCooldown(bubbleId);
+                        switch (operation) {
+                            case 0 -> {
+                                tracker.recordFailure(bubbleId);
+                                failed.add(bubbleId);
+                            }
+                            case 1 -> {
+                                tracker.recordSuccess(bubbleId);
+                                succeeded.add(bubbleId);
+                            }
+                            case 2 -> tracker.isOnCooldown(bubbleId);
+                        }
+
+                        completedOperations.incrementAndGet();
+                        Thread.yield();
                     }
-
-                    completedOperations.incrementAndGet();
-                    Thread.yield();
+                } catch (Throwable e) {
+                    errors.add(e);
                 }
             });
             threads[t].start();
@@ -471,16 +488,27 @@ class SplitCooldownTest {
 
         // Wait for all threads to complete
         for (var thread : threads) {
-            thread.join();
+            thread.join(60_000);
+            assertFalse(thread.isAlive(), "worker thread must finish");
         }
 
         // Verify all operations completed without errors
         assertEquals(numThreads * 100, completedOperations.get(), "All operations should complete");
 
-        // Verify tracker is in valid state
-        int activeCooldowns = tracker.getActiveCooldownCount();
-        assertTrue(activeCooldowns >= 0 && activeCooldowns <= numBubbles,
-                   "Active cooldown count should be valid: " + activeCooldowns);
+        assertEquals(java.util.List.of(), java.util.List.copyOf(errors));
+
+        // The clock stands still, so a cooldown can only be cleared by a success. Which of a failure and a
+        // success on one bubble came last depends on the interleaving; the other bubbles do not.
+        var onCooldown = java.util.Arrays.stream(bubbles).filter(tracker::isOnCooldown).toList();
+        for (var bubble : bubbles) {
+            if (!failed.contains(bubble)) {
+                assertFalse(tracker.isOnCooldown(bubble), "no failure was recorded for " + bubble);
+            } else if (!succeeded.contains(bubble)) {
+                assertTrue(tracker.isOnCooldown(bubble), "only failures were recorded for " + bubble);
+            }
+        }
+        assertTrue(failed.stream().anyMatch(b -> !succeeded.contains(b)), "the seeds leave some bubbles failed only");
+        assertEquals(onCooldown.size(), tracker.getActiveCooldownCount());
     }
 
     @Test

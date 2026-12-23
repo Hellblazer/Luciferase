@@ -87,7 +87,7 @@ class DirtyTrackerTest {
 
         latch.countDown();
         pool.shutdown();
-        pool.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertTrue(pool.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS), "timed out");
 
         assertEquals((long) threads * bumpsPerThread, tracker.version(key),
             "All concurrent bumps must be reflected in the final version (no lost updates)");

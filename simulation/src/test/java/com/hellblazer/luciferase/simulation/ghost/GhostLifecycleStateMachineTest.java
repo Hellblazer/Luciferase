@@ -67,7 +67,11 @@ class GhostLifecycleStateMachineTest {
 
     @Test
     void testInitialization() {
-        assertNotNull(lifecycle, "Lifecycle state machine should initialize");
+        assertEquals(0, lifecycle.getActiveGhostCount());
+        assertTrue(lifecycle.findExpired(Long.MAX_VALUE).isEmpty(), "nothing to expire");
+        assertNull(lifecycle.getState("unknown"));
+        assertEquals(500L, lifecycle.getTtlMillis());
+        assertEquals(300L, lifecycle.getStalenessThresholdMillis());
     }
 
     @Test

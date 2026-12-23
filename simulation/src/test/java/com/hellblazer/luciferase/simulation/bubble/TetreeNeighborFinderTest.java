@@ -84,9 +84,7 @@ class TetreeNeighborFinderTest {
 
         var neighbors = finder.findNeighbors(key);
 
-        assertThat(neighbors).isNotNull();
-        // At level 1, should have neighbors (siblings and edge-adjacent)
-        // Variable count expected (4-12)
+        assertThat(neighbors).containsExactlyInAnyOrderElementsOf(vertexSharing(key));
     }
 
     @Test
@@ -123,9 +121,14 @@ class TetreeNeighborFinderTest {
 
         var boundaryNeighbors = finder.findBoundaryNeighbors(location, 100f, bubblesByKey);
 
-        assertThat(boundaryNeighbors).isNotNull();
-        // Should find some registered neighbors
-        assertThat(boundaryNeighbors.size()).isGreaterThanOrEqualTo(0);
+        // Independently: a registered cell is a neighbour when its closed tetrahedron shares a vertex with ours
+        var own = java.util.Set.of(com.hellblazer.luciferase.lucien.tetree.Tet.tetrahedron(key).coordinates());
+        var expected = java.util.stream.Stream.of(neighborKey1, neighborKey2)
+            .filter(k -> java.util.Arrays.stream(com.hellblazer.luciferase.lucien.tetree.Tet.tetrahedron(k).coordinates())
+                                         .anyMatch(own::contains))
+            .collect(java.util.stream.Collectors.<TetreeKey<?>>toSet());
+        assertThat(expected).as("the fixture has a neighbour to find").isNotEmpty();
+        assertThat(boundaryNeighbors).containsExactlyInAnyOrderElementsOf(expected);
     }
 
     @Test
@@ -246,8 +249,7 @@ class TetreeNeighborFinderTest {
 
         var neighbors = finder.findNeighbors(deepKey);
 
-        assertThat(neighbors).isNotNull();
-        // Should complete without error even at deep levels
+        assertThat(neighbors).containsExactlyInAnyOrderElementsOf(vertexSharing(deepKey));
     }
 
     @Test
@@ -330,4 +332,31 @@ class TetreeNeighborFinderTest {
             assertThat(neighbors.size()).isBetween(0, 70);
         }
     }
+
+    /** Every tetrahedron of the key's level that shares a vertex with it, found by comparing coordinates. */
+    private static java.util.Set<TetreeKey<?>> vertexSharing(TetreeKey<?> key) {
+        var tet = Tet.tetrahedron(key);
+        var h = com.hellblazer.luciferase.lucien.Constants.lengthAtLevel(tet.l());
+        var limit = com.hellblazer.luciferase.lucien.Constants.lengthAtLevel((byte) 0);
+        var own = java.util.Set.of(tet.coordinates());
+        var expected = new java.util.HashSet<TetreeKey<?>>();
+        for (int dx = -h; dx <= h; dx += h) {
+            for (int dy = -h; dy <= h; dy += h) {
+                for (int dz = -h; dz <= h; dz += h) {
+                    int x = tet.x() + dx, y = tet.y() + dy, z = tet.z() + dz;
+                    if (x < 0 || y < 0 || z < 0 || x >= limit || y >= limit || z >= limit) {
+                        continue;
+                    }
+                    for (byte type = 0; type < 6; type++) {
+                        var other = new Tet(x, y, z, tet.l(), type);
+                        if (!other.equals(tet) && java.util.Arrays.stream(other.coordinates()).anyMatch(own::contains)) {
+                            expected.add(other.tmIndex());
+                        }
+                    }
+                }
+            }
+        }
+        return expected;
+    }
+
 }

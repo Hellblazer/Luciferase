@@ -36,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -222,7 +223,7 @@ class BubbleGhostManagerP2PIntegrationTest {
         // When: Send ghost
         manager1.notifyEntityNearBoundary(entityId, position, com.hellblazer.luciferase.simulation.entity.EntityType.PREY, bubble2.id(), 1L);
         manager1.onBucketComplete(1L);
-        receiveLatch.await(2, TimeUnit.SECONDS);
+        assertTrue(receiveLatch.await(60, TimeUnit.SECONDS), "timed out");
 
         // Then: External bubble tracker updated
         assertThat(tracker2.getDiscoveredBubbles()).contains(bubble1.id());
@@ -242,7 +243,7 @@ class BubbleGhostManagerP2PIntegrationTest {
         // When: Send ghost
         manager1.notifyEntityNearBoundary(entityId, position, com.hellblazer.luciferase.simulation.entity.EntityType.PREY, bubble2.id(), 1L);
         manager1.onBucketComplete(1L);
-        receiveLatch.await(2, TimeUnit.SECONDS);
+        assertTrue(receiveLatch.await(60, TimeUnit.SECONDS), "timed out");
 
         // Then: NC metric updated
         assertThat(manager2.getNeighborConsistency()).isGreaterThan(0.0f);

@@ -48,22 +48,25 @@ class BeamTreeIntegrationTest {
 
         var stats = tree.getStatistics();
         assertTrue(stats.totalBeams() > 0, "Should create beams for coherent scene");
-        assertGreaterOrEqual(stats.averageCoherence(), 0.0);
+        // Every ray is parallel to every other, so no beam scores under 0.5
+        assertTrue(tree.validateCoherence(), "a beam scores under 0.5");
+        assertTrue(stats.averageCoherence() > 0.5, "coherence: " + stats.averageCoherence());
     }
 
     @Test
     void testFlatArrayUsedWhenCoherenceLow() {
         // Create incoherent scene
         var incoherentRays = new Ray[100];
+        var random = new java.util.Random(42);
         for (int i = 0; i < 100; i++) {
-            var x = (float) Math.random();
-            var y = (float) Math.random();
-            var z = (float) Math.random();
+            var x = random.nextFloat();
+            var y = random.nextFloat();
+            var z = random.nextFloat();
             var origin = new Point3f(x, y, z);
 
-            var dx = (float) (Math.random() - 0.5);
-            var dy = (float) (Math.random() - 0.5);
-            var dz = (float) (Math.random() - 0.5);
+            var dx = random.nextFloat() - 0.5f;
+            var dy = random.nextFloat() - 0.5f;
+            var dz = random.nextFloat() - 0.5f;
             var direction = new Vector3f(dx, dy, dz);
             direction.normalize();
 
@@ -74,8 +77,15 @@ class BeamTreeIntegrationTest {
                 .withCoherenceThreshold(0.1)
                 .build();
 
-        // Tree should still be created, but coherence may be low
-        assertNotNull(tree);
+        var seen = new java.util.ArrayList<Integer>();
+        for (var batch : tree.getCoherentRayBatches(64)) {
+            java.util.Arrays.stream(batch).forEach(seen::add);
+        }
+        java.util.Collections.sort(seen);
+        assertEquals(java.util.stream.IntStream.range(0, 100).boxed().toList(), seen);
+        var coherent = BeamTreeBuilder.from(rays).build();
+        assertTrue(tree.getStatistics().averageCoherence() < coherent.getStatistics().averageCoherence(),
+                   "random rays score under parallel ones");
     }
 
     @Test
@@ -123,9 +133,10 @@ class BeamTreeIntegrationTest {
     void testNodeReduction30Percent() {
         // Simulate high coherence camera scene
         var cameraRays = new Ray[512];
+        var random = new java.util.Random(42);
         for (int i = 0; i < 512; i++) {
-            var x = (float) (Math.random() * 0.1);
-            var y = (float) (Math.random() * 0.1);
+            var x = random.nextFloat() * 0.1f;
+            var y = random.nextFloat() * 0.1f;
             var z = i / 512.0f;
             var origin = new Point3f(0.5f + x, 0.5f + y, z);
             var direction = new Vector3f(0f, 0f, 1f);
@@ -170,8 +181,8 @@ class BeamTreeIntegrationTest {
 
         // Verify coherence promotes cache efficiency
         var stats = tree.getStatistics();
-        assertTrue(stats.totalBeams() > 0);
-        assertTrue(stats.averageCoherence() >= 0.0);
+        assertTrue(stats.totalBeams() > 1);
+        assertTrue(stats.averageCoherence() > 0.5, "coherence: " + stats.averageCoherence());
     }
 
     @Test
@@ -268,10 +279,5 @@ class BeamTreeIntegrationTest {
 
         var stats = tree.getStatistics();
         assertTrue(stats.totalBeams() > 0);
-    }
-
-    // Helper assertions
-    private static void assertGreaterOrEqual(double actual, double threshold) {
-        assertTrue(actual >= threshold, "expected >= " + threshold + " but got " + actual);
     }
 }
