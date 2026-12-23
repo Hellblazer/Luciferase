@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz;
 
+import com.hellblazer.luciferase.simulation.behavior.Ecology;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -32,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * -Dsurefire.failIfNoSpecifiedTests=false -Dsurefire.rerunFailingTestsCount=0} (naming the class overrides the group exclusion),
  * or {@code mvn test -pl simulation -Pperformance-long}. It takes some minutes on a laptop.
  * <b>CI runs it once a week:</b> {@code .github/workflows/weekly-integration.yml} names this class and fails when fewer
- * than eight runs execute (Luciferase-pc7wn); there are ten here. The PR build does not run it.
+ * than eight runs execute (Luciferase-pc7wn); there are eleven here. The PR build does not run it.
  * The oracle comparison is the same as the default one: bit for bit, every tick, sensed set then velocity then position,
  * no tolerance.
  */
@@ -104,6 +105,26 @@ class PredatorPreyGridOracleLongTest {
         assertTrue(splits >= 39 && collapses >= 24, "in 4,800 ticks: " + counted);
     }
 
+    /**
+     * The demo's 2,000 entities with rules that run hunters' lives fast: a full one's energy lasts 45 s, one meal is
+     * enough to breed on. The demo's own rules take thousands of ticks to starve or bear a hunter, so the other
+     * comparisons here see neither.
+     */
+    @Test
+    void theDefaultConfigurationWithHuntersBornAndStarved() {
+        var d = PredatorPreyGridSimulation.Config.defaults();
+        var fast = new Ecology(45f, 0.5f, 900_000, 900_000, 2_000_000, 900_000, 4, 4.0e-4f, 60);
+        var config = new PredatorPreyGridSimulation.Config(d.seed(), d.worldSize(), d.groupCount(), d.preyPerGroup(),
+                                                           d.groupSpread(), d.scatteredPrey(), d.predators(),
+                                                           d.splitThreshold(), d.collapseThreshold(),
+                                                           d.topologyCheckInterval(), d.minAgeTicks(),
+                                                           d.maxRefinementLevels(), fast);
+        var result = OracleHarness.compare("default, hunters born and starved", config, 1500);
+        System.out.println("ORACLE " + result);
+        OracleHarness.assertCoverage(result);
+        assertTrue(result.hunterBirths() >= 5 && result.starved() >= 5 && result.preyBirths() > 0, result.toString());
+    }
+
     /** The fewest and the most of each species a seed held, over its run, and what it ended with. */
     private record Bounds(long seed, long fewestPrey, long mostPrey, long fewestHunters, long mostHunters, long prey,
                           long hunters) {}
@@ -135,6 +156,9 @@ class PredatorPreyGridOracleLongTest {
             }
             assertEquals(0, sim.splitsFailed() + sim.collapsesFailed(), "seed " + seed + ": failed topology");
             assertEquals(0, sim.movesRefusedNonFinite(), "seed " + seed);
+            assertEquals(0, sim.slackBeyondClearance(), "seed " + seed);
+            assertEquals(0, sim.advertsFromNonCandidates(), "seed " + seed);
+            assertEquals(0, sim.splitsRefusedByClearance(), "seed " + seed);
             return new Bounds(seed, fewestPrey, mostPrey, fewestHunters, mostHunters, sim.preyCount(),
                               sim.hunterCount());
         }

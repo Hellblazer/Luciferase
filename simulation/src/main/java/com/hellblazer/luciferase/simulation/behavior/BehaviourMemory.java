@@ -23,7 +23,8 @@ package com.hellblazer.luciferase.simulation.behavior;
  * @param effort   a hunter's ticks of chasing not yet rested off; a prey's ticks of startle burst left
  * @param recovery ticks before a hunter may hunt again, or a prey may burst again
  * @param chase    a hunter's ticks on the chase it is in, which leaving one prey for another does not start again;
- *                 0 when it has no target
+ *                 0 once it decides on no prey. One whose prey another hunter takes has a chase and no target until it
+ *                 next decides
  * @param energy   what a hunter has left to live on, in millionths of a full hunter ({@link Ecology#FULL_ENERGY}); at 0
  *                 it starves. {@link #UNSET_ENERGY} for a prey, and for a hunter that has not been given any yet (an entry
  *                 logged before there was energy, or a new record), which reads as a starting hunter's

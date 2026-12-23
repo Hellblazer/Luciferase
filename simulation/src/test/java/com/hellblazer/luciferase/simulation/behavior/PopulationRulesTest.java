@@ -76,6 +76,14 @@ class PopulationRulesTest {
     }
 
     @Test
+    void aMealFillsAHunterNoFurtherThanItsMost() {
+        var rules = Ecology.DEFAULT;
+        int room = rules.mealEnergy() / 2;
+        assertEquals(rules.maxEnergy(), rules.fed(energy(rules.maxEnergy() - room)).energy(), "no further");
+        assertEquals(100 + rules.mealEnergy(), rules.fed(energy(100)).energy(), "a whole meal when there is room");
+    }
+
+    @Test
     void energyGoesNoLowerThanNothing() {
         var decided = hunting(Ecology.DEFAULT, energy(1));
         assertEquals(0, decided.memory().energy());

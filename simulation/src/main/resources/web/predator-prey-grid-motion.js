@@ -688,8 +688,10 @@ export function createEntityMotion(options = {}) {
     return {
         frame,
         write,
-        /** Entities of `type` in the newest frame (write() may draw more: those still on their way out). */
+        /** Entities of `type` in the newest frame. */
         count: (type) => groups.get(type)?.length ?? 0,
+        /** The most write() can draw of `type`: those in the newest frame and those still on their way out. */
+        drawable: (type) => (groups.get(type)?.length ?? 0) + (leaving.get(type)?.length ?? 0),
         /**
          * What is to be drawn beside the entities as of the last write(): {from, to, a}, the attachments of the two
          * frames around that instant and the fraction of the way between them; null before anything is drawn. The same

@@ -64,6 +64,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -848,10 +849,13 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         int prey = 0;
         int hunters = 0;
         for (var decision : decisions) {
+            if (!decision.removed) {
+                apply(decision);
+            }
+            // Taken out before the apply phase, or found by it to be gone: neither moved nor counted.
             if (decision.removed) {
                 continue;
             }
-            apply(decision);
             if (decision.record.type() == EntityType.PREY) {
                 prey++;
             } else {
@@ -1214,6 +1218,7 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             hunter.memory = config.ecology().fed(hunter.memory);
             remember(hunter);
         }
+        takeCopies(eaten, decisions);
         for (var decision : decisions) {
             var target = decision.memory.target();
             if (target != null && decision.record.type() == EntityType.PREDATOR && eaten.contains(target)) {
@@ -1227,11 +1232,36 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      * struck with its last is fed and stays, and one that lost the prey to another does not.
      */
     private void starve(List<Decision> decisions) {
+        var dead = new HashSet<String>();
         for (var decision : decisions) {
             if (decision.record.type() == EntityType.PREDATOR && decision.memory.energy() == 0
-                && takeOut(decision.bubble, decision.record.id())) {
+                && !dead.contains(decision.record.id()) && takeOut(decision.bubble, decision.record.id())) {
                 decision.removed = true;
+                dead.add(decision.record.id());
                 starved.incrementAndGet();
+            }
+        }
+        takeCopies(dead, decisions);
+    }
+
+    /**
+     * Takes out whatever else was decided for under an id that has just been removed. Only an earlier bug can leave a
+     * second copy of an id, and such a copy must not swim on, have young or be counted.
+     */
+    private void takeCopies(Set<String> gone, List<Decision> decisions) {
+        if (gone.isEmpty()) {
+            return;
+        }
+        for (var decision : decisions) {
+            if (!decision.removed && gone.contains(decision.record.id())) {
+                decision.removed = true;
+                var lock = decision.bubble.getMutationLock();
+                lock.lock();
+                try {
+                    decision.bubble.takeRecord(decision.record.id());
+                } finally {
+                    lock.unlock();
+                }
             }
         }
     }
@@ -1327,6 +1357,14 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         var position    = record.position();
         var newVelocity = decision.velocity;
         var memory      = decision.memory;
+
+        if (!bubble.hasEntity(id)) {
+            // Its record left its bubble since it decided, which only a bug can do: there is nothing to move, and it is
+            // not counted and has no young one.
+            log.error("Entity {} is not in bubble {} to be moved at tick {}", id, bubble.id(), tick);
+            decision.removed = true;
+            return;
+        }
 
         var newPosition = new Point3f(position.x + newVelocity.x * DELTA_TIME,
                                       position.y + newVelocity.y * DELTA_TIME,

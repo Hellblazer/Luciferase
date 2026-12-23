@@ -10,7 +10,9 @@ package com.hellblazer.luciferase.simulation.viz;
 
 import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.behavior.Ecology;
+import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.Offspring;
+import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import org.junit.jupiter.api.Test;
@@ -158,7 +160,8 @@ class PredatorPreyGridPopulationTest {
     void aWellFedHunterHasAYoungOneThatTakesHalfItsEnergy() {
         try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
             int energy = 1_800_001;
-            var parent = hunter(sim, middle(sim), new Vector3f(36f, 0f, 0f), energy(energy));
+            // Right by a face, so that its young one starts on the other side of it.
+            var parent = hunter(sim, GhostWorld.firstFace(sim).inB(2), new Vector3f(), energy(energy));
 
             sim.tick();
 
@@ -176,6 +179,7 @@ class PredatorPreyGridPopulationTest {
             assertEquals(left / 2, child.memory().energy());
             assertEquals(left - left / 2, mother.memory().energy());
             var owner = GhostWorld.leafAt(sim, child.position());
+            assertNotEquals(GhostWorld.ownerOf(sim, parent), owner, "the two are in two leaves, or the next line says nothing");
             assertEquals(owner, GhostWorld.ownerOf(sim, born.id()), "in the leaf that owns its place");
             assertEquals(owner.id(), sim.accountant().getLocationOfEntity(UUID.fromString(born.id())));
         }
@@ -226,6 +230,124 @@ class PredatorPreyGridPopulationTest {
         }
     }
 
+    /** A behaviour that decides as another does and then asks for a move that is refused. */
+    private record Unmovable(EntityBehavior real) implements EntityBehavior {
+        @Override
+        public Vector3f computeVelocity(Perception perception, Vector3f velocity, float deltaTime) {
+            real.computeVelocity(perception, velocity, deltaTime);
+            return new Vector3f(Float.NaN, 0f, 0f);
+        }
+
+        @Override
+        public float getAoiRadius() {
+            return real.getAoiRadius();
+        }
+
+        @Override
+        public float sensingRadius() {
+            return real.sensingRadius();
+        }
+
+        @Override
+        public float getMaxSpeed() {
+            return real.getMaxSpeed();
+        }
+    }
+
+    @Test
+    void oneWhoseMoveIsRefusedHasNoYoungOne() {
+        try (var sim = new PredatorPreyGridSimulation(EMPTY_BREEDING)) {
+            prey(sim, middle(sim));
+            sim.bindBehavior(EntityType.PREY, new Unmovable(sim.behaviorFor(EntityType.PREY)));
+
+            sim.tick();
+
+            assertEquals(1, sim.movesRefusedNonFinite());
+            assertEquals(0, sim.births());
+            assertEquals(1, sim.preyCount());
+            assertEquals(1, records(sim).size());
+        }
+    }
+
+    /** As only a bug could: a record goes from its bubble after its entity has decided and before it moves. */
+    @Test
+    void oneWhoseRecordIsGoneWhenItIsToMoveIsNotCountedAndHasNoYoungOne() {
+        try (var sim = new PredatorPreyGridSimulation(EMPTY_BREEDING)) {
+            var gone = prey(sim, middle(sim));
+            sim.setPhaseListener(new PredatorPreyGridSimulation.PhaseListener() {
+                @Override
+                public void finished(PredatorPreyGridSimulation.Phase phase) {
+                    if (phase == PredatorPreyGridSimulation.Phase.REMOVE) {
+                        var owner = GhostWorld.ownerOf(sim, gone);
+                        owner.takeRecord(gone);
+                        sim.accountant().unregister(owner.id(), UUID.fromString(gone));
+                    }
+                }
+            });
+
+            sim.tick();
+
+            assertEquals(0, sim.births());
+            assertEquals(0, sim.preyCount());
+            assertTrue(records(sim).isEmpty());
+        }
+    }
+
+    /**
+     * An id held by two bubbles, one of them named by the accountant, and a hunter that takes it: whichever copy the
+     * strike lands on, no copy is left to move, to have young or to be counted.
+     */
+    @Test
+    void theOtherCopyOfATakenIdHasNoYoungOneAndIsNotCounted() {
+        for (boolean otherLast : new boolean[] { true, false }) {
+            try (var sim = new PredatorPreyGridSimulation(EMPTY_BREEDING)) {
+                var face = GhostWorld.firstFace(sim);
+                var prey = prey(sim, face.inA(4));
+                var other = GhostWorld.leafAt(sim, face.inB(4));
+                GhostWorld.placeWithId(other, prey, face.inB(4), EntityType.PREY,
+                                       sim.behaviorFor(EntityType.PREY).sensingRadius(), new Vector3f());
+                hunter(sim, face.inB(12), new Vector3f(), after(prey, 500_000));
+                sim.setVisitOrder(Comparator.comparing(b -> b == other == otherLast ? 1 : 0));
+
+                sim.tick();
+
+                var what = otherLast ? "the planted copy decided last" : "the planted copy decided first";
+                assertEquals(1, sim.catches(), what);
+                assertEquals(0, sim.preyBirths(), what);
+                assertEquals(0, sim.preyCount(), what);
+                assertNull(GhostWorld.ownerOf(sim, prey), what);
+                var probe = sim.probe();
+                assertTrue(probe.consistent(), what + ": " + probe);
+                assertEquals(1, probe.accountantTotal(), what);
+            }
+        }
+    }
+
+    @Test
+    void aStarvedHuntersOtherCopyGoesWithIt() {
+        for (boolean otherLast : new boolean[] { true, false }) {
+            try (var sim = new PredatorPreyGridSimulation(GhostWorld.EMPTY)) {
+                var face = GhostWorld.firstFace(sim);
+                var hunter = hunter(sim, face.inA(4), new Vector3f(), energy(1));
+                var other = GhostWorld.leafAt(sim, face.inB(4));
+                GhostWorld.placeWithId(other, hunter, face.inB(4), EntityType.PREDATOR,
+                                       sim.behaviorFor(EntityType.PREDATOR).sensingRadius(), new Vector3f());
+                other.rememberBehaviour(hunter, energy(1));
+                sim.setVisitOrder(Comparator.comparing(b -> b == other == otherLast ? 1 : 0));
+
+                sim.tick();
+
+                var what = otherLast ? "the planted copy decided last" : "the planted copy decided first";
+                assertEquals(1, sim.starved(), what);
+                assertEquals(0, sim.hunterCount(), what);
+                assertNull(GhostWorld.ownerOf(sim, hunter), what);
+                var probe = sim.probe();
+                assertTrue(probe.consistent(), what + ": " + probe);
+                assertEquals(0, probe.accountantTotal(), what);
+            }
+        }
+    }
+
     /**
      * A second copy of the id that the accountant does not name is planted in another bubble and, decided last, is the
      * one taken: both copies go, and the accountant's entry with them.
@@ -266,9 +388,20 @@ class PredatorPreyGridPopulationTest {
     @Test
     void theRunHoldsWhatItStartedWithAndBoreLessWhatWasTakenAndStarved() {
         try (var sim = new PredatorPreyGridSimulation(LIVELY)) {
+            var before = records(sim).keySet();
             for (int t = 1; t <= 900; t++) {
                 sim.tick();
                 var held = records(sim);
+                for (var r : held.values()) {
+                    if (before.contains(r.id())) {
+                        continue;
+                    }
+                    var owner = GhostWorld.leafAt(sim, r.position());
+                    assertEquals(owner, GhostWorld.ownerOf(sim, r.id()), "tick " + t + ": born into the leaf of its place");
+                    assertEquals(owner.id(), sim.accountant().getLocationOfEntity(UUID.fromString(r.id())),
+                                 "tick " + t + ": and counted there");
+                }
+                before = held.keySet();
                 long hunters = held.values().stream().filter(r -> r.type() == EntityType.PREDATOR).count();
                 assertEquals(260 + sim.preyBirths() - sim.catches(), held.size() - hunters, "prey at tick " + t);
                 assertEquals(24 + sim.hunterBirths() - sim.starved(), hunters, "hunters at tick " + t);
@@ -285,6 +418,9 @@ class PredatorPreyGridPopulationTest {
                        + " " + sim.catches());
             assertEquals(0, sim.movesRefusedNonFinite());
             assertEquals(0, sim.entitiesUnrestored());
+            assertEquals(0, sim.slackBeyondClearance());
+            assertEquals(0, sim.advertsFromNonCandidates());
+            assertEquals(0, sim.splitsRefusedByClearance());
         }
     }
 
