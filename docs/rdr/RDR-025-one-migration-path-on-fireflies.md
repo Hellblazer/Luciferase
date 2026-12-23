@@ -137,9 +137,9 @@ bug fix named in D12 changes the last two.) No other node can read either.
 |---|---|---|
 | RDR-018 (implemented) | A bubble's region is a tetrahedral cell of the partition; split refines a cell and collapse is the inverse | Uses it: the cell that contains an entity decides which bubble should own it |
 | RDR-019 (closed) | A write-ahead log per node, replayed at start; compaction prunes completed departure and commit pairs | Entity transfers no longer write to it. RDR-019 is not edited |
-| RDR-020 (implemented) | For an entity migration the source is the local member and the target is `owner(bubble)`, computed by a hash over the active view; the committee approves migrations and topology changes | Uses the ownership function once, to seed the placement of bubbles on nodes; the target node is read from the placement (D15). D4 replaces the vote for entity transfers. Splits and merges keep the vote until their own RDR moves them to CHOAM (D14) |
+| RDR-020 (implemented) | For an entity migration the source is the local member and the target is `owner(bubble)`, computed by a hash over the active view; the committee approves migrations and topology changes | Uses the ownership function once, to seed the placement of bubbles on nodes; the target node is read from the placement (proposed under D15). D4 replaces the vote for entity transfers. Splits and merges keep the vote until their own RDR moves them to CHOAM (D14) |
 | RDR-021 (implemented) | The fault subsystem is composed at node start, with no recovery strategy registered | Not changed |
-| RDR-022 (implemented) | The ownership resolver is composed at node start; it has no consumer | Becomes its first consumer: the resolver seeds the placement (D15) |
+| RDR-022 (implemented) | The ownership resolver is composed at node start; it has no consumer | Becomes its first consumer: the resolver seeds the placement (proposed under D15) |
 | RDR-023 (implemented) | gRPC with mutual TLS | Not changed. CHOAM talks through Delos's own router, the one Fireflies uses |
 | RDR-024 (accepted) | The cell decides ownership, and bubbles exchange *ghosts* (read-only copies of nearby entities) each tick by full replacement | Not changed. "Where transfers meet RDR-024" says where they touch |
 | ADR_001 | Committee vote first, then two-phase commit on quorum; Raft rejected | D4 replaces both for transfers between nodes. Follow-up wording proposed; the file is not edited |
@@ -506,7 +506,7 @@ map.
 | Question | Answered by |
 |---|---|
 | Which bubble should own this entity? | The partition cell that contains it (RDR-018, RDR-024) |
-| Which node hosts that bubble? | The placement map (D15) |
+| Which node hosts that bubble? | The placement map (proposed under D15) |
 | Which nodes are alive? | Fireflies |
 | Has the entity moved, and in what order did moves happen? | CHOAM's log |
 | Who owns it, on this node's knowledge? | The ownership map |
@@ -818,11 +818,12 @@ cannot remove it from the simulation.
 
 A node holds the set of bubbles that the placement map gives it: none, one or
 many. The repository has no such node. `DistributedBubbleNode` holds one
-`final EnhancedBubble` (`distributed/network/DistributedBubbleNode.java:31`), and
-its `processTick` (`:113-119`) drives the old migration, delivers messages and
-computes no behaviour. The tick that computes behaviour is
+`final EnhancedBubble` (`distributed/network/DistributedBubbleNode.java:31`),
+and its `processTick` (`:113-119`) drives the old migration, delivers messages
+and computes no behaviour. The order below follows
 `PredatorPreyGridSimulation.tick()` (`viz/PredatorPreyGridSimulation.java:765`),
-in one process that holds the whole world.
+one of several ticks that compute behaviour, in one process that holds the whole
+world.
 
 The node has one tick for all its bubbles. A `RealTimeController` of its own
 drives it, since the node may host no bubble to borrow one from. At its start
@@ -847,9 +848,9 @@ begins:
 RDR-024's code supplies steps 1 and 2: `BubbleSnapshot`, `Perception`,
 `EntityBehavior`, `GhostRule`, and `BubbleExchange` with its in-process
 implementation. The demo's `tick()` gives the order of the phases and cannot be
-called: its phase methods are private, they work on one grid with every bubble
-of the world, and three of its nine phases (resolve, remove, birth) are the
-demo's own rules. The node's tick has no topology phase, because D14 leaves
+used for a node: its phase methods are private, they work on one grid with every
+bubble of the world, and three of its nine phases (resolve, remove, birth) are
+the demo's own rules. The node's tick has no topology phase, because D14 leaves
 splits and merges in a cluster to their own RDR.
 
 #### Per tick: batching and back-pressure
@@ -927,7 +928,7 @@ does.
 | One member of four is silent | Decisions take about ten seconds until the membership changes (E2). Then three are left, and the path stops proposing (D9). What CHOAM does with batches already submitted is not known (E3); their entities stay frozen and are reported |
 | Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, except those already in an undecided batch or frozen for placement, which stay frozen. They are counted and reported |
 | The smaller side of a split | The same, for as long as it is cut off |
-| Two processes are started on one identity directory | They would be one member twice: each opening batch closes the other's run, and both would run the same entities. The process locks the directory while it runs (`FileChannel.tryLock`), and a second one on it does not start. A copy of the directory on another machine is not caught. Its sign is a node whose run is closed again and again, which is reported |
+| Two processes are started on one identity directory | They would be one member twice: each opening batch closes the other's run, and both would run the same entities. The process holds a lock on a lock file in the directory while it runs (`FileChannel.tryLock`), and a second one on it does not start. A copy of the directory on another machine is not caught. Its sign is a node whose run is closed again and again, which is reported |
 | The log is lost while some nodes still run, because too few members stayed up | Transfers end for this cluster. Each node goes on running what its last map gives it. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A restarted node never forms a genesis by itself |
 
 #### Restart
@@ -1061,8 +1062,8 @@ under `viz` already serve HTTP with Javalin (`viz/BubbleBoundsServer`,
   rule 2 does not ask who submitted.
 - *Reports.* Wherever this document says that something is reported (D3), the
   node that finds it logs a warning, raises a counter and adds the report to
-  `GET /api/reports`. Nothing is pushed to the operator. Watching the log is up
-  to the deployment.
+  `GET /api/reports`. Nothing is pushed to the operator. Watching the node's log
+  output is up to the deployment.
 
 Commands on standard input, which `examples/TwoNodeExample.java:286-323` reads,
 were the other pattern at hand. A node under a service manager has an empty
@@ -1279,7 +1280,7 @@ R11 goes:
 | Class | Disposition | What happens |
 |---|---|---|
 | `FirefliesMembershipView`, `MembershipView`, `FirefliesViewMonitor` | Rework | Expose the changing view identifier (phase 0); pass view changes to CHOAM |
-| `FirefliesBubbleOwnershipResolver` | Part | Seeds the placement map (D15) |
+| `FirefliesBubbleOwnershipResolver` | Part | Seeds the placement map (proposed under D15) |
 | `OptimisticMigratorIntegration` | Retire (R9), approved 2026-12-23 | The vote before an entity transfer, which D4 replaces |
 | `ViewCommitteeConsensus` and the rest of `consensus/committee` | Not decided here | `TopologyConsensusCoordinator` uses it for splits and merges (RDR-020) until their own RDR moves them to CHOAM (D14) |
 
@@ -1441,9 +1442,10 @@ at the target, and both nodes run the entity for a moment.
 ## Implementation Plan
 
 Every phase lands in classes that exist, apart from the new pieces named under
-"Existing Infrastructure Audit". All removals happen in phase 3. Phases 0 to 3
-do not need the wiring in `NodeBootstrap`. Phases 1 and 2 do not depend on each
-other. Phase 3 needs both, and the owner's reading of phase 1's results.
+"Existing Infrastructure Audit", `ownership.proto` and the cluster of phase 1 in
+the test tree. All removals happen in phase 3. Phases 0 to 3 do not need the
+wiring in `NodeBootstrap`. Phases 1 and 2 do not depend on each other. Phase 3
+needs both, and the owner's reading of phase 1's results.
 
 ### Prerequisites
 
@@ -1559,14 +1561,14 @@ Those processes need a bootstrap, and it is a deliverable of this phase. The
 phase 1 cluster does not serve: it is one JVM. The bootstrap is a class in main
 code, next to the CHOAM implementation of `OwnershipLog`, because
 `TwoNodeExample` and `SimpleMigrationNode` are in `src/main` and cannot use one
-from the integration tests. It gives a process an identity on disk, which it
-locks while it runs and reuses at a restart, the choice between a new world and
-joining one and between a world with a log and without, whether the node is a
-padding member, the addresses of the other members, and the list of genesis
-members with the padding members marked, and starts its Fireflies view over
-gRPC, and CHOAM if the world has a log. The integration tests choose loopback
-ports at run time and pass them in. `NodeBootstrap` does not change before phase
-4, which calls this class.
+from the integration tests. It gives a process an identity on disk, whose lock
+file it holds while it runs and which it reuses at a restart, the choice between
+a new world and joining one and between a world with a log and without, whether
+the node is a padding member, the addresses of the other members, and the list
+of genesis members with the padding members marked, and starts its Fireflies
+view over gRPC, and CHOAM if the world has a log. The integration tests choose
+loopback ports at run time and pass them in. `NodeBootstrap` does not change
+before phase 4, which calls this class.
 
 When all of that passes, R1 to R9 and R11 leave the tree (R1 as described under
 "Path 2"), and R10 if the owner has approved it by then. Their tests go with
@@ -1840,9 +1842,9 @@ the choices under "Choices for the owner at acceptance". "Established in phase
     members that are not padding, and the first seed in the log wins. The seed
     places no bubble on a padding member that the deployment's list marks, and a
     reassignment none on a node with the padding mark. A view change does not
-    alter it. No bubble moves in this RDR (D12) with one exception: an
-    operator's reassignment gives the lost node's bubbles, along with its
-    entities (D10), to the receiving node.
+    alter it. No bubble moves in this RDR, with one exception: an operator's
+    reassignment gives the lost node's bubbles, along with its entities (D10),
+    to the receiving node.
 - **D16. Removal.** "design in the three significants too".
   - *Proposed realisation.* Removing an entity that is in the ownership map
     leaves a tombstone there, and an undecided removal freezes the entity at its
@@ -1948,18 +1950,25 @@ The owner has not ruled on these. Accepting the RDR accepts them.
    entities. It is the one change of placement here (D10, D12, D15).
 4. A removed entity leaves a tombstone, an undecided removal freezes it, and
    rule 5 drops the tombstone by the `seen` of the creator's batches (D16).
-5. A node that returns with a new identity is a new member and owns nothing
-   (D17).
+5. A node keeps its keys, KERL and identifier on disk across restarts. One that
+   returns with a new identity is a new member and owns nothing (D17).
 6. Entities get random UUIDs from lucien's `UUIDGenerator`, and a duplicate is
    rejected (D18).
 7. Creating an entity is not an entry in the log (D18).
 8. The operator's entry point is an HTTP server on each node, on the loopback
-   address and without a credential; reports go to the log and to that server
-   (D3, D10).
+   address and without a credential; reports go to the node's log output and to
+   that server (D3, D10).
 9. A world has a log from its start or not at all. A cluster that grows to four
    members gets one by being started again as a new world (D9).
 10. The node ticks all its bubbles in one tick, built in phase 3 in
     `DistributedBubbleNode`.
+11. The deployment says at each start whether the node forms a new world or
+    joins one, whether that world has a log, and whether the node is a padding
+    member (D5, D9).
+12. The four members are counted twice, in CHOAM's membership and in the
+    Fireflies view, and both must hold (D9).
+13. If the log is lost while some nodes still run, transfers end until every
+    node restarts as a new world (D5).
 
 ### Contradiction Check
 
