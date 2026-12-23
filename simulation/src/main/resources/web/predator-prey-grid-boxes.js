@@ -52,12 +52,28 @@ export function reachGrowth(entry, worldSize) {
  * Where to put and how to scale a unit cube so it draws the box [min, max] grown by `grow` on every side. An edge
  * shorter than `minEdge` is drawn at `minEdge`, centred on the box, so a box around one entity still shows.
  */
-export function boxPlacement(min, max, grow, minEdge) {
-    const edge = (lo, hi) => Math.max(hi - lo + 2 * grow, minEdge);
-    return {
-        cx: (min.x + max.x) / 2, cy: (min.y + max.y) / 2, cz: (min.z + max.z) / 2,
-        sx: edge(min.x, max.x), sy: edge(min.y, max.y), sz: edge(min.z, max.z)
-    };
+export function boxPlacement(min, max, grow, minEdge, into = {}) {
+    into.cx = (min.x + max.x) / 2;
+    into.cy = (min.y + max.y) / 2;
+    into.cz = (min.z + max.z) / 2;
+    into.sx = Math.max(max.x - min.x + 2 * grow, minEdge);
+    into.sy = Math.max(max.y - min.y + 2 * grow, minEdge);
+    into.sz = Math.max(max.z - min.z + 2 * grow, minEdge);
+    return into;
+}
+
+/**
+ * A frame's boxes by leaf id, the leaves with an empty box left out: what the page queues with the frame it came in and
+ * hands back to `draw()`. Anything but an array of entries gives an empty map.
+ */
+export function boxesById(entityBoxes) {
+    const boxes = new Map();
+    for (const entry of readEntityBoxes(entityBoxes)) {
+        if (!entry.empty) {
+            boxes.set(entry.id, entry);
+        }
+    }
+    return boxes;
 }
 
 /**
@@ -143,12 +159,19 @@ export function placeBox(object, placement) {
  *    makes the Three.js object from it.
  *  - show(lines) and hide(lines): put an outline in the scene and take it out of it.
  *
- * `update(entityBoxes)` draws the boxes of one frame: a leaf whose box is empty has none drawn, and a leaf that is not in
- * the frame loses the one it had. A frame without entityBoxes (another server) clears them all, and so does `clear()`,
- * which the page calls when the entity socket closes, so the boxes do not stay on screen frozen.
+ * `draw(from, to, a)` draws the boxes at the fraction `a` of the way from one frame's boxes to the next's, both as
+ * {@link boxesById} gives them. A side that moves outward is interpolated; a side that moves inward stays where it was
+ * until the second frame is reached (`a` of 1). So a box always holds the interpolation of any two points its two ends
+ * hold, and an entity that leaves a leaf, taking the leaf's far side with it, is not left outside every box while it is
+ * drawn on its way: interpolating that side too would pull the box away from under it. R is interpolated. A leaf in only
+ * one of the two (a split or a collapse) is drawn as it was there, until the other end is reached. A leaf in neither
+ * loses its outline; null for both clears all.
+ * <p>
+ * `update(entityBoxes)` draws one frame's boxes as they are, and `clear()` removes them; the page calls it when the
+ * entity socket closes, so the boxes do not stay on screen frozen.
  */
 export function createEntityBoxes({ toggle, worldSize, createLines, show, hide }) {
-    const drawn = new Map();   // leaf id -> { box, reach }
+    const drawn = new Map();   // leaf id -> { box, reach, seen }
     let reachVisible = toggle.checked === true;
 
     const outline = (color, opacity) => createLines({ color, opacity, transparent: true, depthWrite: false });
@@ -160,37 +183,88 @@ export function createEntityBoxes({ toggle, worldSize, createLines, show, hide }
         }
     });
 
-    function update(entityBoxes) {
-        const entries = readEntityBoxes(entityBoxes);
-        const size = worldSize();
-        const minEdge = size > 0 ? MIN_BOX_EDGE_FRACTION * size : 1;
-        const live = new Set();
-        for (const entry of entries) {
-            if (entry.empty) {
-                continue;
-            }
-            live.add(entry.id);
-            let objects = drawn.get(entry.id);
-            if (!objects) {
-                objects = { box: outline(ENTITY_BOX_COLOR, ENTITY_BOX_OPACITY), reach: outline(REACH_COLOR, REACH_OPACITY) };
-                show(objects.box);
-                show(objects.reach);
-                drawn.set(entry.id, objects);
-            }
-            placeBox(objects.box, boxPlacement(entry.min, entry.max, 0, minEdge));
-            placeBox(objects.reach, boxPlacement(entry.min, entry.max, reachGrowth(entry, size), minEdge));
-            objects.reach.visible = reachVisible;
+    // Scratch for the box between two, so drawing allocates nothing.
+    const min = { x: 0, y: 0, z: 0 }, max = { x: 0, y: 0, z: 0 }, placement = {};
+    let drawing = 0;           // one per draw: an outline not seen in it is removed
+    let size = 0, minEdge = 1, fraction = 0;
+    let lower = null, upper = null;
+
+    // One coordinate of a side between `lo` and `hi`: `out` is -1 for a low side and 1 for a high one.
+    function side(lo, hi, out) {
+        const moved = (hi - lo) * out;
+        return moved >= 0 || fraction >= 1 ? lo + (hi - lo) * fraction : lo;
+    }
+
+    function between(into, lo, hi, out) {
+        into.x = side(lo.x, hi.x, out);
+        into.y = side(lo.y, hi.y, out);
+        into.z = side(lo.z, hi.z, out);
+    }
+
+    function place(id, lo, hi) {
+        let objects = drawn.get(id);
+        if (!objects) {
+            objects = { box: outline(ENTITY_BOX_COLOR, ENTITY_BOX_OPACITY), reach: outline(REACH_COLOR, REACH_OPACITY),
+                        seen: 0 };
+            show(objects.box);
+            show(objects.reach);
+            drawn.set(id, objects);
         }
-        for (const [id, objects] of drawn) {
-            if (!live.has(id)) {
-                hide(objects.box);
-                hide(objects.reach);
-                drawn.delete(id);
-            }
+        objects.seen = drawing;
+        between(min, lo.min, hi.min, -1);
+        between(max, lo.max, hi.max, 1);
+        const low = reachGrowth(lo, size);
+        const grow = low + (reachGrowth(hi, size) - low) * fraction;
+        placeBox(objects.box, boxPlacement(min, max, 0, minEdge, placement));
+        placeBox(objects.reach, boxPlacement(min, max, grow, minEdge, placement));
+        objects.reach.visible = reachVisible;
+    }
+
+    function placeUpper(hi, id) {
+        const lo = lower === null ? undefined : lower.get(id);
+        if (lo !== undefined) {
+            place(id, lo, hi);
+        } else if (fraction > 0 || lower === null) {
+            place(id, hi, hi);
         }
     }
 
-    return { update, clear: () => update(undefined), count: () => drawn.size };
+    function placeLowerOnly(lo, id) {
+        if (fraction < 1 && (upper === null || !upper.has(id))) {
+            place(id, lo, lo);
+        }
+    }
+
+    function removeUnseen(objects, id) {
+        if (objects.seen !== drawing) {
+            hide(objects.box);
+            hide(objects.reach);
+            drawn.delete(id);
+        }
+    }
+
+    function draw(from, to, a) {
+        drawing++;
+        size = worldSize();
+        minEdge = size > 0 ? MIN_BOX_EDGE_FRACTION * size : 1;
+        lower = from;
+        upper = to;
+        fraction = a;
+        if (to !== null) {
+            to.forEach(placeUpper);
+        }
+        if (from !== null) {
+            from.forEach(placeLowerOnly);
+        }
+        drawn.forEach(removeUnseen);
+    }
+
+    function update(entityBoxes) {
+        const boxes = boxesById(entityBoxes);
+        draw(boxes, boxes, 0);
+    }
+
+    return { draw, update, clear: () => draw(null, null, 0), count: () => drawn.size };
 }
 
 /**

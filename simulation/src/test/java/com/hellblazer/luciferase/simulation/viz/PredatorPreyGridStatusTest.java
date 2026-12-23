@@ -326,8 +326,12 @@ class PredatorPreyGridStatusTest {
      *     passes reaches {@code fetch};
      * <li>the abort controller, {@code setTimeout} and {@code clearTimeout} passed as the poller's collaborators, the 5 s
      *     timeout, and the poll started on {@code setInterval};
-     * <li>{@code entityBoxes.clear()} in the entity socket's close handler and {@code entityBoxes.update(...)} in its
-     *     message handler;
+     * <li>a frame's boxes queued with it in the entity socket's message handler and drawn from what the motion reads back;
+     *     {@code entityMotion.dropAttached()} and {@code entityBoxes.clear()} in its close handler;
+     * <li>each species drawn through {@code drawSpecies}, which may rebuild its mesh;
+     * <li>the bubble socket only keeping the newest list, which goes with the next frame and is put up from there;
+     * <li>the body size read from the address through {@code URLSearchParams}, which throws on no address;
+     * <li>no {@code alert(} call, and an element in the HTML for every id the script asks for;
      * </ul>
      * and, in the HTML, the legend's CSS {@code max-width: 260px}. A mistake in the page script that these patterns do not
      * match, such as a wrong DOM id in {@code render}, still breaks the page without failing a test.
@@ -344,10 +348,22 @@ class PredatorPreyGridStatusTest {
 
             var page = get(server.port(), "/predator-prey-grid.js").body();
             var wiring = new String[] {
-                "import { createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';",
+                "import { boxesById, createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';",
                 "import { createEntityMotion } from './predator-prey-grid-motion.js';",
-                "entityMotion.frame(entities, performance.now());",
-                "entityMotion.draw(type, now, (index, x, y, z, dx, dy, dz) => {",
+                "entityMotion.frame(entities, performance.now(), tick, { boxes: boxesById(leafBoxes), bubbles: newestBubbles });",
+                "newestBubbles = data.bubbles;",
+                "const bubbles = outlinesDue(carried, newestBubbles, silent);",
+                "showBubbles(bubbles);",
+                "camera.position.fromArray(RESET_VIEW.position).multiplyScalar(worldSize);",
+                "controls.target.fromArray(RESET_VIEW.target).multiplyScalar(worldSize);",
+                "updateEntities(data.entities, data.tick, data.entityBoxes);",
+                "drawSpecies(species, entityMotion, now, scale, buildMesh, view);",
+                "entityBoxes.draw(carried.from?.boxes ?? null, carried.to?.boxes ?? null, carried.a);",
+                "readBodySize(new URLSearchParams(window.location.search).get('bodySize'), storedBodySize);",
+                "const carried = entityMotion.attached();",
+                "const silent = entityMotion.silent(now);",
+                "import { BODIES, createBody, createSwimPatch } from './predator-prey-grid-bodies.js';",
+                "patchSwim(shader, {",
                 "drawEntities(currentTime);",
                 "toggle: document.getElementById('toggle-reach'),",
                 "worldSize: () => worldSize,",
@@ -369,10 +385,22 @@ class PredatorPreyGridStatusTest {
             }
             assertTrue(Pattern.compile("(?s)hide: \\(lines\\) => \\{\\s*scene\\.remove\\(lines\\);\\s*lines\\.material\\.dispose\\(\\);").matcher(page).find(),
                        "TEXT CHECK: hiding an outline removes it from the scene and disposes its material");
-            assertTrue(Pattern.compile("(?s)entityWs\\.onclose = \\(\\) => \\{[^}]*entityBoxes\\.clear\\(\\);").matcher(page).find(),
-                       "TEXT CHECK: the entity socket's close clears the boxes");
-            assertTrue(Pattern.compile("(?s)entityWs\\.onmessage = (?:(?!entityWs\\.onclose).)*?entityBoxes\\.update\\(data\\.entityBoxes\\);").matcher(page).find(),
-                       "TEXT CHECK: a frame updates the boxes");
+            assertTrue(Pattern.compile("(?s)entityWs\\.onclose = \\(\\) => \\{[^}]*entityMotion\\.dropAttached\\(\\);[^}]*entityBoxes\\.clear\\(\\);").matcher(page).find(),
+                       "TEXT CHECK: the entity socket's close forgets the queued boxes and clears the drawn ones");
+            assertFalse(page.contains("entityBoxes.update("), "TEXT CHECK: no frame's boxes are drawn on arrival");
+            var bubbleHandler = Pattern.compile("(?s)bubbleWs\\.onmessage = \\(event\\) => \\{.*?\n    \\};").matcher(page);
+            assertTrue(bubbleHandler.find(), "the bubble socket's handler");
+            assertFalse(bubbleHandler.group().contains("applyBubbleUpdate") || bubbleHandler.group().contains("showBubbles"),
+                        "TEXT CHECK: no leaf outline is put up on arrival: " + bubbleHandler.group());
+            assertFalse(Pattern.compile("\\balert\\(\\s*['\"`]").matcher(page).find(),
+                        "TEXT CHECK: alert() blocks the page while the stream's frames queue up");
+            var ids = Pattern.compile("getElementById\\('([^']+)'\\)").matcher(page);
+            int asked = 0;
+            while (ids.find()) {
+                assertTrue(html.contains("id=\"" + ids.group(1) + "\""), "TEXT CHECK: the HTML has id " + ids.group(1));
+                asked++;
+            }
+            assertTrue(asked > 20, "ids checked: " + asked);
         } finally {
             server.stop();
         }
