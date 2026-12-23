@@ -6,7 +6,6 @@ package com.hellblazer.luciferase.simulation.distributed.network;
 
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
-import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -63,58 +62,11 @@ class GrpcBubbleNetworkChannelReachabilityTest {
             // Register a dead peer: a port with no server. Deliveries terminally fail after retries.
             channel.registerNode(dead, "localhost:1");
 
-            var event = new EntityDepartureEvent(
-                UUID.randomUUID(), UUID.randomUUID(), dead, EntityMigrationState.MIGRATING_OUT, 0L);
-
-            // Issue enough departures to accumulate the terminal-failure threshold.
-            for (int i = 0; i < 6; i++) {
-                channel.sendEntityDeparture(dead, event);
-            }
-
-            // Reachability must flip to false once consecutive terminal failures cross the threshold.
-            long deadline = System.nanoTime() + Duration.ofSeconds(25).toNanos();
-            boolean unreachable = false;
-            while (System.nanoTime() < deadline) {
-                if (!channel.isNodeReachable(dead)) {
-                    unreachable = true;
-                    break;
-                }
-                Thread.sleep(50);
-            }
-            assertTrue(unreachable,
-                       "a registered-but-dead node must become unreachable after repeated terminal "
-                       + "delivery failures (Luciferase-0frcy.99)");
+            driveUntilUnreachable(dead);
 
             // Recovery clears the failure streak.
             channel.markNodeRecovered(dead);
             assertTrue(channel.isNodeReachable(dead), "markNodeRecovered must restore reachability");
-        });
-    }
-
-    @Test
-    void anUnreachableNodeIsTriedAgainAfterTheRetryDelay() {
-        assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
-            var clock = new TestClock(1_000L);
-            channel.setClock(clock);
-            var dead = UUID.randomUUID();
-            channel.registerNode(dead, "localhost:1");
-            driveUntilUnreachable(dead);
-
-            clock.advance(GrpcBubbleNetworkChannel.UNREACHABLE_RETRY_MS - 1);
-            assertFalse(channel.isNodeReachable(dead), "still within the retry delay");
-            assertFalse(channel.sendEntityDeparture(dead, departureTo(dead)), "refused without an attempt");
-
-            clock.advance(1);
-            assertTrue(channel.isNodeReachable(dead),
-                       "a peer that restarted at its address must be tried again, or it is never reached");
-            assertTrue(channel.sendEntityDeparture(dead, departureTo(dead)), "the probe is attempted");
-
-            // The probe finds nobody: the node is closed again for another delay.
-            long deadline = System.nanoTime() + Duration.ofSeconds(25).toNanos();
-            while (channel.isNodeReachable(dead) && System.nanoTime() < deadline) {
-                Thread.sleep(20);
-            }
-            assertFalse(channel.isNodeReachable(dead), "a failed probe makes the node unreachable again");
         });
     }
 
@@ -136,14 +88,20 @@ class GrpcBubbleNetworkChannelReachabilityTest {
                                         EntityMigrationState.MIGRATING_OUT, 0L);
     }
 
+    /**
+     * Send as many departures as it takes to close the node, and no more: once it is closed each of them has failed
+     * and been counted, so none is left to add to the count after the test clears it.
+     */
     private void driveUntilUnreachable(UUID dead) throws InterruptedException {
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 3; i++) {
             channel.sendEntityDeparture(dead, departureTo(dead));
         }
         long deadline = System.nanoTime() + Duration.ofSeconds(25).toNanos();
         while (channel.isNodeReachable(dead) && System.nanoTime() < deadline) {
             Thread.sleep(20);
         }
-        assertFalse(channel.isNodeReachable(dead), "six terminal failures should have closed the node");
+        assertFalse(channel.isNodeReachable(dead),
+                    "a registered-but-dead node must become unreachable after three terminal delivery failures "
+                    + "(Luciferase-0frcy.99)");
     }
 }

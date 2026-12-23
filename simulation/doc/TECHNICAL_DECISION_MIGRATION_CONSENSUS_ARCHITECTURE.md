@@ -233,6 +233,7 @@ public MigrationIntent checkMigration(String entityId, Point3f position) {
 
 **Consolidated Ownership**:
 - **Retry mechanism**: Sole owner of retry policy (MAX_RETRIES = 3)
+- As of 2026-12-23 `EntityMigrationStateMachine` also bounds retries: after `1 + maxRetries` rolled-back migrations it refuses another until `onViewChange()` or `resetRetries()`.
 - **State machine management**: Coordinates `EntityMigrationStateMachine` instances
 - **Process coordination**: Integrates with `ProcessCoordinator` for lifecycle events
 

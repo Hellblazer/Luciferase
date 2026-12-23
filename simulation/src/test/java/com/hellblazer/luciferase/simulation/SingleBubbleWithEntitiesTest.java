@@ -17,10 +17,13 @@
 
 package com.hellblazer.luciferase.simulation;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.animation.VolumeAnimator;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.RealTimeController;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
@@ -28,6 +31,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -164,16 +168,53 @@ class SingleBubbleWithEntitiesTest {
     /**
      * Test: Controller independence (multiple bubbles).
      *
-     * Verifies that multiple bubbles can each run their own animation
-     * independently without interference.
+     * Two controllers run side by side; each keeps its own clocks, and stopping one leaves the other running.
+     * Each also honours its own tick rate, checked on the configured period and on the ticks it delivers for one
+     * simulated second, neither of which depends on the host's scheduler.
      */
     @Test
+    @Timeout(60)
     void testMultipleBubbleIndependence() throws InterruptedException {
-        var bubble1Id = UUID.randomUUID();
-        var bubble2Id = UUID.randomUUID();
+        var controller1 = new SteppedController("bubble-1", 1000);
+        var controller2 = new SteppedController("bubble-2", 500);
+        assertEquals(1_000_000L, controller1.periodNs(), "1000 Hz");
+        assertEquals(2_000_000L, controller2.periodNs(), "500 Hz");
+        // the ticks due within the second, then the one after which the loop first waits
+        assertEquals(1001, new SteppedController("fast", 1000).ticksInOneSimulatedSecond(), "1000 Hz");
+        assertEquals(501, new SteppedController("slow", 500).ticksInOneSimulatedSecond(), "500 Hz");
 
-        var controller1 = new RealTimeController(bubble1Id, "bubble-1", 1000);
-        var controller2 = new RealTimeController(bubble2Id, "bubble-2", 500); // Half speed
+        try {
+            controller1.start();
+            controller2.start();
+            awaitTicks(controller1, 20);
+            awaitTicks(controller2, 20);
+
+            controller1.stop();
+            var stoppedAt = controller1.getSimulationTime();
+            awaitTicks(controller2, 20);
+
+            assertFalse(controller1.isRunning(), "Bubble 1 was stopped");
+            assertTrue(controller2.isRunning(), "Bubble 2 must not stop with bubble 1");
+            assertEquals(stoppedAt, controller1.getSimulationTime(), "a stopped bubble does not advance");
+        } finally {
+            controller1.stop();
+            controller2.stop();
+        }
+
+        // Neither saw a remote event, so each Lamport clock counts its own ticks only
+        assertEquals(controller1.getSimulationTime(), controller1.getLamportClock(), "Bubble 1 clocks");
+        assertEquals(controller2.getSimulationTime(), controller2.getLamportClock(), "Bubble 2 clocks");
+    }
+
+    /**
+     * Test: controllers at 1000 and 500 Hz advance at about 2:1. A figure of the host's scheduler as much as of the
+     * controller (1.44 was measured with 15 surefire forks running), so it runs under -Pperformance.
+     */
+    @Test
+    @Tag("performance")
+    void testTickRatesKeepTheirRatio() throws InterruptedException {
+        var controller1 = new RealTimeController(UUID.randomUUID(), "bubble-1", 1000);
+        var controller2 = new RealTimeController(UUID.randomUUID(), "bubble-2", 500); // Half speed
 
         controller1.start();
         controller2.start();
@@ -186,14 +227,64 @@ class SingleBubbleWithEntitiesTest {
         controller1.stop();
         controller2.stop();
 
-        // Verify both advanced
-        assertTrue(time1 > 0, "Bubble 1 should have advanced");
-        assertTrue(time2 > 0, "Bubble 2 should have advanced");
-
-        // Verify speed difference (~2:1 ratio)
         var ratio = (double) time1 / time2;
         assertTrue(ratio >= 1.5 && ratio <= 2.5,
                  String.format("Expected ~2x ratio for tick rates 1000:500, got %.2f", ratio));
+    }
+
+    /** A controller whose tick period can be read and whose loop can be run over simulated time. */
+    private static final class SteppedController extends RealTimeController {
+        SteppedController(String name, int tickRate) {
+            super(UUID.randomUUID(), name, tickRate);
+        }
+
+        long periodNs() {
+            return tickPeriodNs;
+        }
+
+        /**
+         * Run the tick loop against a clock that reads one second past the start. The loop ticks without waiting
+         * while its deadline is behind the clock; the clock leaves the tick thread interrupted, so the first wait
+         * ends the loop. No real time passes.
+         */
+        long ticksInOneSimulatedSecond() throws InterruptedException {
+            var reads = new AtomicInteger();
+            setClock(new Clock() {
+                @Override
+                public long currentTimeMillis() {
+                    return 0;
+                }
+
+                @Override
+                public long nanoTime() {
+                    if (reads.getAndIncrement() == 0) {
+                        return 0;
+                    }
+                    Thread.currentThread().interrupt();
+                    return TimeUnit.SECONDS.toNanos(1);
+                }
+            });
+            start();
+            try {
+                tickThread.join(10_000);
+                assertFalse(tickThread.isAlive(), getName() + " did not reach a wait");
+                return getSimulationTime();
+            } finally {
+                stop();
+            }
+        }
+    }
+
+    /** Wait until the running controller has delivered {@code ticks} more ticks. */
+    private static void awaitTicks(RealTimeController controller, int ticks) throws InterruptedException {
+        var latch = new CountDownLatch(ticks);
+        RealTimeController.TickListener listener = (simTime, lamport) -> latch.countDown();
+        controller.addTickListener(listener);
+        try {
+            assertTrue(latch.await(10, TimeUnit.SECONDS), "controller " + controller.getName() + " stopped ticking");
+        } finally {
+            controller.removeTickListener(listener);
+        }
     }
 
     /**

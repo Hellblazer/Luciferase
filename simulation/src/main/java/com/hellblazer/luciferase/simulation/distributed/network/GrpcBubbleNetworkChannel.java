@@ -60,11 +60,6 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
      * it unreachable so callers stop attempting delivery and can trigger rollback.
      */
     private static final int UNREACHABLE_FAILURE_THRESHOLD = 3;
-    /**
-     * How long an unreachable node is refused before delivery is attempted again. Without it a peer that restarts at
-     * its address would never be reached: a refused send cannot succeed, and success is what clears the count.
-     */
-    static final long UNREACHABLE_RETRY_MS = 30_000;
 
     private UUID localNodeId;
     private String localAddress;
@@ -78,8 +73,6 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     private final Map<UUID, String> nodeAddresses = new ConcurrentHashMap<>();
     // Per-node consecutive terminal-failure counter for liveness gating (Luciferase-0frcy.99).
     private final Map<UUID, java.util.concurrent.atomic.AtomicInteger> consecutiveFailures = new ConcurrentHashMap<>();
-    // When each node last failed terminally, on the clock's nanoTime: the start of the retry delay.
-    private final Map<UUID, Long> lastFailureNanos = new ConcurrentHashMap<>();
     // Luciferase-zwyf2: bounded pool. newCachedThreadPool() is unbounded — under a migration/RPC
     // storm it spawns one thread per queued callback with no cap, risking thread/stack OOM. Cap at
     // 2x CPU cores; excess callbacks queue rather than spawning unbounded threads.
@@ -282,6 +275,26 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
 
     @Override
     public boolean sendEntityDeparture(UUID targetNodeId, EntityDepartureEvent event) {
+        return dispatchDeparture(targetNodeId, event, new CompletableFuture<>());
+    }
+
+    @Override
+    public CompletableFuture<Boolean> sendEntityDepartureConfirmed(UUID targetNodeId, EntityDepartureEvent event) {
+        var delivered = new CompletableFuture<Boolean>();
+        if (!dispatchDeparture(targetNodeId, event, delivered)) {
+            delivered.complete(false);
+        }
+        return delivered;
+    }
+
+    /**
+     * @param delivered completed true once the peer has answered that it took the event; false when it refused or no
+     *                  answer came. In the second case it may still have taken it, so a caller that takes the entity
+     *                  back can leave two copies.
+     * @return false if nothing was dispatched, in which case {@code delivered} is left for the caller
+     */
+    private boolean dispatchDeparture(UUID targetNodeId, EntityDepartureEvent event,
+                                      CompletableFuture<Boolean> delivered) {
         if (!isNodeReachable(targetNodeId)) {
             log.warn("Target node {} unreachable", targetNodeId);
             return false;
@@ -295,7 +308,18 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                 BubbleMigrationServiceGrpc.newStub(getOrCreateChannel(targetNodeId))
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .initiateMigration(protoEvent, observer),
-                r -> log.debug("Migration initiated: {}", ((MigrationResponse) r).getEntityId()));
+                r -> {
+                    var response = (MigrationResponse) r;
+                    if (response.getAccepted()) {
+                        log.debug("Migration initiated: {}", response.getEntityId());
+                    } else {
+                        // "Failed to send" is what the scaling drivers look for in a node's log
+                        log.error("Failed to send EntityDepartureEvent for {} to {}: the peer refused it",
+                                  event.getEntityId(), targetNodeId);
+                    }
+                    delivered.complete(response.getAccepted());
+                },
+                () -> delivered.complete(false));
 
             return true;
 
@@ -308,19 +332,20 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     /**
      * Dispatch an async unary RPC and retry transient failures (UNAVAILABLE / DEADLINE_EXCEEDED)
      * with exponential backoff up to {@link #MAX_RPC_RETRIES} (Luciferase-0frcy.23). Non-transient
-     * failures and exhausted retries are logged at error level — the boolean returned by the caller
-     * is a queued/dispatched signal only, never a delivery guarantee (see interface javadoc).
+     * failures and exhausted retries are logged at error level and reported to {@code onGiveUp}. The boolean
+     * returned by the caller is a queued/dispatched signal only, never a delivery guarantee (see interface javadoc).
      *
      * @param label    human-readable RPC label for logging
      * @param peerId   target/source node id (for logging)
      * @param attempt  current 0-based attempt number
      * @param rpc      invokes the stub method with the supplied response observer
      * @param onNext   handler for a successful response
+     * @param onGiveUp run once when the call has failed for good
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void sendWithRetry(String label, UUID peerId, int attempt,
                                java.util.function.Consumer<StreamObserver> rpc,
-                               java.util.function.Consumer<Object> onNext) {
+                               java.util.function.Consumer<Object> onNext, Runnable onGiveUp) {
         StreamObserver<Object> observer = new StreamObserver<>() {
             @Override
             public void onNext(Object response) {
@@ -345,22 +370,28 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     log.warn("Transient failure sending {} to {} (attempt {}/{}, {}); retrying in {}ms",
                              label, peerId, attempt + 1, MAX_RPC_RETRIES, code, backoff);
                     try {
-                        retryScheduler.schedule(
-                            () -> sendWithRetry(label, peerId, attempt + 1, rpc, onNext),
-                            backoff, TimeUnit.MILLISECONDS);
+                        retryScheduler.schedule(() -> {
+                            try {
+                                sendWithRetry(label, peerId, attempt + 1, rpc, onNext, onGiveUp);
+                            } catch (RuntimeException e) {
+                                log.error("Failed to send {} to {}: the retry could not be made", label, peerId, e);
+                                onGiveUp.run();
+                            }
+                        }, backoff, TimeUnit.MILLISECONDS);
                     } catch (RejectedExecutionException rejected) {
                         log.warn("Retry scheduler unavailable (shutting down) for {} to {}", label, peerId);
+                        onGiveUp.run();
                     }
                 } else {
                     // Terminal failure (non-transient, or retries exhausted): bump the node's
                     // consecutive-failure count so isNodeReachable() can mark it unreachable
                     // (Luciferase-0frcy.99).
-                    lastFailureNanos.put(peerId, clock.nanoTime()); // before the count, which readers test first
                     var failures = consecutiveFailures
                         .computeIfAbsent(peerId, k -> new java.util.concurrent.atomic.AtomicInteger())
                         .incrementAndGet();
                     log.error("Failed to send {} to {} after {} attempt(s): {} ({}); consecutive failures={}",
                               label, peerId, attempt + 1, t.getMessage(), code, failures);
+                    onGiveUp.run();
                 }
             }
 
@@ -388,7 +419,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .acknowledgeViewSynchrony(protoAck, observer),
                 r -> log.debug("View synchrony acknowledged: {}",
-                    ((com.hellblazer.luciferase.lucien.distributed.migration.proto.ViewSynchronyAck) r).getEntityId()));
+                    ((com.hellblazer.luciferase.lucien.distributed.migration.proto.ViewSynchronyAck) r).getEntityId()),
+                () -> { });
 
             return true;
 
@@ -414,7 +446,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .rollbackMigration(protoRollback, observer),
                 r -> log.debug("Rollback completed: {}",
-                    ((com.hellblazer.luciferase.lucien.distributed.migration.proto.EntityRollbackEvent) r).getEntityId()));
+                    ((com.hellblazer.luciferase.lucien.distributed.migration.proto.EntityRollbackEvent) r).getEntityId()),
+                () -> { });
 
             return true;
 
@@ -456,23 +489,17 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     public boolean isNodeReachable(UUID nodeId) {
         // Luciferase-0frcy.99: registry presence alone does not mean live — a crashed/partitioned node
         // remains registered. Treat a node as unreachable once it has accumulated
-        // UNREACHABLE_FAILURE_THRESHOLD consecutive terminal delivery failures (reset on any success). After
-        // UNREACHABLE_RETRY_MS it is reachable again for a probe: a success resets the count, a failure restarts the
-        // delay.
+        // UNREACHABLE_FAILURE_THRESHOLD consecutive terminal delivery failures (reset on any success).
         if (!nodeAddresses.containsKey(nodeId)) {
             return false;
         }
         var failures = consecutiveFailures.get(nodeId);
-        if (failures == null || failures.get() < UNREACHABLE_FAILURE_THRESHOLD) {
-            return true;
-        }
-        var last = lastFailureNanos.get(nodeId);
-        return last == null || clock.nanoTime() - last >= TimeUnit.MILLISECONDS.toNanos(UNREACHABLE_RETRY_MS);
+        return failures == null || failures.get() < UNREACHABLE_FAILURE_THRESHOLD;
     }
 
     /**
-     * Clear a node's accumulated failure count without waiting out the retry delay (Luciferase-0frcy.99). Use when a
-     * previously-unreachable node is known to have recovered.
+     * Re-register a node, clearing any accumulated failure count (Luciferase-0frcy.99). Use when a
+     * previously-unreachable node has recovered and should be considered live again.
      *
      * @param nodeId the node to mark reachable again
      */
@@ -745,13 +772,13 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     });
                 }
 
-                // Send response
+                // Send response. With nothing listening the entity goes nowhere, and the sender must not give it up.
                 var response = MigrationResponse.newBuilder()
                     .setVersion(1)
                     .setEntityId(request.getEntityId())
                     .setSourceBubbleId(request.getSourceBubbleId())
                     .setTargetBubbleId(request.getTargetBubbleId())
-                    .setAccepted(true)
+                    .setAccepted(departureListener != null)
                     .setResponseTimestamp(clock.currentTimeMillis())
                     .build();
 

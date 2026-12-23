@@ -41,7 +41,7 @@ concurrency:
 jobs:
   failsafe-integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: read
     env:
@@ -175,12 +175,16 @@ jobs:
               print(f"flaky-pass report failed: {e!r}")
           PY
 
-      # The eight full-length oracle runs of the predator-prey grid demo (RDR-024,
+      # The eleven full-length oracle runs of the predator-prey grid demo (RDR-024,
       # Luciferase-pc7wn). They are tagged performance-long, so maven.yml never runs them;
       # the PR build runs the shorter PredatorPreyGridOracleTest. Naming the class with
-      # -Dtest overrides the group exclusion. All eight took 129 s on a GitHub runner
-      # (2026-12-20). It runs after the failsafe step whatever that step's outcome, and
-      # reuses this job's build, so the schedule pays for one build.
+      # -Dtest overrides the group exclusion. The first eight took 129 s on a GitHub
+      # runner (2026-12-20). The three added with predation (Luciferase-rfxk9) include a
+      # population bounds run of four seeds for 48,000 ticks each; the whole class took
+      # 735 s on hellmini and 1897 s on a GitHub runner (run 51341937191, 2026-12-23),
+      # where the job took 36 minutes; the job limit is 75. It runs after the
+      # failsafe step whatever that step's outcome, and reuses this job's build, so the
+      # schedule pays for one build.
       - name: Run full-length oracle tests
         id: oracle
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -194,7 +198,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGES_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
 
-      # Same rules as the failsafe summary: red when fewer than the nine oracle runs
+      # Same rules as the failsafe summary: red when fewer than the eleven oracle runs
       # executed, when any was skipped, and on any failure. Raise the floor when a run is
       # added to PredatorPreyGridOracleLongTest; never lower it to make a run pass.
       - name: Write oracle summary
@@ -204,7 +208,7 @@ jobs:
           REPORT_TITLE: Weekly full-length oracle tests
           REPORT_LABEL: oracle
           REPORT_GLOB: simulation/target/surefire-reports/TEST-*PredatorPreyGridOracleLongTest.xml
-          MIN_EXECUTED_TESTS: '9'
+          MIN_EXECUTED_TESTS: '11'
           MIN_REPORT_FILES: '1'
         run: python3 scripts/weekly_report_summary.py
 
