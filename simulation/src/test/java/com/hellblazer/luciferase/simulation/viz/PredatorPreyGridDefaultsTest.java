@@ -36,20 +36,20 @@ import static org.junit.jupiter.api.Assertions.*;
  * The two tick numbers below were measured by running the shipped configuration (2026-12-20); nothing else pins them.
  * {@link PredatorPreyGridTrajectoryDigestTest} pins only {@code SMALL}, not the shipped configuration, so a change to
  * the trajectory can move these ticks without moving any digest. The first split is at tick 20 (the first topology
- * check) and the first collapse at tick 600.
+ * check) and the first collapse at tick 500.
  * <p>
  * After a deliberate trajectory change: run the first-collapse test, read the tick it reports in its failure message
  * ("the first collapse is at tick N"), and set {@code FIRST_SPLIT_TICK} and {@code FIRST_COLLAPSE_TICK} to the ticks in
  * the messages. If no collapse is found inside the search window the message says so and gives the counts; widen
  * {@code SEARCH_TICKS} to look further.
  * <p>
- * The first-collapse test runs 600 ticks of 2,000 entities, a few seconds. The determinism test needs about 60 ticks
+ * The first-collapse test runs 500 ticks of 2,000 entities, a few seconds. The determinism test needs about 60 ticks
  * past the first split.
  */
 class PredatorPreyGridDefaultsTest {
 
     private static final int FIRST_SPLIT_TICK    = 20;
-    private static final int FIRST_COLLAPSE_TICK = 600;
+    private static final int FIRST_COLLAPSE_TICK = 500;
     private static final int SEARCH_TICKS        = FIRST_COLLAPSE_TICK + 100;
 
     @Test

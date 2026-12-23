@@ -39,6 +39,13 @@ class PredatorPreyGridBehaviourTest {
     private static final PredatorPreyGridSimulation.Config CROWDED =
         new PredatorPreyGridSimulation.Config(5L, 256f, 2, 100, 0.05f, 60, 24, 60, 24, 10, 20, 1);
 
+    /**
+     * Twice the hunters and a world that splits and collapses every few ticks: hunters are in the middle of a chase
+     * when their bubble goes, many times over.
+     */
+    private static final PredatorPreyGridSimulation.Config CHURNING =
+        new PredatorPreyGridSimulation.Config(6L, 256f, 2, 100, 0.05f, 60, 48, 40, 36, 5, 5, 1);
+
     /** The bounds the demo promises, per 50 ms tick: the turn in radians and the change of speed in units per second. */
     private static final double PREY_TURN = PreyBehavior.TURN_RATE * 0.05,
                                 PREDATOR_TURN = PackHuntingBehavior.TURN_RATE * 0.05;
@@ -98,6 +105,49 @@ class PredatorPreyGridBehaviourTest {
         }
     }
 
+    /** The demo's hunters begin at different points of their hunger, so they do not all set out at once. */
+    @Test
+    void theHuntersDoNotAllSetOutHungry() {
+        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulation.Config.defaults())) {
+            var left = new HashSet<Integer>();
+            int hunters = 0, waiting = 0;
+            sim.tick();
+            for (var r : records(sim).values()) {
+                if (r.type() == EntityType.PREDATOR) {
+                    hunters++;
+                    waiting += r.memory().recovery() > 0 ? 1 : 0;
+                    left.add(r.memory().recovery());
+                }
+            }
+            assertTrue(waiting >= hunters * 3 / 4, waiting + " of " + hunters + " are not hungry yet");
+            assertTrue(left.size() >= hunters / 2, "and they will be at different times: " + left.size());
+        }
+    }
+
+    /**
+     * A short check, on every run, that the demo's world still splits and collapses its bubbles at about the rate it
+     * does: one seed of the default configuration. The four splits of the first hundred ticks are the spawned groups
+     * being too big for one bubble; what follows is the animals' doing, 8 events by tick 1,300 when this was written,
+     * and half that rate fails. {@link PredatorPreyGridOracleLongTest} holds the whole rate against main's, over four
+     * seeds, under the long profile.
+     */
+    @Test
+    @Timeout(value = 180, unit = TimeUnit.SECONDS)
+    void theDemosBubblesStillSplitAndCollapse() {
+        try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulation.Config.defaults())) {
+            for (int t = 1; t <= 100; t++) {
+                sim.tick();
+            }
+            int spawned = sim.splitsSucceeded();
+            for (int t = 101; t <= 1300; t++) {
+                sim.tick();
+            }
+            int splits = sim.splitsSucceeded() - spawned, collapses = sim.collapsesSucceeded();
+            var counted = "splits " + splits + " after the first 100 ticks, collapses " + collapses;
+            assertTrue(collapses >= 3 && splits + collapses >= 6, counted);
+        }
+    }
+
     @Test
     void theSameSeedGivesTheSameTrajectoriesAndTheSameMemories() {
         try (var a = new PredatorPreyGridSimulation(CROWDED); var b = new PredatorPreyGridSimulation(CROWDED)) {
@@ -126,11 +176,11 @@ class PredatorPreyGridBehaviourTest {
      */
     @Test
     void aChaseAcrossBubblesRunsAsItDoesInOne() {
-        int ticks = 160;
-        var result = OracleHarness.compare("a chase across bubbles", CROWDED, ticks);
+        int ticks = 400;
+        var result = OracleHarness.compare("a chase across bubbles", CHURNING, ticks);
         assertTrue(result.crossLeafObservations() > 1000, "entities sensed across faces: " + result);
         int carried = 0, throughCollapse = 0;
-        try (var sim = new PredatorPreyGridSimulation(CROWDED)) {
+        try (var sim = new PredatorPreyGridSimulation(CHURNING)) {
             var owner = new HashMap<String, UUID>();
             var bubbleOf = new HashMap<String, UUID>();
             int collapses = 0;
@@ -154,7 +204,7 @@ class PredatorPreyGridBehaviourTest {
                 sim.tick();
             }
         }
-        assertTrue(carried >= 10, "hunters changed bubble with a target in mind: " + carried);
-        assertTrue(throughCollapse >= 1, "a collapse moved a hunter that had a target in mind: " + throughCollapse);
+        assertTrue(carried >= 30, "hunters changed bubble with a target in mind: " + carried);
+        assertTrue(throughCollapse >= 3, "collapses moved hunters that had a target in mind: " + throughCollapse);
     }
 }

@@ -153,8 +153,8 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
      *                               on) and at least {@code 2^maxRefinementLevels}, so that a leaf can be
      *                               split that many times before level 21; any other value is refused. The pack
      *                               hunters' radius, which is R_max, depends on it ({@code hunterSensingRadius}):
-     *                               100 in a world whose smallest possible leaf has a clearance (edge over the
-     *                               square root of 3) of 200 or more, 45 otherwise. The world must be at least
+     *                               half the clearance (edge over the square root of 3) of the smallest leaf it
+     *                               allows, from 45 up to 147, which takes a clearance of 294. The world must be at least
      *                               128: a smaller one has leaves whose clearance is not above 45, and the
      *                               simulation constructor fails with R_max and the clearance in the message
      *                               (RDR-024 step 4)
@@ -250,38 +250,49 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     }
 
     /**
-     * R_max of the demo's behaviours, the largest radius any of them declares: what a pack hunter senses in a world with
-     * room for it. The prey see {@link DemoScale#PREY_SENSING} there.
+     * The widest R_max of the demo's behaviours: what a pack hunter senses in a world with room for it. The prey then
+     * see {@link DemoScale#PREY_SENSING}.
      */
     static final float R_MAX = DemoScale.HUNTER_SENSING;
 
     /**
-     * What a pack hunter senses in a world without that room, and the clearance above which a world's leaves can be split
-     * at all.
+     * The least a pack hunter senses, however small the world, and the clearance above which a world's leaves can be
+     * split at all.
      */
     static final float NEAR_SENSING_RADIUS = 45.0f;
 
-    /** The prey's sensing radius in such a world. */
+    /** The least the prey sense. */
     static final float NEAR_PREY_SENSING_RADIUS = 42.0f;
+
+    /**
+     * The part of the smallest leaf's clearance a hunter may sense, so that the leaves' movement slack has as much room
+     * again.
+     */
+    static final float SENSING_PER_CLEARANCE = 0.5f;
 
     /** The prey's area of interest is its sensing radius over this ({@code PreyBehavior}'s detection factor). */
     private static final float PREY_SENSING_PER_AOI = 1.2f;
 
-    /** The prey's sensing radius in a world of {@code worldSize} split {@code levels} times; wide where the hunters' is. */
+    /**
+     * The prey's sensing radius in a world of {@code worldSize} split {@code levels} times: the same share of the
+     * hunters' as in the demo, and no less than {@link #NEAR_PREY_SENSING_RADIUS}.
+     */
     static float preySensingRadius(float worldSize, int levels) {
-        return hunterSensingRadius(worldSize, levels) == R_MAX ? DemoScale.PREY_SENSING : NEAR_PREY_SENSING_RADIUS;
+        float share = hunterSensingRadius(worldSize, levels) * (DemoScale.PREY_SENSING / R_MAX);
+        return Math.max(NEAR_PREY_SENSING_RADIUS, share);
     }
 
     /**
      * The pack hunters' sensing radius in a world of {@code worldSize} whose leaves may be split {@code levels} times:
-     * {@link #R_MAX} when the clearance of the smallest leaf that can make is at least twice that, so that the leaves'
-     * movement slack has as much room again, and {@link #NEAR_SENSING_RADIUS} otherwise. The demo's default world, 1024
-     * split once, has a clearance of 295.6. The simulation reports the radius as {@link #maxSensingRadius()}.
+     * {@link #SENSING_PER_CLEARANCE} of the clearance of the smallest leaf that can make, no more than {@link #R_MAX}
+     * and no less than {@link #NEAR_SENSING_RADIUS}. The demo's default world, 1024 split once, has a clearance of 295.6
+     * and so the whole of {@code R_MAX}; split twice it has 147.8 and half of that. The simulation reports the radius as
+     * {@link #maxSensingRadius()}.
      */
     static float hunterSensingRadius(float worldSize, int levels) {
-        return Clearance.ofEdge(worldSize / (1 << levels)) >= 2 * R_MAX ? R_MAX : NEAR_SENSING_RADIUS;
+        float clearance = Clearance.ofEdge(worldSize / (1 << levels));
+        return Math.max(NEAR_SENSING_RADIUS, Math.min(R_MAX, SENSING_PER_CLEARANCE * clearance));
     }
-
 
     /**
      * True when a cell of a world of {@code worldSize} can be split {@code levels} times with a clearance above the
@@ -440,6 +451,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
             rMax = Math.max(rMax, behavior.sensingRadius());
         }
         maxSensingRadius = rMax;
+        log.info("Sensing radii: hunters {}, prey {} (clearance of the smallest leaf allowed {})",
+                 predatorBehavior.sensingRadius(), preyBehavior.sensingRadius(),
+                 Clearance.ofEdge(config.worldSize() / (1 << config.maxRefinementLevels())));
         try {
             executor = new TopologyExecutor(grid, accountant, metrics, rMax);
         } catch (IllegalArgumentException refused) {
@@ -634,9 +648,9 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
     public long advertsFromNonCandidates() { return advertsFromNonCandidates.get(); }
 
     /**
-     * The cell side of the snapshot index: R_max, but no more than {@link #NEAR_SENSING_RADIUS} (the prey, which are
-     * nearly all the queries, sense no further, and a cube wider than a query makes it test records it cannot return),
-     * and no less than {@link BubbleSnapshot#MIN_CELL_SIDE}.
+     * The cell side of the snapshot index: R_max, but no more than {@link #NEAR_SENSING_RADIUS}, and no less than
+     * {@link BubbleSnapshot#MIN_CELL_SIDE}. In the demo a prey's queries are 105 wide and a hunter's 147, so a query
+     * visits a few cubes along each axis.
      */
     float snapshotCellSide() {
         return Math.max(Math.min(maxSensingRadius, NEAR_SENSING_RADIUS), BubbleSnapshot.MIN_CELL_SIDE);
@@ -1190,6 +1204,24 @@ public final class PredatorPreyGridSimulation implements AutoCloseable {
         }
         for (int i = 0; i < config.predators(); i++) {
             spawnEntity(uniformPoint(), EntityType.PREDATOR);
+        }
+        feedUnevenly();
+    }
+
+    /**
+     * The hunters do not start out all hungry at once: each begins somewhere into the time it takes to get hungry, set
+     * by its id, so the first chases come one by one.
+     */
+    private void feedUnevenly() {
+        for (var bubble : grid.getAllBubbles()) {
+            for (var record : bubble.getAllEntityRecords()) {
+                if (record.type() == EntityType.PREDATOR) {
+                    // A second number from the id, apart from the one that sets the appetite.
+                    float sated = PackHuntingBehavior.SATED_SECONDS * PackHuntingBehavior.appetite(record.id());
+                    int left = Math.round(sated * Perception.temperament(record.id() + "#spawn") / DELTA_TIME);
+                    bubble.rememberBehaviour(record.id(), new BehaviourMemory(null, 0, 0, left));
+                }
+            }
         }
     }
 

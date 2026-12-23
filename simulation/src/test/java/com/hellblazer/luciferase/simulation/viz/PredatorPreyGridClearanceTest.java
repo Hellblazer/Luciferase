@@ -94,8 +94,9 @@ class PredatorPreyGridClearanceTest {
                 refused++;
             } else {
                 try (var sim = new PredatorPreyGridSimulation(empty)) {
-                    // From 1024 the leaves have room for the hunters' long sight; below it they keep the short one.
-                    assertEquals(worldSize < 1024f ? 45f : DemoScale.HUNTER_SENSING, sim.maxSensingRadius(),
+                    // Half the clearance of a child leaf, from 45 up to the demo's 147.
+                    float half = 0.5f * Clearance.ofEdge(worldSize / 2);
+                    assertEquals(Math.max(45f, Math.min(DemoScale.HUNTER_SENSING, half)), sim.maxSensingRadius(),
                                  "world " + worldSize);
                     assertEquals(6, sim.grid().getBubbleCount(), "world " + worldSize);
                 }

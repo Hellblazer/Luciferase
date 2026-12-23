@@ -30,21 +30,28 @@ import java.util.concurrent.ConcurrentHashMap;
  *       close the prey only makes room, turning aside and speeding up or slowing down, the harder the closer.</li>
  *   <li><b>Alignment</b> with the headings and speed of the neighbours further out.</li>
  *   <li><b>Attraction</b> toward the furthest.</li>
- *   <li><b>Flight</b> from hunters it can see, graded by how near they are: far off it turns to keep its distance and
- *       stays with the school; near, it turns hard, partly away and partly aside from the line the hunter is swimming,
- *       so a school opens around it. A frightened prey draws closer to its neighbours, so an attacked school tightens.</li>
- *   <li><b>Startle burst</b>: a hunter close and closing sets off a sprint of {@link #BURST_TICKS} ticks, after which
- *       the prey tires for {@link #BURST_RECOVERY_TICKS} ticks.</li>
- *   <li><b>Alarm</b>: a prey that sees a neighbour within {@link #getAlarmRadius()} faster than
- *       {@link #getAlarmSpeed()} bursts too and takes that neighbour's heading, so a startle runs through a school as a
- *       wave. No prey that is not bursting wants to go that fast, and one that has burst cannot again until it has
- *       recovered, so a wave dies out.</li>
- *   <li><b>Struck</b>: a hunter within {@link #getStruckRadius()} flings it into a fresh burst whether or not it has
- *       recovered.</li>
+ *   <li><b>Threat is approach, not presence.</b> A hunter is <em>charging</em> a prey when it swims toward it faster
+ *       than {@link #getChargeSpeed()} and within 60 degrees of straight at it; a cruising hunter is not. A
+ *       hunter that is only there gets a lean and the school parts for it; past three body lengths only a slight
+ *       lean.</li>
+ *   <li><b>Flight</b> from hunters it can see, graded by how near they are and whether they are charging: near a
+ *       charging one it turns hard, partly away and partly aside from the line the hunter is swimming, so a school
+ *       opens around it. A frightened prey draws closer to its neighbours, so an attacked school tightens.</li>
+ *   <li><b>Startle burst</b>: a charging hunter close by sets off a sprint of {@link #BURST_SECONDS} seconds at full
+ *       speed, after which the prey tires for {@link #BURST_RECOVERY_SECONDS} seconds.</li>
+ *   <li><b>Alarm</b>, second-hand: a prey that sees a neighbour within {@link #getAlarmRadius()} faster than
+ *       {@link #getAlarmSpeed()} and fleeing a hunter the prey can see too (heading away from it) makes a weaker start:
+ *       {@link #ALARM_SECONDS} seconds, at half the thrust, to a speed only {@link #ALARM_HAND_ON} of the way from cruise
+ *       to the neighbour's. Each hand-on is slower than the one before, so after about three it is under the alarm
+ *       speed and passes no further: a wave stays in the school it began in and dies. A prey that has made such a
+ *       start cannot make another until it has recovered; a hunter charging it overrides that.</li>
+ *   <li><b>Struck</b>: a charging hunter within {@link #getStruckRadius()} flings it into a fresh burst whether or not
+ *       it has recovered.</li>
  *   <li><b>Walls</b> turn it away before it reaches them, and it slows to a speed it can turn at.</li>
  * </ul>
- * The burst is the only thing a prey remembers ({@link BehaviourMemory}). A prey whose perception has no memory
- * starts none, since nothing would end it.
+ * The burst is the only thing a prey remembers ({@link BehaviourMemory}): its ticks left, the recovery after it, and,
+ * for a second-hand one, the speed it is making for. A prey whose perception has no memory starts none, since nothing
+ * would end it.
  *
  * @author hal.hildebrand
  */
@@ -65,28 +72,51 @@ public class PreyBehavior implements EntityBehavior {
     /** Thrust of a startle burst, as a multiple of the cruising thrust. */
     public static final float BURST_THRUST = 6.0f;
 
-    /** Ticks a startle burst lasts. */
-    public static final int BURST_TICKS = 30;
+    /** Seconds a startle burst lasts. */
+    public static final float BURST_SECONDS = 1.2f;
 
-    /** Ticks after a burst before a prey can burst again. */
-    public static final int BURST_RECOVERY_TICKS = 100;
+    /** Seconds after a burst before a prey can burst again. */
+    public static final float BURST_RECOVERY_SECONDS = 5.0f;
 
-    /** A hunter this close and closing sets off a burst (and no more than this fraction of what the prey senses). */
-    private static final float STARTLE_RADIUS = 2.5f * DemoScale.BL;
+    /** A hunter this close and charging sets off a burst (and no more than this fraction of what the prey senses). */
+    private static final float STARTLE_RADIUS = 2.0f * DemoScale.BL;
     private static final float STARTLE_FRACTION = 0.5f;
 
-    /** A hunter closing faster than this fraction of the prey's cruise is coming for it. */
-    private static final float CLOSING_FRACTION = 0.8f;
+    /**
+     * A hunter swimming toward a prey faster than this many times the prey's cruise is charging it: in the demo that is
+     * above a hunter's cruise (1.17) and below its speed in a chase (1.8). The no-argument pair of behaviours, whose
+     * hunters are slower than their prey, uses {@link #DEFAULT_CHARGE_FRACTION}.
+     */
+    private static final float CHARGE_FRACTION = 1.4f;
+    private static final float DEFAULT_CHARGE_FRACTION = 0.75f;
+
+    /** And only if it heads at the prey to within this cosine. */
+    private static final float CHARGE_BEARING = 0.5f;
+
+    /** How much of the flight from a near hunter one that is not charging gets. */
+    private static final float CALM_MENACE = 0.3f;
+
+    /** Past this distance a hunter gets only a slight lean: no urgent flight, no parting, no hurry. */
+    private static final float LEAN_RADIUS = 3.0f * DemoScale.BL;
+
+    /** Seconds a second-hand start lasts. */
+    public static final float ALARM_SECONDS = 0.7f;
+
+    /** How much of a neighbour's speed above cruise a second-hand start makes for. */
+    public static final float ALARM_HAND_ON = 0.75f;
+
+    /** A neighbour is fleeing a hunter when it heads away from it to within this cosine. */
+    private static final float AWAY_COSINE = 0.3f;
 
     /** A hunter closer than this has struck; more than the hunter's own strike distance. */
     private static final float STRUCK_RADIUS = 1.0f * DemoScale.BL;
     private static final float STRUCK_FRACTION = 0.35f;
 
-    /** A neighbour within this and faster than the alarm speed passes its alarm on. */
+    /** A neighbour within this, faster than the alarm speed and fleeing a hunter passes its alarm on. */
     private static final float ALARM_RADIUS = 1.5f * DemoScale.BL;
 
     /** How far up from cruise to sprint a neighbour must be to read as alarmed. */
-    private static final float ALARM_SPEED_FRACTION = 0.6f;
+    private static final float ALARM_SPEED_FRACTION = 0.5f;
 
     /** How far up from cruise to sprint a prey that is not bursting ever wants to go; below the alarm speed. */
     private static final float CALM_SPEED_FRACTION = 0.4f;
@@ -106,8 +136,8 @@ public class PreyBehavior implements EntityBehavior {
     /** The slowest a prey swims, as a fraction of its cruising speed. */
     private static final float MIN_SPEED_FRACTION = 0.4f;
 
-    /** Ticks over which a prey's idle meander changes. */
-    private static final int DRIFT_PERIOD_TICKS = 40;
+    /** Seconds over which a prey's idle meander changes. */
+    private static final float DRIFT_PERIOD_SECONDS = 2.0f;
 
     /** Seconds ahead a predator is looked for when fleeing from it. */
     private static final float PREDATOR_LEAD_SECONDS = 0.3f;
@@ -150,6 +180,8 @@ public class PreyBehavior implements EntityBehavior {
     private final float alarmRadius;
     private final float struckRadius;
     private final float alarmSpeed;
+    private final float chargeSpeed;
+    private final float leanRadius;
     private final WorldBounds worldBounds;
     private final Random random;
 
@@ -171,7 +203,7 @@ public class PreyBehavior implements EntityBehavior {
     @Deprecated(since = "0.0.5")
     public PreyBehavior() {
         this(DEFAULT_AOI_RADIUS, DEFAULT_MAX_SPEED, DEFAULT_PANIC_SPEED, DEFAULT_MAX_FORCE,
-             1.5f, 1.0f, 1.0f, 3.0f, WorldBounds.DEFAULT, new Random());
+             1.5f, 1.0f, 1.0f, 3.0f, WorldBounds.DEFAULT, new Random(), DEFAULT_CHARGE_FRACTION);
     }
 
     /**
@@ -191,6 +223,13 @@ public class PreyBehavior implements EntityBehavior {
     public PreyBehavior(float aoiRadius, float maxSpeed, float panicSpeed, float maxForce,
                         float separationWeight, float alignmentWeight, float cohesionWeight,
                         float fleeWeight, WorldBounds worldBounds, Random random) {
+        this(aoiRadius, maxSpeed, panicSpeed, maxForce, separationWeight, alignmentWeight, cohesionWeight, fleeWeight,
+             worldBounds, random, CHARGE_FRACTION);
+    }
+
+    private PreyBehavior(float aoiRadius, float maxSpeed, float panicSpeed, float maxForce,
+                         float separationWeight, float alignmentWeight, float cohesionWeight,
+                         float fleeWeight, WorldBounds worldBounds, Random random, float chargeFraction) {
         if (aoiRadius <= 0) throw new IllegalArgumentException("AOI radius must be positive");
         if (maxSpeed <= 0) throw new IllegalArgumentException("Max speed must be positive");
         if (panicSpeed < maxSpeed) throw new IllegalArgumentException("Panic speed must be >= max speed");
@@ -214,6 +253,8 @@ public class PreyBehavior implements EntityBehavior {
         this.alarmRadius = Math.min(ALARM_RADIUS, predatorDetectionRadius);
         this.struckRadius = Math.min(STRUCK_RADIUS, STRUCK_FRACTION * predatorDetectionRadius);
         this.alarmSpeed = maxSpeed + ALARM_SPEED_FRACTION * (panicSpeed - maxSpeed);
+        this.chargeSpeed = chargeFraction * maxSpeed;
+        this.leanRadius = Math.min(LEAN_RADIUS, predatorDetectionRadius);
         this.worldBounds = worldBounds;
         this.random = random;
     }
@@ -269,7 +310,8 @@ public class PreyBehavior implements EntityBehavior {
 
         float fleeX = 0, fleeY = 0, fleeZ = 0, threat = 0;
         float predatorSq = Float.MAX_VALUE;
-        boolean hunted = false;
+        Point3f nearestPredator = null;
+        boolean hunted = false, struck = false;
 
         for (int i = 0, n = neighbors.size(); i < n; i++) {
             var other = neighbors.get(i);
@@ -294,12 +336,17 @@ public class PreyBehavior implements EntityBehavior {
                 nearest[slot] = other;
                 nearestSq[slot] = distSq;
             } else if (content == EntityType.PREDATOR && distSq < sensingSq) {
-                predatorSq = Math.min(predatorSq, distSq);
+                if (distSq < predatorSq) {
+                    predatorSq = distSq;
+                    nearestPredator = at;
+                }
                 var theirs = other.velocity();
                 float dist = (float) Math.sqrt(distSq);
-                if (dist < startleRadius && dist > 0
-                    && (theirs.x * dx + theirs.y * dy + theirs.z * dz) / dist > CLOSING_FRACTION * maxSpeed) {
-                    hunted = true;
+                float toward = dist > 0 ? (theirs.x * dx + theirs.y * dy + theirs.z * dz) / dist : 0;
+                boolean charging = toward > chargeSpeed && toward > CHARGE_BEARING * theirs.length();
+                if (charging) {
+                    hunted |= dist < startleRadius;
+                    struck |= dist < struckRadius;
                 }
                 // Away from where the predator is about to be, more urgently the closer it is now.
                 float ax = dx - theirs.x * PREDATOR_LEAD_SECONDS;
@@ -308,7 +355,11 @@ public class PreyBehavior implements EntityBehavior {
                 float away = (float) Math.sqrt(ax * ax + ay * ay + az * az);
                 if (away > 1e-4f) {
                     float urgency = 1.0f - dist / predatorDetectionRadius;
-                    float magnitude = FLEE_FAR * urgency + FLEE_NEAR * urgency * urgency * urgency;
+                    // One within the lean radius, fading to nothing a body length beyond it.
+                    float close = Math.max(0.0f, Math.min(1.0f, (leanRadius - dist) / DemoScale.BL + 1.0f));
+                    float menace = charging ? 1.0f : CALM_MENACE;
+                    float near = FLEE_NEAR * close * urgency * urgency * urgency;
+                    float magnitude = FLEE_FAR * urgency + menace * near;
                     float weight = magnitude / away;
                     fleeX += ax * weight;
                     fleeY += ay * weight;
@@ -320,13 +371,14 @@ public class PreyBehavior implements EntityBehavior {
                         float px = dx - theirs.x * along, py = dy - theirs.y * along, pz = dz - theirs.z * along;
                         float across = (float) Math.sqrt(px * px + py * py + pz * pz);
                         if (across > 1e-4f) {
-                            float aside = PARTING_WEIGHT * magnitude * urgency / across;
+                            // It parts for a hunter that is only passing as for one that is coming.
+                            float aside = PARTING_WEIGHT * (FLEE_FAR * urgency + near) * close * urgency / across;
                             fleeX += px * aside;
                             fleeY += py * aside;
                             fleeZ += pz * aside;
                         }
                     }
-                    threat = Math.max(threat, urgency);
+                    threat = Math.max(threat, menace * close * urgency);
                 }
             }
         }
@@ -343,7 +395,8 @@ public class PreyBehavior implements EntityBehavior {
         float repulsion = repulsionRadius * (1.0f - COMPRESSION * threat);
         float alarmSq = alarmRadius * alarmRadius;
         float alarmSpeedSq = alarmSpeed * alarmSpeed;
-        boolean alarmed = false;
+        // The fastest neighbour seen fleeing a hunter, if any is fast enough to pass its alarm on.
+        float heard = 0;
         float sepX = 0, sepY = 0, sepZ = 0;
         float aliX = 0, aliY = 0, aliZ = 0, aliSpeed = 0, aliWeight = 0;
         float pressure = 0, intrusion = 0;
@@ -360,7 +413,14 @@ public class PreyBehavior implements EntityBehavior {
             var theirs = fromRecords ? other.velocity() : buffers.previous().get(other.id());
             float theirSpeedSq = theirs == null ? 0 : theirs.lengthSquared();
             boolean fast = distSq < alarmSq && theirSpeedSq > alarmSpeedSq;
-            alarmed |= fast;
+            if (fast && nearestPredator != null) {
+                float ox = at.x - nearestPredator.x, oy = at.y - nearestPredator.y, oz = at.z - nearestPredator.z;
+                float off = (float) Math.sqrt(ox * ox + oy * oy + oz * oz);
+                float theirSpeed = (float) Math.sqrt(theirSpeedSq);
+                if (theirs.x * ox + theirs.y * oy + theirs.z * oz > AWAY_COSINE * off * theirSpeed) {
+                    heard = Math.max(heard, theirSpeed);
+                }
+            }
             if (dist < repulsion) {
                 // The unit direction away, weighted by radius over distance less one: nothing at the radius, one at
                 // half of it, without limit at contact.
@@ -396,7 +456,7 @@ public class PreyBehavior implements EntityBehavior {
             }
         }
 
-        var want = perception.drift(DRIFT_PERIOD_TICKS);
+        var want = perception.drift(BehaviourMemory.ticks(DRIFT_PERIOD_SECONDS, deltaTime));
         want.scale(DRIFT_WEIGHT);
         want.x += headingX * HEADING_WEIGHT;
         want.y += headingY * HEADING_WEIGHT;
@@ -440,33 +500,41 @@ public class PreyBehavior implements EntityBehavior {
         want.z += fleeZ * fleeGain;
         wantSpeed += (panicSpeed - maxSpeed) * CALM_SPEED_FRACTION * threat;
 
-        boolean struck = predatorSq < struckRadius * struckRadius;
         var memory = perception.memory();
         int burst = memory.effort();
         int recovery = memory.recovery();
+        // The speed a second-hand start is making for; nothing for a start of its own, or none.
+        int secondHand = memory.held();
         // Nothing starts a burst that a later tick could not end.
         if (perception.hasMemory()) {
-            if (struck) {
-                burst = BURST_TICKS;
+            int passedOn = Math.round(maxSpeed + ALARM_HAND_ON * (heard - maxSpeed));
+            boolean rested = burst == 0 && recovery == 0;
+            if (struck || (hunted && (rested || secondHand > 0))) {
+                burst = BehaviourMemory.ticks(BURST_SECONDS, deltaTime);
                 recovery = 0;
-            } else if (burst == 0 && recovery == 0 && (hunted || alarmed)) {
-                burst = BURST_TICKS;
+                secondHand = 0;
+            } else if (heard > 0 && rested) {
+                burst = BehaviourMemory.ticks(ALARM_SECONDS, deltaTime);
+                secondHand = passedOn;
+            } else if (heard > 0 && burst > 0 && secondHand > 0) {
+                // The neighbour it saw was still getting up to speed.
+                secondHand = Math.max(secondHand, passedOn);
             }
         }
         float thrust = maxForce * (deltaTime / NOMINAL_TICK);
         if (burst > 0) {
-            wantSpeed = panicSpeed;
+            wantSpeed = secondHand > 0 ? secondHand : panicSpeed;
             // A prey that has just been struck is flung: nothing limits how fast it gets up to speed.
-            thrust = struck ? panicSpeed : thrust * BURST_THRUST;
+            thrust = struck ? panicSpeed : thrust * (secondHand > 0 ? 0.5f * BURST_THRUST : BURST_THRUST);
             burst--;
-            recovery = burst == 0 ? BURST_RECOVERY_TICKS : 0;
+            recovery = burst == 0 ? BehaviourMemory.ticks(BURST_RECOVERY_SECONDS, deltaTime) : 0;
         } else {
             wantSpeed = Math.min(wantSpeed, maxSpeed + CALM_SPEED_FRACTION * (panicSpeed - maxSpeed));
-            if (recovery > 0) {
-                recovery--;
+            if (recovery > 0 && --recovery == 0) {
+                secondHand = 0;
             }
         }
-        perception.remember(BehaviourMemory.of(null, 0, burst, recovery));
+        perception.remember(BehaviourMemory.of(null, secondHand, burst, recovery));
 
         Steering.avoidWalls(want, position, velocity, worldBounds, WALL_MARGIN);
         // At a burst it turns too wide to meet a wall, so facing one it goes no faster than it can still turn in the
@@ -484,7 +552,8 @@ public class PreyBehavior implements EntityBehavior {
             want.set(stream.nextFloat() - 0.5f, stream.nextFloat() - 0.5f, stream.nextFloat() - 0.5f);
         }
 
-        return Steering.steer(velocity, want, wantSpeed, TURN_RATE * deltaTime, thrust, panicSpeed);
+        return Steering.steer(velocity, want, wantSpeed, TURN_RATE * deltaTime, Steering.turnGain(deltaTime), thrust,
+                              panicSpeed);
     }
 
     @Override
@@ -502,9 +571,16 @@ public class PreyBehavior implements EntityBehavior {
         return startleRadius;
     }
 
-    /** A neighbour within this and faster than {@link #getAlarmSpeed()} sets off a burst. */
+    /**
+     * A neighbour within this, faster than {@link #getAlarmSpeed()} and fleeing a hunter, passes a weaker start on.
+     */
     public float getAlarmRadius() {
         return alarmRadius;
+    }
+
+    /** How fast a hunter must swim toward a prey to be charging it. */
+    public float getChargeSpeed() {
+        return chargeSpeed;
     }
 
     /** The speed above which a neighbour reads as alarmed. */

@@ -23,10 +23,15 @@ import javax.vecmath.Vector3f;
 final class Steering {
 
     /**
-     * The fraction of the remaining heading error a step takes out, below the turn limit. A fraction below one
+     * The fraction of the remaining heading error a 50 ms step takes out, below the turn limit. A fraction below one
      * approaches the wanted heading without crossing it, so a heading does not swing left and right of its goal.
      */
     static final float TURN_GAIN = 0.25f;
+
+    /** The fraction a step of {@code deltaTime} seconds takes out, so that a second takes out as much at any step. */
+    static float turnGain(float deltaTime) {
+        return (float) (1.0 - StrictMath.pow(1.0f - TURN_GAIN, deltaTime / PreyBehavior.NOMINAL_TICK));
+    }
 
     /**
      * The widest angle, in radians, one step may turn however long it is. A step's limit is turn rate times time, and
@@ -113,11 +118,13 @@ final class Steering {
      * @param wantSpeed the wanted speed, at most {@code maxSpeed}
      * @param maxTurn   the largest angle, in radians, the heading may turn in this step (turn rate times time);
      *                  no step turns more than {@link #MAX_TURN_PER_STEP}
+     * @param gain      the fraction of the remaining heading error this step takes out ({@link #turnGain})
      * @param thrust    the largest change of speed in this step
      * @param maxSpeed  the fastest the animal can go; a faster {@code velocity} is cut to it
      * @return a new vector
      */
-    static Vector3f steer(Vector3f velocity, Vector3f want, float wantSpeed, float maxTurn, float thrust, float maxSpeed) {
+    static Vector3f steer(Vector3f velocity, Vector3f want, float wantSpeed, float maxTurn, float gain, float thrust,
+                          float maxSpeed) {
         float tanTurn = (float) StrictMath.tan(Math.min(maxTurn, MAX_TURN_PER_STEP));
         float speed = velocity.length();
         float wanted = want.length();
@@ -157,7 +164,7 @@ final class Steering {
                     sin = (float) Math.sqrt(px * px + py * py + pz * pz);
                 }
             } else {
-                tan = Math.min(tanTurn, TURN_GAIN * sin / Math.max(cos, 0.2f));
+                tan = Math.min(tanTurn, gain * sin / Math.max(cos, 0.2f));
             }
             if (sin > 1e-6f) {
                 float k = tan / sin;

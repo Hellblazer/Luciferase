@@ -49,10 +49,10 @@ class NeighbourPartitionPinTest {
     private static final WorldBounds WORLD = new WorldBounds(0f, 512f);
     private static final int         CASES = 3000;
 
-    private static final long PREY_DIGEST = 6056253867201383230L;
-    private static final long PACK_DIGEST = -9172448090077292288L;
-    private static final long CROWDED_PACK_DIGEST = 5085647760913016747L;
-    private static final long HOLDING_DIGEST = 5111033248585481062L;
+    private static final long PREY_DIGEST = 5282474869270949273L;
+    private static final long PACK_DIGEST = -317329784272103933L;
+    private static final long CROWDED_PACK_DIGEST = -4630450932327004160L;
+    private static final long HOLDING_DIGEST = 2556327990174644924L;
 
     /** One entity and its neighbourhood: the entity is in it, as it is in a snapshot query. */
     private record Case(List<EntityRecord> records, Point3f at, Vector3f velocity) {}

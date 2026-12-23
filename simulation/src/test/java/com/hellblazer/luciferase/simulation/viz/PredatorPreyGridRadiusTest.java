@@ -56,7 +56,7 @@ class PredatorPreyGridRadiusTest {
         }
     }
 
-    /** The perception the demo gives an entity has the radius on the entity's record, 42 for prey and 45 for predators. */
+    /** The perception the demo gives an entity has the radius on the entity's record: in a world of 512, 53 and 74. */
     @Test
     void thePerceptionTheDemoBuildsCarriesTheRecordsRadius() {
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
@@ -71,8 +71,8 @@ class PredatorPreyGridRadiusTest {
             }
             sim.tick();
 
-            assertEquals(Set.of(42f), seen.get(EntityType.PREY), "prey");
-            assertEquals(Set.of(45f), seen.get(EntityType.PREDATOR), "predators");
+            assertEquals(Set.of(52.786312f), seen.get(EntityType.PREY), "prey");
+            assertEquals(Set.of(73.90083f), seen.get(EntityType.PREDATOR), "predators");
         }
     }
 
@@ -81,10 +81,11 @@ class PredatorPreyGridRadiusTest {
     void aBehaviourAskingForMoreThanTheRecordCarriesIsRefusedByTheTick() {
         try (var sim = new PredatorPreyGridSimulation(PredatorPreyGridSimulationTest.SMALL)) {
             var real = sim.behaviorFor(EntityType.PREY);
-            sim.bindBehavior(EntityType.PREY, new Spy(real, p -> p.withinRadius(47f)));
+            sim.bindBehavior(EntityType.PREY, new Spy(real, p -> p.withinRadius(60f)));
 
             var refused = assertThrows(IllegalArgumentException.class, sim::tick);
-            assertTrue(refused.getMessage().contains("47.0") && refused.getMessage().contains("42.0"), refused.getMessage());
+            assertTrue(refused.getMessage().contains("60.0") && refused.getMessage().contains("52.786312"),
+                       refused.getMessage());
         }
     }
 

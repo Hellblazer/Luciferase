@@ -12,12 +12,14 @@ package com.hellblazer.luciferase.simulation.behavior;
  * What one entity carries from one tick to the next, beyond its position and velocity (Luciferase-rfxk9).
  * <p>
  * It is part of the entity's record ({@code EnhancedBubble.EntityRecord}), so it moves with the entity when its owner
- * changes. A behaviour reads it with {@link Perception#memory()} and replaces it with
+ * changes. Every length of time a behaviour keeps is set in seconds and counted down in ticks of the step it is run at
+ * ({@link #ticks(float, float)}), so the picture is the same at any step. A behaviour reads it with {@link Perception#memory()} and replaces it with
  * {@link Perception#remember(BehaviourMemory)}. It is never read from a neighbour: a ghost carries none, so a
  * behaviour that read a neighbour's would depend on which bubble owns that neighbour.
  *
  * @param target   the id of the entity being hunted, or {@code null}
- * @param held     ticks the current target has been held
+ * @param held     a hunter's ticks on its current target; the speed a prey's second-hand start is making for, 0 for a
+ *                 start of its own or none
  * @param effort   a hunter's ticks of chasing not yet rested off; a prey's ticks of startle burst left
  * @param recovery ticks before a hunter may hunt again, or a prey may burst again
  */
@@ -25,6 +27,11 @@ public record BehaviourMemory(String target, int held, int effort, int recovery)
 
     /** Nothing remembered: what a new entity has. */
     public static final BehaviourMemory NONE = new BehaviourMemory(null, 0, 0, 0);
+
+    /** The ticks of {@code deltaTime} seconds that make up {@code seconds}: at least one. */
+    public static int ticks(float seconds, float deltaTime) {
+        return Math.max(1, Math.round(seconds / Math.max(deltaTime, 1e-4f)));
+    }
 
     /** {@link #NONE} when every value is its default, so an idle entity holds the shared instance. */
     static BehaviourMemory of(String target, int held, int effort, int recovery) {

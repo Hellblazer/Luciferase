@@ -37,6 +37,9 @@ public class SimpleCapacityNode {
     private static String nodeName;
     private static EnhancedBubble bubble;
     private static ConcurrentHashMap<String, Vector3f> velocities = new ConcurrentHashMap<>();
+    // Built at startup and not stepped: this node's tick moves its prey in straight lines
+    // and measures the store and the network without the cost of deciding where to go. It is here for a variant of
+    // the benchmark that includes that cost.
     private static PreyBehavior behavior;
     private static List<Long> tickLatencies = new ArrayList<>();
 

@@ -425,6 +425,14 @@ public final class Perception {
         return mix(s.hashCode());
     }
 
+    /**
+     * A number in {@code [0, 1)} that is the entity's own for as long as it lives, a function of its id alone: what
+     * sets one animal's appetite apart from another's.
+     */
+    public static float temperament(String entityId) {
+        return (mix(idSeed(entityId) ^ 0x7E3D5A1C9B47F26BL) >>> 40) * 0x1p-24f;
+    }
+
     /** The SplitMix64 finaliser. */
     private static long mix(long z) {
         z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;

@@ -41,6 +41,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DemoBehaviourPropertiesTest {
 
     private static final float DT = 0.05f;
+
+    /** The ticks of {@link #DT} in {@code seconds}. */
+    private static int ticks(float seconds) {
+        return Math.round(seconds / DT);
+    }
     private static final float BL = DemoScale.BL;
     private static final WorldBounds WORLD = new WorldBounds(0f, 1024f);
     /** A world with no wall within reach of anything a test does, for what a school does when left alone. */
@@ -68,6 +73,8 @@ class DemoBehaviourPropertiesTest {
         final PreyBehavior prey;
         final PackHuntingBehavior hunter;
         long tick;
+        /** The length of a step. */
+        float dt = DT;
 
         Sea() {
             this(WORLD);
@@ -93,20 +100,31 @@ class DemoBehaviourPropertiesTest {
             for (var a : animals) {
                 records.add(new EntityRecord(a.id, new Point3f(a.at), a.type, 0L, new Vector3f(a.velocity), a.type, 150f));
             }
-            Perception.Source source = (center, radius) -> new ArrayList<>(records);
+            // The records are in id order already, so no query sorts them again.
+            Perception.Source source = new Perception.Source() {
+                @Override
+                public List<EntityRecord> within(Point3f center, float radius) {
+                    return new ArrayList<>(records);
+                }
+
+                @Override
+                public List<EntityRecord> withinInIdOrder(Point3f center, float radius) {
+                    return new ArrayList<>(records);
+                }
+            };
             var next = new ArrayList<Vector3f>(animals.size());
             var memories = new ArrayList<BehaviourMemory>(animals.size());
             for (var a : animals) {
                 EntityBehavior behavior = a.type == EntityType.PREY ? prey : hunter;
                 var perception = Perception.of(source, a.id, a.at, behavior.sensingRadius(), tick, 42L, a.memory);
-                next.add(behavior.computeVelocity(perception, new Vector3f(a.velocity), DT));
+                next.add(behavior.computeVelocity(perception, new Vector3f(a.velocity), dt));
                 memories.add(perception.remembered());
             }
             for (int i = 0; i < animals.size(); i++) {
                 var a = animals.get(i);
                 a.velocity = next.get(i);
                 a.memory = memories.get(i);
-                a.at.scaleAdd(DT, a.velocity, a.at);
+                a.at.scaleAdd(dt, a.velocity, a.at);
             }
         }
 
@@ -391,14 +409,15 @@ class DemoBehaviourPropertiesTest {
         sea.step();
         stepKeeping(sea, hunter, "first", 8, 0, 0);
         assertNull(hunter.memory.target(), "struck: it breaks off");
-        assertEquals(PackHuntingBehavior.SATED_TICKS, hunter.memory.recovery());
+        int sated = ticks(PackHuntingBehavior.SATED_SECONDS * PackHuntingBehavior.appetite("hunter"));
+        assertEquals(sated, hunter.memory.recovery());
         assertEquals(2, sea.animals.size(), "a strike removes nothing");
-        for (int t = 1; t <= PackHuntingBehavior.SATED_TICKS; t++) {
+        for (int t = 1; t <= sated; t++) {
             stepKeeping(sea, hunter, "first", 60, 0, 0);
             assertNull(hunter.memory.target(), "sated, tick " + t + ": a prey in front of it is left alone");
         }
-        assertTrue(hunter.velocity.length() < DemoScale.PREY_CRUISE,
-                   "a sated hunter idles, slower than its prey cruises: " + hunter.velocity.length());
+        assertTrue(hunter.velocity.length() <= DemoScale.HUNTER_CRUISE + 1e-3f,
+                   "a sated hunter only cruises: " + hunter.velocity.length());
         stepKeeping(sea, hunter, "first", 60, 0, 0);
         assertEquals("first", hunter.memory.target(), "hungry again");
     }
@@ -408,13 +427,14 @@ class DemoBehaviourPropertiesTest {
         var chase = hunt();
         var hunter = named(chase, "hunter");
         int chasing = 0;
-        for (int t = 1; t <= PackHuntingBehavior.GIVE_UP_TICKS + 1; t++) {
+        for (int t = 1; t <= ticks(PackHuntingBehavior.GIVE_UP_SECONDS) + 1; t++) {
             // In sight and out of reach.
             stepKeeping(chase, hunter, "first", 90, 0, 0);
             chasing += hunter.memory.target() != null ? 1 : 0;
         }
-        assertEquals(PackHuntingBehavior.GIVE_UP_TICKS, chasing);
-        assertEquals(PackHuntingBehavior.BREATHER_TICKS, hunter.memory.recovery());
+        assertEquals(ticks(PackHuntingBehavior.GIVE_UP_SECONDS), chasing);
+        assertEquals(ticks(PackHuntingBehavior.BREATHER_SECONDS * PackHuntingBehavior.appetite("hunter")),
+                     hunter.memory.recovery());
     }
 
     @Test
@@ -455,7 +475,7 @@ class DemoBehaviourPropertiesTest {
         for (boolean allRound : new boolean[] { true, false }) {
             var sea = hunt();
             var hunter = named(sea, "hunter");
-            for (int t = 1; t <= PackHuntingBehavior.COMMIT_TICKS + 1; t++) {
+            for (int t = 1; t <= ticks(PackHuntingBehavior.COMMIT_SECONDS) + 1; t++) {
                 stepKeeping(sea, hunter, "first", 90, 0, 0);
             }
             var first = named(sea, "first");
@@ -463,7 +483,8 @@ class DemoBehaviourPropertiesTest {
             crowd(sea, first.at, allRound);
             sea.step();
             if (allRound) {
-                assertNotEquals("first", hunter.memory.target(), "surrounded: it cannot be picked out");
+                assertNull(hunter.memory.target(), "surrounded: it cannot be picked out, and the chase is over");
+                assertTrue(hunter.memory.recovery() > 0, "it draws breath before it picks another");
             } else {
                 assertEquals("first", hunter.memory.target(), "company on one side hides nothing");
             }
@@ -486,7 +507,7 @@ class DemoBehaviourPropertiesTest {
         var sea = new Sea();
         var follower = sea.add("hunter-b", EntityType.PREDATOR, new Point3f(500, 512, 512), new Vector3f(36, 0, 0));
         sea.add("own", EntityType.PREY, new Point3f(590, 530, 512), new Vector3f(31, 0, 0));
-        for (int t = 1; t <= PackHuntingBehavior.COMMIT_TICKS + 1; t++) {
+        for (int t = 1; t <= ticks(PackHuntingBehavior.SWITCH_SECONDS) + 1; t++) {
             stepKeeping(sea, follower, "own", 90, 20, 0);
         }
         assertEquals("own", follower.memory.target());
@@ -495,7 +516,7 @@ class DemoBehaviourPropertiesTest {
         sea.add("shared", EntityType.PREY, new Point3f(at.x + 90, at.y - 30, at.z), new Vector3f(31, 0, 0));
         var leader = sea.add("hunter-a", EntityType.PREDATOR, new Point3f(at.x + 20, at.y - 30, at.z),
                              new Vector3f(DemoScale.HUNTER_BURST, 0, 0));
-        leader.memory = new BehaviourMemory("shared", PackHuntingBehavior.COMMIT_TICKS, 0, 0);
+        leader.memory = new BehaviourMemory("shared", ticks(PackHuntingBehavior.COMMIT_SECONDS), 0, 0);
         sea.step();
         assertEquals("shared", follower.memory.target());
     }
@@ -579,6 +600,135 @@ class DemoBehaviourPropertiesTest {
     }
 
     /** The median, over the prey, of the distance to the nearest other one. */
+    // ---- the step ---------------------------------------------------------------------------------------------
+
+    /** The share of prey-ticks spent bursting, in one scene run for 20 seconds in steps of {@code dt}. */
+    private static double burstingShare(float dt) {
+        var sea = school(300, new Point3f(512, 512, 512), 150f, 21L, true);
+        var rng = new Random(22);
+        for (int i = 0; i < 10; i++) {
+            var at = new Point3f(512 + (rng.nextFloat() - 0.5f) * 500, 512 + (rng.nextFloat() - 0.5f) * 500,
+                                 512 + (rng.nextFloat() - 0.5f) * 500);
+            var toward = new Vector3f(512 - at.x, 512 - at.y, 512 - at.z);
+            toward.normalize();
+            toward.scale(DemoScale.HUNTER_CRUISE);
+            sea.add("shark-" + i, EntityType.PREDATOR, at, toward);
+        }
+        sea.dt = dt;
+        var prey = sea.prey();
+        int steps = Math.round(20 / dt);
+        long bursting = 0;
+        for (int t = 1; t <= steps; t++) {
+            sea.step();
+            for (var a : prey) {
+                bursting += a.memory.effort() > 0 ? 1 : 0;
+            }
+        }
+        return bursting / (double) ((long) steps * prey.size());
+    }
+
+    /** Every length of time is kept in seconds, so the tank is as calm at one step as at another. */
+    @Test
+    void theShareOfPreyBurstingDoesNotDependOnTheStep() {
+        double coarse = burstingShare(0.05f), middle = burstingShare(0.016f), fine = burstingShare(0.01f);
+        assertTrue(coarse > 0.01, "the hunters do set them off: " + coarse);
+        assertEquals(coarse, middle, 0.35 * coarse, "at 16 ms as at 50 ms");
+        assertEquals(coarse, fine, 0.35 * coarse, "at 10 ms as at 50 ms");
+    }
+
+    // ---- making room ------------------------------------------------------------------------------------------
+
+    private static final Point3f MIDDLE = new Point3f(512, 512, 512);
+
+    private static Animal preyAt(Sea sea, String id, float dx, float dy, float dz, float vx, float vy, float vz) {
+        return sea.add(id, EntityType.PREY, new Point3f(MIDDLE.x + dx, MIDDLE.y + dy, MIDDLE.z + dz),
+                       new Vector3f(vx, vy, vz));
+    }
+
+    @Test
+    void twoPreyClosingHeadOnSteerApartBeforeTheyMeet() {
+        var sea = new Sea(OPEN_WATER);
+        float c = DemoScale.PREY_CRUISE;
+        var a = preyAt(sea, "prey-a", -0.7f * BL, 0, 0, c, 0, 0);
+        var b = preyAt(sea, "prey-b", 0.7f * BL, 0.05f * BL, 0, -c, 0, 0);
+        float nearest = Float.MAX_VALUE;
+        for (int t = 1; t <= 40; t++) {
+            sea.step();
+            nearest = Math.min(nearest, a.at.distance(b.at));
+        }
+        assertTrue(nearest > 0.35f * BL, "they came within " + nearest);
+    }
+
+    /** One neighbour too close on the side the school is on: making room comes before closing up. */
+    @Test
+    void aPreyCrowdedFromTheSideTheSchoolIsOnTurnsAwayFromItFirst() {
+        var sea = new Sea(OPEN_WATER);
+        float c = DemoScale.PREY_CRUISE;
+        var subject = preyAt(sea, "prey-0", 0, 0, 0, 0, c, 0);
+        preyAt(sea, "prey-close", 9.3f, 0, 0, c, 0, 0);
+        for (int i = -1; i <= 1; i++) {
+            preyAt(sea, "prey-line" + (i + 1), 1.4f * BL, i * 12f, 0, c, 0, 0);
+            preyAt(sea, "prey-far" + (i + 1), 3 * BL, i * 12f, 0, c, 0, 0);
+        }
+        sea.step();
+        assertTrue(subject.velocity.x < 0, "it turns from the neighbour at its side: " + subject.velocity);
+    }
+
+    /** Room that cannot be made by turning is made by changing speed. */
+    @Test
+    void aPreyCrowdedFromBehindSpeedsUpAndOneCrowdedFromAheadSlows() {
+        float c = DemoScale.PREY_CRUISE;
+        for (float side : new float[] { -1, 1 }) {
+            var sea = new Sea(OPEN_WATER);
+            var subject = preyAt(sea, "prey-0", 0, 0, 0, c, 0, 0);
+            preyAt(sea, "prey-1", side * 9, 0, 0, c, 0, 0);
+            sea.step();
+            assertTrue(side < 0 ? subject.velocity.length() > c + 1 : subject.velocity.length() < c - 1,
+                       "neighbour " + (side < 0 ? "behind" : "ahead") + ": " + subject.velocity.length());
+        }
+    }
+
+    /** A hunter only passing is made way for: the prey goes aside from its course, not merely off ahead of it. */
+    @Test
+    void aPreyInTheWayOfAPassingHunterGoesAsideFromItsCourse() {
+        var sea = new Sea(OPEN_WATER);
+        float c = DemoScale.PREY_CRUISE;
+        var subject = preyAt(sea, "prey-0", 0, 0, 0, c, 0, 0);
+        var shark = sea.add("zz-shark", EntityType.PREDATOR, new Point3f(MIDDLE.x - 2 * BL, MIDDLE.y - 6, MIDDLE.z),
+                            new Vector3f(c, 0, 0));
+        shark.memory = new BehaviourMemory(null, 0, 0, 100_000);
+        for (int t = 1; t <= 20; t++) {
+            sea.step();
+        }
+        assertEquals(0, subject.memory.effort(), "nothing to flee");
+        assertTrue(subject.at.y - MIDDLE.y > 5, "it has gone aside: " + (subject.at.y - MIDDLE.y));
+    }
+
+    /** A prey with a hunter coming at it from below, and one neighbour at {@code x}, after one step. */
+    private static Vector3f charged(float x) {
+        var sea = new Sea(OPEN_WATER);
+        float c = DemoScale.PREY_CRUISE;
+        var subject = preyAt(sea, "prey-0", 0, 0, 0, 0, c, 0);
+        preyAt(sea, "prey-1", x, 0, 0, 0, c, 0);
+        var shark = sea.add("zz-shark", EntityType.PREDATOR, new Point3f(MIDDLE.x, MIDDLE.y - 30, MIDDLE.z),
+                            new Vector3f(0, DemoScale.HUNTER_CRUISE + 14, 0));
+        shark.memory = new BehaviourMemory(null, 0, 0, 100_000);
+        sea.step();
+        return subject.velocity;
+    }
+
+    @Test
+    void aFrightenedPreyLetsItsNeighboursCloser() {
+        var velocity = charged(12.5f);
+        assertTrue(velocity.x >= 0, "a neighbour a calm prey would draw off from is not drawn off from: " + velocity);
+    }
+
+    @Test
+    void aFrightenedPreyClosesUpHarder() {
+        var velocity = charged(2.5f * BL);
+        assertTrue(Math.atan2(velocity.x, velocity.y) > 0.17, "it turns in toward its neighbour at once: " + velocity);
+    }
+
     private static double spacing(List<Animal> prey) {
         var nearest = new double[prey.size()];
         for (int i = 0; i < nearest.length; i++) {
@@ -608,19 +758,27 @@ class DemoBehaviourPropertiesTest {
         }
     }
 
+    /**
+     * One prey in a school bolts beside a hunter that is only lying there: the others have no threat of their own, so
+     * what they do they have from each other. The start passes to those about it, faster than a hunter cruises, and dies.
+     */
     @Test
-    void alarmCrossesASchoolFasterThanAHunterSwimsAndDiesOut() {
+    void alarmPassesToThoseAboutItFasterThanAHunterCruisesAndDiesOut() {
         var sea = school(120, new Point3f(512, 512, 512), 55f, 16L, true);
         for (int t = 1; t <= 300; t++) {
             sea.step();
         }
         assertEquals(0, sea.prey().stream().filter(a -> a.memory.effort() > 0).count(), "a calm school");
-        // One prey at the back bolts. No predator anywhere: the others can only have it from each other.
         var way = heading(sea.prey());
         var first = sea.prey().stream().min(Comparator.comparingDouble(a -> a.at.x * way.x + a.at.y * way.y
                                                                             + a.at.z * way.z)).orElseThrow();
-        first.memory = new BehaviourMemory(null, 0, PreyBehavior.BURST_TICKS, 0);
+        first.memory = new BehaviourMemory(null, 0, ticks(PreyBehavior.BURST_SECONDS), 0);
         first.velocity.scale(DemoScale.PREY_BURST / first.velocity.length());
+        // Behind the one that bolts, going nowhere, sated.
+        var lair = new Point3f(way);
+        lair.scaleAdd(-2 * BL, way, first.at);
+        var shark = sea.add("zz-shark", EntityType.PREDATOR, lair, new Vector3f());
+        shark.memory = new BehaviourMemory(null, 0, 0, 100_000);
         var offset = new HashMap<String, Float>();
         for (var a : sea.prey()) {
             offset.put(a.id, a.at.distance(first.at));
@@ -629,7 +787,9 @@ class DemoBehaviourPropertiesTest {
         var bursting = new HashSet<String>();
         bursting.add(first.id);
         double front = 0;
-        for (int t = 1; t <= 300; t++) {
+        for (int t = 1; t <= 200; t++) {
+            shark.at.set(lair);
+            shark.velocity.set(0, 0, 0);
             sea.step();
             int now = 0;
             for (var a : sea.prey()) {
@@ -643,13 +803,147 @@ class DemoBehaviourPropertiesTest {
                     bursting.remove(a.id);
                 }
             }
-            if (t > 200) {
+            if (t > 60) {
                 assertEquals(0, now, "tick " + t + ": the wave has died out");
             }
         }
-        assertTrue(bursts.size() >= 20, "prey the alarm reached: " + bursts.size());
-        assertTrue(front > DemoScale.HUNTER_BURST, "units per second the alarm travelled: " + front);
+        assertTrue(bursts.size() >= 4, "prey the alarm reached: " + bursts.size());
+        assertTrue(front > DemoScale.HUNTER_CRUISE, "units per second the alarm travelled: " + front);
         assertTrue(bursts.values().stream().allMatch(n -> n == 1), "none burst twice: " + bursts);
+    }
+
+    /**
+     * A long file of prey with sated hunters lying alongside all the way, so that every one of them can see a hunter
+     * its neighbour is fleeing: only the weakening of each hand-on stops the wave.
+     */
+    @Test
+    void aSecondHandWaveDiesOutWithinAFewPreyInALongFile() {
+        var sea = new Sea(OPEN_WATER);
+        int length = 60;
+        for (int i = 0; i < length; i++) {
+            sea.add("prey-%03d".formatted(i), EntityType.PREY, new Point3f(i * BL, 0, 0),
+                    new Vector3f(DemoScale.PREY_CRUISE, 0, 0));
+        }
+        var lairs = new ArrayList<Point3f>();
+        var sharks = new ArrayList<Animal>();
+        for (int i = 0; i * 80 < length * BL + 80; i++) {
+            var lair = new Point3f(i * 80 - 40, 45, 0);
+            lairs.add(lair);
+            var shark = sea.add("zz-shark-%02d".formatted(i), EntityType.PREDATOR, new Point3f(lair), new Vector3f());
+            shark.memory = new BehaviourMemory(null, 0, 0, 100_000);
+            sharks.add(shark);
+        }
+        var first = named(sea, "prey-000");
+        first.memory = new BehaviourMemory(null, 0, ticks(PreyBehavior.BURST_SECONDS), 0);
+        first.velocity.set(DemoScale.PREY_BURST, 0, 0);
+        var reached = new HashSet<String>();
+        int last = 0;
+        for (int t = 1; t <= 200; t++) {
+            // The file swims on past the hunters; each is put back as far along as the file has come.
+            float along = DemoScale.PREY_CRUISE * DT * t;
+            for (int i = 0; i < sharks.size(); i++) {
+                sharks.get(i).at.set(lairs.get(i).x + along, lairs.get(i).y, lairs.get(i).z);
+                sharks.get(i).velocity.set(0, 0, 0);
+            }
+            sea.step();
+            for (var a : sea.prey()) {
+                if (a != first && a.memory.effort() > 0) {
+                    reached.add(a.id);
+                    last = t;
+                }
+            }
+        }
+        assertTrue(reached.size() >= 2, "it does pass on: " + reached);
+        assertTrue(reached.size() <= 9, "and not along the whole file: " + reached.size() + " " + reached);
+        assertTrue(last <= 80, "over within a few seconds: tick " + last);
+    }
+
+    /** What a prey has from a neighbour is shorter and slower than what the neighbour was doing. */
+    @Test
+    void aSecondHandStartIsWeakerThanTheOneItCameFrom() {
+        var sea = new Sea(OPEN_WATER);
+        var lead = sea.add("prey-a", EntityType.PREY, new Point3f(BL, 0, 0), new Vector3f(DemoScale.PREY_BURST, 0, 0));
+        var hearer = sea.add("prey-b", EntityType.PREY, new Point3f(), new Vector3f(DemoScale.PREY_CRUISE, 0, 0));
+        // Behind them both and going nowhere: what the one in front flees.
+        var shark = sea.add("zz-shark", EntityType.PREDATOR, new Point3f(-3 * BL, 0, 0), new Vector3f());
+        shark.memory = new BehaviourMemory(null, 0, 0, 100_000);
+        lead.memory = new BehaviourMemory(null, 0, ticks(PreyBehavior.BURST_SECONDS), 0);
+        sea.step();
+        assertEquals(ticks(PreyBehavior.ALARM_SECONDS) - 1, hearer.memory.effort(), "a shorter start than its own would be");
+        int makingFor = Math.round(DemoScale.PREY_CRUISE
+                                   + PreyBehavior.ALARM_HAND_ON * (DemoScale.PREY_BURST - DemoScale.PREY_CRUISE));
+        assertEquals(makingFor, hearer.memory.held(), "and for less speed than the one it saw");
+        assertTrue(makingFor < 0.9f * DemoScale.PREY_BURST, "well short of a full start: " + makingFor);
+        assertTrue(hearer.velocity.length() < DemoScale.PREY_CRUISE + 4 * DemoScale.PREY_THRUST * 2,
+                   "which it gets up to gently: " + hearer.velocity.length());
+    }
+
+    /** Until it has stayed with its prey a while, a hunter does not leave it for the one another is running down. */
+    @Test
+    void aHunterNewToItsQuarryDoesNotYetLeaveItForAnothers() {
+        var sea = new Sea();
+        var follower = sea.add("hunter-b", EntityType.PREDATOR, new Point3f(500, 512, 512), new Vector3f(36, 0, 0));
+        sea.add("own", EntityType.PREY, new Point3f(590, 530, 512), new Vector3f(31, 0, 0));
+        for (int t = 1; t <= ticks(PackHuntingBehavior.COMMIT_SECONDS) + 1; t++) {
+            stepKeeping(sea, follower, "own", 90, 20, 0);
+        }
+        var at = follower.at;
+        sea.add("shared", EntityType.PREY, new Point3f(at.x + 90, at.y - 30, at.z), new Vector3f(31, 0, 0));
+        var leader = sea.add("hunter-a", EntityType.PREDATOR, new Point3f(at.x + 20, at.y - 30, at.z),
+                             new Vector3f(DemoScale.HUNTER_BURST, 0, 0));
+        leader.memory = new BehaviourMemory("shared", ticks(PackHuntingBehavior.COMMIT_SECONDS), 0, 0);
+        sea.step();
+        assertEquals("own", follower.memory.target());
+    }
+
+    /** A start is passed on by prey fleeing something, not by prey that are only fast. */
+    @Test
+    void aFastNeighbourWithNoHunterAboutPassesNothingOn() {
+        var sea = new Sea(OPEN_WATER);
+        for (int i = 0; i < 12; i++) {
+            sea.add("prey-%03d".formatted(i), EntityType.PREY, new Point3f(i * BL, 0, 0),
+                    new Vector3f(DemoScale.PREY_CRUISE, 0, 0));
+        }
+        var first = named(sea, "prey-000");
+        first.memory = new BehaviourMemory(null, 0, ticks(PreyBehavior.BURST_SECONDS), 0);
+        first.velocity.set(DemoScale.PREY_BURST, 0, 0);
+        for (int t = 1; t <= 40; t++) {
+            sea.step();
+            for (var a : sea.prey()) {
+                assertTrue(a == first || a.memory.effort() == 0, "tick " + t + ": " + a.id + " bolted at nothing");
+            }
+        }
+    }
+
+    /** A hunter cruising through a school is a thing to make way for, not to flee. */
+    @Test
+    void aHunterCruisingThroughASchoolStartsNoBurst() {
+        var sea = settled(80, 13L, 200);
+        var way = heading(sea.prey());
+        var from = middle(sea.prey());
+        // Head on, the most a passing hunter can seem to be coming at anyone.
+        from.scaleAdd(8 * BL, way, from);
+        var velocity = new Vector3f(way);
+        velocity.scale(-DemoScale.HUNTER_CRUISE);
+        var shark = sea.add("zz-shark", EntityType.PREDATOR, from, velocity);
+        shark.memory = new BehaviourMemory(null, 0, 0, 100_000);
+        var at = new Point3f(from);
+        double fastest = 0;
+        int nearBy = 0;
+        for (int t = 1; t <= 120; t++) {
+            at.scaleAdd(DT, velocity, at);
+            sea.step();
+            shark.at.set(at);
+            shark.velocity.set(velocity);
+            for (var a : sea.prey()) {
+                assertEquals(0, a.memory.effort(), "tick " + t + ": " + a.id + " bolted from a hunter only passing");
+                fastest = Math.max(fastest, a.velocity.length());
+                nearBy += a.at.distance(at) < 3 * BL ? 1 : 0;
+            }
+        }
+        assertTrue(nearBy > 100, "the hunter did pass among them: " + nearBy);
+        assertTrue(fastest < DemoScale.PREY_CRUISE + 0.45 * (DemoScale.PREY_BURST - DemoScale.PREY_CRUISE),
+                   "no one hurried: fastest " + fastest);
     }
 
     @Test
@@ -663,7 +957,7 @@ class DemoBehaviourPropertiesTest {
             hunter.velocity.set(60, 0, 0);
             sea.step();
             if (t == 1) {
-                assertEquals(PreyBehavior.BURST_TICKS - 1, prey.memory.effort(), "struck: it bursts, recovered or not");
+                assertEquals(ticks(PreyBehavior.BURST_SECONDS) - 1, prey.memory.effort(), "struck: it bursts, recovered or not");
                 assertTrue(prey.velocity.length() > 0.95 * DemoScale.PREY_BURST, "flung: " + prey.velocity.length());
             }
         }
@@ -708,16 +1002,18 @@ class DemoBehaviourPropertiesTest {
         var bubble = bubble();
         var at = new Point3f(512, 512, 512);
         bubble.addEntity("prey", at, EntityType.PREY);
-        bubble.addEntity("hunter", new Point3f(502, 512, 512), EntityType.PREDATOR);
+        // Right beside it and coming at it.
+        bubble.putRecord(new EntityRecord("hunter", new Point3f(502, 512, 512), EntityType.PREDATOR, 0L,
+                                          new Vector3f(DemoScale.HUNTER_BURST, 0, 0), EntityType.PREDATOR, 147f));
         var sea = new Sea();
 
         var velocity = sea.prey.computeVelocity("prey", at, new Vector3f(10, 0, 0), bubble, DT);
-        assertEquals(PreyBehavior.BURST_TICKS - 1, bubble.behaviourMemory("prey").effort(), "a burst has begun");
+        assertEquals(ticks(PreyBehavior.BURST_SECONDS) - 1, bubble.behaviourMemory("prey").effort(), "a burst has begun");
         sea.hunter.computeVelocity("hunter", new Point3f(502, 512, 512), new Vector3f(12, 0, 0), bubble, DT);
         assertEquals("prey", bubble.behaviourMemory("hunter").target(), "and the hunter holds its target");
 
         bubble.takeRecord("hunter");
-        for (int i = 1; i < PreyBehavior.BURST_TICKS; i++) {
+        for (int i = 1; i < ticks(PreyBehavior.BURST_SECONDS); i++) {
             velocity = sea.prey.computeVelocity("prey", at, velocity, bubble, DT);
         }
         assertEquals(0, bubble.behaviourMemory("prey").effort(), "the burst ends");
@@ -743,6 +1039,14 @@ class DemoBehaviourPropertiesTest {
         hunted.addEntity("near", new Point3f(512, 492, 512), EntityType.PREY);
         var hunter = sea.hunter.computeVelocity("visitor", at, new Vector3f(10, 0, 0), hunted, DT);
         assertTrue(hunter.y < 0, "it goes for the nearer prey: " + hunter);
+
+        // Nowhere to count its stamina, so no sprint: it closes at a chase's speed and no more.
+        float chase = DemoScale.HUNTER_CRUISE + 0.25f * (DemoScale.HUNTER_BURST - DemoScale.HUNTER_CRUISE);
+        for (int i = 0; i < 100; i++) {
+            hunter = sea.hunter.computeVelocity("visitor", at, hunter, hunted, DT);
+            assertTrue(hunter.length() <= chase + 0.01f, "call " + i + ": it sprints, " + hunter.length());
+        }
+        assertEquals(chase, hunter.length(), 0.5f, "and it does close at that");
     }
 
     @Test

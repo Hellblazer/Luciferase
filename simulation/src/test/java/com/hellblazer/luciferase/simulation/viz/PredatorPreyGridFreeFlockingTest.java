@@ -145,20 +145,36 @@ class PredatorPreyGridFreeFlockingTest {
 
     /**
      * The R_max the simulation reports is the one the demo's clearance rules are written against: the hunters' radius,
-     * which is the wide one only in a world whose smallest leaf has twice it in clearance.
+     * half the clearance of the smallest leaf the world allows, up to the demo's 147 and down to 45.
      */
     @Test
     void theSimulationReportsTheDemosRMax() {
         try (var sim = new PredatorPreyGridSimulation(groups(1L, 512f, 1, 5, SPREAD, 0, 1))) {
-            assertEquals(45f, sim.maxSensingRadius(), "clearance 147.8 is not twice the wide radius");
+            assertEquals(73.9f, sim.maxSensingRadius(), 0.01f, "half of a clearance of 147.8");
         }
         try (var sim = new PredatorPreyGridSimulation(groups(1L, 1024f, 1, 5, SPREAD, 0, 1))) {
             assertEquals(DemoScale.HUNTER_SENSING, sim.maxSensingRadius(), "clearance 295.6 in the demo's world");
             assertEquals(45f, sim.snapshotCellSide(), "and the index keeps cubes the size of the near radius");
         }
-        assertEquals(45f, PredatorPreyGridSimulation.hunterSensingRadius(1024f, 2), "split twice it has 147.8");
+        assertEquals(73.9f, PredatorPreyGridSimulation.hunterSensingRadius(1024f, 2), 0.01f, "split twice it has 147.8");
+        assertEquals(52.79f, PredatorPreyGridSimulation.preySensingRadius(1024f, 2), 0.01f, "and the prey their share");
         assertEquals(DemoScale.HUNTER_SENSING, PredatorPreyGridSimulation.hunterSensingRadius(2048f, 2));
         assertEquals(45f, PredatorPreyGridSimulation.hunterSensingRadius(128f, 1), "as before in a small world");
+        // A clearance of 294 is where the radius stops growing: there is no step there, nor anywhere.
+        float below = PredatorPreyGridSimulation.hunterSensingRadius(1018f, 1);
+        assertEquals(DemoScale.HUNTER_SENSING, below, 0.2f, "just under the widest");
+        assertTrue(below < DemoScale.HUNTER_SENSING, "but under it: " + below);
+        assertEquals(DemoScale.HUNTER_SENSING, PredatorPreyGridSimulation.hunterSensingRadius(1019f, 1), "just over");
+        assertEquals(DemoScale.PREY_SENSING, PredatorPreyGridSimulation.preySensingRadius(1018f, 1), 0.2f);
+        float last = 0, lastPrey = 0;
+        for (float world = 128f; world <= 2048f; world += 1f) {
+            float hunter = PredatorPreyGridSimulation.hunterSensingRadius(world, 1);
+            float prey = PredatorPreyGridSimulation.preySensingRadius(world, 1);
+            assertTrue(last == 0 || hunter >= last && hunter - last < 0.2f, world + ": " + last + " to " + hunter);
+            assertTrue(lastPrey == 0 || prey >= lastPrey && prey - lastPrey < 0.2f, world + ": " + prey);
+            last = hunter;
+            lastPrey = prey;
+        }
         assertFalse(PredatorPreyGridSimulation.cellsCanSplit(128f, 1), "at 128 the child's clearance is 36.9, under R_max");
         assertTrue(PredatorPreyGridSimulation.cellsCanSplit(256f, 1), "at 256 it is 73.9");
     }

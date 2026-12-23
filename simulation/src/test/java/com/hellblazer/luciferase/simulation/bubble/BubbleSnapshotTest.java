@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.bubble;
 
+import com.hellblazer.luciferase.simulation.behavior.BehaviourMemory;
 import com.hellblazer.luciferase.simulation.behavior.Perception;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
@@ -180,6 +181,16 @@ class BubbleSnapshotTest {
         assertThrows(IllegalArgumentException.class, () -> BubbleSnapshot.of(records, -1f));
         assertThrows(IllegalArgumentException.class, () -> BubbleSnapshot.of(records, Float.NaN));
         assertThrows(IllegalArgumentException.class, () -> BubbleSnapshot.of(records, Float.POSITIVE_INFINITY));
+    }
+
+    /** The copy {@code of} takes is of the whole record: what an entity remembers goes with it. */
+    @Test
+    void theCopyKeepsWhatAnEntityRemembers() {
+        var memory = new BehaviourMemory("quarry", 3, 2, 1);
+        var records = List.of(new EntityRecord("a", new Point3f(), EntityType.PREDATOR, 0L, new Vector3f(1, 2, 3),
+                                               EntityType.PREDATOR, 42f, memory));
+        var copy = BubbleSnapshot.of(records, 10f).records().get(0);
+        assertEquals(memory, copy.memory());
     }
 
     @Test

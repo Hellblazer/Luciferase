@@ -41,7 +41,7 @@ class PredatorPreyGridRecordTest {
                 seen++;
                 assertNotNull(r.type(), "type of " + r.id());
                 assertEquals(r.content(), r.type(), "the demo's content is the entity's type");
-                assertEquals(r.type() == EntityType.PREY ? 42f : 45f, r.sensingRadius(), 1e-4f,
+                assertEquals(r.type() == EntityType.PREY ? 52.786312f : 73.90083f, r.sensingRadius(), 1e-4f,
                              "sensing radius of " + r.type() + " " + r.id());
                 assertTrue(Float.isFinite(r.velocity().length()), "velocity of " + r.id());
             }

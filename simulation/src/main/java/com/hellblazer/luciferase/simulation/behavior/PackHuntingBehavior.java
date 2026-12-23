@@ -24,19 +24,22 @@ import java.util.Random;
  * A hunter is faster in a straight line than its prey and turns far worse ({@link #TURN_RATE}). Distances are measured
  * in prey body lengths ({@link DemoScale}).
  * <ul>
- *   <li><b>Hunger</b> is state. A hunter that strikes is sated for {@link #SATED_TICKS} ticks and cruises; a hungry one
- *       hunts. A hunter that chases for {@link #GIVE_UP_TICKS} ticks without a strike gives up and draws breath for
- *       {@link #BREATHER_TICKS}.</li>
+ *   <li><b>Hunger</b> is state. A hunter that strikes is sated for {@link #SATED_SECONDS} seconds and cruises; a hungry one
+ *       hunts. A hunter that chases for {@link #GIVE_UP_SECONDS} seconds without a strike gives up, and one whose target
+ *       slips away gives up too; either draws breath for {@link #BREATHER_SECONDS} seconds. Each hunter's appetite, from its id,
+ *       makes these from half to one and a half times as long, so they do not all chase at once
+ *       ({@link #appetite(String)}).</li>
  *   <li><b>Searching</b>, it heads for where the prey it senses are thickest, or holds its heading when it senses none,
  *       and turns toward another hunter it sees giving chase.</li>
  *   <li><b>Choosing</b>, it prefers a near prey with few others around it, the straggler and the edge of a school over
  *       the middle, a little ahead of it, and one another hunter is already swimming at.</li>
  *   <li><b>Committed</b>, it keeps that prey until it strikes, gives up, loses sight of it, or loses it in a school: a
- *       target with {@link #CONFUSING_CROWD} others close around it cannot be picked out.</li>
+ *       target with {@link #CONFUSING_CROWD} others close around it cannot be picked out. After
+ *       {@link #SWITCH_SECONDS} seconds it may leave it for the clearly better one another hunter is running down.</li>
  *   <li><b>Flanking</b>: it aims to the side of the prey away from any other hunter making for the same one. No hunter
  *       has a role; two on one prey each take their own side.</li>
  *   <li><b>Burst</b>: it closes at a chase speed and sprints only within {@link #getBurstRange()}, on a stamina of
- *       {@link #STAMINA_TICKS} ticks that comes back slowly.</li>
+ *       {@link #STAMINA_SECONDS} seconds that comes back slowly.</li>
  * </ul>
  * A hunter whose perception has no memory goes for the nearest prey within the chase range each tick: it has nothing
  * to hold a target, hunger or stamina in.
@@ -68,20 +71,23 @@ public class PackHuntingBehavior implements EntityBehavior {
     /** Thrust in a chase, as a multiple of the cruising thrust. */
     public static final float CHASE_THRUST = 4.0f;
 
-    /** Ticks a hunter stays with one prey before it can be lost in a school. */
-    public static final int COMMIT_TICKS = 20;
+    /** Seconds a hunter stays with one prey before it can be lost in a school. */
+    public static final float COMMIT_SECONDS = 1.0f;
 
-    /** Ticks of chasing one prey after which a hunter gives it up. */
-    public static final int GIVE_UP_TICKS = 200;
+    /** Seconds a hunter stays with one prey before it can leave it for one another hunter is running down. */
+    public static final float SWITCH_SECONDS = 3.0f;
 
-    /** Ticks a hunter that gave up draws breath. */
-    public static final int BREATHER_TICKS = 40;
+    /** Seconds of chasing one prey after which a hunter gives it up. */
+    public static final float GIVE_UP_SECONDS = 10.0f;
 
-    /** Ticks a hunter that has struck is sated. */
-    public static final int SATED_TICKS = 200;
+    /** Seconds a hunter that gave up draws breath. */
+    public static final float BREATHER_SECONDS = 10.0f;
 
-    /** Ticks of sprint a fresh hunter has; a tick not sprinting gives back a third of one. */
-    public static final int STAMINA_TICKS = 40;
+    /** Seconds a hunter that has struck is sated. */
+    public static final float SATED_SECONDS = 30.0f;
+
+    /** Seconds of sprint a fresh hunter has; time not sprinting gives it back at a third of the rate. */
+    public static final float STAMINA_SECONDS = 2.0f;
 
     /** A target with at least this many other prey close around it, on all sides, is lost in them. */
     public static final int CONFUSING_CROWD = 5;
@@ -113,7 +119,7 @@ public class PackHuntingBehavior implements EntityBehavior {
      * How much better another hunter's quarry must be before a hunter leaves its own for it: the difference of the two
      * choices' distances, everything counted.
      */
-    private static final float JOIN_MARGIN = 2.0f * DemoScale.BL;
+    private static final float JOIN_MARGIN = 2.5f * DemoScale.BL;
 
     /** A new target must be this close (fraction of AOI); one already held is kept out to the whole AOI. */
     private static final float CHASE_RANGE_FACTOR = 0.95f;
@@ -140,13 +146,13 @@ public class PackHuntingBehavior implements EntityBehavior {
     private static final float CHASE_SPEED_FRACTION = 0.25f;
 
     /** Speed of a sated or winded hunter, as a fraction of its cruising speed. */
-    private static final float REST_SPEED_FRACTION = 0.75f;
+    private static final float REST_SPEED_FRACTION = 1.0f;
 
     /** The furthest ahead, in seconds, a hunter aims. */
     private static final float MAX_LEAD_SECONDS = 0.6f;
 
-    /** Ticks over which a hunter's idle meander changes. */
-    private static final int DRIFT_PERIOD_TICKS = 80;
+    /** Seconds over which a hunter's idle meander changes. */
+    private static final float DRIFT_PERIOD_SECONDS = 4.0f;
 
     /** Weights of a searching hunter's wanted heading, against 1 for the heading it has. */
     private static final float SEARCH_DRIFT_WEIGHT = 0.15f;
@@ -343,12 +349,17 @@ public class PackHuntingBehavior implements EntityBehavior {
         } else if (recovery > 0) {
             recovery--;
         } else if (held != null && position.distanceSquared(held.position()) < strikeDistance * strikeDistance) {
-            recovery = SATED_TICKS;
-        } else if (held != null && heldTicks >= GIVE_UP_TICKS) {
-            recovery = BREATHER_TICKS;
-        } else if (held != null && !(heldTicks >= COMMIT_TICKS && lostInTheCrowd(prey, position, held))) {
+            recovery = BehaviourMemory.ticks(SATED_SECONDS * appetite(entityId), deltaTime);
+        } else if (held != null && heldTicks >= BehaviourMemory.ticks(GIVE_UP_SECONDS, deltaTime)) {
+            recovery = BehaviourMemory.ticks(BREATHER_SECONDS * appetite(entityId), deltaTime);
+        } else if (memory.target() != null
+                   && (held == null || heldTicks >= BehaviourMemory.ticks(COMMIT_SECONDS, deltaTime)
+                                       && lostInTheCrowd(prey, position, held))) {
+            // It slipped away, out of sight or into the school: the chase is over.
+            recovery = BehaviourMemory.ticks(BREATHER_SECONDS * appetite(entityId), deltaTime);
+        } else if (held != null) {
             target = held;
-            if (heldTicks >= COMMIT_TICKS && !chasers.isEmpty()) {
+            if (heldTicks >= BehaviourMemory.ticks(SWITCH_SECONDS, deltaTime) && !chasers.isEmpty()) {
                 // Another hunter in full chase: its quarry may now be the better one.
                 var other = choose(prey, position, headingX, headingY, headingZ, chasers, held);
                 if (other != null && headedFor(chasers, other.position()) > MAKING_FOR
@@ -361,8 +372,9 @@ public class PackHuntingBehavior implements EntityBehavior {
             target = choose(prey, position, headingX, headingY, headingZ, chasers, held);
         }
         float range = target == null ? Float.MAX_VALUE : position.distance(target.position());
-        boolean sprinting = target != null && range < burstRange
-                            && (!perception.hasMemory() || spent + 3 <= 3 * STAMINA_TICKS);
+        // A hunter with nowhere to count its stamina has none to spend.
+        boolean sprinting = target != null && range < burstRange && perception.hasMemory()
+                            && spent + 3 <= 3 * BehaviourMemory.ticks(STAMINA_SECONDS, deltaTime);
         if (target != null) {
             heldTicks = target.id().equals(memory.target()) ? heldTicks + 1 : 1;
         } else {
@@ -379,7 +391,7 @@ public class PackHuntingBehavior implements EntityBehavior {
             wantSpeed = sprinting ? pursuitSpeed : maxSpeed + CHASE_SPEED_FRACTION * (pursuitSpeed - maxSpeed);
             thrust *= CHASE_THRUST;
         } else {
-            want = perception.drift(DRIFT_PERIOD_TICKS);
+            want = perception.drift(BehaviourMemory.ticks(DRIFT_PERIOD_SECONDS, deltaTime));
             want.scale(SEARCH_DRIFT_WEIGHT);
             want.x += headingX;
             want.y += headingY;
@@ -411,7 +423,8 @@ public class PackHuntingBehavior implements EntityBehavior {
             want.set(stream.nextFloat() - 0.5f, stream.nextFloat() - 0.5f, stream.nextFloat() - 0.5f);
         }
 
-        return Steering.steer(velocity, want, wantSpeed, TURN_RATE * deltaTime, thrust, pursuitSpeed);
+        return Steering.steer(velocity, want, wantSpeed, TURN_RATE * deltaTime, Steering.turnGain(deltaTime), thrust,
+                              pursuitSpeed);
     }
 
     /** Set in what {@link #company} returns when the company is on all sides. */
@@ -631,6 +644,14 @@ public class PackHuntingBehavior implements EntityBehavior {
             want.y += y * k;
             want.z += z * k;
         }
+    }
+
+    /**
+     * How long this hunter takes to be hungry again, or to get its breath back, as a multiple of the usual time: from a
+     * half to one and a half, its own for as long as it lives.
+     */
+    public static float appetite(String entityId) {
+        return 0.5f + Perception.temperament(entityId);
     }
 
     @Override
