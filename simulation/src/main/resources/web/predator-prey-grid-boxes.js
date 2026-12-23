@@ -172,6 +172,8 @@ export function placeBox(object, placement) {
  *  - toggle: the reach checkbox, {checked, addEventListener(type, listener)}. Its state when this is created is the
  *    initial one (unchecked in the HTML, so off), and a `change` event, whose `target.checked` is the new state, applies to
  *    the reach of every box drawn and of every box drawn later.
+ *  - showToggle: the "Show boxes" checkbox, of the same shape, or nothing, which is checked for good. Unchecked, no box
+ *    and no reach shows, of those drawn and of those drawn later; checked again, the reach is as its own checkbox says.
  *  - worldSize(): the size of the world, 0 or less while unknown.
  *  - createLines(material): a new box outline, an object with `visible`, `position` and `scale`. `material` is
  *    {color, opacity, transparent, depthWrite}: this function decides what each kind of outline looks like, the page only
@@ -189,17 +191,25 @@ export function placeBox(object, placement) {
  * `update(entityBoxes)` draws one frame's boxes as they are, and `clear()` removes them; the page calls it when the
  * entity socket closes, so the boxes do not stay on screen frozen.
  */
-export function createEntityBoxes({ toggle, worldSize, createLines, show, hide }) {
+export function createEntityBoxes({ toggle, showToggle, worldSize, createLines, show, hide }) {
     const drawn = new Map();   // leaf id -> { box, reach, seen }
     let reachVisible = toggle.checked === true;
+    let boxesVisible = !showToggle || showToggle.checked === true;
+
+    const setVisibility = (objects) => {
+        objects.box.visible = boxesVisible;
+        objects.reach.visible = boxesVisible && reachVisible;
+    };
 
     const outline = (color, opacity) => createLines({ color, opacity, transparent: true, depthWrite: false });
 
     toggle.addEventListener('change', (event) => {
         reachVisible = event.target.checked === true;
-        for (const objects of drawn.values()) {
-            objects.reach.visible = reachVisible;
-        }
+        drawn.forEach(setVisibility);
+    });
+    showToggle?.addEventListener('change', (event) => {
+        boxesVisible = event.target.checked === true;
+        drawn.forEach(setVisibility);
     });
 
     // Scratch for the box between two, so drawing allocates nothing.
@@ -236,7 +246,7 @@ export function createEntityBoxes({ toggle, worldSize, createLines, show, hide }
         const grow = low + (reachGrowth(hi, size) - low) * fraction;
         placeBox(objects.box, boxPlacement(min, max, 0, minEdge, placement));
         placeBox(objects.reach, boxPlacement(min, max, grow, minEdge, placement));
-        objects.reach.visible = reachVisible;
+        setVisibility(objects);
     }
 
     function placeUpper(hi, id) {

@@ -105,6 +105,34 @@ class PredatorPreyGridPageViewTest {
     }
 
     @Test
+    void theBodySizeSliderShowsItsSizeAndGivesItToWhatIsDrawnFromThenOn() {
+        var host = page.eval("""
+            (() => {
+                const slider = { listeners: {}, addEventListener(type, listener) { this.listeners[type] = listener; },
+                                 move(value) { this.value = value; this.listeners.input(); } };
+                const label = {}, remembered = [];
+                return { slider, label, remembered,
+                         deps: { slider, label, initial: 0.5, remember: (size) => remembered.push(size) } };
+            })()
+            """);
+        var control = call("createBodySizeControl", host.getMember("deps"));
+        var slider = host.getMember("slider");
+        var label = host.getMember("label");
+        assertEquals(0.25, slider.getMember("min").asDouble());
+        assertEquals(1.5, slider.getMember("max").asDouble());
+        assertEquals(0.05, slider.getMember("step").asDouble());
+        assertEquals(0.5, slider.getMember("value").asDouble());
+        assertEquals("0.50x", label.getMember("textContent").asString());
+        assertEquals(0.5, control.getMember("size").execute().asDouble());
+
+        slider.getMember("move").execute("1.2");       // a range input's value is text
+        assertEquals(1.2, control.getMember("size").execute().asDouble());
+        assertEquals("1.20x", label.getMember("textContent").asString());
+        assertEquals(1.2, host.getMember("remembered").getArrayElement(0).asDouble());
+        assertEquals(1, host.getMember("remembered").getArraySize(), "nothing is stored until the slider moves");
+    }
+
+    @Test
     void theLeafOutlinesAreThoseOfTheFrameDrawnUnlessNoneIsOrTheStreamIsSilent() {
         var due = page.eval("""
             (view) => {
