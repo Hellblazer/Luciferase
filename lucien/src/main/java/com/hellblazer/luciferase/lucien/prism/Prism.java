@@ -24,6 +24,7 @@ import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SubdivisionStrategy;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityManager;
 import com.hellblazer.luciferase.lucien.balancing.NoOpTreeBalancer;
 import com.hellblazer.luciferase.lucien.balancing.TreeBalancer;
@@ -60,6 +61,9 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
 
     /** Maximum subdivision level */
     public static final int MAX_LEVEL = 21;
+
+    /** The most cells one bounded entity is filed in: a box reaching more of them is filed in coarser cells. */
+    private static final long MAX_SPANNING_CELLS = 1_000_000;
     
     private final float worldSize;
     private final int maxLevel;
@@ -388,6 +392,69 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
         return PrismSubdivisionStrategy.balanced();
     }
     
+    /**
+     * File a bounded entity in every prism its box reaches. A box reaching more than {@value #MAX_SPANNING_CELLS} prisms
+     * at the level is filed in the prisms of a coarser one, and a box wholly outside the world at its position.
+     */
+    @Override
+    protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
+        if (bounds == null || bounds.getMaxX() < 0 || bounds.getMaxY() < 0 || bounds.getMaxZ() < 0
+        || bounds.getMinX() >= worldSize || bounds.getMinY() >= worldSize || bounds.getMinZ() >= worldSize) {
+            super.insertWithSpanning(entityId, bounds, level);
+            return;
+        }
+        var min = new float[] { bounds.getMinX(), bounds.getMinY(), bounds.getMinZ() };
+        var max = new float[] { bounds.getMaxX(), bounds.getMaxY(), bounds.getMaxZ() };
+        var low = new int[3];
+        var high = new int[3];
+        var cellLevel = level;
+        while (true) {
+            var cells = 1 << cellLevel;
+            for (var axis = 0; axis < 3; axis++) {
+                low[axis] = Math.max(0, (int) Math.floor((double) min[axis] / worldSize * cells));
+                high[axis] = (int) Math.min(cells - 1L, (long) Math.floor((double) max[axis] / worldSize * cells));
+            }
+            // two prisms to a square of the grid
+            var count = 2.0 * (high[0] - low[0] + 1) * (high[1] - low[1] + 1) * (high[2] - low[2] + 1);
+            if (count <= MAX_SPANNING_CELLS || cellLevel == 0) {
+                break;
+            }
+            cellLevel--;
+        }
+
+        var cells = 1 << cellLevel;
+        var size = (double) worldSize / cells;
+        for (var x = low[0]; x <= high[0]; x++) {
+            // the box within this column, in widths of a cell from the column's low face
+            var fromX = Math.max(0, min[0] / size - x);
+            var toX = Math.min(1, max[0] / size - x);
+            for (var y = low[1]; y <= high[1]; y++) {
+                var fromY = Math.max(0, min[1] / size - y);
+                var toY = Math.min(1, max[1] / size - y);
+                // the square is halved by its diagonal from (x, y): one prism has x - y at or above the square's, the
+                // other at or below it
+                var below = toX >= fromY;
+                var above = toY >= fromX;
+                for (var z = low[2]; z <= high[2]; z++) {
+                    if (below) {
+                        fileIn(entityId, x + 2.0 / 3, y + 1.0 / 3, z + 0.5, size, cellLevel);
+                    }
+                    if (above) {
+                        fileIn(entityId, x + 1.0 / 3, y + 2.0 / 3, z + 0.5, size, cellLevel);
+                    }
+                }
+            }
+        }
+    }
+
+    /** List the entity in the prism holding the point, given in cell widths from the origin. */
+    private void fileIn(ID entityId, double x, double y, double z, double size, byte level) {
+        var key = calculateSpatialIndex(new Point3f((float) (x * size), (float) (y * size), (float) (z * size)),
+                                        level);
+        spatialIndex.computeIfAbsent(key, k -> createNode()).addEntity(entityId);
+        entityManager.addEntityLocation(entityId, key);
+    }
+
     @Override
     protected boolean isNodeContainedInVolume(PrismKey nodeIndex, Spatial volume) {
         // Every kind of volume is convex, so the six vertices of the prism decide
