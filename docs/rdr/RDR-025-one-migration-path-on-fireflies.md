@@ -616,8 +616,8 @@ gives to the target. Once the new run is open, the old batch has no effect. A
 reassignment is submitted by another node, whose run stays open, so rule 1 does
 not stop it; the check of `source_run` in rule 2 does, once the lost node has
 opened a new run. If a late opening of an older run closes the run of a live
-node, that node sees it in the log, opens a new run and proposes its moves and
-removals again.
+node, that node sees it in the log, opens a new run and proposes again what its
+undecided batches held.
 
 #### Entity identifiers
 
@@ -648,8 +648,8 @@ there. A first move of an entity that the map already holds has version 0 and is
 skipped by rule 2; if its source is not the recorded creator, the identifier
 repeats. A node that finds an entity of its own, never moved, in the map under
 another creator, or a tombstone in its place, stops running it for good, also
-after the tombstone is dropped. The refusals are reported to the operator with
-the identifier and both nodes.
+after the tombstone is dropped: it keeps the set of identifiers it has rejected.
+The refusals are reported to the operator with the identifier and both nodes.
 
 #### The placement map
 
@@ -698,9 +698,10 @@ moments, so "the owner now" has no meaning across nodes by itself. The rule is
 local, and it gives the guarantee that matters:
 
 - **A node runs an entity only if its own map names it as owner, or the entity
-  is not in the map and this node created it; only if none of its own undecided
-  batches holds a move or a removal of the entity at its current version; and
-  only if the placement map gives the entity's bubble to this node.**
+  is not in the map and this node created it and has not rejected it; only if
+  none of its own undecided batches holds a move or a removal of the entity at
+  its current version; and only if the placement map gives the entity's bubble
+  to this node.**
 
 The second and third conditions apply in a world with a log. In one without,
 nothing is transferred, and a node runs the entities of the bubbles that its
@@ -873,11 +874,12 @@ splits and merges in a cluster to their own RDR.
 
 A future that ends in a timeout, a cancellation or an error says nothing about
 the outcome. The source submits the same batch again, with the same identifier,
-until its map records the batch as applied. It does not wait to execute the
-batch itself, because a node never executes a batch that lies inside a
-checkpoint it restores. Rule 1 makes repeats harmless. The entities stay frozen:
-a timer never gives an entity back, because the first submission may still be
-decided.
+until its map records the batch as applied or its run as closed. The batches of
+a closed run leave the set of undecided batches when the new run opens. It does
+not wait to execute the batch itself, because a node never executes a batch that
+lies inside a checkpoint it restores. Rule 1 makes repeats harmless. The
+entities stay frozen: a timer never gives an entity back, because the first
+submission may still be decided.
 
 The source can change its mind through the log. If the target leaves the view
 while the batch is undecided, the source submits a *withdrawal*: a second batch
@@ -915,7 +917,7 @@ does.
 | Target stops before the decision | The source moves the entities to itself through the log, if that batch comes first |
 | Target stops after the decision, or stops with entities it already owned | The map names a node that is not there. The snapshots are in every node's map. The entities are reported, and wait for the node or for an operator (D10) |
 | One member of four is silent | Decisions take about ten seconds until the membership changes (E2). Then three are left, and the path stops proposing (D9). What CHOAM does with batches already submitted is not known (E3); their entities stay frozen and are reported |
-| Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, except those already in an undecided batch, which stay frozen. They are counted and reported |
+| Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, except those already in an undecided batch or frozen for placement, which stay frozen. They are counted and reported |
 | The smaller side of a split | The same, for as long as it is cut off |
 | Two processes are started on one identity directory | They would be one member twice: each opening batch closes the other's run, and both would run the same entities. The process locks the directory while it runs (`FileChannel.tryLock`), and a second one on it does not start. A copy of the directory on another machine is not caught. Its sign is a node whose run is closed again and again, which is reported |
 | The log is lost while some nodes still run, because too few members stayed up | Transfers end for this cluster. Each node goes on running what its last map gives it. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A restarted node never forms a genesis by itself |
@@ -1119,7 +1121,7 @@ code reads. It no longer decides anything.
 |---|---|---|
 | Entity put in a batch | MIGRATING_OUT (frozen) | |
 | Move applied | DEPARTED | OWNED |
-| Moved back to the source by the log, or skipped with the source still the owner, if no later batch of the source names the entity | ROLLBACK_OWNED, then OWNED | |
+| Moved back to the source by the log, or skipped with the source still the owner, if no other undecided batch of the source names the entity at its current version | ROLLBACK_OWNED, then OWNED | |
 
 The condition in the last row keeps an old batch that is skipped late from
 ending the freeze of a newer one. MIGRATING_IN loses its use between nodes.
@@ -1478,16 +1480,17 @@ checkpoint form and the scripted log. With them, as pure logic, two functions
 that phase 3 calls and does not write again:
 
 - *May the node run this entity, and if not, why?* An undecided move or removal,
-  a bubble placed elsewhere, another owner, or a first batch that is not applied
-  yet. Inputs: the node's identifier and whether its first batch is applied, the
-  two maps, the node's undecided batches, whether the node created the entity
-  since it started, and the cell of the bubble that holds the entity.
-- *What does the node submit now?* A new batch; an undecided one again, whose
-  submission ended while the map does not show it as applied; a withdrawal; or
-  an empty batch for a tombstone. Inputs: the same, with the crossings and
-  removals of the tick, the entities frozen for placement, which submissions
-  have ended, the members of the view and of CHOAM, and the limit on undecided
-  batches.
+  a bubble placed elsewhere, another owner, a rejected identifier, or a first
+  batch that is not applied yet. Inputs: whether the world has a log, the node's
+  identifier and whether its first batch is applied, the two maps, the node's
+  undecided batches, whether the node created the entity since it started, the
+  identifiers it has rejected, and the cell of the bubble that holds the entity.
+- *What does the node submit now?* A new batch; an undecided one again, each
+  time its submission ends, until the map records it as applied or its run as
+  closed; a withdrawal; or an empty batch for a tombstone. Inputs: the same,
+  with the height of the last applied block, the crossings and removals of the
+  tick, the entities frozen for placement, which submissions have ended, the
+  members of the view and of CHOAM, and the limit on undecided batches.
 
 No CHOAM, no threads, no `DistributedBubbleNode`. The minimum viable validation
 passes at the end. It loses submissions, so it needs the second function.
@@ -1590,13 +1593,15 @@ Invariants, stated so that a test can check them after every step:
   absent, with its snapshot in the map. An entity that is not in the map is run
   or frozen by its creator until that node stops, and is then lost (D6) unless a
   queued batch still moves it. A duplicate is rejected and reported.
-- **I3**: once the nodes run and the log accepts submissions, every batch is
+- **I3**: once the nodes run and the log accepts submissions, and while four
+  members remain and the target of each move is in the view, every batch is
   applied or belongs to a closed run, and no entity stays frozen, by a batch or
   for placement.
 - **I4**: a batch that is repeated, or comes late, changes nothing.
 - **I5**: two nodes that applied the same blocks have maps with equal bytes, and
   a map restored from a checkpoint equals one built by replay.
-- **I6**: a node that restarted runs nothing before its first batch is applied.
+- **I6**: in a world with a log, a node that restarted runs nothing before its
+  first batch is applied.
 
 What is deterministic: everything above the log. The scripted log delivers a
 chosen order under a `TestClock`, so the map and the node are tested exactly.
@@ -1701,7 +1706,7 @@ or a time.
   reassign. Repeated for a lost node that never opened a run.
 - **Scenario**: a late opening of an older run closes the run of a node that has
   a move and a removal undecided. **Verify**: both are proposed again in the new
-  run and decided.
+  run and decided, and the batches of the closed run are no longer submitted.
 - **Scenario**: two nodes create an entity with the same identifier, and each
   proposes a move of it. Both orders, and with a tombstone in place of the first
   entity. **Verify**: one entity is run under that identifier, and the other is
