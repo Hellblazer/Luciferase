@@ -1267,10 +1267,11 @@ public class Tet implements Spatial.aabt, HybridElement {
         // Step 1: AABB overlap (6 comparisons)
         if (exMax < x || exMin > x + h || eyMax < y || eyMin > y + h || ezMax < z || ezMin > z + h)
             return false;
-        // Step 2: Project entity AABB onto difference axes (6 subtractions)
-        float dxyMin = exMin - eyMax, dxyMax = exMax - eyMin;
-        float dxzMin = exMin - ezMax, dxzMax = exMax - ezMin;
-        float dyzMin = eyMin - ezMax, dyzMax = eyMax - ezMin;
+        // Step 2: Project entity AABB onto difference axes (6 subtractions), in double: in float a large coordinate
+        // less a fraction rounds, and a box short of a face reads as touching it
+        double dxyMin = (double) exMin - eyMax, dxyMax = (double) exMax - eyMin;
+        double dxzMin = (double) exMin - ezMax, dxzMax = (double) exMax - ezMin;
+        double dyzMin = (double) eyMin - ezMax, dyzMax = (double) eyMax - ezMin;
         // Step 3: Compute tet's global slab ranges and check overlap (6 comparisons)
         // Local slab [0,h] or [-h,0] is shifted by anchor differences (axy = x-y, etc.)
         int axy = x - y, axz = x - z, ayz = y - z;
@@ -1325,10 +1326,11 @@ public class Tet implements Spatial.aabt, HybridElement {
         // Step 1: AABB overlap (6 comparisons)
         if (exMax < x || exMin > x + h || eyMax < y || eyMin > y + h || ezMax < z || ezMin > z + h)
             return false;
-        // Step 2: Project entity AABB onto difference axes (6 subtractions)
-        float dxyMin = exMin - eyMax, dxyMax = exMax - eyMin;
-        float dxzMin = exMin - ezMax, dxzMax = exMax - ezMin;
-        float dyzMin = eyMin - ezMax, dyzMax = eyMax - ezMin;
+        // Step 2: Project entity AABB onto difference axes (6 subtractions), in double: in float a large coordinate
+        // less a fraction rounds, and a box short of a face reads as touching it
+        double dxyMin = (double) exMin - eyMax, dxyMax = (double) exMax - eyMin;
+        double dxzMin = (double) exMin - ezMax, dxzMax = (double) exMax - ezMin;
+        double dyzMin = (double) eyMin - ezMax, dyzMax = (double) eyMax - ezMin;
         // Step 3: Compute tet's global slab ranges and check overlap (6 comparisons)
         int axy = x - y, axz = x - z, ayz = y - z;
         // RDR-010 Luciferase-4pd: t8code dtet typing — per-type slabs are the canonical t8code dtet
@@ -1633,10 +1635,12 @@ public class Tet implements Spatial.aabt, HybridElement {
     }
 
     /**
-     * Find the first tetrahedron that intersects with the given volume.
+     * The first of the keys of {@link #bounding(Spatial)}. The root's key comes first and its cell is the whole cube, so
+     * this is the root's key whenever the volume's bounding box meets the domain, and no smaller cell: use
+     * {@code bounding} for the cells that meet the volume.
      *
      * @param volume the spatial volume to test for intersection
-     * @return the TetreeKey of the first intersecting tetrahedron, or null if none found
+     * @return the root's key, or null when the volume's bounding box misses the domain or it has none
      */
     public TetreeKey<?> intersecting(Spatial volume) {
         // Simple implementation: find first intersecting tetrahedron

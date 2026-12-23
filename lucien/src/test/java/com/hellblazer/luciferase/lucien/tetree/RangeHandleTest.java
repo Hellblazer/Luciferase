@@ -82,7 +82,7 @@ class RangeHandleTest {
     }
 
     /** Separating axes of a tetrahedron and a box: the box's, the face normals, and each edge crossed with each axis. */
-    private static boolean meets(Point3i[] t, VolumeBounds box) {
+    static boolean meets(Point3i[] t, VolumeBounds box) {
         var axes = new ArrayList<double[]>(List.of(new double[] { 1, 0, 0 }, new double[] { 0, 1, 0 },
                                                    new double[] { 0, 0, 1 }));
         int[][] faces = { { 0, 1, 2 }, { 0, 1, 3 }, { 0, 2, 3 }, { 1, 2, 3 } };
