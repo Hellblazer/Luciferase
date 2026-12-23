@@ -71,19 +71,6 @@
    "reasons": [],
    "decision": "proposed: abstract base class for tests that need the JavaFX toolkit; it holds no tests of its own. When CI is \"true\" it does not start the toolkit, and it skips no test. Its @Tag(\"javafx\") is inherited, so maven.yml leaves its subclasses out of portal's run; weekly-javafx.yml runs them with CI=false."
   },
-  "portal/src/test/java/com/hellblazer/luciferase/portal/esvo/renderer/VoxelRendererTest.java": {
-   "annotations": 1,
-   "env_reads": 0,
-   "disabled": 0,
-   "enabled_if_env": 0,
-   "requires_javafx": 0,
-   "assumes": 0,
-   "conditions": 0,
-   "reasons": [
-    "maven.yml excludes the javafx tag from portal; weekly-javafx.yml runs it"
-   ],
-   "decision": "proposed: extends JavaFXTestBase and runs its renderer calls on the FX thread, so as written it needs a started toolkit. maven.yml excludes the javafx tag from portal, and @DisabledIfEnvironmentVariable disables the class where CI is \"true\". weekly-javafx.yml runs it on hellmini with CI=false (the owner, 2026-12-23: \"scheduled job on hellmini, confirm they pass headed first\"). The renderer only builds scene-graph nodes: the same nine assertions passed with no toolkit on Linux with no DISPLAY (qwent, 2026-12-23), so this class could run in default CI."
-  },
   "portal/src/test/java/com/hellblazer/luciferase/portal/mesh/explorer/JavaFXTestCondition.java": {
    "annotations": 0,
    "env_reads": 1,

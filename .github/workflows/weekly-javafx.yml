@@ -29,8 +29,9 @@ name: Weekly JavaFX (hellmini)
 # it, and the job runs only in Hellblazer/Luciferase, never in a fork. GitHub runs a schedule
 # only from the default branch, so the first scheduled run is after the merge to main.
 #
-# Cost: one run a week, concurrency of one. The tests take under two minutes after a build;
-# the job allows 40 for a build into an empty Maven repository on a busy host.
+# Cost: one run a week, concurrency of one. The tests take under two minutes after a build.
+# The build step allows 20 minutes for a build into an empty Maven repository on a busy host,
+# and the whole job 40.
 
 on:
   schedule:
@@ -111,10 +112,12 @@ jobs:
           REPORT_LABEL: javafx
           REPORT_GLOB: portal/target/surefire-reports/TEST-*.xml
           FAIL_ON_TEST_FAILURE: 'true'
-          # portal's javafx-tagged test methods; check_ci_coverage.py fails a PR that changes them and not these
-          EXACT_EXECUTED_TESTS: '60'
-          MIN_EXECUTED_TESTS: '60'
-          MIN_REPORT_FILES: '13'
+          # portal's javafx-tagged test methods, without the @Disabled and performance-tagged ones;
+          # check_ci_coverage.py fails a PR that changes that number, or the number of classes that hold
+          # those methods, and not these figures
+          EXACT_EXECUTED_TESTS: '51'
+          MIN_EXECUTED_TESTS: '51'
+          MIN_REPORT_FILES: '12'
         run: python3 -I scripts/weekly_report_summary.py
 
       - name: Upload the reports and the log

@@ -901,7 +901,8 @@ expect "MAVEN_ARGS on a run: line is read by the guards and passes" 0 "$D" "MAVE
 
 # --- the weekly javafx job's figure matches the javafx-tagged tests ---
 # add_portal N: a module "portal" with a javafx-tagged base class, two tests that inherit the tag, one tagged
-# method in an untagged class, and three that the job does not execute; weekly-javafx.yml expects N tests.
+# method in an untagged class, and three that the job does not execute; weekly-javafx.yml expects N tests
+# in two report files (FxTest and MixedTest).
 add_portal() {
   local t="$D/portal/src/test/java"
   mkdir -p "$t"
@@ -920,6 +921,7 @@ jobs:
       - env:
           EXACT_EXECUTED_TESTS: '$1'
           MIN_EXECUTED_TESTS: '$1'
+          MIN_REPORT_FILES: '2'
         run: python3 -I scripts/weekly_report_summary.py
 X
 }
@@ -939,6 +941,21 @@ new fxparam; add_portal 3; edit "$D/portal/src/test/java/MixedTest.java" '@Test 
 expect "a javafx test whose count is not known statically fails" 1 "$D" "MixedTest.java.*fx.*cannot be counted"
 new fxother; add_portal 3; echo 'class ATest { @Tag("javafx") @Test void x() {} }' > "$D/alpha/src/test/java/ATest.java"
 expect "a javafx test of another module is not in portal's figure" 0 "$D" "javafx tests=3"
+
+# a test a subclass overrides runs once; one it overrides without the annotation does not run
+new fxover;  add_portal 4; edit "$D/portal/src/test/java/FxBase.java" 'class FxBase {}' 'class FxBase { @Test void inherited() {} }'
+edit "$D/portal/src/test/java/FxTest.java" '@Test void a() {}' '@Test void a() {} @Override @Test void inherited() {}'
+edit "$D/portal/src/test/java/MixedTest.java" '@Test void plain() {}' '@Test void plain() {}'
+expect "an overridden inherited test counts once" 0 "$D" "javafx tests=4"
+new fxhid;   add_portal 3; edit "$D/portal/src/test/java/FxBase.java" 'class FxBase {}' 'class FxBase { @Test void inherited() {} }'
+edit "$D/portal/src/test/java/FxTest.java" '@Test void a() {}' '@Test void a() {} @Override void inherited() {}'
+expect "an inherited test overridden without @Test does not count" 0 "$D" "javafx tests=3"
+new fxfiles; add_portal 3; edit "$D/portal/src/test/java/MixedTest.java" '@Tag("javafx") @Test void fx() {}' ""
+edit "$D/.github/workflows/weekly-javafx.yml" "EXACT_EXECUTED_TESTS: '3'" "EXACT_EXECUTED_TESTS: '2'"
+edit "$D/.github/workflows/weekly-javafx.yml" "MIN_EXECUTED_TESTS: '3'" "MIN_EXECUTED_TESTS: '2'"
+expect "a javafx class removed without the report-file figure fails" 1 "$D" "MIN_REPORT_FILES is 2.* 1 test class"
+new fxmore;  add_portal 4; echo '@Tag("javafx") class NewFxTest { @Test void n() {} }' > "$D/portal/src/test/java/NewFxTest.java"
+expect "a javafx class added without the report-file figure fails" 1 "$D" "MIN_REPORT_FILES is 2.* 3 test class"
 
 # --- non-vacuity ----------------------------------------------------------------
 new nobatch;   edit "$SP" "ci-batch-1" "other-profile"

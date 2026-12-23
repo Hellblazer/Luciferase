@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Summarise one weekly test step from its JUnit XML reports and decide red or green.
 
-Used by .github/workflows/weekly-integration.yml, once per test step, and by weekly-javafx.yml. Red (exit 1) when the
+Used by .github/workflows/weekly-integration.yml, once per test step. Red (exit 1) when the
 step verified too little (no test executed, any skipped, fewer executed than
 MIN_EXECUTED_TESTS, a count other than EXACT_EXECUTED_TESTS where that is set, fewer report files than MIN_REPORT_FILES, a report that does not
 parse, a skipped or cancelled step, a failed step whose reports show no failing test),
@@ -11,6 +11,8 @@ FAIL_ON_TEST_FAILURE is "true".
 Environment: REPORT_GLOB, MIN_EXECUTED_TESTS, MIN_REPORT_FILES (required); STEP_OUTCOME,
 REPORT_TITLE, REPORT_LABEL, FAIL_ON_TEST_FAILURE, EXACT_EXECUTED_TESTS, GITHUB_STEP_SUMMARY
 (optional).
+
+weekly-javafx.yml uses it too, and sets EXACT_EXECUTED_TESTS.
 """
 import glob, os, sys
 import xml.etree.ElementTree as ET
