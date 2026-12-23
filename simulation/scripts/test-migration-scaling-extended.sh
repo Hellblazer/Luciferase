@@ -24,6 +24,15 @@ SIM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The repository's Maven wrapper, so the build is the one the repository pins.
 MVNW="$SIM_DIR/../mvnw"
 
+# Every node runs under a time limit, so it cannot outlive a driver that was killed before its
+# trap could run and go on holding the ports. From coreutils; on macOS it may be `gtimeout`.
+TIMEOUT=$(command -v timeout || command -v gtimeout) || {
+    echo "ERROR: neither timeout nor gtimeout is on PATH (install coreutils)"
+    exit 1
+}
+# Node2 lives longest: it is up while Node1 gets ready (up to 300 s) and through the 60 s window.
+NODE_LIMIT=600
+
 # Results and node logs go under the worktree, not /tmp, so `lab-remote --fetch
 # simulation/target/migration-scaling` brings them back from a lab host. The table is also
 # printed at the end.
@@ -96,7 +105,7 @@ for ENTITY_COUNT in 12800 25600 51200 102400; do
 
     # Start Node2 (receiver)
     cd "$SIM_DIR"
-    "$MVNW" -B -q process-classes exec:java -pl . \
+    "$TIMEOUT" --kill-after=10 "$NODE_LIMIT" "$MVNW" -B -q process-classes exec:java -pl . \
       -Dexec.mainClass="com.hellblazer.luciferase.simulation.examples.benchmarks.SimpleMigrationNode" \
       -Dexec.args="Node2 9001 9000 0" \
       > "$NODE2_LOG" 2>&1 &
@@ -111,7 +120,7 @@ for ENTITY_COUNT in 12800 25600 51200 102400; do
 
     # Start Node1 (sender with entities)
     echo "Starting Node1 with $ENTITY_COUNT entities (this may take time to spawn)..."
-    "$MVNW" -B -q process-classes exec:java -pl . \
+    "$TIMEOUT" --kill-after=10 "$NODE_LIMIT" "$MVNW" -B -q process-classes exec:java -pl . \
       -Dexec.mainClass="com.hellblazer.luciferase.simulation.examples.benchmarks.SimpleMigrationNode" \
       -Dexec.args="Node1 9000 9001 $ENTITY_COUNT" \
       > "$NODE1_LOG" 2>&1 &
