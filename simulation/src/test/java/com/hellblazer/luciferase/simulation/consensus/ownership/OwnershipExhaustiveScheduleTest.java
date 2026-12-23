@@ -23,8 +23,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * its next block, or, once per schedule, A or B stops and starts again; after every step each live node ticks. The search
  * walks the graph of reachable states. Every step out of every reachable state is taken once, with its checks; the key
  * of a state is everything that decides how a schedule can go on from it, so a state that many schedules reach is
- * expanded once, and the schedules are counted over the graph: they are not run one by one. I1 and I6 are checked
- * after every step taken, I4 on every delivery, I2 at every end.
+ * expanded once, and the schedules are counted over the graph: they are not run one by one. {@link World#check} holds
+ * I1, I2, I5 and I6 after every step taken and {@link World#deliver} holds I4 on every delivery; at every end the test
+ * also says who has the entity.
  */
 @Timeout(60)
 class OwnershipExhaustiveScheduleTest {
@@ -92,8 +93,8 @@ class OwnershipExhaustiveScheduleTest {
                                                  .filter(s -> s.batch.id().equals(step.batch))
                                                  .findFirst()
                                                  .orElseThrow());
-            case DELIVER_A -> deliver(world, world.a());
-            case DELIVER_B -> deliver(world, world.b());
+            case DELIVER_A -> world.deliver(world.a());
+            case DELIVER_B -> world.deliver(world.b());
             case CRASH_A, CRASH_B -> {
                 var node = step.kind == Kind.CRASH_A ? world.a() : world.b();
                 node.crash();
@@ -103,21 +104,6 @@ class OwnershipExhaustiveScheduleTest {
         world.a().tick();
         world.b().tick();
         world.check();
-    }
-
-    /** I4: a block the node has applied before leaves its maps as they were. */
-    private static void deliver(World world, TestNode node) {
-        var height = node.log.height() + 1;
-        var batch = world.log.block(height);
-        boolean repeat = false;
-        for (long h = 1; h < height; h++) {
-            repeat |= world.log.block(h).id().equals(batch.id());
-        }
-        var before = repeat ? node.maps.checkpoint() : null;
-        world.deliver(node);
-        if (repeat) {
-            assertArrayEquals(before, node.maps.checkpoint(), () -> "I4: " + node + " changed on a repeat");
-        }
     }
 
     /** Everything that decides how the schedule can go on, and what its end must look like. */

@@ -89,6 +89,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         maps = OwnershipMaps.restore(checkpoint);
         log.restart(height);
         maps.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
+        build();
     }
 
     static EntityState state(double x) {
@@ -114,6 +115,7 @@ final class TestNode implements OwnershipLog.Subscriber {
             removing.add(entityId);
         } else if (running().contains(entityId)) {
             store.remove(entityId);
+            created.remove(entityId);
         }
     }
 
@@ -230,6 +232,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         }
         result.duplicates().forEach(d -> reports.add("duplicate " + d.entityId() + " of " + d.claimant()));
         result.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
+        build();
     }
 
     @Override

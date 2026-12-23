@@ -9,6 +9,7 @@ import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 
 import java.util.*;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -38,6 +39,13 @@ final class World {
     final Set<Digest> cutOff = new HashSet<>();
     /** Identifiers two nodes made: until the second applies the block that shows it, both entities run. */
     final Set<String> repeatedIds = new HashSet<>();
+
+    /** The maps the whole log gives: what I2 calls "the map". Replayed as blocks come. */
+    private final OwnershipMaps whole = new OwnershipMaps();
+    private int                 replayed;
+    /** Entities the log has ever moved: once one is gone from the map again, it was removed. */
+    private final Set<String>   mapped = new HashSet<>();
+    private boolean             unreadable;
 
     static Digest digest(String name) {
         return DigestAlgorithm.DEFAULT.digest(name.getBytes());
@@ -123,9 +131,44 @@ final class World {
         check();
     }
 
+    /** Delivers the node's next block. I4: a batch the node has had before leaves its maps as they were. */
     void deliver(TestNode node) {
+        byte[] before = null;
+        if (node.alive && node.log.behind() && isRepeat(node.log.height() + 1)) {
+            before = node.maps.checkpoint();
+        }
         node.log.deliver();
+        if (before != null) {
+            assertArrayEquals(before, node.maps.checkpoint(), () -> "I4: " + node + " changed on a repeat");
+        }
         check();
+    }
+
+    private boolean isRepeat(long height) {
+        replay();
+        if (height > replayed) {
+            return false;
+        }
+        var id = log.block(height).id();
+        for (long h = 1; h < height; h++) {
+            if (log.block(h).id().equals(id)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void replay() {
+        while (!unreadable && replayed < log.height()) {
+            try {
+                whole.apply(log.block(replayed + 1), replayed + 1)
+                     .moved()
+                     .forEach(m -> mapped.add(m.move().entityId()));
+                replayed++;
+            } catch (UnknownBatchFormatException e) {
+                unreadable = true;
+            }
+        }
     }
 
     /** Delivers every block the node has not seen. */
@@ -186,7 +229,11 @@ final class World {
         return nodes.values().stream().filter(n -> n.running().contains(entityId)).toList();
     }
 
-    /** I1: at most one node runs an entity. I6: a node that has not applied its first batch runs nothing. */
+    /**
+     * The invariants of RDR-025's "Test Plan" that hold between any two steps. I1: at most one node runs an entity.
+     * I2: an entity is run, or there is a listed reason why not. I5: a node that applied the whole log has the maps the
+     * log gives. I6: a node that has not applied its first batch runs nothing. I4 is checked in {@link #deliver}.
+     */
     void check() {
         var seen = new HashMap<String, TestNode>();
         for (var node : nodes.values()) {
@@ -203,6 +250,47 @@ final class World {
                 }
                 var other = seen.put(id, node);
                 assertTrue(other == null, () -> "I1: " + id + " runs on " + other + " and on " + node);
+            }
+        }
+        replay();
+        if (!unreadable) {
+            checkNothingIsDropped(seen.keySet());
+        }
+    }
+
+    private void checkNothingIsDropped(Set<String> run) {
+        var map = whole.ownership();
+        for (var node : nodes.values()) {
+            if (node.alive && node.failure == null && !node.log.behind()) {
+                assertEquals(whole, node.maps, () -> "I5: " + node + " differs from a replay of the log");
+            }
+        }
+        // In the map and not removed: run, or frozen at the owner, or the owner cannot run it now.
+        map.entities().forEach((id, entry) -> {
+            var owner = node(entry.owner());
+            if (run.contains(id) || repeatedIds.contains(id) || owner == null || !owner.alive || owner.failure != null
+                || owner.log.behind() || !owner.outbox.firstBatchApplied(owner.self, owner.maps)
+                || map.isPadding(owner.self)) {
+                return;
+            }
+            var verdict = owner.verdict(id);
+            assertTrue(verdict == RunRule.Verdict.RUN || verdict == RunRule.Verdict.UNDECIDED
+                       || verdict == RunRule.Verdict.PLACED_ELSEWHERE,
+                       () -> "I2: " + id + " is owned by " + owner + ", which says " + verdict);
+        });
+        // Never in the map: run or frozen by its creator, or held there by a padding member.
+        for (var node : nodes.values()) {
+            if (!node.alive || node.failure != null) {
+                continue;
+            }
+            for (var id : node.created) {
+                if (mapped.contains(id) || repeatedIds.contains(id)) {
+                    continue;
+                }
+                var verdict = node.verdict(id);
+                assertTrue(verdict == RunRule.Verdict.RUN || verdict == RunRule.Verdict.UNDECIDED
+                           || verdict == RunRule.Verdict.PLACED_ELSEWHERE || verdict == RunRule.Verdict.PADDING,
+                           () -> "I2: " + id + " is in no map and " + node + ", its creator, says " + verdict);
             }
         }
     }
