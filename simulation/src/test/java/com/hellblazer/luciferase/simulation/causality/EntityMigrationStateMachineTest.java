@@ -175,6 +175,8 @@ class EntityMigrationStateMachineTest {
 
         assertTrue(result.success, "A rolled-back entity goes on to OWNED by itself");
         assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId));
+        assertFalse(fsm.transition(entityId, EntityMigrationState.OWNED).success, "Nothing is left for the caller");
+        assertTrue(fsm.transition(entityId, EntityMigrationState.MIGRATING_OUT).success, "It is owned in full");
     }
 
     @Test

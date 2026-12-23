@@ -107,7 +107,7 @@ public enum EntityMigrationState {
      * Migration failed, entity restored to OWNED.
      * Temporary state during rollback recovery.
      * {@link EntityMigrationStateMachine} moves the entity on to OWNED itself, once its listeners have been told of
-     * the rollback; only a state recovered from a log can be seen at rest here
+     * the rollback.
      */
     ROLLBACK_OWNED("Rollback");
 

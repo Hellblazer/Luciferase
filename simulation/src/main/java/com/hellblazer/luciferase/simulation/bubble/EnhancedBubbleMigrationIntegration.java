@@ -204,7 +204,8 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
                     currentState = migrationFsm.getState(entityId);
                 }
 
-                if (currentState == EntityMigrationState.OWNED) {
+                // An entity that has used up its retries stays here until something lifts the limit
+                if (currentState == EntityMigrationState.OWNED && !migrationFsm.retriesExhausted(entityId)) {
                     // Resolve the destination bubble for the entity's new position.
                     var targetBubble = migrationOracle.getTargetBubble(position);
                     if (targetBubble == null || targetBubble.equals(bubble.id())) {
@@ -224,6 +225,12 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
                         log.debug("FSM rejected OWNED->MIGRATING_OUT for entity {}: {}",
                                 entityId, transition.reason);
                         optimisticMigrator.rollbackMigration(entityId, "fsm_rejected");
+                        continue;
+                    }
+
+                    // A listener may have rolled it back from inside the notification (a failed dispatch does)
+                    if (migrationFsm.getState(entityId) != EntityMigrationState.MIGRATING_OUT) {
+                        log.debug("Migration of {} to {} was taken back as it started", entityId, targetBubble);
                         continue;
                     }
 
@@ -249,7 +256,8 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
      * <p>
      * The cross-bubble transport channel is not owned by this class; consistent with the other
      * {@code send*} handlers here, the event is constructed (so the payload is real, not a stub)
-     * and logged. The constructed event is retained for diagnostics/testing.
+     * and logged. The constructed event is retained for diagnostics/testing. Nothing is sent until the multi-node
+     * wiring (Luciferase-ut59r) exists, so a migration started here is never acknowledged and times out.
      *
      * @param entityId     entity departing this bubble
      * @param targetBubble destination bubble
@@ -345,18 +353,17 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
         try {
             // checkTimeouts() reports the timed-out entities WITHOUT mutating FSM state; each is then rolled back
             // once. (Calling migrationFsm.processTimeouts() here would not say which entities it rolled back, and
-            // their queued updates have to be discarded. See also Luciferase-0frcy.13.)
+            // each one has to be counted and reported to its peer. See also Luciferase-0frcy.13.)
             var timedOutEntities = migrationFsm.checkTimeouts();
 
             for (var entityId : timedOutEntities) {
                 if (entityId instanceof UUID uuid) {
                     var rolledBack = migrationFsm.rollbackTimedOut(uuid);
                     if (!rolledBack.success) {
-                        // It moved on since the check, so its queued updates are not ours to discard
+                        // It moved on since the check: nothing to count or report
                         log.debug("Migration of {} no longer timed out: {}", uuid, rolledBack.reason);
                         continue;
                     }
-                    optimisticMigrator.rollbackMigration(uuid, "timeout");
 
                     // Send rollback event
                     sendEntityRollbackEvent(uuid, "timeout");
@@ -418,11 +425,23 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
         } else if (toState == EntityMigrationState.ROLLBACK_OWNED) {
             // Migration rolled back - thaw physics
             thawEntityPhysics(uuid.toString());
-            entityStabilityTicks.remove(uuid);
-        } else if (toState == EntityMigrationState.GHOST) {
+            forgetMigration(uuid, "rolled_back");
+        } else if (toState == EntityMigrationState.GHOST && fromState == EntityMigrationState.MIGRATING_IN) {
             // Target abandoned migration - forget this entity
-            entityStabilityTicks.remove(uuid);
+            forgetMigration(uuid, "abandoned");
         }
+    }
+
+    /**
+     * Drop what this bubble holds for a migration that will not complete: its pending commit and its queued updates.
+     */
+    private void forgetMigration(UUID entityId, String reason) {
+        // A listener may have brought the entity in again before this one was told that the last attempt ended
+        if (migrationFsm.getState(entityId) == EntityMigrationState.MIGRATING_IN) {
+            return;
+        }
+        entityStabilityTicks.remove(entityId);
+        optimisticMigrator.rollbackMigration(entityId, reason);
     }
 
     /**
@@ -440,9 +459,6 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
         } else {
             log.debug("View change: no migrations in flight to roll back");
         }
-
-        // Clear stability tracking for rolled-back entities
-        entityStabilityTicks.clear();
 
         totalMigrationsRolledBack.addAndGet(rolledBackCount);
     }
