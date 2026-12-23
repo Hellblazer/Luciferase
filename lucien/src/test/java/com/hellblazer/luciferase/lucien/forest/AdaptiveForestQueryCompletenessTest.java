@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package com.hellblazer.luciferase.lucien.forest;
+
+import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
+import com.hellblazer.luciferase.lucien.Frustum3D;
+import com.hellblazer.luciferase.lucien.Ray3D;
+import com.hellblazer.luciferase.lucien.Spatial;
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.forest.AdaptiveForest.AdaptationConfig.SubdivisionStrategy;
+import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.tetree.Tetree;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.function.Supplier;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Whatever a forest does to its trees, a range, ray, frustum and nearest neighbour query aimed at a tracked entity
+ * finds it. Each strategy runs over an octree root and a tetree root, on a box that is a cell of the tetrahedral grid
+ * and on one that is not, through two splits and then a merge of the leaves. The oracle is the entity positions.
+ *
+ * @author hal.hildebrand
+ */
+@Timeout(60)
+class AdaptiveForestQueryCompletenessTest {
+
+    private static final int ENTITIES = 200;
+
+    @ParameterizedTest
+    @EnumSource(SubdivisionStrategy.class)
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    void everyQueryFindsEveryEntityThroughSplitsAndMerges(SubdivisionStrategy strategy) throws Exception {
+        var roots = new LinkedHashMap<String, Supplier<AbstractSpatialIndex>>();
+        roots.put("octree", () -> new Octree<LongEntityID, String>(new SequentialLongIDGenerator()));
+        roots.put("tetree", () -> new Tetree<LongEntityID, String>(new SequentialLongIDGenerator()));
+        var missed = new ArrayList<String>();
+        for (var rootType : roots.entrySet()) {
+            for (var side : new float[] { 1024, 1000 }) {
+                var forest = forest(strategy);
+                try {
+                    var entities = fill(forest, rootType.getValue().get(), side);
+                    var context = rootType.getKey() + " root, side " + side + ", ";
+                    check(forest, entities, context + "before", missed);
+                    forest.checkAndAdapt();
+                    assertTrue(forest.getTreeCount() > 1, context + "the tree must split");
+                    check(forest, entities, context + "after a split", missed);
+                    forest.checkAndAdapt();
+                    check(forest, entities, context + "after a second split", missed);
+                    mergeLeaves(forest);
+                    check(forest, entities, context + "after a merge", missed);
+                } finally {
+                    forest.shutdown();
+                }
+            }
+        }
+        assertEquals(List.of(), missed);
+    }
+
+    private static <Key extends com.hellblazer.luciferase.lucien.SpatialKey<Key>> void check(
+    AdaptiveForest<Key, LongEntityID, String> forest, Map<LongEntityID, Point3f> entities, String context,
+    List<String> missed) {
+        var queries = new ForestSpatialQueries<>(forest);
+        int region = 0, ray = 0, frustum = 0, nearest = 0;
+        try {
+            for (var entry : entities.entrySet()) {
+                var id = entry.getKey();
+                var p = entry.getValue();
+                if (!queries.findEntitiesInRegion(new Spatial.Cube(p.x - 0.5f, p.y - 0.5f, p.z - 0.5f, 1))
+                            .contains(id)) {
+                    region++;
+                }
+                var along = new Ray3D(new Point3f(p.x, p.y, 0.25f), new Vector3f(0, 0, 1));
+                if (queries.rayIntersectAll(along).stream().noneMatch(hit -> hit.entityId().equals(id))) {
+                    ray++;
+                }
+                var camera = new Point3f(p.x, p.y, p.z + 5000);
+                if (!queries.frustumCullVisible(
+                Frustum3D.createPerspective(camera, p, new Vector3f(0, 1, 0), (float) Math.toRadians(10), 1, 10,
+                                            20_000)).contains(id)) {
+                    frustum++;
+                }
+                if (!queries.findKNearestNeighbors(p, 1, 1).equals(List.of(id))) {
+                    nearest++;
+                }
+            }
+        } finally {
+            queries.shutdown();
+        }
+        if (region + ray + frustum + nearest > 0) {
+            missed.add(context + ": region " + region + ", ray " + ray + ", frustum " + frustum + ", nearest "
+                       + nearest);
+        }
+    }
+
+    private static <Key extends com.hellblazer.luciferase.lucien.SpatialKey<Key>> AdaptiveForest<Key, LongEntityID, String> forest(
+    SubdivisionStrategy strategy) throws ReflectiveOperationException {
+        var config = AdaptiveForest.AdaptationConfig.builder()
+                                                    .subdivisionStrategy(strategy)
+                                                    .maxEntitiesPerTree(10)
+                                                    .minEntitiesPerTree(1000)
+                                                    .densityThreshold(Float.MAX_VALUE)
+                                                    .minTreeVolume(1.0f)
+                                                    .enableAutoSubdivision(false)
+                                                    .enableAutoMerging(false)
+                                                    .build();
+        var forest = new AdaptiveForest<Key, LongEntityID, String>(ForestConfig.defaultConfig(), config,
+                                                                   new SequentialLongIDGenerator(), "complete");
+        var field = AdaptiveForest.class.getDeclaredField("adaptationExecutor");
+        field.setAccessible(true);
+        ((ScheduledExecutorService) field.get(forest)).shutdownNow();
+        field.set(forest, new ScheduledThreadPoolExecutor(1) {
+            @Override
+            public void execute(Runnable command) {
+                command.run();
+            }
+        });
+        return forest;
+    }
+
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    private static Map<LongEntityID, Point3f> fill(AdaptiveForest forest, AbstractSpatialIndex index, float side) {
+        var box = new EntityBounds(new Point3f(0, 0, 0), new Point3f(side, side, side));
+        var metadata = TreeMetadata.builder()
+                                   .name("root")
+                                   .treeType(index instanceof Octree ? TreeMetadata.TreeType.OCTREE
+                                                                     : TreeMetadata.TreeType.TETREE)
+                                   .property("initialBounds", new CubicBounds(box))
+                                   .build();
+        var root = forest.getTree(forest.addTree(index, metadata));
+        var random = new Random(53);
+        var ids = new SequentialLongIDGenerator();
+        var entities = new LinkedHashMap<LongEntityID, Point3f>();
+        for (int i = 0; i < ENTITIES; i++) {
+            var p = new Point3f(1 + random.nextFloat() * (side - 2), 1 + random.nextFloat() * (side - 2),
+                                1 + random.nextFloat() * (side - 2));
+            var id = ids.generateID();
+            index.insert(id, p, (byte) 10, "e");
+            forest.trackEntityInsertion(root.getTreeId(), id, p);
+            entities.put(id, p);
+        }
+        return entities;
+    }
+
+    private static void mergeLeaves(AdaptiveForest<?, ?, ?> forest) throws ReflectiveOperationException {
+        var merge = AdaptiveForest.class.getDeclaredMethod("considerMerging", List.class);
+        merge.setAccessible(true);
+        var trees = forest.getTreeCount();
+        merge.invoke(forest, forest.getLeaves().stream().map(TreeNode::getTreeId).toList());
+        assertTrue(forest.getTreeCount() < trees, "leaves must merge");
+    }
+}
