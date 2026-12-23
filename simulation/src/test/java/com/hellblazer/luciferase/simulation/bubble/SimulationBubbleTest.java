@@ -25,15 +25,20 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import javax.vecmath.Point3f;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -382,8 +387,7 @@ class SimulationBubbleTest {
      * them after the same number of ticks. Production deltaTime is {@code frameRateNs / 1e9f}, not wall
      * time, so state is a function of seed and tick count.
      * <p>
-     * {@code stop()} only interrupts the controller thread and the tick counter is a plain field, so
-     * reading them after {@code stop()} has no happens-before edge to the last tick. Instead a decorating
+     * The tick counter is a plain field and the controller runs on, so the test reads at a known tick: a decorating
      * behavior parks the controller thread at the first entity of tick {@code K + 1}; the latch gives the
      * test thread a happens-before edge to everything the controller thread did in ticks 1..K, which are
      * then the only completed ticks. No sleep is involved.
@@ -543,6 +547,7 @@ class SimulationBubbleTest {
         private final EntityBehavior delegate;
         private final int            parkAtCall;
         private int                  calls;
+        volatile Thread              thread;   // the one parked
 
         ParkingBehavior(EntityBehavior delegate, int parkAtCall) {
             this.delegate = delegate;
@@ -554,6 +559,7 @@ class SimulationBubbleTest {
                                                       javax.vecmath.Vector3f velocity, EnhancedBubble bubble,
                                                       float deltaTime) {
             if (calls++ == parkAtCall) {
+                thread = Thread.currentThread();
                 parked.countDown();
                 try {
                     assertTrue(release.await(60, TimeUnit.SECONDS),  // longer than the test's park wait, so a slow test thread cannot be overtaken
@@ -689,6 +695,122 @@ class SimulationBubbleTest {
         // One chain ticks once per 16 ms of simulated time; two tick twice. The margin covers the reads being apart
         assertTrue(ticks * 16 <= simulatedMs * 3 / 2,
                    ticks + " ticks in " + simulatedMs + " ms of simulated time");
+    }
+
+    /** stop() returns only once the tick in flight has run to its end. */
+    @Test
+    void stopWaitsForTheTickInFlight() throws Exception {
+        var parking = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                 WorldBounds.DEFAULT), 0);
+        simulation = new SimulationBubble(bubble, parking);
+        simulation.setStopWaitForTesting(Duration.ofSeconds(60));
+        simulation.start();
+        assertTrue(parking.parked.await(60, TimeUnit.SECONDS));
+        var ticksWhenStopReturned = new AtomicLong(-1);
+        var stopper = new Thread(() -> {
+            simulation.stop();
+            ticksWhenStopReturned.set(simulation.getMetrics().getTotalTicks());
+        });
+        stopper.start();
+        // Either stop() is waiting, or it has already returned without doing so
+        await().atMost(Duration.ofSeconds(60))
+               .until(() -> stopper.getState() == Thread.State.TIMED_WAITING || !stopper.isAlive());
+
+        parking.release.countDown();
+
+        assertTrue(stopper.join(Duration.ofSeconds(60)));
+        assertEquals(1, ticksWhenStopReturned.get(), "the tick in flight finished before stop() returned");
+    }
+
+    /**
+     * A stop that gives up on a tick in flight leaves the controller running, so a restart queues its first tick behind
+     * that one on the same controller: the two do not run at once, and one chain of ticks runs.
+     */
+    @Test
+    void restartWhileATickIsInFlightRunsOneChain() throws Exception {
+        var uncaught = new CopyOnWriteArrayList<Throwable>();
+        var handler = Thread.getDefaultUncaughtExceptionHandler();
+        // Prime-Mover evaluates events on threads of its own: what escapes one reaches nobody but this handler
+        Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
+        var parking = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                 WorldBounds.DEFAULT), 0);
+        try {
+            simulation = new SimulationBubble(bubble, parking, 16L);
+            simulation.start();
+            assertTrue(parking.parked.await(60, TimeUnit.SECONDS));
+
+            simulation.setStopWaitForTesting(Duration.ofMillis(1));
+            simulation.stop(); // gives up: the tick is held
+            var controller = simulation.getController();
+            simulation.start();
+            assertSame(controller, simulation.getController(), "a controller of its own would tick beside the held one");
+            parking.release.countDown();
+
+            awaitTicks(simulation, 30);
+            var ticks = simulation.getMetrics().getTotalTicks();
+            var simulatedMs = simulation.getController().getCurrentTime() / 1_000_000;
+            // One chain ticks once per 16 ms of simulated time; two tick twice. The margin covers the reads being apart
+            assertTrue(ticks * 16 <= simulatedMs * 3 / 2,
+                       ticks + " ticks in " + simulatedMs + " ms of simulated time");
+            simulation.setStopWaitForTesting(Duration.ofSeconds(60));
+            simulation.stop();
+            assertEquals(List.of(), uncaught);
+        } finally {
+            parking.release.countDown();
+            Thread.setDefaultUncaughtExceptionHandler(handler);
+        }
+    }
+
+    /**
+     * shutdown() does not stop the controller under a tick that is still in flight: Prime-Mover would then throw on the
+     * tick's thread ({@code Devi.java:678}).
+     */
+    @Test
+    void shutdownLeavesTheControllerToATickStillInFlight() throws Exception {
+        var uncaught = new CopyOnWriteArrayList<Throwable>();
+        var handler = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
+        var parking = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                 WorldBounds.DEFAULT), 0);
+        try {
+            simulation = new SimulationBubble(bubble, parking);
+            simulation.start();
+            assertTrue(parking.parked.await(60, TimeUnit.SECONDS));
+            simulation.setStopWaitForTesting(Duration.ofMillis(1));
+            var stops = new AtomicInteger();
+            simulation.setControllerStopForTesting(controller -> {
+                stops.incrementAndGet();
+                controller.stop();
+            });
+
+            simulation.shutdown(); // gives up: the tick is held
+            assertEquals(0, stops.get(), "no controller is stopped under a tick in flight");
+            parking.release.countDown();
+
+            assertTrue(parking.thread.join(Duration.ofSeconds(60)));
+            assertEquals(List.of(), uncaught);
+        } finally {
+            parking.release.countDown();
+            Thread.setDefaultUncaughtExceptionHandler(handler);
+        }
+    }
+
+    /** With nothing in flight, shutdown() stops the run's controller. */
+    @Test
+    void shutdownStopsTheController() throws Exception {
+        simulation = new SimulationBubble(bubble, new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                         WorldBounds.DEFAULT));
+        var stops = new AtomicInteger();
+        simulation.setControllerStopForTesting(controller -> {
+            stops.incrementAndGet();
+            controller.stop();
+        });
+        simulation.start();
+        awaitTicks(simulation, 1);
+
+        simulation.shutdown();
+
+        assertEquals(1, stops.get());
     }
 
     /**

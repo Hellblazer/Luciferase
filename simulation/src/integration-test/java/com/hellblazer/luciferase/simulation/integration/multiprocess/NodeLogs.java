@@ -54,6 +54,26 @@ final class NodeLogs {
         assertThat((long) reported).as("entity count against the node's own record").isEqualTo(initial - sent + received);
     }
 
+    /** What the node holds by its own record: its initial count, less what it sent, plus what it received. */
+    static long held(Path log, int initial) throws IOException {
+        return initial - count(log, "ENTITY_MIGRATED:") + count(log, "ENTITY_ARRIVED");
+    }
+
+    /** The number of entities the node last reported. */
+    static int lastEntityCount(Path log) throws IOException {
+        var lines = Files.readAllLines(log);
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            if (lines.get(i).contains("ENTITY_COUNT:")) {
+                return Integer.parseInt(lines.get(i).split("ENTITY_COUNT:")[1].trim().split("\\s+")[0]);
+            }
+        }
+        throw new IllegalStateException("No entity count in " + log);
+    }
+
+    static long sent(Path log) throws IOException {
+        return count(log, "ENTITY_MIGRATED:");
+    }
+
     private static long count(Path log, String marker) throws IOException {
         try (var lines = Files.lines(log)) {
             return lines.filter(line -> line.contains(marker)).count();

@@ -297,12 +297,12 @@ class PerformanceResilienceValidationTest {
     }
 
     /**
-     * No baseline is stored, so this does not detect a regression: it runs the workload a baseline would be taken on
-     * and checks that it completes.
+     * A thousand migrations on the small cluster all complete. No baseline is stored and no rate is measured, so this
+     * detects no performance regression.
      */
     @Test
-    @DisplayName("Regression workload completes")
-    void testRegressionDetection() {
+    @DisplayName("A thousand migrations on the small cluster all complete")
+    void thousandMigrationsOnTheSmallClusterComplete() {
         initializeCluster(SMALL_CLUSTER);
         migrateDistinctEntities(1000);
         assertEveryMigrationCompleted(1000);

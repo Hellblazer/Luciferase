@@ -16,6 +16,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.*;
@@ -118,9 +119,15 @@ class BucketSchedulerEventDrivenTest {
     private UUID                                           neighborId2;
     private final List<Long>                               checkpointed = new CopyOnWriteArrayList<>();
     private final List<Long>                               processed    = new CopyOnWriteArrayList<>();
+    private final List<Throwable>                          uncaught     = new CopyOnWriteArrayList<>();
+    private Thread.UncaughtExceptionHandler                handler;
 
     @BeforeEach
     void setUp() {
+        // Prime-Mover evaluates events on threads of its own: what escapes one reaches nobody but this handler
+        handler = Thread.getDefaultUncaughtExceptionHandler();
+        uncaught.clear();
+        Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
         rollback = new CausalRollback<>();
         neighborId1 = UUID.randomUUID();
         neighborId2 = UUID.randomUUID();
@@ -143,6 +150,56 @@ class BucketSchedulerEventDrivenTest {
         if (scheduler != null) {
             scheduler.shutdown();
         }
+        Thread.setDefaultUncaughtExceptionHandler(handler);
+    }
+
+    /** Physics that holds the first poll to reach it until the test releases it. */
+    private final class HeldPoll implements java.util.function.LongConsumer {
+        final CountDownLatch          held     = new CountDownLatch(1);
+        final CountDownLatch          release  = new CountDownLatch(1);
+        final AtomicBoolean           finished = new AtomicBoolean();
+        final AtomicReference<Thread> thread   = new AtomicReference<>();
+        private final AtomicBoolean   first    = new AtomicBoolean(true);
+
+        @Override
+        public void accept(long bucket) {
+            processed.add(bucket);
+            if (!first.compareAndSet(true, false)) {
+                return;
+            }
+            thread.set(Thread.currentThread());
+            held.countDown();
+            try {
+                release.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            finished.set(true);
+        }
+    }
+
+    private HeldPoll startWithAHeldPoll() throws InterruptedException {
+        var poll = new HeldPoll();
+        scheduler.shutdown();
+        scheduler = newScheduler(poll);
+        bothReadyThrough(0L);
+        scheduler.start();
+        assertThat(poll.held.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).isTrue();
+        return poll;
+    }
+
+    /** Over 200 ms of simulated time one chain of polls evaluates one event a millisecond; two would evaluate two. */
+    private void assertOneChainOfPolls() {
+        var eventsBefore = controller.getTotalEvents();
+        var timeBefore = controller.getCurrentTime();
+        await().atMost(HANG_GUARD)
+               .until(() -> controller.getCurrentTime() - timeBefore >= TimeUnit.MILLISECONDS.toNanos(200));
+        var polls = controller.getTotalEvents() - eventsBefore;
+        var simulatedMillis = (controller.getCurrentTime() - timeBefore) / 1_000_000;
+
+        assertThat((long) polls)
+            .as("one poll for each simulated millisecond over %d ms", simulatedMillis)
+            .isLessThanOrEqualTo(simulatedMillis * 3 / 2);
     }
 
     // Checkpoint callback for testing
@@ -443,48 +500,132 @@ class BucketSchedulerEventDrivenTest {
         assertThat(processed).containsExactly(1L);
     }
 
+    /** stop() returns only once the poll in flight has run to its end. */
+    @Test
+    void stopWaitsForThePollInFlight() throws Exception {
+        var poll = startWithAHeldPoll();
+        scheduler.setStopWaitForTesting(HANG_GUARD);
+        var finishedWhenStopReturned = new AtomicBoolean();
+        var stopper = new Thread(() -> {
+            scheduler.stop();
+            finishedWhenStopReturned.set(poll.finished.get());
+        });
+        stopper.start();
+        // Either stop() is waiting, or it has already returned without doing so
+        await().atMost(HANG_GUARD)
+               .until(() -> stopper.getState() == Thread.State.TIMED_WAITING || !stopper.isAlive());
+
+        poll.release.countDown();
+
+        assertThat(stopper.join(HANG_GUARD)).isTrue();
+        assertThat(finishedWhenStopReturned).as("the poll in flight finished before stop() returned").isTrue();
+        assertThat(poll.thread.get().join(HANG_GUARD)).isTrue();
+        assertThat(uncaught).isEmpty();
+    }
+
     /**
-     * Stopping while a poll is running leaves that poll to schedule the next one. A restart must not run it beside its
-     * own: two chains of polls would poll twice each millisecond, and one more for every such restart.
+     * A stop that gives up on a poll in flight leaves the controller running, so a restart queues its first poll behind
+     * that one: one chain of polls runs.
      */
     @Test
-    void restartAfterAStopInsideAPollRunsOneChain() throws Exception {
-        var holdOnce = new AtomicBoolean(true);
-        var held = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var poller = new AtomicReference<Thread>();
+    void restartWhileAPollIsInFlightRunsOneChain() throws Exception {
+        var poll = startWithAHeldPoll();
+        scheduler.setStopWaitForTesting(Duration.ofMillis(1));
+        scheduler.stop(); // gives up: the poll is held
+        scheduler.start();
+
+        poll.release.countDown();
+        assertThat(poll.thread.get().join(HANG_GUARD)).as("the held poll ends").isTrue();
+
+        assertOneChainOfPolls();
+        scheduler.setStopWaitForTesting(HANG_GUARD);
+        scheduler.stop();
+        assertThat(uncaught).isEmpty();
+    }
+
+    /**
+     * shutdown() does not stop the controller under a poll that is still in flight: Prime-Mover would then throw on the
+     * poll's thread ({@code Devi.java:678}).
+     */
+    @Test
+    void shutdownLeavesTheControllerToAPollStillInFlight() throws Exception {
+        var poll = startWithAHeldPoll();
+        scheduler.setStopWaitForTesting(Duration.ofMillis(1));
+
+        scheduler.shutdown(); // gives up: the poll is held
+        poll.release.countDown();
+
+        assertThat(poll.thread.get().join(HANG_GUARD)).isTrue();
+        assertThat(uncaught).isEmpty();
+    }
+
+    /** The controller runs on after stop(); a restart moves its time on, so no polls are owed for the time stopped. */
+    @Test
+    void aRestartOwesNoPollsForTheTimeStoodStopped() {
+        var skew = new AtomicLong();
+        scheduler.setWallNanosForTesting(() -> System.nanoTime() + skew.get());
+        scheduler.start();
+        awaitMorePolls();
+        scheduler.stop();
+        var before = controller.getCurrentTime();
+
+        skew.set(TimeUnit.HOURS.toNanos(1));
+        scheduler.stop(); // a second call leaves the note of when the run stopped alone
+        scheduler.setStopWaitForTesting(Duration.ofMillis(1)); // the next poll is an hour out: do not wait for it
+        scheduler.start();
+
+        assertThat(controller.getCurrentTime() - before).isGreaterThanOrEqualTo(TimeUnit.HOURS.toNanos(1));
+    }
+
+    /** A controller that another scheduler is running on has not fallen behind, and a restart leaves its time alone. */
+    @Test
+    void aRestartDoesNotMoveASharedControllersTime() {
+        var skew = new AtomicLong();
+        scheduler.setWallNanosForTesting(() -> System.nanoTime() + skew.get());
+        var other = newScheduler(processed::add);
+        other.setClock(new PolledClock()); // so that awaitMorePolls counts the polls of the restarted one only
+        try {
+            scheduler.start();
+            other.start();
+            awaitMorePolls();
+            scheduler.stop();
+            var eventsAfterStop = controller.getTotalEvents();
+            await().atMost(HANG_GUARD).until(() -> controller.getTotalEvents() > eventsAfterStop + 5);
+
+            skew.set(TimeUnit.HOURS.toNanos(1));
+            scheduler.start();
+
+            awaitMorePolls(); // posted on a controller moved on an hour, its first poll would be held back that long
+        } finally {
+            other.shutdown();
+        }
+    }
+
+    /** A callback that stops the scheduler is not waited for by its own stop(), and the scheduler restarts. */
+    @Test
+    void aPollMayStopItsOwnScheduler() throws Exception {
+        var stopped = new CountDownLatch(1);
         scheduler.shutdown();
         scheduler = newScheduler(bucket -> {
             processed.add(bucket);
-            if (holdOnce.compareAndSet(true, false)) {
-                poller.set(Thread.currentThread());
-                held.countDown();
-                try {
-                    release.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+            if (bucket == 1L) {
+                scheduler.stop();
+                stopped.countDown();
             }
         });
+        scheduler.setStopWaitForTesting(HANG_GUARD.multipliedBy(2));
         bothReadyThrough(0L);
         scheduler.start();
-        assertThat(held.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).isTrue();
-        scheduler.stop();
-        release.countDown();
-        // PrimeMover throws on the poll's thread when its controller was stopped meanwhile; the poll itself has run
-        assertThat(poller.get().join(HANG_GUARD)).as("the held poll ends").isTrue();
 
-        var eventsBefore = controller.getTotalEvents();
-        var timeBefore = controller.getCurrentTime();
+        assertThat(stopped.await(HANG_GUARD.toSeconds(), TimeUnit.SECONDS))
+            .as("stop() from a poll returns without waiting for that poll").isTrue();
+        assertThat(scheduler.isRunning()).isFalse();
+
+        bothReadyThrough(1L);
         scheduler.start();
-        await().atMost(HANG_GUARD)
-               .until(() -> controller.getCurrentTime() - timeBefore >= TimeUnit.MILLISECONDS.toNanos(200));
+        await().atMost(HANG_GUARD).until(() -> processed.contains(2L));
         scheduler.stop();
-        var polls = controller.getTotalEvents() - eventsBefore;
-        var simulatedMillis = (controller.getCurrentTime() - timeBefore) / 1_000_000;
-
-        assertThat((long) polls)
-            .as("one poll for each simulated millisecond over %d ms", simulatedMillis)
-            .isLessThanOrEqualTo(simulatedMillis * 3 / 2);
+        assertThat(processed).containsExactly(1L, 2L);
+        assertThat(uncaught).isEmpty();
     }
 }

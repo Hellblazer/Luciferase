@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 /**
  * Multi-process integration test for crash detection and recovery.
@@ -86,9 +87,11 @@ public class ProcessCrashTest {
      * Phase 3: Node 1 continues operating
      * Phase 4: Node 2 restarts and Node 1 reaches it again
      *
-     * <p>Nothing carries Node 2's entities across a crash, and an entity Node 1 sends to a dead peer is gone, so the
-     * test does not assert a total over both nodes. It asserts what a node owns: Node 1's count matches its own
-     * record of entities sent and received.
+     * <p>Nothing carries Node 2's entities across a crash: the total over both nodes is short by exactly what Node 2
+     * held when it died. Everything else is kept, including an entity Node 1 sends to the dead peer.
+     *
+     * <p>Seeded velocities: each node first sends at about 2.6 s and next at about 17 s, so Node 2 is killed with
+     * nothing in flight and is back before Node 1 sends again.
      */
     @Test
     @Timeout(value = 180, unit = TimeUnit.SECONDS)
@@ -115,14 +118,19 @@ public class ProcessCrashTest {
         assertThat(pollForMarker(1, "ENTITIES_SPAWNED", HANG_GUARD)).as("Node 2 should spawn entities").isTrue();
         System.out.println("✓ Entities spawned on both nodes");
 
-        // Run until Node 1 has sent an entity across its boundary, so the crash hits a path that has carried traffic
-        assertThat(pollForMarker(0, "ENTITY_MIGRATED:", HANG_GUARD)).as("Node 1 should migrate an entity").isTrue();
+        // Run until each node has sent an entity and taken one in, so the crash hits a path that has carried traffic
+        for (var node : List.of(0, 1)) {
+            assertThat(pollForMarker(node, "ENTITY_MIGRATED:", HANG_GUARD)).as("node %s sends", node).isTrue();
+            assertThat(pollForMarker(node, "ENTITY_ARRIVED", HANG_GUARD)).as("node %s receives", node).isTrue();
+        }
 
         // Phase 2: Crash Node 2 (forcibly terminate)
         System.out.println("\n=== Simulating Unexpected Crash ===");
+        var crashedLog = logFiles.get(1);
         node2.destroyForcibly();
         assertThat(node2.waitFor(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("Node 2 should die").isTrue();
         System.out.println("✓ Node 2 crashed (exit code: " + node2.exitValue() + ")");
+        var lostWithNode2 = NodeLogs.held(crashedLog, 10);
 
         // Phase 3: Node 1 continues operating: its simulation loop reports again after the crash
         assertThat(NodeLogs.pollForNewMarker(logFiles.get(0), "LAMPORT_CLOCK:", HANG_GUARD))
@@ -132,7 +140,7 @@ public class ProcessCrashTest {
 
         // Phase 4: Restart crashed node. Its log is new, so what follows is read from the restarted process
         System.out.println("\n=== Recovery ===");
-        startNodeProcess(1, "Node2", node2Port, node1Port, 0); // No initial entities
+        node2 = startNodeProcess(1, "Node2", node2Port, node1Port, 0); // No initial entities
         assertThat(pollForMarker(1, "READY", HANG_GUARD)).as("Node 2 should restart successfully").isTrue();
         System.out.println("✓ Node 2 recovered");
 
@@ -143,6 +151,29 @@ public class ProcessCrashTest {
         assertThat(processes.get(1).isAlive()).as("Node 2 should be running after recovery").isTrue();
 
         NodeLogs.assertBooksBalance(logFiles.get(0), 10, HANG_GUARD);
+        NodeLogs.assertBooksBalance(logFiles.get(1), 0, HANG_GUARD);
+        // The two nodes report at different moments, so an entity on its way can be in both or neither for a report
+        await().atMost(HANG_GUARD)
+               .untilAsserted(() -> assertThat(NodeLogs.lastEntityCount(logFiles.get(0))
+                                               + NodeLogs.lastEntityCount(logFiles.get(1)) + lostWithNode2)
+                   .as("every entity is on a node, but those Node 2 took down with it")
+                   .isEqualTo(20L));
+
+        // Phase 5: kill Node 2 again and let Node 1 send to the dead peer: it keeps what it could not hand over
+        System.out.println("\n=== Sending to a dead peer ===");
+        node2.destroyForcibly();
+        assertThat(node2.waitFor(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("Node 2 should die").isTrue();
+        var log1 = logFiles.get(0);
+        assertThat(NodeLogs.pollForNewMarker(log1, "ENTITY_COUNT:", HANG_GUARD)).isTrue();
+        var heldBefore = NodeLogs.lastEntityCount(log1);
+        var sentBefore = NodeLogs.sent(log1);
+
+        assertThat(NodeLogs.pollForNewMarker(log1, "MIGRATION_FAILED:", HANG_GUARD))
+            .as("Node 1 should try to send to the dead peer")
+            .isTrue();
+        NodeLogs.assertBooksBalance(log1, 10, HANG_GUARD);
+        assertThat(NodeLogs.sent(log1)).as("nothing is handed to a dead peer").isEqualTo(sentBefore);
+        assertThat(NodeLogs.lastEntityCount(log1)).as("Node 1 keeps every entity").isEqualTo(heldBefore);
 
         System.out.println("✓ Process Crash Test PASSED");
     }

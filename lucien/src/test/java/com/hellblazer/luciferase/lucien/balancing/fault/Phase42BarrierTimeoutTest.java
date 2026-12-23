@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
+import com.hellblazer.luciferase.lucien.balancing.InMemoryPartitionRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -126,7 +127,7 @@ class Phase42BarrierTimeoutTest {
             .as("First call should timeout")
             .isFalse();
 
-        // Reset barrier for next round (registry does this internally)
+        // The timeout broke the barrier: reset it for the next round
         registry.resetBarrier();
 
         // Second call: all partitions arrive this time
@@ -159,52 +160,5 @@ class Phase42BarrierTimeoutTest {
         assertThat(latch.getCount())
             .as("All partitions should complete barrier")
             .isEqualTo(0);
-    }
-
-    /**
-     * Helper class for testing - simplified InMemoryPartitionRegistry.
-     *
-     * In production, this exists in the test support package.
-     * This is a minimal stub for Phase 4.2 testing.
-     */
-    static class InMemoryPartitionRegistry {
-        private CyclicBarrier coordinationBarrier;
-        private final int numPartitions;
-
-        public InMemoryPartitionRegistry(int numPartitions) {
-            this.numPartitions = numPartitions;
-            this.coordinationBarrier = new CyclicBarrier(numPartitions);
-        }
-
-        /**
-         * Wait for all partitions to reach barrier with timeout.
-         *
-         * @param timeout maximum time to wait
-         * @param unit time unit
-         * @return true if barrier completed, false if timeout
-         * @throws InterruptedException if wait is interrupted
-         */
-        public boolean barrier(long timeout, TimeUnit unit) throws InterruptedException {
-            try {
-                coordinationBarrier.await(timeout, unit);
-                return true;
-            } catch (TimeoutException e) {
-                return false;
-            } catch (BrokenBarrierException e) {
-                throw new InterruptedException("Barrier broken: " + e.getMessage());
-            }
-        }
-
-        /** Parties blocked on the barrier now. */
-        public int waiting() {
-            return coordinationBarrier.getNumberWaiting();
-        }
-
-        /**
-         * Reset barrier for next round (test helper).
-         */
-        public void resetBarrier() {
-            coordinationBarrier.reset();
-        }
     }
 }
