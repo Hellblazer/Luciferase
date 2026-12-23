@@ -229,13 +229,18 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
                     }
 
                     // A listener may have rolled it back from inside the notification (a failed dispatch does)
-                    if (migrationFsm.getState(entityId) != EntityMigrationState.MIGRATING_OUT) {
+                    var started = migrationFsm.getState(entityId);
+                    if (started != EntityMigrationState.MIGRATING_OUT && started != EntityMigrationState.DEPARTED
+                        && started != EntityMigrationState.GHOST) {
                         log.debug("Migration of {} to {} was taken back as it started", entityId, targetBubble);
                         continue;
                     }
 
-                    // Notify the destination that the entity is departing this bubble.
-                    sendEntityDepartureEvent(entityId, targetBubble);
+                    // Notify the destination that the entity is departing this bubble, unless a listener has seen it
+                    // all the way out already
+                    if (started == EntityMigrationState.MIGRATING_OUT) {
+                        sendEntityDepartureEvent(entityId, targetBubble);
+                    }
 
                     totalMigrationsInitiated.incrementAndGet();
 
@@ -263,11 +268,10 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
      * @param targetBubble destination bubble
      */
     private void sendEntityDepartureEvent(UUID entityId, UUID targetBubble) {
-        // No Lamport clock source is wired into this bubble integration; use 0 rather than
-        // fabricate a timestamp. Cross-bubble ordering is handled by the transport layer when
-        // the channel is wired.
-        var event = new EntityDepartureEvent(entityId, bubble.id(), targetBubble,
-                EntityMigrationState.MIGRATING_OUT, 0L);
+        // A send is an event of the bubble's Lamport clock. The stamp is part of what tells a later departure of the
+        // same entity from a retry of this one, so no two may share it.
+        var event = new EntityDepartureEvent(entityId, bubble.id(), targetBubble, EntityMigrationState.MIGRATING_OUT,
+                                             bubble.getRealTimeController().getClockGenerator().tick());
         lastDepartureEvent = event;
         log.debug("EntityDepartureEvent sent for entity {} -> target {}", entityId, targetBubble);
     }
@@ -426,6 +430,9 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
             // Migration rolled back - thaw physics
             thawEntityPhysics(uuid.toString());
             forgetMigration(uuid, "rolled_back");
+        } else if (toState == EntityMigrationState.DEPARTED) {
+            // The target has it: the updates queued while it left will not be applied here
+            optimisticMigrator.discardDeferredUpdates(uuid);
         } else if (toState == EntityMigrationState.GHOST && fromState == EntityMigrationState.MIGRATING_IN) {
             // Target abandoned migration - forget this entity
             forgetMigration(uuid, "abandoned");
