@@ -85,7 +85,7 @@ Exit 1 when
  16. the selection configuration holds something check 15 does not model (surefire selection
      elements, executions, profiles, compiler testExcludes, patterns that are not path globs,
      -D or --define selection on a workflow line or in .mvn, a profile in Maven settings, a settings
-     file outside .github, surefire <properties> or engine filters, a batch profile outside
+     file outside .github, a -f other than pom.xml, surefire <properties> or engine filters, a batch profile outside
      simulation/pom.xml, a class that only CI commands with a -P run and that -P leaves out, a
      non-literal @Tag, a class carrying an excluded tag that UNRUN_GROUPS does not name, a -P outside ci-batch-N and ci-build), a CI
      property excludes a class that .github/ci-gated-tests.json does not list, a listed
@@ -845,6 +845,19 @@ def maven_config_selection(source, referenced):
     return found
 
 
+def pom_files(args):
+    """The values of -f and --file among the arguments."""
+    found = []
+    for i, a in enumerate(args):
+        if a in ("-f", "--file") and i + 1 < len(args):
+            found.append(args[i + 1])
+        elif a.startswith("--file="):
+            found.append(a.split("=", 1)[1])
+        elif re.match(r"-f.+\.xml$", a):
+            found.append(a[2:])
+    return found
+
+
 def command_line_selection(root, referenced):
     """-> messages for surefire selection given where the guards do not model it: a -D or --define on a
     workflow line, a profile or a foreign file in the Maven settings, or anything in .mvn that selects
@@ -861,6 +874,9 @@ def command_line_selection(root, referenced):
         for body in run_scripts(raw):
             for line in joined_lines(body):
                 for group in mvn_groups(line):
+                    for value in pom_files(mvn_args(group) or []):
+                        if posixpath.normpath(value) != "pom.xml":
+                            found.append(f"{wf}: a Maven command builds '{value}', and the guards read pom.xml")
                     for value in settings_files(mvn_args(group) or []):
                         clean = posixpath.normpath(value)
                         if not clean.startswith(".github/") or "$" in clean:

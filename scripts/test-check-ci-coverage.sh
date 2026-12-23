@@ -852,6 +852,11 @@ expect "plant: a profile in another .github settings file fails" 1 "$D" ".github
 new c11; drop; mkdir -p "$D/.mvn"; printf -- '-s\nother.xml\n' > "$D/.mvn/maven.config"
 expect "plant: -s in maven.config fails" 1 "$D" "maven.config:1: -s applies to every Maven run"
 
+new c12; drop; edit "$W" "-pl alpha --file pom.xml" "-pl alpha -f ci-pom.xml"
+expect "plant: -f another pom fails" 1 "$D" "a Maven command builds 'ci-pom.xml'"
+new c13; drop; edit "$W" "-pl alpha --file pom.xml" "-pl alpha --file=alpha/pom.xml"
+expect "plant: --file= another pom fails" 1 "$D" "a Maven command builds 'alpha/pom.xml'"
+
 # d: excluded tags that no profile runs are listed by module and class
 JFX="$S1<configuration><excludedGroups>javafx</excludedGroups></configuration></plugin>"
 ui() { alpha_pom "$JFX"; printf '@Tag("javafx")\nclass UiTest { @Test void t() {} }\n' > "$D/$A/UiTest.java"
