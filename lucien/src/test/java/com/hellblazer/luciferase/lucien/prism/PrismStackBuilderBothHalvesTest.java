@@ -32,19 +32,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Luciferase-q8z (RDR-009 GATE-B follow-up): promote the StackBasedTreeBuilder S0-only-seed safety
- * from a documentation promise to a tested invariant.
+ * Luciferase-q8z (RDR-009 GATE-B follow-up): the opt-in {@code StackBasedTreeBuilder} reaches both prism families.
  *
- * <p>The opt-in {@code StackBasedTreeBuilder.buildTopDown} seeds its top frame from
- * {@code entities.getFirst().sfcIndex.root()} = {@code PrismKey.createRoot()} = the S0 root only.
- * GATE-B concluded this is structurally safe for the two-prism cover because the builder is only
- * engaged for batches {@code >= stackBuilderThreshold (10000) >> maxEntitiesPerNode (100)}, so the
- * root frame always subdivides (never becomes a storage node), and {@code groupByChildNode} routes
- * each entity through the half-aware {@code calculateSpatialIndex} — so S1 ({@code y > x}) entities
- * land at correct S1 keys, not under the S0 root. That reasoning was guaranteed only by a config
- * constant + prose; this test exercises the real production path
- * ({@code BulkOperationConfig.highPerformance()} -> {@code insertBatch} -> {@code performStackBasedBulkInsert})
- * with a large mixed-half batch and asserts S1 entities are present and queryable.
+ * <p>The builder starts from the cells of the level asked for, each keyed by the half-aware
+ * {@code calculateSpatialIndex}, so S1 ({@code y > x}) entities land at S1 keys. This runs the production path
+ * ({@code insertBatch} -> {@code performStackBasedBulkInsert}) with a large mixed-half batch and asserts S1 entities
+ * are present and queryable.
  *
  * @author hal.hildebrand
  */
@@ -54,9 +47,8 @@ class PrismStackBuilderBothHalvesTest {
     @DisplayName("StackBasedTreeBuilder bulk insert of a large mixed-half batch reaches both prism families")
     void stackBuilderBulkInsertReachesBothHalves() {
         var prism = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1.0f, 21);
-        // highPerformance() sets useStackBasedBuilder=true, stackBuilderThreshold=10000 — so a batch
-        // larger than the threshold routes through StackBasedTreeBuilder (the S0-only-seed path).
-        prism.configureBulkOperations(BulkOperationConfig.highPerformance());
+        // With the builder turned on, a batch above its threshold of 10000 routes through StackBasedTreeBuilder
+        prism.configureBulkOperations(BulkOperationConfig.highPerformance().withStackBasedBuilder(true));
 
         var rnd = new Random(20260527L);
         var n = 12_000; // > stackBuilderThreshold (10000) so the stack builder is actually engaged

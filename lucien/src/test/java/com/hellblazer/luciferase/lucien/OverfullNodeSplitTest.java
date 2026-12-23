@@ -241,7 +241,8 @@ class OverfullNodeSplitTest {
 
         // The next insert for child A would have been suppressed by a record that says everything maps to A
         octree.insert(a, LEVEL, "next");
-        assertEquals(triesBefore + 1, octree.tries.get(), "the node holds an entity for B, so the split is tried");
+        // One try for the node, and one for the child the split fills beyond capacity, which declines
+        assertEquals(triesBefore + 2, octree.tries.get(), "the node holds an entity for B, so the split is tried");
         assertTrue(octree.hasChildren(cell), "and it splits");
     }
 
@@ -264,7 +265,9 @@ class OverfullNodeSplitTest {
         assertEquals(triesBefore, tetree.tries.get(), "a spanning add does not try a split");
 
         tetree.insert(pair[0], LEVEL, "next");
-        assertEquals(triesBefore + 1, tetree.tries.get(), "the node holds an entity for another child, so the split is tried");
+        // One try for the node, and one for the child the split fills beyond capacity, which declines
+        assertEquals(triesBefore + 2, tetree.tries.get(),
+                     "the node holds an entity for another child, so the split is tried");
         assertTrue(tetree.hasChildren(cell), "and it splits");
     }
 

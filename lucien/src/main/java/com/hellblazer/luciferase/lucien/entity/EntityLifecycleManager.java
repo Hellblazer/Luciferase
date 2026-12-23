@@ -33,6 +33,7 @@ import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -239,25 +240,31 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
         core.lock().readLock().lock();
         try {
-            var spatialIndex = callback.calculateSpatialIndex(position, level);
-            var node = core.spatialIndex().get(spatialIndex);
-
-            if (node == null) {
-                return Collections.emptyList();
-            }
-
-            // If the node has been subdivided, look in child nodes
-            if (callback.hasChildren(spatialIndex) || node.isEmpty()) {
-                var childLevel = (byte) (level + 1);
-                if (childLevel <= host.maxDepth()) {
-                    return lookup(position, childLevel);
-                }
-            }
-
-            return new ArrayList<>(node.getEntityIds());
+            return lookupAt(callback.calculateSpatialIndex(position, level), position, level);
         } finally {
             core.lock().readLock().unlock();
         }
+    }
+
+    /**
+     * The entities of the node at {@code key}, or, below a node that is split or empty, those of the child that holds
+     * {@code position} together with the spanning entities the node itself holds.
+     */
+    private List<ID> lookupAt(Key key, Point3f position, byte level) {
+        var node = core.spatialIndex().get(key);
+        if (node == null) {
+            return new ArrayList<>();
+        }
+        if (level >= host.maxDepth() || !(callback.hasChildren(key) || node.isEmpty())) {
+            return new ArrayList<>(node.getEntityIds());
+        }
+        var below = lookupAt(callback.subdivisionChildOf(key, level, position), position, (byte) (level + 1));
+        if (node.isEmpty()) {
+            return below;
+        }
+        var found = new LinkedHashSet<ID>(node.getEntityIds());
+        found.addAll(below);
+        return new ArrayList<>(found);
     }
 
     // ===== Insertion =====
@@ -796,7 +803,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     }
 
     /** {@link #insertAtPosition} for a caller that already holds the key of {@code position} at {@code level}. */
-    private void insertAtKey(ID entityId, Key spatialIndex, Point3f position, byte level) {
+    public void insertAtKey(ID entityId, Key spatialIndex, Point3f position, byte level) {
         // Get or create node directly - no need for ancestor nodes in SFC-based implementation. Verbatim
         // port of the pre-extraction insertAtPosition: go through nodePool.acquire() so pool-warmed nodes are
         // reused (SpatialNodePoolIntegrationTest pins this). The pool's factory in turn calls the facade's
@@ -806,13 +813,11 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             return host.nodePool().acquire();
         });
 
-        // If the node has been subdivided, we need to insert into the appropriate child
-        if (callback.hasChildren(spatialIndex) && !node.isEmpty()) {
-            var childLevel = (byte) (level + 1);
-            if (childLevel <= host.maxDepth()) {
-                insertAtPosition(entityId, position, childLevel);
-                return;
-            }
+        // A split node passes the entity down, to the child its subdivision would have moved it to
+        if (callback.hasChildren(spatialIndex) && level < host.maxDepth()) {
+            insertAtKey(entityId, callback.subdivisionChildOf(spatialIndex, level, position), position,
+                        (byte) (level + 1));
+            return;
         }
 
         // Add entity to node

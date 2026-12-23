@@ -557,7 +557,9 @@ class KnnCacheCorrectnessTest {
             for (var region : new float[] { 2000f, 1_500_000f }) {
                 var index = kind.create();
                 if (stackBuilt) {
-                    index.configureBulkOperations(BulkOperationConfig.highPerformance().withStackBuilderThreshold(100));
+                    index.configureBulkOperations(BulkOperationConfig.highPerformance()
+                                                                     .withStackBasedBuilder(true)
+                                                                     .withStackBuilderThreshold(100));
                 }
                 Map<Id, Point3f> live = new LinkedHashMap<>();
                 var points = IntStream.range(0, 1200).mapToObj(i -> randomPoint(random, region)).toList();

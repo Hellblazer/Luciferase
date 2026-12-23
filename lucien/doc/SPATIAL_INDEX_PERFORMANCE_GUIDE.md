@@ -44,9 +44,9 @@ Defaults, from the fields in `BulkOperationConfig.java`:
 | stack-based builder | false | `withStackBasedBuilder` |
 | stack builder threshold | 10000 | `withStackBuilderThreshold` |
 
-With the defaults, `insertBatch` and `insertAll` build the index that inserting the same entities one by one in the same order builds. Deferred subdivision splits a node once, by one level, after the load, and pre-sorting changes the order that decides which nodes split, so either one builds a different tree. Measured at level 14 (hellmini, 2026-12-23): deferral moved the load time by less than 10% either way; sorting made a load of 50,000 entities about 10% faster and loads of 1,000 and 10,000 entities up to 15% slower.
+`insertBatch` and `insertAll` build the index that inserting the same entities one by one builds, with the defaults, with deferred subdivision, with pre-sorting and with any of the three presets. Deferred subdivision splits the nodes after the load, each one until it is within capacity or a split would no longer separate its entities. Two settings build a different index and no preset turns either on: dynamic level selection stores a large batch at the level it selects, and the stack-based builder has its own rules for when a node splits. What the builder stores is a tree the index reads: lookups from the level asked for find every entity, and later inserts descend it.
 
-Presets: `BulkOperationConfig.highPerformance()` turns on deferred subdivision, pre-sorting, parallel processing, the stack-based builder, dynamic level selection and adaptive subdivision, with batch size 5000. `lowLatency()` turns deferral, pre-sorting and parallelism off, with batch size 100. `memoryEfficient()` keeps deferral and pre-sorting on, with parallelism off and batch size 500.
+Presets: `BulkOperationConfig.highPerformance()` turns on deferred subdivision, pre-sorting and parallel processing from 50,000 entities, with batch size 5000. `lowLatency()` turns deferral, pre-sorting and parallelism off, with batch size 100. `memoryEfficient()` keeps deferral and pre-sorting on, with parallelism off and batch size 500.
 
 ```java
 index.configureBulkOperations(BulkOperationConfig.highPerformance());

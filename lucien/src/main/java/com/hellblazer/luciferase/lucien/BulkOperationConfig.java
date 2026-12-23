@@ -37,12 +37,20 @@ public class BulkOperationConfig {
     private boolean                           useAdaptiveSubdivision   = false;
 
     /**
-     * Create a default configuration optimized for performance.
+     * A configuration for large batch loads: deferred subdivision, pre-sorting, batches of 5000, and spatial keys
+     * computed in parallel for batches of 50,000 and more. Below that size parallel keys did not pay for themselves: a
+     * load of 10,000 entities took 20% to 40% longer with them (hellmini, 2026-12-23). It builds the index that inserting the entities one by one builds. The stack builder's settings are filled
+     * in but the builder is off, and the level is the one the caller gives: a caller that wants either behaviour turns
+     * it on with {@link #withStackBasedBuilder} or {@link #withDynamicLevelSelection}, and gets a different index.
      */
     public static BulkOperationConfig highPerformance() {
-        return new BulkOperationConfig().withDeferredSubdivision(true).withPreSortByMorton(true).withParallelProcessing(
-        true).withBatchSize(5000).withStackBasedBuilder(true).withStackBuilderThreshold(10000).withStackBuilderConfig(
-        StackBasedTreeBuilder.highPerformanceConfig()).withDynamicLevelSelection(true).withAdaptiveSubdivision(true);
+        return new BulkOperationConfig().withDeferredSubdivision(true)
+                                        .withPreSortByMorton(true)
+                                        .withParallelProcessing(true)
+                                        .withParallelThreshold(50_000)
+                                        .withBatchSize(5000)
+                                        .withStackBuilderThreshold(10000)
+                                        .withStackBuilderConfig(StackBasedTreeBuilder.highPerformanceConfig());
     }
 
     /**
@@ -100,10 +108,8 @@ public class BulkOperationConfig {
     }
 
     /**
-     * Whether to defer node subdivision until after all bulk insertions are complete. Off by default: a deferred node is
-     * split once, by one level, after the load, so the tree differs from the one that inserting one by one builds, and a
-     * child can be left over its capacity. Measured at level 14 on 1,000 to 50,000 entities (hellmini, 2026-12-23), it
-     * moved the load time by less than 10% either way.
+     * Whether to defer node subdivision until after all bulk insertions are complete. The index built is the one that
+     * inserting one by one builds. Off by default: it has not been measured to load faster.
      */
     public boolean isDeferSubdivision() {
         return deferSubdivision;
@@ -118,10 +124,8 @@ public class BulkOperationConfig {
     }
 
     /**
-     * Whether to pre-sort entities by their spatial key before insertion. Off by default: the order of insertion decides
-     * which nodes split, so a sorted load builds a different tree from the one that inserting in the order given builds.
-     * Measured at level 14 (hellmini, 2026-12-23), sorting made a load of 50,000 entities about 10% faster and loads of
-     * 1,000 and 10,000 entities up to 15% slower.
+     * Whether to pre-sort entities by their spatial key before insertion. The index built is the same in either order,
+     * and the ids are returned in the order the positions were given.
      */
     public boolean isPreSortByMorton() {
         return preSortByMorton;
@@ -130,24 +134,26 @@ public class BulkOperationConfig {
     // Fluent API for configuration
 
     /**
-     * Whether to use adaptive subdivision thresholds based on tree depth. Prevents excessive subdivision at deep
-     * levels.
+     * No code reads this setting. The stack-based builder has one of its own,
+     * {@link StackBasedTreeBuilder.BuildConfig#withAdaptiveSubdivision}.
      */
     public boolean isUseAdaptiveSubdivision() {
         return useAdaptiveSubdivision;
     }
 
     /**
-     * Whether to use dynamic level selection based on data distribution. This can significantly improve performance for
-     * randomly distributed data.
+     * Whether to use dynamic level selection based on data distribution. A batch larger than the batch size is then
+     * stored at the level selected, not at the level asked for, so the index differs from the one that inserting one by
+     * one at the level asked for builds.
      */
     public boolean isUseDynamicLevelSelection() {
         return useDynamicLevelSelection;
     }
 
     /**
-     * Whether to use stack-based tree building for large bulk operations. This can significantly improve cache locality
-     * and reduce memory allocation overhead.
+     * Whether to build batches at or above {@link #getStackBuilderThreshold} with the stack-based builder. Off in every
+     * preset: the builder has its own rules for when a node splits, so the index differs from the one that inserting one
+     * by one builds.
      */
     public boolean isUseStackBasedBuilder() {
         return useStackBasedBuilder;

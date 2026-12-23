@@ -84,16 +84,16 @@ The `with*` methods return the config for chaining. The setters that exist are: 
 
 | Preset | Deferred subdivision | Morton pre-sort | Parallel | Batch size | Other |
 | ------ | -------------------- | --------------- | -------- | ---------- | ----- |
-| `highPerformance()` | yes | yes | yes | 5000 | stack-based builder above a threshold of 10000, dynamic level selection, adaptive subdivision |
+| `highPerformance()` | yes | yes | from 50,000 entities | 5000 | stack builder settings filled in, the builder itself off |
 | `memoryEfficient()` | yes | yes | no | 500 | |
 | `lowLatency()` | no | no | no | 100 | |
 
 The code has no `balanced()` preset.
 
-A new `BulkOperationConfig` defers nothing and sorts nothing, so `insertBatch` and `insertAll` build the index that
-inserting the same entities one by one in the same order builds. A preset that defers subdivision or pre-sorts builds a
-different tree: a deferred node is split once, by one level, after the load, and the order of insertion decides which
-nodes split.
+`insertBatch` and `insertAll` build the index that inserting the same entities one by one builds, with a new
+`BulkOperationConfig` and with each preset. A deferred node is split after the load, as far as a split separates its
+entities. Dynamic level selection and the stack-based builder build a different index; no preset turns either on.
+`withAdaptiveSubdivision` on this class is read by nothing.
 
 ### Bulk loading mode
 
@@ -105,7 +105,8 @@ for (DataChunk chunk : dataChunks) {
 index.finalizeBulkLoading();
 ```
 
-`finalizeBulkLoading()` runs any subdivision that was deferred.
+`finalizeBulkLoading()` runs any subdivision that was deferred. When the set of deferred nodes reaches its limit during
+a load, it is processed then; no node is dropped from it.
 
 ## Level and node pre-allocation
 
@@ -137,13 +138,16 @@ while (file.hasMorePoints()) {
 index.finalizeBulkLoading();
 ```
 
+This example turns on the stack-based builder and dynamic level selection, so the index differs from the one that
+inserting one by one builds. With the stack builder's `trackInsertedIds` off, `insertBatch` returns an empty list.
+
 ### Bounded entities
 
-Use `insertBatchWithSpanning` for entities with extents. The example below turns deferred subdivision off for this
-load. This document does not verify whether that setting is required for spanning.
+Use `insertBatchWithSpanning` for entities with extents. Deferred subdivision does not change the index such a load
+builds (`BulkIncrementalEquivalenceTest`).
 
 ```java
-index.configureBulkOperations(BulkOperationConfig.highPerformance().withDeferredSubdivision(false));
+index.configureBulkOperations(BulkOperationConfig.highPerformance());
 List<LongEntityID> ids = index.insertBatchWithSpanning(boundsList, contents, (byte) 8);
 ```
 
