@@ -164,6 +164,10 @@ class BubbleMigratorWalFaultTest {
         private int tornWriteAt;
         private int failingPublishes;
         private boolean failClose;
+        /** Thrown unchecked, once by a force or for as long as it is set by a truncation. */
+        private RuntimeException uncheckedAtForce;
+        private RuntimeException uncheckedAtTruncate;
+        private CountDownLatch forcedAfterwards;
         private int closes;
         private int failingDeletes;
         /** From this force on, forcing a segment fails; everything else works. */
@@ -248,6 +252,14 @@ class BubbleMigratorWalFaultTest {
         @Override
         public void sync(Path path) throws IOException {
             syncs++;
+            if (uncheckedAtForce != null) {
+                var unchecked = uncheckedAtForce;
+                uncheckedAtForce = null;
+                throw unchecked;
+            }
+            if (forcedAfterwards != null) {
+                forcedAfterwards.countDown();
+            }
             if (syncs >= segmentForcesFailFrom && path.toString().endsWith(".log")) {
                 if (failedForceStillReaches && syncs == segmentForcesFailFrom) {
                     keep(path);
@@ -292,6 +304,9 @@ class BubbleMigratorWalFaultTest {
         @Override
         public void truncate(RandomAccessFile file, long length) throws IOException {
             truncates++;
+            if (uncheckedAtTruncate != null) {
+                throw uncheckedAtTruncate;
+            }
             if (gone() || failingTruncates-- > 0 || failingTruncateCalls.contains(truncates)) {
                 throw new IOException("injected: disk is gone, cannot truncate");
             }
@@ -989,6 +1004,49 @@ class BubbleMigratorWalFaultTest {
 
         assertEquals(2, flushLines(log).size(), flushLines(log).toString());
         assertInDoubtError(flushLines(log).get(1), others.stream().map(UUID::toString).toList());
+    }
+
+    @Test
+    void anUncheckedFlushFailureDoesNotEndTheSchedule() throws Exception {
+        var log = managerLog();
+        var node = new Node(directory());
+        var later = new CountDownLatch(1);
+        node.disk.uncheckedAtForce = new UncheckedIOException(new IOException("injected"));
+        node.disk.forcedAfterwards = later;
+
+        node.pm.startSchedulers();
+
+        assertTrue(later.await(10, TimeUnit.SECONDS), "the tick after the one that threw");
+        node.pm.close();
+        var errors = flushLines(log).stream().filter(e -> e.getLevel() == Level.ERROR).toList();
+        assertEquals(1, errors.size(), errors.toString());
+    }
+
+    @Test
+    void anUncheckedFlushFailureIsReportedWithTheIdsOfACommitInDoubt() throws Exception {
+        var log = managerLog();
+        var stuck = stuckCommit();
+        var node = stuck.node();
+        node.disk.uncheckedAtTruncate = new IllegalStateException("injected");
+
+        node.pm.batchFlush();
+        node.pm.batchFlush();
+
+        assertEquals(1, flushLines(log).size(), flushLines(log).toString());
+        assertInDoubtError(flushLines(log).get(0), stuck.ids());
+        node.disk.uncheckedAtTruncate = null;
+        node.disk.failingTruncates = 0;
+    }
+
+    @Test
+    void aFlushTickThatRacesCloseIsNotAnError() throws Exception {
+        var log = managerLog();
+        var node = new Node(directory());
+        node.pm.close();
+
+        node.pm.batchFlush();
+
+        assertEquals(List.of(), flushLines(log).stream().filter(e -> e.getLevel() != Level.DEBUG).toList());
     }
 
     @Test

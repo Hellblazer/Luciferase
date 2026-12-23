@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz;
 
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.FlockingBehavior;
 import com.hellblazer.luciferase.simulation.behavior.RandomWalkBehavior;
@@ -321,7 +322,7 @@ public class EntityVisualizationServer {
     private void startStreamingInternal() {
         if (streaming.compareAndSet(false, true)) {
             streamTask = scheduler.scheduleAtFixedRate(
-                this::broadcastEntities,
+                new PeriodicTask("Entity broadcast", log, () -> clock.currentTimeMillis(), this::broadcastEntities),
                 0,
                 STREAM_INTERVAL_MS,
                 TimeUnit.MILLISECONDS

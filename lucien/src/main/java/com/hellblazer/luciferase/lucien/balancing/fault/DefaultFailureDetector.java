@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -74,7 +75,7 @@ public class DefaultFailureDetector implements FailureDetector, AutoCloseable {
 
             // Schedule periodic health checks
             executor.scheduleAtFixedRate(
-                this::checkHealth,
+                new PeriodicTask("Partition health check", log, () -> clock.currentTimeMillis(), this::checkHealth),
                 config.checkIntervalMs(),
                 config.checkIntervalMs(),
                 TimeUnit.MILLISECONDS

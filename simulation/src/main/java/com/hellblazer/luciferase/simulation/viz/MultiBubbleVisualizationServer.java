@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz;
 
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
@@ -586,7 +587,7 @@ public class MultiBubbleVisualizationServer {
     private void startStreamingInternal() {
         if (streaming.compareAndSet(false, true)) {
             streamTask = scheduler.scheduleAtFixedRate(
-                this::broadcastEntities,
+                new PeriodicTask("Entity broadcast", log, () -> clock.currentTimeMillis(), this::broadcastEntities),
                 0,
                 streamIntervalMs,
                 TimeUnit.MILLISECONDS

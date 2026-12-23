@@ -7,8 +7,13 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
 /**
  * Tests for Luciferase-7wzml.10 fixes:
@@ -247,5 +252,34 @@ class DefaultFailureDetectorTest {
         assertThat(det.isRunning()).isFalse();
 
         h.stop();
+    }
+
+    @Test
+    void healthChecksSurviveAHandlerThatThrows() throws Exception {
+        var time = new TestClock(0L);
+        var suspected = new CountDownLatch(1);
+        var failed = new CountDownLatch(1);
+        var throwing = mock(FaultHandler.class);
+        doAnswer(invocation -> {
+            suspected.countDown();
+            throw new IllegalStateException("injected");
+        }).when(throwing).reportHeartbeatFailure(any());
+        doAnswer(invocation -> {
+            failed.countDown();
+            return null;
+        }).when(throwing).reportPartitionFailed(any());
+        var config = new FailureDetectionConfig(Duration.ofMillis(100), Duration.ofMillis(SUSPECT_TIMEOUT_MS),
+                                                Duration.ofMillis(FAILURE_TIMEOUT_MS), 10);
+        try (var scheduled = new DefaultFailureDetector(config, throwing)) {
+            scheduled.setClock(time);
+            scheduled.start();
+            scheduled.registerPartition(UUID.randomUUID());
+
+            time.setTime(SUSPECT_TIMEOUT_MS + 1);
+            assertThat(suspected.await(10, TimeUnit.SECONDS)).isTrue();
+            time.setTime(FAILURE_TIMEOUT_MS + 1);
+
+            assertThat(failed.await(10, TimeUnit.SECONDS)).as("a check after the one that threw").isTrue();
+        }
     }
 }
