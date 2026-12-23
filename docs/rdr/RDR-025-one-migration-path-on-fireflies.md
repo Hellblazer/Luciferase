@@ -915,14 +915,15 @@ store when it starts.
 #### Reassigning a lost node's entities
 
 Only an operator does this (D10). He names the lost node and the node that gets
-its entities. Any running node then submits an ordinary batch. Its placement
-entries put the lost node's bubbles on the receiving node, so that the entities
-have somewhere to run, and its moves have the lost node as their source, with
-the versions and snapshots from the submitter's map. Both carry the lost node's
-current run as `source_run`. The receiving node creates the bubbles empty and
-fills them from the snapshots. Rule 2 compares the source of a move with the map
-and does not ask who submitted the batch. Entities that never moved are not in
-the map and cannot be reassigned.
+its entities. The member that takes the command (see "The operator's entry
+point") submits an ordinary batch. Its placement entries put the lost node's
+bubbles on the receiving node, so that the entities have somewhere to run, and
+its moves have the lost node as their source, with the versions and snapshots
+from the submitter's map. Both carry the lost node's current run as
+`source_run`. The receiving node creates the bubbles empty and fills them from
+the snapshots. Rule 2 compares the source of a move with the map and does not
+ask who submitted the batch. Entities that never moved are not in the map and
+cannot be reassigned.
 
 The lost node can come back while the reassignment is undecided. The log then
 settles which of the two counts. If the reassignment comes first, the lost node
@@ -942,13 +943,47 @@ on bubble placement gives it some.
 The operator has to make sure that the lost node has stopped. A node that is cut
 off and still running goes on running its entities, and does not learn of the
 reassignment before it sees the log again. Until then two nodes run them. This
-is the one way around "at most one owner", and the tool that offers the command
-says so.
+is the one way around "at most one owner", and the command says so before it
+does anything.
 
 A cluster of four that has lost one node has three members, and D9 applies to
 the reassignment too: it has to wait until a fourth member has joined. If that
 member is the lost node itself, nothing has to be reassigned. Whether the log
 then goes on is E3. A deployment that must not wait runs five or more members.
+
+#### The operator's entry point
+
+Phase 3 gives every node an HTTP entry point for the operator. It is not left
+to phase 4, because the lists and the command read the node's maps and the tests
+of a reassignment go through it; phase 4 starts it with the node. Four classes
+under `viz` already serve HTTP with Javalin (`viz/BubbleBoundsServer`,
+`EntityVisualizationServer`, `MultiBubbleVisualizationServer`,
+`viz/render/RenderingServer`), and this is one more, with these requests:
+
+| Request | Answer |
+|---|---|
+| `GET /api/ownership`, `/api/placement`, `/api/batches`, each with an optional identifier | The List, Info and Verify columns of "Day 2 Operations", from the maps and the undecided batches of the node that is asked |
+| `GET /api/reports` | The counters of "Failure Modes" and the latest reports |
+| `POST /api/reassign`, with the lost node and the receiving node | What it would move, and the warning above. With `confirm` it starts the command, whose progress and end are in the reports |
+
+- *Which node.* Any member that has applied its opening batch. It answers from
+  its own maps, which can lag behind those of another node.
+- *Who.* The server listens on 127.0.0.1 only. It refuses a request with a
+  `Host` that is not loopback, as `RenderingServer` does (`:452-465`), and one
+  with an `Origin`, so that a web page open on that machine cannot send the
+  command. It asks for no credential. Whoever can connect on a member's machine
+  can reassign entities, and the batch names the member that submitted it and
+  not who asked for it. This is a stated limit. Nothing further on checks it:
+  CHOAM asks only whether the submitter is a member (`CHOAM.java:973-987`), and
+  rule 2 does not ask who submitted.
+- *Reports.* Wherever this document says that something is reported (D3), the
+  node that finds it logs a warning, raises a counter and adds the report to
+  `GET /api/reports`. Nothing is pushed to the operator. Watching the log is up
+  to the deployment.
+
+Commands on standard input, which `examples/TwoNodeExample.java:286-323` reads,
+were the other pattern at hand. A node under a service manager has an empty
+one, as the comment there says.
 
 #### Fewer than four nodes
 
@@ -1044,7 +1079,7 @@ path adds.
 | Ownership version | A batch that was proposed before another one was decided can come after it in the log |
 | Freezing the entity | The layer knows nothing of the simulation |
 | Runs, and the batch that opens one | A submission outlives its sender in a committee member's queue, and CHOAM's `active()` was true in a run while the node was at block 25 of more than 71 |
-| Reports for an operator | Not a concern of the layer |
+| Reports for an operator, and his entry point | Not a concern of the layer |
 
 What the first draft and the memo before it had, and D4 makes unnecessary:
 
@@ -1069,8 +1104,8 @@ caller is not the reason.
 New code is small and has one job each: an `OwnershipLog` interface (submit a
 batch; deliver applied batches in order) with a CHOAM implementation in main
 code and a scripted one in the test tree; the ownership and placement maps with
-their rules; and the node's tick over a set of bubbles, which fills a batch and
-applies decided ones.
+their rules; the node's tick over a set of bubbles, which fills a batch and
+applies decided ones; and the operator's entry point.
 
 #### Path 1
 
@@ -1269,8 +1304,8 @@ at the target, and both nodes run the entity for a moment.
   before the approved removals are. The classes held under R10 stay unwired, so
   one path is in use.
 - **Risk**: an operator reassigns the entities of a node that still runs.
-  **Mitigation**: the command warns; the automatic rule comes with bubble
-  placement (D10).
+  **Mitigation**: the command shows a warning and acts only when it is
+  confirmed; the automatic rule comes with bubble placement (D10).
 
 ### Failure Modes
 
@@ -1285,10 +1320,11 @@ at the target, and both nodes run the entity for a moment.
 
 ## Implementation Plan
 
-Every phase lands in classes that exist, apart from the three new pieces named
-above and the test harness of phase 3. All removals happen in phase 3. Phases 0
-to 3 do not need the wiring in `NodeBootstrap`. Phases 1 and 2 do not depend on
-each other. Phase 3 needs both, and the owner's reading of phase 1's results.
+Every phase lands in classes that exist, apart from the new pieces named under
+"Existing Infrastructure Audit" and the test harness of phase 3. All removals
+happen in phase 3. Phases 0 to 3 do not need the wiring in `NodeBootstrap`.
+Phases 1 and 2 do not depend on each other. Phase 3 needs both, and the owner's
+reading of phase 1's results.
 
 ### Prerequisites
 
@@ -1368,11 +1404,12 @@ Then the node, in `DistributedBubbleNode`: a set of bubbles in place of the one
 it holds now, and the one tick described under "The node's tick". With it come
 the seed, bubbles built from the placement map, random entity identifiers, one
 batch per tick, submission until decided, the calls to the logic of phase 2, the
-refusal below four members, limits and counters, and the operator's
-reassignment. The state machine follows the map. The suite runs against the
-scripted log, and a smaller one against the phase 1 cluster. In both, the
-crossings come from entity behaviour computed by that tick; no test of this
-phase puts a crossing into a batch by hand.
+refusal below four members, limits and counters, the operator's reassignment and
+the entry point that lists, reports and takes the command. The state machine
+follows the map. The suite runs against the scripted log, and a smaller one
+against the phase 1 cluster. In both, the crossings come from entity behaviour
+computed by that tick; no test of this phase puts a crossing into a batch by
+hand.
 
 Then the callers move. The multi-process integration tests
 (`simulation/src/integration-test`, 11 tests in five classes) start two or three
@@ -1403,8 +1440,9 @@ node's directory; four or more members; which of them generate the genesis, and
 that a restarted one does not; view changes to CHOAM in the order that E6 finds;
 the address of each member; and the list of genesis members with the padding
 members marked, which the seed needs. A deployment on fewer than four machines
-adds padding members (D9). `NodeBootstrap` then starts the node of phase 3 and
-its tick; the tick itself is not part of phase 4.
+adds padding members (D9). `NodeBootstrap` then starts the node of phase 3, its
+tick and the operator's entry point on a port from the deployment; none of the
+three is built in phase 4.
 
 ### After this plan
 
@@ -1415,6 +1453,9 @@ designed on its own; in Delos, restart from stored blocks (D5), the accessor for
 the view identifier and the repair of `deregister` (D13).
 
 ### Day 2 Operations
+
+Everything marked "In scope" is answered by the operator's entry point, which
+phase 3 builds.
 
 | Resource | List | Info | Delete | Verify | Backup |
 |---|---|---|---|---|---|
@@ -1506,6 +1547,10 @@ or a time.
   reports it; after, the new owner runs them and the restarted node does not. At
   no step do two nodes run one, however far either lags, and an entity that
   never moved does not come back.
+- **Scenario**: the command is given at the entry point without `confirm`, with
+  it, with a `Host` that is not loopback and with an `Origin`. **Verify**: only
+  the second changes a map, the last two are refused, and the end of the command
+  is in the reports.
 - **Scenario**: an operator reassigns the entities of a node that is cut off and
   still running. **Verify**: that node stops running them when it applies the
   block, and the maps are equal.
@@ -1755,6 +1800,9 @@ entity stores, and splits and merges.
 - **Incremental adoption**: no path is live; nothing has to be migrated.
 - **Secret/credential lifecycle**: member identities, as for Fireflies, kept on
   disk (D17). The key file has a password, which the deployment supplies.
+- **Operator access**: the entry point of each node listens on the loopback
+  address and asks for no credential. Access to a member's machine is the only
+  control over a reassignment, which is a stated limit.
 - **Memory management**: the map grows with the entities that changed nodes and
   shrinks when tombstones are dropped (rule 5); the block store shrinks at
   checkpoints.
