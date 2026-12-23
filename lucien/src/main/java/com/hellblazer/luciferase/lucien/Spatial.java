@@ -78,11 +78,6 @@ public interface Spatial {
     }
 
     /**
-     * Whether the point is in the volume or on its boundary. The arithmetic of a cube, a box, a sphere and a
-     * tetrahedron is in {@code double}; an {@link aabt} answers for itself. A volume of an unknown kind contains nothing,
-     * and so does a flat tetrahedron.
-     */
-    /**
      * Whether the volume meets the closed box. A {@code Tetrahedron}, and an {@code aabt} that is not a {@code Tet}, are
      * judged by their bounding box, which may say yes where the volume itself does not reach.
      */
@@ -116,6 +111,11 @@ public interface Spatial {
         return true;
     }
 
+    /**
+     * Whether the point is in the volume or on its boundary. The arithmetic of a cube, a box, a sphere and a
+     * tetrahedron is in {@code double}; an {@link aabt} answers for itself. A volume of an unknown kind contains nothing,
+     * and so does a flat tetrahedron.
+     */
     static boolean containsPoint(Spatial volume, float x, float y, float z) {
         return switch (volume) {
             case Cube cube -> x >= cube.originX() && y >= cube.originY() && z >= cube.originZ()
