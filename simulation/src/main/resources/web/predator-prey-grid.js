@@ -8,17 +8,22 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';
+import { boxesById, createEntityBoxes, createStatusPoller } from './predator-prey-grid-boxes.js';
 import { createEntityMotion } from './predator-prey-grid-motion.js';
+import { BODIES, createBody, createSwimPatch } from './predator-prey-grid-bodies.js';
+import { BODY_SIZE, RESET_VIEW, clampBodySize, drawSpecies, outlinesDue, projectedPixels, readBodySize,
+         shortfallText } from './predator-prey-grid-view.js';
 
 // ============================================================================
 // Constants
 // ============================================================================
 
-const MAX_ENTITIES_PER_TYPE = 2500;
+// Instances each species' mesh holds to begin with. It grows with the number of entities the server sends, up to
+// HARD_MAX_PER_TYPE (predator-prey-grid-view.js); above that the panel says how many are drawn.
+const INITIAL_CAPACITY = 2500;
 const ENTITY_SIZE = 2.0;
-// A prey is drawn at this fraction of the world edge, so entities look the same size at every world
-// size. The meshes are built at ENTITY_SIZE units and each instance is scaled by entityScale.
+// Entities are drawn at a fixed size against the world edge, so they look the same size at every world
+// size. The bodies are built in model units (predator-prey-grid-bodies.js) and each instance is scaled by entityScale.
 const ENTITY_WORLD_FRACTION = 0.02;
 let entityScale = 1;
 // The simulation world is [0,worldSize]^3 in raw Tetree coordinates. The server sends worldSize in every
@@ -26,17 +31,6 @@ let entityScale = 1;
 // and the world box, grid, camera and fog are sized by applyWorldSize() then.
 let worldSize = 0;
 
-const ENTITY_COLORS = {
-    'PREY': 0x4A90E2,      // Blue
-    'PREDATOR': 0xE74C3C,  // Red
-    'DEFAULT': 0x34d399    // Green
-};
-
-const ENTITY_SIZES = {
-    'PREY': ENTITY_SIZE,
-    'PREDATOR': ENTITY_SIZE * 1.5,
-    'DEFAULT': ENTITY_SIZE
-};
 
 // The leaves (the partition's cells) are drawn faintly so the entity boxes, which are what the ghost rule reads,
 // stand out against them. The outline breathes by LEAF_PULSE around these.
@@ -77,8 +71,8 @@ function resetCamera() {
     if (worldSize <= 0) {
         return;
     }
-    camera.position.set(1.7 * worldSize, 1.3 * worldSize, 1.7 * worldSize);
-    controls.target.set(worldSize / 2, worldSize / 2, worldSize / 2);
+    camera.position.fromArray(RESET_VIEW.position).multiplyScalar(worldSize);
+    controls.target.fromArray(RESET_VIEW.target).multiplyScalar(worldSize);
     controls.update();
 }
 
@@ -86,19 +80,21 @@ function resetCamera() {
 // Lighting
 // ============================================================================
 
-const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+// Light from above and a darker floor shade the bodies by which way they face; the key light from above and in front
+// gives them form and a neutral fill from behind and below picks out their edges. Only the entities are lit materials.
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.35);
 scene.add(ambientLight);
 
-const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+const hemisphereLight = new THREE.HemisphereLight(0xe4f2ff, 0x1c1e26, 1.3);
+scene.add(hemisphereLight);
+
+const directionalLight = new THREE.DirectionalLight(0xfff1dc, 2.0);
 directionalLight.position.set(200, 400, 200);
 scene.add(directionalLight);
 
-const directionalLight2 = new THREE.DirectionalLight(0x4A90E2, 0.3);
-directionalLight2.position.set(-200, 200, -200);
+const directionalLight2 = new THREE.DirectionalLight(0xe6e8ea, 0.8);
+directionalLight2.position.set(-300, -120, -200);
 scene.add(directionalLight2);
-
-const hemisphereLight = new THREE.HemisphereLight(0x87ceeb, 0x362312, 0.4);
-scene.add(hemisphereLight);
 
 // ============================================================================
 // Visual Aids
@@ -138,7 +134,6 @@ function applyWorldSize(size) {
     scene.add(worldLine);
 
     entityScale = ENTITY_WORLD_FRACTION * worldSize / ENTITY_SIZE;
-    entitiesDrawnSettled = false;  // redraw at the new scale
 
     // All in proportion to the world, so the view is the same at every world size.
     scene.fog.density = 0.15 / worldSize;
@@ -151,168 +146,76 @@ function applyWorldSize(size) {
 }
 
 // ============================================================================
-// Boid Geometry Creation (Fish/Shark shapes)
+// Entity Rendering (one instanced draw call per species)
 // ============================================================================
 
-/**
- * Create a fish-like geometry for prey boids.
- * Points forward along +Z axis.
- */
-function createPreyGeometry(size) {
-    const geometry = new THREE.BufferGeometry();
-
-    const vertices = new Float32Array([
-        // Nose (front)
-        0, 0, size * 2,
-        // Upper body
-        -size * 0.5, size * 0.3, size * 0.5,
-        size * 0.5, size * 0.3, size * 0.5,
-        // Lower body
-        -size * 0.5, -size * 0.3, size * 0.5,
-        size * 0.5, -size * 0.3, size * 0.5,
-        // Tail
-        0, 0, -size * 1.5,
-        // Top fin
-        0, size * 0.8, size * 0.2,
-        // Side fins
-        -size * 1.2, 0, size * 0.5,
-        size * 1.2, 0, size * 0.5
-    ]);
-
-    const indices = new Uint16Array([
-        // Body triangles
-        0, 1, 2,  // top front
-        0, 3, 4,  // bottom front
-        0, 2, 4,  // right front
-        0, 4, 3,  // right front2
-        0, 3, 1,  // left front
-        // Tail
-        1, 3, 5,
-        1, 5, 2,
-        2, 5, 4,
-        4, 5, 3,
-        // Top fin
-        0, 6, 1,
-        0, 2, 6,
-        // Side fins
-        1, 7, 3,
-        2, 8, 4
-    ]);
-
-    geometry.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
-    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-    geometry.computeVertexNormals();
-
-    return geometry;
-}
-
-/**
- * Create a shark-like geometry for predator boids.
- * Larger, more angular, more aggressive looking.
- */
-function createPredatorGeometry(size) {
-    const geometry = new THREE.BufferGeometry();
-
-    const vertices = new Float32Array([
-        // Sharp nose
-        0, 0, size * 2.5,
-        // Upper jaw
-        -size * 0.4, size * 0.2, size * 1.5,
-        size * 0.4, size * 0.2, size * 1.5,
-        // Lower jaw
-        -size * 0.4, -size * 0.2, size * 1.5,
-        size * 0.4, -size * 0.2, size * 1.5,
-        // Wide body
-        -size * 0.6, size * 0.4, size * 0.3,
-        size * 0.6, size * 0.4, size * 0.3,
-        -size * 0.6, -size * 0.4, size * 0.3,
-        size * 0.6, -size * 0.4, size * 0.3,
-        // Tail
-        0, 0, -size * 2,
-        0, size * 0.6, -size * 2,  // Upper tail fin
-        // Dorsal fin
-        0, size * 1.2, size * 0.5,
-        // Pectoral fins (wider)
-        -size * 1.5, 0, size * 0.8,
-        size * 1.5, 0, size * 0.8
-    ]);
-
-    const indices = new Uint16Array([
-        // Head
-        0, 1, 2,
-        0, 3, 4,
-        // Upper body
-        1, 5, 6,
-        1, 6, 2,
-        2, 6, 8,
-        2, 8, 4,
-        // Lower body
-        3, 7, 5,
-        3, 5, 1,
-        4, 8, 7,
-        4, 7, 3,
-        // Tail
-        5, 7, 9,
-        6, 8, 9,
-        5, 9, 10,
-        6, 10, 9,
-        // Dorsal fin
-        5, 11, 6,
-        // Pectoral fins
-        1, 12, 5,
-        2, 13, 6
-    ]);
-
-    geometry.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
-    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-    geometry.computeVertexNormals();
-
-    return geometry;
-}
-
-// ============================================================================
-// Entity Rendering (InstancedMesh with Velocity-Based Orientation)
-// ============================================================================
-
-const entityMeshes = {};
-// Positions between frames: the server sends about 20 frames a second, the page draws each entity on the way to the
-// newest one (predator-prey-grid-motion.js). An entity of a type with no mesh is drawn as DEFAULT if there is one.
+// Where each entity is, which way it faces and how its body moves (predator-prey-grid-motion.js). An entity of a type
+// with no body is drawn as DEFAULT.
 const entityMotion = createEntityMotion({
-    typeOf: (entity) => (entity.type in ENTITY_COLORS) ? entity.type : 'DEFAULT'
+    typeOf: (entity) => (entity.type in BODIES) ? entity.type : 'DEFAULT'
 });
-let entitiesDrawnSettled = true;
-const dummy = new THREE.Object3D();
 
-function createEntityMesh(type, color, size) {
-    let geometry;
-    if (type === 'PREY') {
-        geometry = createPreyGeometry(size);
-    } else if (type === 'PREDATOR') {
-        geometry = createPredatorGeometry(size);
-    } else {
-        geometry = new THREE.ConeGeometry(size, size * 3, 8);
-        geometry.rotateX(Math.PI / 2);  // Point along Z axis
+// A species' instanced mesh. Its two bodies and the swimming vertex shader come from predator-prey-grid-bodies.js; the
+// motion module writes the instance matrices and the per-instance (phase, amplitude, bend) straight into the buffers.
+const patchSwim = createSwimPatch((error) => console.warn('The bodies are drawn without swimming:', error));
+
+function createGeometry(body) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(body.positions, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(body.normals, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(body.colors, 3));
+    geometry.setIndex(new THREE.BufferAttribute(body.indices, 1));
+    return geometry;
+}
+
+// Gives a species an instanced mesh with room for `capacity` entities, in place of the one it has, if any.
+function buildMesh(species, capacity) {
+    if (species.mesh) {
+        scene.remove(species.mesh);
+        species.mesh.dispose();                    // frees the instance matrices
+        species.geometries.high.dispose();         // and the old per-instance swim buffer
+        species.geometries.low.dispose();
     }
+    const swim = new THREE.InstancedBufferAttribute(new Float32Array(3 * capacity), 3);
+    swim.setUsage(THREE.DynamicDrawUsage);
+    species.geometries.high.setAttribute('aSwim', swim);
+    species.geometries.low.setAttribute('aSwim', swim);
 
-    const material = new THREE.MeshStandardMaterial({
-        color: color,
-        metalness: 0.3,
-        roughness: 0.6,
-        flatShading: true
-    });
-
-    const mesh = new THREE.InstancedMesh(geometry, material, MAX_ENTITIES_PER_TYPE);
+    const mesh = new THREE.InstancedMesh(species.geometries.high, species.material, capacity);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     mesh.count = 0;
+    mesh.frustumCulled = false;    // the bounding sphere Three keeps would be that of the first matrices it saw
     scene.add(mesh);
 
-    return mesh;
+    species.mesh = mesh;
+    species.swim = swim;
+    species.capacity = capacity;
 }
 
-// Create meshes for each entity type
-for (const [type, color] of Object.entries(ENTITY_COLORS)) {
-    entityMeshes[type] = createEntityMesh(type, color, ENTITY_SIZES[type]);
+function createSpecies(type) {
+    const body = createBody(type);
+    const material = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        metalness: 0.15,
+        roughness: 0.42,
+        side: THREE.DoubleSide     // so that a fin is lit from either side
+    });
+    const wave = BODIES[type].wave;
+    material.onBeforeCompile = (shader) => {
+        patchSwim(shader, {
+            uBody: { value: new THREE.Vector2(body.nose, body.length) },
+            uWave: { value: new THREE.Vector3(wave.number, wave.head, wave.power) }
+        });
+    };
+    const species = {
+        type, material, length: body.length, mesh: null, swim: null, capacity: 0, low: false, total: 0,
+        geometries: { high: createGeometry(body), low: createGeometry(createBody(type, 'low')) }
+    };
+    buildMesh(species, INITIAL_CAPACITY);
+    return species;
 }
+
+const entitySpecies = Object.keys(BODIES).map(createSpecies);
 
 // ============================================================================
 // Bubble Boundaries
@@ -715,14 +618,14 @@ function connectWebSockets() {
     entityWs.onmessage = (event) => {
         const data = JSON.parse(event.data);
         if (data.entities) {
-            updateEntities(data.entities);
+            updateEntities(data.entities, data.tick, data.entityBoxes);
         }
-        entityBoxes.update(data.entityBoxes);
     };
 
     entityWs.onclose = () => {
         console.log('Entity WebSocket disconnected');
-        entityBoxes.clear();  // the boxes would otherwise stay on screen, frozen
+        entityMotion.dropAttached();  // or the next rendered frame would draw the queued boxes again
+        entityBoxes.clear();          // the boxes would otherwise stay on screen, frozen
         updateStatus(false);
         attemptReconnect();
     };
@@ -742,12 +645,7 @@ function connectWebSockets() {
         const data = JSON.parse(event.data);
         applyWorldSize(data.worldSize);
         if (data.bubbles) {
-            if (topologyAnimations > 0) {
-                // Keep the old outlines on screen until the split/collapse animation has played.
-                pendingBubbleUpdate = data.bubbles;
-            } else {
-                applyBubbleUpdate(data.bubbles);
-            }
+            newestBubbles = data.bubbles;  // put up by drawEntities, when the display gets there
         }
     };
 
@@ -827,12 +725,23 @@ function scheduleDensityRefresh() {
 let splitCount = 0;
 let collapseCount = 0;
 let topologyAnimations = 0;      // split/collapse animations in flight
-let pendingBubbleUpdate = null;  // newest /ws/bubbles payload received while animating
+let pendingBubbleUpdate = null;  // outlines that came due while animating
+let newestBubbles = null;        // the last /ws/bubbles list received
+let shownBubbles = null;         // the one the outlines show
 
 function applyBubbleUpdate(bubbles) {
     updateBubbleBoundaries(bubbles);
     document.getElementById('stat-bubbles').textContent = bubbles.length;
     scheduleDensityRefresh();
+}
+
+function showBubbles(bubbles) {
+    if (topologyAnimations > 0) {
+        // Keep the old outlines on screen until the split/collapse animation has played.
+        pendingBubbleUpdate = bubbles;
+    } else {
+        applyBubbleUpdate(bubbles);
+    }
 }
 
 function handleTopologyEvent(event) {
@@ -1020,41 +929,87 @@ function updateBubbleBoundaryColor(bubbleId, densityState) {
 // Entity Updates
 // ============================================================================
 
-const matrix = new THREE.Matrix4();
-const position = new THREE.Vector3();
-const rotation = new THREE.Quaternion();
-const scale = new THREE.Vector3(1, 1, 1);
+// The body-size control: a factor on the size above. The address's ?bodySize= wins, then what was chosen last time.
+const BODY_SIZE_KEY = 'ppgrid.bodySize';
+let storedBodySize = null;
+try {
+    storedBodySize = window.localStorage.getItem(BODY_SIZE_KEY);
+} catch (error) {
+    console.warn('The body size is not remembered here:', error);
+}
+let bodySize = readBodySize(new URLSearchParams(window.location.search).get('bodySize'), storedBodySize);
 
-// Places every entity where it is at `now`, facing its heading (the boid geometry points along +Z). Once the entities
-// have reached the newest frame's positions, nothing is redrawn until the next frame arrives.
-function drawEntities(now) {
-    if (entitiesDrawnSettled) {
-        return;
-    }
-    for (const [type, mesh] of Object.entries(entityMeshes)) {
-        mesh.count = Math.min(MAX_ENTITIES_PER_TYPE, entityMotion.draw(type, now, (index, x, y, z, dx, dy, dz) => {
-            if (index >= MAX_ENTITIES_PER_TYPE) {
-                return;
-            }
-            dummy.position.set(x, y, z);
-            dummy.lookAt(x + dx, y + dy, z + dz);
-            dummy.scale.setScalar(entityScale);
-            dummy.updateMatrix();
-            mesh.setMatrixAt(index, dummy.matrix);
-        }));
-        mesh.instanceMatrix.needsUpdate = true;
-    }
-    entitiesDrawnSettled = entityMotion.settled(now);
+function showBodySize() {
+    document.getElementById('body-size-value').textContent = `${bodySize.toFixed(2)}x`;
 }
 
-function updateEntities(entities) {
-    entityMotion.frame(entities, performance.now());
-    entitiesDrawnSettled = false;
+const bodySizeSlider = document.getElementById('body-size');
+bodySizeSlider.min = BODY_SIZE.min;
+bodySizeSlider.max = BODY_SIZE.max;
+bodySizeSlider.step = BODY_SIZE.step;
+bodySizeSlider.value = bodySize;
+showBodySize();
+bodySizeSlider.addEventListener('input', () => {
+    bodySize = clampBodySize(bodySizeSlider.value);
+    showBodySize();
+    try {
+        window.localStorage.setItem(BODY_SIZE_KEY, String(bodySize));
+    } catch (error) {
+        // Kept for this visit only.
+    }
+    const address = new URL(window.location.href);
+    if (address.searchParams.has('bodySize')) {
+        address.searchParams.set('bodySize', String(bodySize));
+        window.history.replaceState(null, '', address);
+    }
+});
+
+// The same object every frame: what drawSpecies needs to know about the view.
+const view = { pixels: 0 };
+let streamSilent = false;
+let shownShortfall = '';
+
+// Every entity as it is at `now`, and the boxes of the same instant. This runs every rendered frame, also between server
+// frames, because the bodies swim.
+function drawEntities(now) {
+    const scale = entityScale * bodySize;
+    const distance = camera.position.distanceTo(controls.target);
+    for (let i = 0; i < entitySpecies.length; i++) {
+        const species = entitySpecies[i];
+        view.pixels = projectedPixels(species.length * scale, distance, camera.fov, window.innerHeight);
+        drawSpecies(species, entityMotion, now, scale, buildMesh, view);
+    }
+    const carried = entityMotion.attached();
+    if (carried) {
+        entityBoxes.draw(carried.from?.boxes ?? null, carried.to?.boxes ?? null, carried.a);
+    }
+
+    const silent = entityMotion.silent(now);
+    const bubbles = outlinesDue(carried, newestBubbles, silent);
+    if (bubbles && bubbles !== shownBubbles) {
+        shownBubbles = bubbles;
+        showBubbles(bubbles);
+    }
+    if (silent !== streamSilent) {
+        streamSilent = silent;
+        updateStatus(!silent && entityWs !== null && entityWs.readyState === WebSocket.OPEN);
+    }
+    const shortfall = shortfallText(entitySpecies);
+    if (shortfall !== shownShortfall) {
+        shownShortfall = shortfall;
+        const row = document.getElementById('stat-shortfall');
+        row.textContent = shortfall;
+        row.hidden = shortfall === '';
+    }
+}
+
+function updateEntities(entities, tick, leafBoxes) {
+    entityMotion.frame(entities, performance.now(), tick, { boxes: boxesById(leafBoxes), bubbles: newestBubbles });
 
     // Update stats
     const preyCount = entityMotion.count('PREY');
     const predatorCount = entityMotion.count('PREDATOR');
-    const totalCount = Object.keys(ENTITY_COLORS).reduce((sum, type) => sum + entityMotion.count(type), 0);
+    const totalCount = preyCount + predatorCount + entityMotion.count('DEFAULT');
 
     document.getElementById('stat-total').textContent = totalCount;
     document.getElementById('stat-prey').textContent = preyCount;
@@ -1121,6 +1076,18 @@ setInterval(statusPoller.poll, STATUS_POLL_MS);
 // ============================================================================
 // UI Controls
 // ============================================================================
+
+// A message on the page. alert() would stop the page's scripts while it is open, and the stream's frames would queue up.
+const NOTICE_MS = 8000;
+let noticeTimer = null;
+
+function showNotice(message) {
+    const notice = document.getElementById('notice');
+    notice.textContent = message;
+    notice.hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { notice.hidden = true; }, NOTICE_MS);
+}
 
 function updateStatus(connected) {
     const dot = document.getElementById('status-dot');
@@ -1227,7 +1194,7 @@ document.getElementById('btn-record').addEventListener('click', () => {
 
     } catch (err) {
         console.error('Failed to start recording:', err);
-        alert('Failed to start recording. Check console for details.');
+        showNotice('Failed to start recording. Check console for details.');
     }
 });
 
@@ -1326,9 +1293,9 @@ document.getElementById('btn-record-window').addEventListener('click', async () 
     } catch (err) {
         console.error('Failed to start window recording:', err);
         if (err.name === 'NotAllowedError') {
-            alert('Screen capture permission denied. Please allow screen sharing to record the window.');
+            showNotice('Screen capture permission denied. Please allow screen sharing to record the window.');
         } else {
-            alert('Failed to start window recording. Check console for details.');
+            showNotice('Failed to start window recording. Check console for details.');
         }
     }
 });
@@ -1468,6 +1435,6 @@ setTimeout(() => {
 }, 4000);
 
 console.log('Grand Vision Demo initialized');
-console.log('Prey: Blue spheres | Predators: Red spheres (larger)');
+console.log('Prey: blue fish | Predators: red sharks');
 console.log('Camera: Left mouse to rotate, right mouse to pan, scroll to zoom');
 console.log('Keyboard: Press \'S\' to toggle inscribed spheres, \'B\' to toggle boundaries');
