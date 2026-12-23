@@ -105,8 +105,11 @@ class DistributedBubbleNodeTickTest {
 
         clock.advance(1);
         node.processTick();
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId),
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId),
                      "A migration that stalled past its deadline must be rolled back by the tick");
+        assertEquals(1, fsm.getTotalTimeoutRollbacks(), "The tick's timeouts are counted by the state machine");
+        assertTrue(fsm.transition(entityId, EntityMigrationState.MIGRATING_OUT).success,
+                   "A rolled-back entity must be able to migrate again");
     }
 
     @Test
@@ -135,6 +138,7 @@ class DistributedBubbleNodeTickTest {
         assertTrue(integration.getMetrics().contains("timeouts=1,"),
                    "One stalled migration is one timeout, not one per tick: " + integration.getMetrics());
         assertEquals(0, fsm.getTotalFailedTransitions(), "The timeout must ask only for a transition the FSM allows");
+        assertEquals(1, fsm.getTotalTimeoutRollbacks());
     }
 
     @Test
@@ -147,7 +151,7 @@ class DistributedBubbleNodeTickTest {
         controller.start();
 
         await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(10))
-               .untilAsserted(() -> assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId),
+               .untilAsserted(() -> assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId),
                                                  "The controller's ticks must reach the node and roll the migration back"));
     }
 

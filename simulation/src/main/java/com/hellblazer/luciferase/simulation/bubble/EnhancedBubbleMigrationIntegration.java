@@ -291,16 +291,31 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
                     // Validate viewId hasn't changed (TOCTOU race detection)
                     var currentViewId = viewMonitor.getCurrentViewId();
                     if (stabilityCheck.viewId() != null && !stabilityCheck.viewId().equals(currentViewId)) {
-                        log.debug("View changed during migration prep for entity {}, aborting commit", entityId);
-                        iterator.remove();  // Remove from pending, will retry in new view
+                        log.debug("View changed during migration prep for entity {}, retrying in the new view",
+                                  entityId);
+                        entry.setValue(0);  // Stays pending: the new view has to prove itself stable
+                        continue;
+                    }
+
+                    // Transition FSM: MIGRATING_IN → OWNED
+                    var commit = migrationFsm.transition(entityId, EntityMigrationState.OWNED);
+                    if (!commit.success) {
+                        var state = migrationFsm.getState(entityId);
+                        if (state == EntityMigrationState.MIGRATING_IN) {
+                            // Blocked: still inbound, so it stays pending and its updates stay queued
+                            entry.setValue(stableTicks);
+                        } else {
+                            // Someone else moved it on, so there is nothing left to commit here
+                            if (state == EntityMigrationState.OWNED) {
+                                optimisticMigrator.flushDeferredUpdates(entityId);
+                            }
+                            iterator.remove();
+                        }
                         continue;
                     }
 
                     // Flush deferred updates
                     optimisticMigrator.flushDeferredUpdates(entityId);
-
-                    // Transition FSM: MIGRATING_IN → OWNED
-                    migrationFsm.transition(entityId, EntityMigrationState.OWNED);
 
                     // Send ViewSynchronyAck to source
                     sendViewSynchronyAck(entityId);
@@ -323,30 +338,25 @@ public class EnhancedBubbleMigrationIntegration implements MigrationStateListene
 
     /**
      * Process timed-out migrations (default 8 seconds).
-     * Called each tick to check for migrations stuck in MIGRATING_OUT/MIGRATING_IN states. A stalled
-     * outbound migration returns to the source (ROLLBACK_OWNED); a stalled inbound one is abandoned
-     * (GHOST), since the source still owns the entity (Luciferase-8znoq.72).
+     * Called each tick to check for migrations stuck in MIGRATING_OUT/MIGRATING_IN states. The state machine
+     * decides where each one ends ({@link EntityMigrationStateMachine#rollbackTimedOut}, Luciferase-8znoq.72).
      */
     private void processTimeouts() {
         try {
-            // checkTimeouts() reports the timed-out entities WITHOUT mutating FSM state.
-            // Drive the FSM rollback once per timed-out entity via an explicit per-entity
-            // transition. (Calling migrationFsm.processTimeouts() here would re-run
-            // checkTimeouts() internally and reprocess ALL timed-out entities once per
-            // iteration — N+1 processing per tick, triggering spurious rollbacks. See
-            // Luciferase-0frcy.13.)
+            // checkTimeouts() reports the timed-out entities WITHOUT mutating FSM state; each is then rolled back
+            // once. (Calling migrationFsm.processTimeouts() here would not say which entities it rolled back, and
+            // their queued updates have to be discarded. See also Luciferase-0frcy.13.)
             var timedOutEntities = migrationFsm.checkTimeouts();
 
             for (var entityId : timedOutEntities) {
                 if (entityId instanceof UUID uuid) {
+                    var rolledBack = migrationFsm.rollbackTimedOut(uuid);
+                    if (!rolledBack.success) {
+                        // It moved on since the check, so its queued updates are not ours to discard
+                        log.debug("Migration of {} no longer timed out: {}", uuid, rolledBack.reason);
+                        continue;
+                    }
                     optimisticMigrator.rollbackMigration(uuid, "timeout");
-
-                    // Drive the FSM rollback for THIS entity only. The two directions end in different states;
-                    // the FSM rejects ROLLBACK_OWNED from MIGRATING_IN.
-                    var abandoned = migrationFsm.getState(uuid) == EntityMigrationState.MIGRATING_IN
-                                    ? EntityMigrationState.GHOST
-                                    : EntityMigrationState.ROLLBACK_OWNED;
-                    migrationFsm.transition(uuid, abandoned);
 
                     // Send rollback event
                     sendEntityRollbackEvent(uuid, "timeout");

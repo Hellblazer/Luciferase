@@ -531,9 +531,43 @@ public class EntityMigrationStateMachine {
      *
      * @param entityId Entity to transition
      * @param newState Target state
-     * @return TransitionResult indicating success/failure and reason
+     * @return TransitionResult indicating success/failure and reason. A transition to ROLLBACK_OWNED that succeeds
+     *         leaves the entity OWNED by the time it returns: see {@link #completeRollback}
      */
     public TransitionResult transition(Object entityId, EntityMigrationState newState) {
+        return transition(entityId, null, newState);
+    }
+
+    /**
+     * Abandon one stalled migration: MIGRATING_OUT rolls back to the source (ROLLBACK_OWNED, then OWNED) and
+     * MIGRATING_IN is abandoned (GHOST), since the source still owns the entity. An entity that is no longer in
+     * transition is left alone: a migration that departed since {@link #checkTimeouts()} reported it must not be
+     * taken back. Counted in {@link #getTotalTimeoutRollbacks()} when it commits.
+     *
+     * @param entityId Entity whose migration timed out
+     * @return the outcome; unsuccessful when the entity was not in transition
+     */
+    public TransitionResult rollbackTimedOut(Object entityId) {
+        var state = getState(entityId);
+        if (state == null) {
+            return TransitionResult.notFound(EntityMigrationState.ROLLBACK_OWNED);
+        }
+        if (!state.isInTransition()) {
+            return TransitionResult.blocked(state, EntityMigrationState.ROLLBACK_OWNED, "Not in a migration");
+        }
+        var result = transition(entityId, state,
+                                state == EntityMigrationState.MIGRATING_IN ? EntityMigrationState.GHOST
+                                                                           : EntityMigrationState.ROLLBACK_OWNED);
+        if (result.success) {
+            totalTimeoutRollbacks.incrementAndGet();
+        }
+        return result;
+    }
+
+    /**
+     * @param expected the state the entity must still be in, or null for whatever state it is in
+     */
+    private TransitionResult transition(Object entityId, EntityMigrationState expected, EntityMigrationState newState) {
         Objects.requireNonNull(entityId, "entityId must not be null");
         Objects.requireNonNull(newState, "newState must not be null");
 
@@ -547,6 +581,11 @@ public class EntityMigrationStateMachine {
             if (currentState == null) {
                 outcome.result = TransitionResult.notFound(newState);
                 return null; // leave absent
+            }
+
+            if (expected != null && currentState != expected) {
+                outcome.result = TransitionResult.blocked(currentState, newState, "No longer " + expected);
+                return currentState; // no change
             }
 
             if (!isValidTransition(currentState, newState)) {
@@ -598,6 +637,9 @@ public class EntityMigrationStateMachine {
 
             log.debug("Transition: {} {} -> {}", entityId, outcome.fromState, newState);
             notifyListeners(entityId, outcome.fromState, newState, outcome.result);
+            if (newState == EntityMigrationState.ROLLBACK_OWNED) {
+                completeRollback(entityId);
+            }
         } else {
             totalFailedTransitions.incrementAndGet();
             if (outcome.blockedDebug != null) {
@@ -606,6 +648,19 @@ public class EntityMigrationStateMachine {
             notifyListeners(entityId, outcome.result.fromState, newState, outcome.result);
         }
         return outcome.result;
+    }
+
+    /**
+     * The automatic ROLLBACK_OWNED -&gt; OWNED step, taken once the listeners have been told of the rollback, so that
+     * the entity is owned again and can migrate again. Does nothing if a listener has already taken it.
+     */
+    private void completeRollback(Object entityId) {
+        if (entityStates.replace(entityId, EntityMigrationState.ROLLBACK_OWNED, EntityMigrationState.OWNED)) {
+            totalTransitions.incrementAndGet();
+            log.debug("Transition: {} ROLLBACK_OWNED -> OWNED", entityId);
+            notifyListeners(entityId, EntityMigrationState.ROLLBACK_OWNED, EntityMigrationState.OWNED,
+                            TransitionResult.success(EntityMigrationState.ROLLBACK_OWNED, EntityMigrationState.OWNED));
+        }
     }
 
     /**
@@ -622,8 +677,8 @@ public class EntityMigrationStateMachine {
 
     /**
      * Called when cluster view changes.
-     * Rolls back any MIGRATING_OUT entities to ROLLBACK_OWNED.
-     * Converts MIGRATING_IN entities to GHOST.
+     * Rolls back any MIGRATING_OUT entities to ROLLBACK_OWNED, and from there to OWNED once the listeners have been
+     * told. Converts MIGRATING_IN entities to GHOST.
      *
      * Thread-safe: Uses atomic replaceAll to prevent TOCTOU race conditions
      * where entities change state between snapshot and update.
@@ -661,11 +716,19 @@ public class EntityMigrationStateMachine {
             var entityId = t[0];
             var fromState = (EntityMigrationState) t[1];
             var toState = (EntityMigrationState) t[2];
+            // The migration is over: its deadline must not be inherited by the entity's next one
+            migrationContexts.remove(entityId);
             notifyListeners(entityId, fromState, toState, TransitionResult.success(fromState, toState));
         }
 
         // Notify listeners once with aggregate counts (Phase 7D Day 1)
         notifyViewChangeRollback(rolledBackCount.get(), ghostCount.get());
+
+        for (var t : transitions) {
+            if (t[2] == EntityMigrationState.ROLLBACK_OWNED) {
+                completeRollback(t[0]);
+            }
+        }
     }
 
     /**
@@ -968,8 +1031,8 @@ public class EntityMigrationStateMachine {
     /**
      * Process timed-out entities by triggering appropriate rollback (Phase 7D.1 Part 2, Luciferase-tmub).
      *
-     * Timeout handling:
-     * - MIGRATING_OUT state -> transition to ROLLBACK_OWNED
+     * Timeout handling ({@link #rollbackTimedOut}):
+     * - MIGRATING_OUT state -> transition to ROLLBACK_OWNED, then OWNED
      * - MIGRATING_IN state -> transition to GHOST
      * <p>
      * Synchronization: Uses StampedLock write lock for exclusive access during timeout processing.
@@ -997,42 +1060,18 @@ public class EntityMigrationStateMachine {
         int rolledBack = 0;
 
         for (var entityId : timedOut) {
-            var state = entityStates.get(entityId);
-
-            if (state == null) {
-                log.warn("Entity {} timeout check found entity in timeouts but not in states", entityId);
-                continue;
-            }
-
             try {
                 // Capture context before transition (it gets cleared during transition)
                 var context = getMigrationContext(entityId);
                 var elapsedMs = context != null ? context.elapsedTimeMs(currentTimeMs) : -1;
 
-                if (state == EntityMigrationState.MIGRATING_OUT) {
-                    // Rolling out timed out - revert to ROLLBACK_OWNED
-                    var result = transition(entityId, EntityMigrationState.ROLLBACK_OWNED);
-                    if (result.success) {
-                        rolledBack++;
-                        totalTimeoutRollbacks.incrementAndGet();
-                        log.info("Timeout rollback: {} from MIGRATING_OUT ({}ms elapsed)",
-                                entityId, elapsedMs);
-                    } else {
-                        log.warn("Failed to rollback {} from MIGRATING_OUT: {}",
-                                entityId, result.reason);
-                    }
-                } else if (state == EntityMigrationState.MIGRATING_IN) {
-                    // Rolling in timed out - revert to GHOST
-                    var result = transition(entityId, EntityMigrationState.GHOST);
-                    if (result.success) {
-                        rolledBack++;
-                        totalTimeoutRollbacks.incrementAndGet();
-                        log.info("Timeout rollback: {} from MIGRATING_IN to GHOST ({}ms elapsed)",
-                                entityId, elapsedMs);
-                    } else {
-                        log.warn("Failed to rollback {} from MIGRATING_IN: {}",
-                                entityId, result.reason);
-                    }
+                var result = rollbackTimedOut(entityId);
+                if (result.success) {
+                    rolledBack++;
+                    log.info("Timeout rollback: {} from {} to {} ({}ms elapsed)",
+                             entityId, result.fromState, result.toState, elapsedMs);
+                } else {
+                    log.warn("Failed to rollback {}: {}", entityId, result.reason);
                 }
             } catch (Exception e) {
                 log.error("Error processing timeout for entity {}", entityId, e);

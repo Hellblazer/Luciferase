@@ -101,8 +101,8 @@ class EntityMigrationTimeoutIntegrationTest {
         // And: Process timeout triggers rollback
         int rolledBack = fsm.processTimeouts(startTimeMs + 2000L);
         assertEquals(1, rolledBack, "Should rollback 1 entity");
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId),
-                    "Should transition to ROLLBACK_OWNED after timeout");
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId),
+                    "Should roll back to OWNED after timeout");
     }
 
     @Test
@@ -213,7 +213,7 @@ class EntityMigrationTimeoutIntegrationTest {
         // And: Process timeout immediately rolls back
         int rolledBack = fsm.processTimeouts(context.startTimeMs + 1L);
         assertEquals(1, rolledBack, "Should rollback immediately");
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId));
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId));
     }
 
     @Test
@@ -449,10 +449,10 @@ class EntityMigrationTimeoutIntegrationTest {
         var context = fsm.getMigrationContext(entityId);
         fsm.processTimeouts(context.startTimeMs + 600L);
 
-        // Then: All 3 listeners received both transitions
-        assertEquals(2, listener1Calls.get(), "Listener 1 should receive 2 transitions");
-        assertEquals(2, listener2Calls.get(), "Listener 2 should receive 2 transitions");
-        assertEquals(2, listener3Calls.get(), "Listener 3 should receive 2 transitions");
+        // Then: All 3 listeners received the three transitions
+        assertEquals(3, listener1Calls.get(), "Listener 1 should receive 3 transitions");
+        assertEquals(3, listener2Calls.get(), "Listener 2 should receive 3 transitions");
+        assertEquals(3, listener3Calls.get(), "Listener 3 should receive 3 transitions");
     }
 
     // ========================================================================
