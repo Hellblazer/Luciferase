@@ -488,8 +488,8 @@ with no answer from the receiver.
   Removal by Fireflies does not bring the times back; in no run did they return
   before CHOAM had reconfigured to a committee without the dead member (E2
   under "Established in phase 1"). Phase 3 waits for the Delos release under
-  "Prerequisites", A3 is measured again on it, and the removal runs described
-  there have to pass (owner, 2026-12-24).
+  "Prerequisites", A3 is measured again on it, and all 12 removal runs
+  described there have to pass (owner, 2026-12-24).
 - [ ] **A4**: A restarted node can rejoin and gets the whole decided state.
   Status: Fails on Delos 0.5.1 (A4 under "Established in phase 1"). Method:
   Spike with a checkpoint and an identity read from disk (phase 1). Phase 3
@@ -1619,8 +1619,9 @@ at the target, and both nodes run the entity for a moment.
 - **Risk**: a dying member stalls all transfers for seconds at the moment when
   the cluster is under stress. **Mitigation**: phase 3 waits for the Delos
   release under "Prerequisites", A3 is measured again on it, and phase 3 does
-  not start until the removal runs there pass. Phase 1 traced the seconds to
-  Ethereal's gossip retry (E2), whose fix is on Delos PR 125, not released.
+  not start until the gate there passes, all 12 removal runs (see
+  "Prerequisites"). Phase 1 traced the seconds to Ethereal's gossip retry (E2),
+  whose fix is on Delos PR 125, not released.
 - **Risk**: an executor that differs between nodes splits the map silently.
   **Mitigation**: the rules read no outside state; the map writes a digest that
   tests compare; the executor catches its own exceptions, and the node then
@@ -1665,7 +1666,8 @@ Every phase lands in classes that exist, apart from the new pieces named under
 in the test tree. All removals happen in phase 3. Phases 0 to 3 do not need the
 wiring in `NodeBootstrap`. Phases 1 and 2 do not depend on each other. Phase 3
 needs both, the owner's reading of phase 1's results, and the Delos release
-under "Prerequisites", with the removal runs listed there passing on it.
+under "Prerequisites", with the gate stated there, 12 removal runs, passed on
+it.
 
 ### Prerequisites
 
@@ -1676,20 +1678,23 @@ under "Prerequisites", with the removal runs listed there passing on it.
 - [ ] Before phase 3: a Delos release that contains Delos PRs 124, 125 and 119
   and the restart fix (a cluster that stopped completely resumes its log, D5),
   and A3 measured again on it (owner, 2026-12-24).
-- [ ] Before phase 3: on that release, removal runs of five and of seven
-  members at default epoch length show, within 60 seconds of Fireflies removing
-  the stopped member, five transactions in a row each decided within three
-  times the run's 95th percentile from before the stop (owner, 2026-12-24:
-  "gate"). The runs are those of the phase 1 test,
-  `E2SilentMemberTest.recoveryAfterAMemberIsRemoved` on the branch named under
-  "Established in phase 1" (at `5cc0ce43`), and the figures are the test's own.
-  In it a member of the committee is stopped. It runs 5 and 7 members at unit
-  timeouts of 1 and 5 seconds, three runs each, 12 in all, and its limit is
-  three times the 95th percentile before the stop, or 1 second if that is
-  longer. The test asserts nothing about recovery; the result is the `normal=`
-  field of its output (`target/choam-measurements/e2-removal.txt`). The
-  decision does not say how many runs have to pass. A run that was already slow
-  before the stop can pass (E2).
+- [ ] Before phase 3: on that release, the gate on the removal runs passes
+  (owner, 2026-12-24: "gate", and "yes" to these criteria). The runs are those
+  of the phase 1 test, `E2SilentMemberTest.recoveryAfterAMemberIsRemoved` on
+  the branch named under "Established in phase 1" (at `5cc0ce43`). In each a
+  member of the committee is stopped. All 12 runs must pass: 5 and 7 members,
+  unit timeouts of 1 and 5 seconds, three runs each, at default epoch length. A
+  run passes when, within 60 seconds of Fireflies removing the stopped member,
+  five transactions in a row are each decided within the limit, which is three
+  times the run's 95th percentile from before the stop and never under 1
+  second. A run whose 95th percentile from before the stop is already over 2
+  seconds is void and is repeated. The 2 seconds is provisional until phase 1
+  is rerun on that release, and changing it then goes back to the owner. As the
+  test is today it computes that limit, voids no run and asserts nothing about
+  recovery; the result is the `normal=` field of its output
+  (`target/choam-measurements/e2-removal.txt`), and a run that was already slow
+  before the stop can pass (E2). The test is to assert these criteria itself
+  before the gate is run. That work is owed with phase 1's pull request.
 - [ ] Before phase 3: on that release, a cluster that has stopped completely is
   shown to resume its log from the block stores its nodes kept.
 - [ ] Before phase 3 builds its bootstrap: decided how a node learns that it
@@ -1749,7 +1754,9 @@ a node that rejoins without the whole decided state cannot be restarted safely,
 and the path is not built until Delos is repaired or the restart is designed
 again. For the two failures of a joining node that A4 names, it waits for a
 Delos release. For A3 it waits for the release under "Prerequisites" and for
-the removal runs on it.
+the gate on it, all 12 removal runs. Phase 1's test is to assert the gate's
+criteria itself before the gate is run; that work is owed with phase 1's pull
+request.
 
 ### Phase 2: The ownership map
 
@@ -2411,8 +2418,18 @@ owner' means".
 ### The gate on phase 3
 
 Asked whether to gate phase 3 on phase 1's back-to-normal test passing on the
-new Delos release, or to measure and record only, he said "gate".
-"Prerequisites" states the runs that have to pass.
+new Delos release, or to measure and record only, he said "gate". Asked then
+"may the phase 3 gate be tightened to all 12 runs passing, with a run whose
+pre-stop p95 is already over 2 s void and repeated?", he answered "yes". The
+criteria listed with the question were: all 12 runs must pass (5 and 7 members,
+unit timeouts of 1 s and 5 s, three runs each); the limit stays what the test
+computes, three times the pre-stop p95 and never under 1 s; a run whose
+pre-stop p95 is already over 2 s is void and repeated. (p95 is the 95th
+percentile of the decision times.) He said yes to the session's recommendation,
+which was to adopt them with the 2 s figure provisional until phase 1 is rerun
+on the new Delos release. The figure is a review's proposal and was not
+measured as a threshold. Changing it after the rerun changes criteria declared
+in advance and goes back to him.
 
 ### Who mints an entity identifier
 
@@ -2463,19 +2480,12 @@ listed questions in order, and this was the first.
 
 ## Open questions for the owner
 
-Both are unanswered. In them "I" is the session and "you" is the owner.
+One question is unanswered.
 
-1. "The phase 3 gate can be passed by a run that shows nothing. May it require
-that all 12 runs pass (5 and 7 members, unit timeouts 1 s and 5 s, three each),
-with the limit at three times the pre-stop p95 and never under 1 s, and that a
-run whose pre-stop p95 is already over 2 s is void and repeated?" Recommended:
-yes. The 2 seconds is a proposal and was not measured as a threshold. (p95 is
-the 95th percentile of the decision times.)
-
-2. "A node that stops cannot know whether the others are still running. Should
-the deployment tell each node at start whether it forms a new world, joins
-(empty block store) or resumes a stopped one (kept store)?" Recommended: yes,
-decided before phase 3 builds its bootstrap.
+"A node that stops cannot know whether the others are still running. Should the
+deployment tell each node at start whether it forms a new world, joins (empty
+block store) or resumes a stopped one (kept store)?" Recommended: yes, decided
+before phase 3 builds its bootstrap.
 
 ## Finalization Gate
 
@@ -2558,10 +2568,11 @@ waits for. For A3 the owner decided on 2026-12-24 that phase 3 waits for a
 Delos release that contains Delos PRs 124, 125 and 119, and the restart fix
 that he had already put in that release, and that A3 is measured again on that
 release before phase 3 starts. He also made phase 1's back-to-normal test a
-gate on phase 3 ("gate"); "Prerequisites" states what has to pass. What follows
-if it does not pass, beyond that phase 3 does not start, is not decided. For A2
-phase 1 supplies the length of the pause, and phase 3 the picture. A5 limits
-the claims and is not tested.
+gate on phase 3 ("gate") and said "yes" to its criteria, among them that all 12
+runs pass; "Prerequisites" states them. What follows if it does not pass,
+beyond that phase 3 does not start, is not decided. For A2 phase 1 supplies the
+length of the pause, and phase 3 the picture. A5 limits the claims and is not
+tested.
 
 #### API Verification
 
@@ -2642,9 +2653,10 @@ be cut: D7 puts drift outside every phase.
 - 2026-12-24: Amended after acceptance to match phase 2 as reviewed (PR 454, `Luciferase-ut59r`) and the owner's four decisions of 2026-12-23 ("go with your recommendations on the four phase 2 decisions"): the snapshot's content, its kind and the 4096-byte limit; the empty batch for a waiting tombstone; the accepted limit for a repeated identifier after its tombstone is dropped; a move to itself for an entity held in a bubble placed elsewhere. Also stated, with the owner's decisions of 2026-12-24: a live node whose run is closed stops running its entities until its new run is open, and proposes its unapplied moves and removals again ("alternative is correct", "propose them again, as the RDR said"; built by PR 463); a node whose run is not open refuses every removal (owner, 2026-12-24: "refuse"); a removal asked for at the undecided limit is held and its entity stays frozen (accepted as built); a reassignment leaves out an entity whose bubble returns to the lost node after the first batch (accepted as built); the run rule goes by the bubble that holds the entity (accepted as built).
 - 2026-12-24: Amended to match PR 463 (`Luciferase-ut59r`, merged `8d30c2dc`) and phase 1's measurements. From PR 463 and its confirmation: a node whose run is not open refuses every removal (owner, 2026-12-24: "refuse"); the run rule, I2, I6, the tick, applying, checkpoint restore and "Failures" say what was reviewed. From phase 1: results for E1 to E6 and A4; A3 does not hold; A4 fails on Delos 0.5.1; the cause of the slow decisions with a stopped member, fixed on Delos PR 125 and not released; the licences under "New Dependencies"; and clusters of at least five members (owner, 2026-12-24: "run at five or more, Fireflies change as its own work").
 - 2026-12-24: Two decisions of the owner after phase 1 (`Luciferase-ut59r`). Phase 3 waits for a Delos release with Delos PRs 124, 125 and 119 and the restart fix, and A3 is measured again on it ("yes" to "require Delos 124, 125 and 119 in the release phase 3 waits for, and re-measure the assumption on it?"). Tests may start four members and runnable examples start five ("yes" to "tests may start four members, examples start five?"). Also stated, as a limit and not a decision: five members tolerates the loss of one.
-- 2026-12-24: Amended for the gate of phase 3 on the removal runs; identifiers
-  minted by the node as version 7 UUIDs (PR 468), superseding the generator of
-  D18 and choice 6; the block store kept after a full stop; what a node's
-  outbox gives up once a map entry changes (PR 466); the owner's yes to that
-  store once told that an entity no applied move has recorded is lost; and two
-  open questions for him.
+- 2026-12-24: Amended for the gate of phase 3 on the removal runs and its
+  criteria (owner: "yes"; all 12 runs, the 2-second void rule provisional);
+  identifiers minted by the node as version 7 UUIDs (PR 468), superseding the
+  generator of D18 and choice 6; the block store kept after a full stop; what a
+  node's outbox gives up once a map entry changes (PR 466); the owner's yes to
+  that store once told that an entity no applied move has recorded is lost; and
+  one open question for him.
