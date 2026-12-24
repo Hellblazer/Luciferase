@@ -78,7 +78,7 @@ class RunRuleTest {
     @Test
     void anUndecidedMoveOrRemovalAtTheCurrentVersionFreezes() {
         var world = World.open();
-        world.a().create("moves", cell(1));
+        world.a().createPastTheMinter("moves", cell(1));
         world.a().cross("moves", BUBBLE_B);
         world.a().tick();
         assertEquals(UNDECIDED, ask(world, world.a(), "moves", true, 1));
@@ -93,7 +93,7 @@ class RunRuleTest {
     @Test
     void anAppliedBatchFreezesNothingEvenIfItsMoveWasSkipped() {
         var world = World.open();
-        world.a().create("e", cell(1));
+        world.a().createPastTheMinter("e", cell(1));
         world.a().cross("e", BUBBLE_B);
         world.a().tick();
         var batch = world.only(A).batch;

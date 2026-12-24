@@ -22,7 +22,7 @@ class ReassignmentTest {
     private static World lostB() {
         var world = World.open();
         for (int i = 0; i < 6; i++) {
-            world.a().create("e" + i, cell(1));
+            world.a().createPastTheMinter("e" + i, cell(1));
             world.a().cross("e" + i, BUBBLE_B);
         }
         world.settle();
@@ -169,13 +169,13 @@ class ReassignmentTest {
     void anEntityOnABubbleThatReachesTheLostNodeAfterTheFirstBatchIsLeftOut() {
         var world = World.open();
         for (int i = 0; i < 6; i++) {
-            world.a().create("e" + i, cell(1));
+            world.a().createPastTheMinter("e" + i, cell(1));
             world.a().cross("e" + i, BUBBLE_B);
         }
         world.settle();
         // B also owns an entity of a bubble that is on another node when the command starts.
         place(world, BUBBLE_A, A, B, 301);
-        world.c().create("stray", cell(3));
+        world.c().createPastTheMinter("stray", cell(3));
         world.c().cross("stray", BUBBLE_A);
         world.settle();
         world.b().crash();

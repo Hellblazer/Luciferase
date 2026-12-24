@@ -33,6 +33,10 @@ final class World {
     final Map<Digest, TestNode>    nodes = new LinkedHashMap<>();
     final Map<Digest, String>      names = new HashMap<>();
     private final Random           runs;
+    /** Where every node's minter draws from: apart from {@link #runs}, so that runs do not move with creations. */
+    private final Random           identifiers;
+    /** Every identifier that a minter has given, over all nodes and incarnations. */
+    final Set<String>              minted = new HashSet<>();
     long                           tick;
     /** Off while a search replays steps whose invariants it has already checked on the way to the same state. */
     boolean                        checking = true;
@@ -119,10 +123,18 @@ final class World {
 
     private World(long seed) {
         this.runs = new Random(seed);
+        this.identifiers = new Random(~seed);
     }
 
     long freshRun() {
         return runs.nextLong();
+    }
+
+    /** The next UUID of the minters; one they have given twice fails the test. */
+    UUID freshUuid() {
+        var uuid = new UUID(identifiers.nextLong(), identifiers.nextLong());
+        assertTrue(minted.add(uuid.toString()), () -> "minted twice: " + uuid);
+        return uuid;
     }
 
     String name(Digest node) {
@@ -521,11 +533,20 @@ final class World {
     }
 
     /** Creates an entity on A and moves it to {@code to}, applied everywhere. */
+    /** The same for an identifier of the test's choice, past the minter ({@link TestNode#createPastTheMinter}). */
     void moveToB(String entityId) {
-        a().create(entityId, cell(1));
+        a().createPastTheMinter(entityId, cell(1));
         a().cross(entityId, BUBBLE_B);
         settle();
         assertEquals(List.of(b()), runners(entityId));
+    }
+
+    String moveToB() {
+        var entityId = a().create(cell(1));
+        a().cross(entityId, BUBBLE_B);
+        settle();
+        assertEquals(List.of(b()), runners(entityId));
+        return entityId;
     }
 
     /** The entity's owner in {@code node}'s map, or null. */

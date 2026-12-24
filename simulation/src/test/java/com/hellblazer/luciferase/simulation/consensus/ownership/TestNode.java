@@ -31,7 +31,10 @@ final class TestNode implements OwnershipLog.Subscriber {
     OwnershipMaps                  maps     = new OwnershipMaps();
     Outbox                         outbox;
     final TreeMap<String, Resident> store   = new TreeMap<>();
-    final Set<String>              created  = new TreeSet<>();
+    /** The minter of this incarnation, and the entities it created: a restarted node has new ones. */
+    private Minter                 minter;
+    private CreatedEntities        creations;
+    Set<String>                    created;
     final Set<String>              rejected = new TreeSet<>();
     final List<String>             reports  = new ArrayList<>();
     final Set<BatchId>             ended    = new LinkedHashSet<>();
@@ -84,7 +87,33 @@ final class TestNode implements OwnershipLog.Subscriber {
         this.log = world.log.port(self);
         this.outbox = Outbox.start(world.freshRun());
         this.nextRun = world.freshRun();
+        startCreating();
         log.subscribe(this);
+    }
+
+    private void startCreating() {
+        minter = new Minter();
+        creations = new CreatedEntities(minter);
+        created = creations.ids();
+    }
+
+    /**
+     * The node's minter: random UUIDs from the world's seeded source, which a restart does not rewind. It is also the
+     * back door for a test of what happens to a caller that breaks the minting rule: an identifier it is told to repeat.
+     */
+    private final class Minter implements EntityIdMinter {
+        private final EntityIdMinter random = new RandomEntityIdMinter(world::freshUuid);
+        private       String         repeat;
+
+        @Override
+        public String mint() {
+            if (repeat == null) {
+                return random.mint();
+            }
+            var id = repeat;
+            repeat = null;
+            return id;
+        }
     }
 
     /** The process stops: everything in memory is gone. */
@@ -92,7 +121,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         alive = false;
         maps = new OwnershipMaps();
         store.clear();
-        created.clear();
+        startCreating();
         rejected.clear();
         ended.clear();
         crossing.clear();
@@ -169,17 +198,37 @@ final class TestNode implements OwnershipLog.Subscriber {
                                null);
     }
 
-    void create(String entityId, TetreeKey<?> cell) {
-        create(entityId, cell, state(entityId.hashCode() & 0xff));
+    /** A new entity, under the identifier this node mints for it. */
+    String create(TetreeKey<?> cell) {
+        return created(creations.create(maps), cell, null);
     }
 
-    void create(String entityId, TetreeKey<?> cell, EntityState state) {
-        if (maps.ownership().creator(entityId).isPresent()) {
-            throw new IllegalStateException("the identifier is in the map: " + entityId);
+    String create(TetreeKey<?> cell, EntityState state) {
+        return created(creations.create(maps), cell, state);
+    }
+
+    /**
+     * A caller that breaks the minting rule: an entity under an identifier of the test's choice, which another node, or
+     * this one earlier, may have used. The model has no public way to do this; the test's minter is made to repeat.
+     */
+    void createPastTheMinter(String entityId, TetreeKey<?> cell) {
+        createPastTheMinter(entityId, cell, null);
+    }
+
+    void createPastTheMinter(String entityId, TetreeKey<?> cell, EntityState state) {
+        creations.forget(entityId);
+        minter.repeat = entityId;
+        try {
+            created(creations.create(maps), cell, state);
+        } finally {
+            minter.repeat = null;
         }
-        created.add(entityId);
+    }
+
+    private String created(String entityId, TetreeKey<?> cell, EntityState state) {
         world.created(entityId, self);
-        store.put(entityId, new Resident(cell, state));
+        store.put(entityId, new Resident(cell, state == null ? state(entityId.hashCode() & 0xff) : state));
+        return entityId;
     }
 
     /** The node holds the entity in {@code cell} now: it walked there between two of the node's own bubbles. */
@@ -200,7 +249,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         boolean runs = running().contains(entityId);
         if (runs && maps.ownership().creator(entityId).isEmpty()) {
             store.remove(entityId);
-            created.remove(entityId);
+            creations.forget(entityId);
             return;
         }
         if (runs) {
