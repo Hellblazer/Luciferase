@@ -25,6 +25,9 @@ final class World {
     static final Digest C = digest("C");
     static final Digest P = digest("P");
 
+    /** The wall-clock time, in milliseconds, of tick 0. */
+    private static final long EPOCH = 1_800_000_000_000L;
+
     static final UUID BUBBLE_A = new UUID(0, 1);
     static final UUID BUBBLE_B = new UUID(0, 2);
     static final UUID BUBBLE_C = new UUID(0, 3);
@@ -33,6 +36,10 @@ final class World {
     final Map<Digest, TestNode>    nodes = new LinkedHashMap<>();
     final Map<Digest, String>      names = new HashMap<>();
     private final Random           runs;
+    /** What every node's minter draws from: apart from {@link #runs}, so that runs do not move with creations. */
+    private final Random           identifiers;
+    /** Every identifier that a minter has given, over all nodes and incarnations. */
+    final Set<String>              minted = new HashSet<>();
     long                           tick;
     /** Off while a search replays steps whose invariants it has already checked on the way to the same state. */
     boolean                        checking = true;
@@ -119,10 +126,24 @@ final class World {
 
     private World(long seed) {
         this.runs = new Random(seed);
+        this.identifiers = new Random(~seed);
     }
 
     long freshRun() {
         return runs.nextLong();
+    }
+
+    /**
+     * A minter for one incarnation of a node: the production one, on the world's ticks and the seeded source, which a
+     * restart does not rewind. An identifier that the world's minters have given twice fails the test.
+     */
+    EntityIdMinter minter() {
+        var production = new RandomEntityIdMinter(() -> EPOCH + tick, identifiers);
+        return () -> {
+            var id = production.mint();
+            assertTrue(minted.add(id), () -> "minted twice: " + id);
+            return id;
+        };
     }
 
     String name(Digest node) {
@@ -481,7 +502,7 @@ final class World {
             if (!node.alive || node.failure != null || !open(node) || map.isPadding(node.self)) {
                 continue;
             }
-            for (var id : node.created) {
+            for (var id : node.creations.snapshot().ids()) {
                 if (shown.containsKey(id) || ended.getOrDefault(id, Set.of()).contains(node.self) || run.contains(id)) {
                     continue;
                 }
@@ -520,12 +541,24 @@ final class World {
         }
     }
 
-    /** Creates an entity on A and moves it to {@code to}, applied everywhere. */
+    /**
+     * Creates an entity on A under an identifier of the test's choice, past the minter
+     * ({@link TestNode#createPastTheMinter}), and moves it to B, applied everywhere.
+     */
     void moveToB(String entityId) {
-        a().create(entityId, cell(1));
+        a().createPastTheMinter(entityId, cell(1));
         a().cross(entityId, BUBBLE_B);
         settle();
         assertEquals(List.of(b()), runners(entityId));
+    }
+
+    /** The same under the identifier that A mints. */
+    String moveToB() {
+        var entityId = a().create(cell(1));
+        a().cross(entityId, BUBBLE_B);
+        settle();
+        assertEquals(List.of(b()), runners(entityId));
+        return entityId;
     }
 
     /** The entity's owner in {@code node}'s map, or null. */

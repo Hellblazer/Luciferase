@@ -20,9 +20,10 @@ import java.util.stream.Stream;
  * What a node has submitted or still has to submit. It is the node's own and is lost when the node stops; the two maps
  * are the log's. Immutable: {@link SubmitRule} returns the next one. Two are equal when their parts are.
  * <p>
- * A move or removal is taken up for one entity as the map then has it. An identifier may be used again once its
- * tombstone is dropped, and the next entity of it can have the same version and owner, so an item names what it was
- * taken up for only for as long as the map's entry for the identifier stands. The outbox is told when an entry changes:
+ * A move or removal is taken up for one entity as the map then has it. A node is to mint its identifiers and use each
+ * once ({@link CreatedEntities}); a node that breaks that rule can use one again once its tombstone is dropped, and the
+ * next entity of it can have the same version and owner. So an item names what it was taken up for only for as long as
+ * the map's entry for the identifier stands. The outbox is told when an entry changes:
  * by the effects of each applied batch ({@link #report}) and, where a checkpoint delivers none, by the maps before and
  * after it ({@link #restored}). From then on the item is overtaken. One that is held is given up at once. One in an
  * undecided batch is marked: the batch is still submitted until it is decided, but the item is not taken out of it to
