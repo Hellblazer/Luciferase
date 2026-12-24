@@ -27,6 +27,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 
@@ -103,6 +107,9 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
                                          ViolationExchange<Key> exchange, long timeoutMillis, Clock clock) {
         Objects.requireNonNull(exchange, "exchange cannot be null");
         this.clock = Objects.requireNonNull(clock, "clock cannot be null");
+        if (timeoutMillis <= 0) {
+            throw new IllegalArgumentException("timeoutMillis must be positive: " + timeoutMillis);
+        }
 
         this.myRank = myRank;
         this.exchange = exchange;
@@ -170,7 +177,7 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
                         log.debug("Retry attempt {} for exchange with partner {}", attempt, partner);
                     }
 
-                    var responseBatch = exchange.exchangeViolations(batch);
+                    var responseBatch = exchangeWithin(batch);
 
                     // A null response signals a skipped exchange (no connection); fall through to the
                     // empty-batch fallback without counting it as a success (graceful degradation).
@@ -206,6 +213,12 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
                     log.debug("Transient failure on exchange with partner {}: {}, will retry",
                              partner, e.getMessage());
 
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    log.warn("Interrupted during exchange with partner {}", partner);
+                    failedExchanges.incrementAndGet();
+                    break;
+
                 } catch (Exception e) {
                     log.error("Unexpected error exchanging with partner {}: {}",
                              partner, e.getMessage(), e);
@@ -217,6 +230,28 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
             // Return empty batch on failure - aggregation continues with partial results
             return new ViolationBatch<>(partner, myRank, batch.roundNumber(), List.of(), clock.currentTimeMillis());
         };
+    }
+
+    /**
+     * One call of the exchange port, bounded by {@code timeoutMillis}. The port blocks and its partner may never
+     * answer, so the call runs on a thread of its own, which is interrupted when the caller stops waiting.
+     */
+    private ViolationBatch<Key> exchangeWithin(ViolationBatch<Key> batch)
+    throws BalanceExchangeException, InterruptedException, ExecutionException {
+        var call = new FutureTask<ViolationBatch<Key>>(() -> exchange.exchangeViolations(batch));
+        Thread.ofVirtual().name("violation-exchange-" + myRank).start(call);
+        try {
+            return call.get(timeoutMillis, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            throw new BalanceExchangeException("No answer within " + timeoutMillis + "ms", e, false, true);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof BalanceExchangeException cause) {
+                throw cause;
+            }
+            throw e;
+        } finally {
+            call.cancel(true); // no effect on a call that has returned
+        }
     }
 
     /**
