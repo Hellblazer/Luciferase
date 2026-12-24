@@ -16,7 +16,6 @@
  */
 package com.hellblazer.luciferase.esvo.gpu;
 
-import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
@@ -144,7 +143,7 @@ class DynamicKernelSelectionTest {
      */
     @Test
     @DisplayName("Kernel arguments correctly set for both single-ray and batch kernels")
-    void testKernelArgumentSetup() {
+    void testKernelArgumentSetup() throws Exception {
         // Initialize renderer
         renderer.initialize();
 
@@ -163,8 +162,19 @@ class DynamicKernelSelectionTest {
         assertTrue(renderer.isBatchKernelAvailable(),
                   "Batch kernel should be available");
 
-        assertNotNull(testDAG, "Test DAG should be created");
-        assertTrue(testDAG.nodeCount() > 0, "Test DAG should have nodes");
+        EightVoxels.assertDrawn(renderer);
+
+        // the kernel choice is made from the coherence of the rays every few frames: pin the batch kernel for a frame
+        set("useBatchKernel", true);
+        set("currentRaysPerItem", 8);
+        set("coherenceSampleInterval", Integer.MAX_VALUE);
+        EightVoxels.assertDrawn(renderer);
+    }
+
+    private void set(String name, Object value) throws ReflectiveOperationException {
+        var field = DAGOpenCLRenderer.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(renderer, value);
     }
 
     /**
@@ -283,23 +293,7 @@ class DynamicKernelSelectionTest {
     // ==================== Helper Methods ====================
 
     private ESVOOctreeData buildTestOctree() {
-        var octree = new ESVOOctreeData(16);
-
-        var root = new ESVONodeUnified();
-        root.setValid(true);
-        root.setChildMask(0xFF);  // All 8 children present
-        root.setChildPtr(1);
-        octree.setNode(0, root);
-
-        // Add 8 leaf nodes
-        for (int i = 0; i < 8; i++) {
-            var leaf = new ESVONodeUnified();
-            leaf.setValid(true);
-            leaf.setChildMask(0);   // No children (leaf node)
-            octree.setNode(1 + i, leaf);
-        }
-
-        return octree;
+        return EightVoxels.tree();
     }
 
     private DAGOctreeData buildTestDAG(ESVOOctreeData octree) {

@@ -16,7 +16,6 @@
  */
 package com.hellblazer.luciferase.esvo.gpu;
 
-import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
@@ -98,16 +97,14 @@ class DAGOpenCLRendererTest {
 
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
     @Test
-    @DisplayName("Upload DAG data to GPU buffers")
-    void testUploadDAGDataToGPU() {
+    @DisplayName("Uploaded DAG buffers are drawn by the kernel")
+    void testUploadDAGDataToGPU() throws Exception {
         // Luciferase-7f77k: uploadDataBuffers allocates CL buffers, so the renderer must be
         // initialized first (the prior version called it on an uninitialized renderer and failed
         // with "OpenCL context not initialized"). GPU-gated: needs a real OpenCL context.
         renderer.initialize();
-        assertDoesNotThrow(() -> {
-            renderer.uploadDataBuffers(testDAG);
-            // Verify upload succeeded (no exception means success)
-        });
+        renderer.uploadData(testDAG);
+        EightVoxels.assertDrawn(renderer);
     }
 
     // Luciferase-7f77k: removed the former testRejectNonDAGData. It was misconceived (it wrapped a
@@ -352,21 +349,6 @@ class DAGOpenCLRendererTest {
     // ==================== Helper Methods ====================
 
     private ESVOOctreeData createTestOctree() {
-        var octree = new ESVOOctreeData(1024);
-
-        var root = new ESVONodeUnified();
-        root.setValid(true);
-        root.setChildMask(0xFF);
-        root.setChildPtr(1);
-        octree.setNode(0, root);
-
-        for (int i = 0; i < 8; i++) {
-            var leaf = new ESVONodeUnified();
-            leaf.setValid(true);
-            leaf.setChildMask(0);
-            octree.setNode(1 + i, leaf);
-        }
-
-        return octree;
+        return EightVoxels.tree();
     }
 }

@@ -16,11 +16,10 @@
  */
 package com.hellblazer.luciferase.esvo.gpu.vendor;
 
-import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
-import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import com.hellblazer.luciferase.esvo.gpu.DAGOpenCLRenderer;
+import com.hellblazer.luciferase.esvo.gpu.EightVoxels;
 import com.hellblazer.luciferase.esvo.gpu.GPUVendor;
 import com.hellblazer.luciferase.esvo.gpu.GPUVendorDetector;
 import com.hellblazer.luciferase.esvo.gpu.VendorKernelConfig;
@@ -224,17 +223,15 @@ class MultiVendorConsistencyTest {
 
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
     @Test
-    @DisplayName("Ray intersection produces consistent results")
-    void testRayIntersectionConsistency() {
+    @DisplayName("Detected vendor kernel hits what the CPU reader hits")
+    void testRayIntersectionConsistency() throws Exception {
         var detector = GPUVendorDetector.getInstance();
         assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
 
-        assertDoesNotThrow(() -> {
-            renderer.uploadData(testDAG);
-            // Ray intersection should produce consistent results across vendors
-        }, detector.getVendor() + " ray intersection should be consistent");
+        renderer.uploadData(testDAG);
+        EightVoxels.assertDrawn(renderer);
     }
 
     // ==================== Traversal Consistency Tests ====================
@@ -366,27 +363,10 @@ class MultiVendorConsistencyTest {
     // ==================== Helper Methods ====================
 
     /**
-     * Create minimal test DAG for validation (8 nodes, depth 2)
+     * The DAG of a root with eight voxel children
      */
     private DAGOctreeData createMinimalTestDAG() {
-        var octree = new ESVOOctreeData(1024);
-
-        // Root node with 8 children
-        var root = new ESVONodeUnified();
-        root.setValid(true);
-        root.setChildMask(0xFF);
-        root.setChildPtr(1);
-        octree.setNode(0, root);
-
-        // 8 leaf children
-        for (int i = 0; i < 8; i++) {
-            var leaf = new ESVONodeUnified();
-            leaf.setValid(true);
-            leaf.setChildMask(0);
-            octree.setNode(1 + i, leaf);
-        }
-
-        return DAGBuilder.from(octree).build();
+        return DAGBuilder.from(EightVoxels.tree()).build();
     }
 
     /**

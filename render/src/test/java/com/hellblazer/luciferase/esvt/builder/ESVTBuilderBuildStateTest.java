@@ -123,7 +123,9 @@ class ESVTBuilderBuildStateTest {
     /**
      * {@code esvt build --grid 256} of a 2,200-triangle sphere in a 1 GB heap. The build held a triangle list and a map
      * entry for every one of its 1.9 million leaves and allocated a polygon per triangle per leaf, which took the heap
-     * past 1 GB; main's build fits in it. Tagged performance: a resource bound that takes about 15 seconds.
+     * past 1 GB. Assembling then kept several hash maps with an entry per node, about 1 GB live at 2.4 million nodes,
+     * and the build ran out of memory once in 14 runs; the tree is now linked by reference, about 0.5 GB live
+     * (Luciferase-8znoq.71). Tagged performance: a resource bound.
      */
     @Test
     @Tag("performance")
