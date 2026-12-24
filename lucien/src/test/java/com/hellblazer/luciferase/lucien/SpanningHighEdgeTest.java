@@ -101,5 +101,7 @@ class SpanningHighEdgeTest {
         assertSame(inside, Constants.nearestPositionWithCell(inside));
         assertEquals(new Point3f(0, 5, Constants.MAX_COORD),
                      Constants.nearestPositionWithCell(new Point3f(-3, 5, EDGE)));
+        assertEquals(new Point3f(5, 5, Constants.MAX_COORD),
+                     Constants.nearestPositionWithCell(new Point3f(5, 5, EDGE)), "the high edge alone");
     }
 }

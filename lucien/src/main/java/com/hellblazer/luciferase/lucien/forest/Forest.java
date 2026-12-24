@@ -97,6 +97,17 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
 
     /**
+     * The level to file an entity at in {@code target} when it is held in {@code source}: the coarsest it is stored at
+     * there, or the root for an entity in no node, and no deeper than the target goes.
+     */
+    static <K extends SpatialKey<K>, I extends EntityID, C> byte heldLevel(AbstractSpatialIndex<K, I, C> source,
+                                                                          I entityId,
+                                                                          AbstractSpatialIndex<K, I, C> target) {
+        var stored = source.getEntityLocations(entityId).stream().mapToInt(key -> key.getLevel()).min().orElse(0);
+        return (byte) Math.min(stored, target.getMaxDepth());
+    }
+
+    /**
      * Copy an entity into a tree as it is held in {@code source}: content, position, bounds, level and collision shape.
      * The source keeps it, so that a split or a merge that fails has lost nothing.
      */
@@ -105,9 +116,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         var index = target.getSpatialIndex();
         var content = source.getEntity(entityId);
         var bounds = source.getEntityBounds(entityId);
-        // The coarsest level it is stored at, or the root for an entity in no node
-        var stored = source.getEntityLocations(entityId).stream().mapToInt(key -> key.getLevel()).min().orElse(0);
-        var level = (byte) Math.min(stored, index.getMaxDepth());
+        var level = heldLevel(source, entityId, index);
 
         if (source.getEntitySpanCount(entityId) > 1) {
             index.insert(entityId, position, level, content, bounds);

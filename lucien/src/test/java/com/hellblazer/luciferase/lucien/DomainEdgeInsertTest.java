@@ -146,4 +146,17 @@ class DomainEdgeInsertTest {
         assertEquals(1, index.getEntitySpanCount(ids.get(0)));
         assertEquals(1, index.getEntitySpanCount(ids.get(1)));
     }
+
+    /** A pyramid index files a position outside the domain under a reserved cell, and keeps doing so. */
+    @ParameterizedTest
+    @EnumSource(names = { "PYRAMID" })
+    void aPyramidIndexRefusesNoPosition(DomainIndexKind kind) {
+        var index = kind.create(EntitySpanningPolicy.withSpanning());
+
+        index.insert(ID, new Point3f(-1, 5, 5), LEVEL, "a");
+        index.updateEntity(ID, new Point3f(EDGE, 5, 5), LEVEL);
+
+        assertEquals(new Point3f(EDGE, 5, 5), index.getEntityPosition(ID));
+        assertEquals(1, index.getEntitySpanCount(ID));
+    }
 }

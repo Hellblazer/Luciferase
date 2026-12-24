@@ -475,7 +475,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     }
     
     /**
-     * Update an entity's position, potentially migrating it to a different tree. A migration puts the entity into the
+     * Update an entity's position, potentially migrating it to a different tree. Either way the entity is filed at the
+     * coarsest level it was held at, capped at the depth of the tree it ends in. A migration puts the entity into the
      * new tree before it takes it out of the old one, so a tree that does not take it leaves it where it was, and the
      * method throws. It takes the collision shape along and moves shape and bounds by as much as the position, as an
      * update within a tree does. When a change listener of either index fails, the index finishes its write: the method
@@ -524,9 +525,10 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             } else {
                 // Update position within current tree
                 var spatialIndex = currentTree.getSpatialIndex();
+                var level = Forest.heldLevel(spatialIndex, entityId, spatialIndex);
                 var updated = false;
                 try {
-                    spatialIndex.updateEntity(entityId, newPosition, (byte)0);
+                    spatialIndex.updateEntity(entityId, newPosition, level);
                     updated = true;
                 } finally {
                     // Update location tracking, also when the index moved the entity and then threw
@@ -563,13 +565,14 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         }
         var bounds = translate(currentIndex.getEntityBounds(entityId), delta);
         var shape = currentIndex.getCollisionShape(entityId);
+        var level = Forest.heldLevel(currentIndex, entityId, newIndex);
 
         // Into the new tree first: the old one gives the entity up only once the new one holds it. A listener failure of
         // the new tree is held until the move is made, so anything insert itself throws is a write that did not finish
         try (var held = newIndex.getEntityManager().holdListenerFailures()) {
             var inserted = false;
             try {
-                newIndex.insert(entityId, newPosition, (byte)0, content, bounds);
+                newIndex.insert(entityId, newPosition, level, content, bounds);
                 inserted = true;
             } finally {
                 if (!inserted) {
