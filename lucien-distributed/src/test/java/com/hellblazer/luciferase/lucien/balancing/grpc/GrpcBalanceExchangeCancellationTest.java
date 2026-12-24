@@ -55,6 +55,8 @@ class GrpcBalanceExchangeCancellationTest {
         }).build().start();
         client = new BalanceCoordinatorClient(1, discovery(server.getPort()), 10, 100L,
                                               GrpcCredentialFactory.insecureChannel());
+        // Longer than the test waits for the server to see the cancel, so that the cancel it sees is not the deadline's
+        client.setCallTimeout(java.time.Duration.ofSeconds(50));
     }
 
     @AfterEach

@@ -78,6 +78,9 @@ public class GrpcGhostChannel<Key extends SpatialKey<Key>, ID extends EntityID, 
     // flushToTarget drains via poll() (never removing the map entry), so a queueGhost racing a
     // concurrent flush of the same target can never NPE or lose an element (Luciferase-3ko).
     private final Map<Integer, Queue<GhostElement<Key, ID, Content>>> queuedGhosts;
+    // Batches sent because their queue filled, which the next flushToTarget of that rank answers for. A successful one
+    // is forgotten as it completes.
+    private final Map<Integer, Set<CompletableFuture<Void>>> earlyBatches = new ConcurrentHashMap<>();
     private final int batchSize;
 
     /**
@@ -142,7 +145,14 @@ public class GrpcGhostChannel<Key extends SpatialKey<Key>, ID extends EntityID, 
         // not atomic with add(), so the queue may transiently exceed batchSize under concurrent producers
         // -- acceptable for a batched best-effort ghost channel (batchSize is small, ~100 by default).
         if (queue.size() >= batchSize) {
-            flushToTarget(targetRank);
+            var sent = drainAndSend(targetRank);
+            var early = earlyBatches.computeIfAbsent(targetRank, k -> ConcurrentHashMap.newKeySet());
+            early.add(sent);
+            sent.whenComplete((r, t) -> {
+                if (t == null) {
+                    early.remove(sent);
+                }
+            });
         }
     }
 
@@ -152,7 +162,8 @@ public class GrpcGhostChannel<Key extends SpatialKey<Key>, ID extends EntityID, 
      *
      * @param targetRank the rank of the target process
      * @param ghosts the ghost elements to send
-     * @return CompletableFuture that completes when transmission finishes
+     * @return CompletableFuture that completes when transmission finishes, and fails if the batch was not accepted.
+     *         Cancelling it cancels the call
      */
     public CompletableFuture<Void> sendBatch(int targetRank, List<GhostElement<Key, ID, Content>> ghosts) {
         if (targetRank == currentRank || ghosts.isEmpty()) {
@@ -166,19 +177,22 @@ public class GrpcGhostChannel<Key extends SpatialKey<Key>, ID extends EntityID, 
                                  .map(GhostElement::getSpatialKey)
                                  .toList();
 
-        return communicationManager.requestGhostsAsync(targetRank, treeId, ghostType, boundaryKeys)
-            .thenAccept(response -> {
-                if (response != null) {
-                    log.debug("Successfully sent batch of {} ghosts to rank {}",
-                             ghosts.size(), targetRank);
-                } else {
-                    log.warn("Failed to send batch to rank {} - null response", targetRank);
-                }
-            })
-            .exceptionally(e -> {
+        var call = communicationManager.requestGhostsAsync(targetRank, treeId, ghostType, boundaryKeys);
+        var sent = call.thenAccept(response -> {
+            if (response == null) {
+                throw new IllegalStateException(
+                    "rank " + targetRank + " did not accept a batch of " + ghosts.size() + " ghosts");
+            }
+            log.debug("Successfully sent batch of {} ghosts to rank {}", ghosts.size(), targetRank);
+        });
+        sent.whenComplete((r, e) -> {
+            if (sent.isCancelled()) {
+                call.cancel(true);
+            } else if (e != null) {
                 log.error("Error sending batch to rank {}: {}", targetRank, e.getMessage());
-                return null;
-            });
+            }
+        });
+        return sent;
     }
 
     /**
@@ -208,10 +222,32 @@ public class GrpcGhostChannel<Key extends SpatialKey<Key>, ID extends EntityID, 
      * Flush queued ghosts to a specific target process.
      *
      * @param targetRank the rank of the target process
-     * @return CompletableFuture that completes when flush finishes
+     * @return CompletableFuture that completes when the queued ghosts, and any batch sent early because the queue
+     *         filled, have been sent; it fails if one of them was not. Cancelling it cancels the calls still out
      */
     @Override
     public CompletableFuture<Void> flushToTarget(int targetRank) {
+        var batches = new ArrayList<CompletableFuture<Void>>();
+        var early = earlyBatches.get(targetRank);
+        if (early != null) {
+            for (var sent : early) {
+                if (early.remove(sent)) {
+                    batches.add(sent);
+                }
+            }
+        }
+        batches.add(drainAndSend(targetRank));
+
+        var flush = CompletableFuture.allOf(batches.toArray(CompletableFuture<?>[]::new));
+        flush.whenComplete((r, e) -> {
+            if (flush.isCancelled()) {
+                batches.forEach(batch -> batch.cancel(true));
+            }
+        });
+        return flush;
+    }
+
+    private CompletableFuture<Void> drainAndSend(int targetRank) {
         // Drain via poll() instead of remove()-then-read: the entry stays in the map, so a
         // concurrent queueGhost.add() to the same target is never orphaned — it either lands in
         // this batch (polled) or remains for the next flush. ConcurrentLinkedQueue makes the
@@ -269,6 +305,7 @@ public class GrpcGhostChannel<Key extends SpatialKey<Key>, ID extends EntityID, 
     @Override
     public void clear() {
         queuedGhosts.clear();
+        earlyBatches.clear();
         log.debug("Cleared all queued ghosts");
     }
 

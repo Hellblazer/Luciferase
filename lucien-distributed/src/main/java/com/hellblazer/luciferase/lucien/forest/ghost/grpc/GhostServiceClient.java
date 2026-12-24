@@ -37,11 +37,14 @@ import java.util.ArrayList;
 import io.grpc.ChannelCredentials;
 import io.grpc.ManagedChannel;
 import io.grpc.Status;
+import io.grpc.Context;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -52,6 +55,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Client for communicating with remote GhostExchange services using virtual threads.
@@ -69,6 +73,11 @@ import java.util.function.Consumer;
 public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID, Content>
         implements GhostExchange<Key, ID, Content> {
     
+    /** The deadline of a ghost request or sync unless {@link #setRequestTimeout} sets another. */
+    public static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
+    /** The deadline of a statistics request unless {@link #setStatsTimeout} sets another. */
+    public static final Duration DEFAULT_STATS_TIMEOUT = Duration.ofSeconds(10);
+
     private static final Logger log = LoggerFactory.getLogger(GhostServiceClient.class);
     
     // Connection management
@@ -100,6 +109,36 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
 
     // Virtual thread executor for concurrent operations
     private final ExecutorService virtualExecutor;
+
+    // The deadline of each call to a remote process
+    private volatile Duration requestTimeout = DEFAULT_REQUEST_TIMEOUT;
+    private volatile Duration statsTimeout = DEFAULT_STATS_TIMEOUT;
+
+    /**
+     * Sets the deadline of each ghost request and sync.
+     *
+     * @param timeout the deadline, positive
+     */
+    public void setRequestTimeout(Duration timeout) {
+        this.requestTimeout = requirePositive(timeout);
+    }
+
+    /**
+     * Sets the deadline of each statistics request.
+     *
+     * @param timeout the deadline, positive
+     */
+    public void setStatsTimeout(Duration timeout) {
+        this.statsTimeout = requirePositive(timeout);
+    }
+
+    static Duration requirePositive(Duration timeout) {
+        Objects.requireNonNull(timeout, "timeout must not be null");
+        if (timeout.isNegative() || timeout.isZero()) {
+            throw new IllegalArgumentException("timeout must be positive: " + timeout);
+        }
+        return timeout;
+    }
     
     // Statistics
     private final AtomicLong requestCount;
@@ -200,7 +239,8 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
             }
             
             var request = requestBuilder.build();
-            var response = stub.requestGhosts(request);
+            var response = stub.withDeadlineAfter(requestTimeout.toNanos(), TimeUnit.NANOSECONDS)
+                               .requestGhosts(request);
             if (rejectRanks("ghost batch", targetRank, RankBounds.badRank(response, maxRank))) {
                 return null;
             }
@@ -288,12 +328,39 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
      * @param treeId the tree ID to request ghosts for
      * @param ghostType the type of ghosts to request
      * @param boundaryKeys specific boundary keys to request (optional)
-     * @return CompletableFuture with the ghost batch response
+     * @return CompletableFuture with the ghost batch response. Cancelling it cancels the call to the remote process
      */
     public CompletableFuture<GhostBatch> requestGhostsAsync(int targetRank, long treeId,
                                                            com.hellblazer.luciferase.lucien.forest.ghost.GhostType ghostType, List<Key> boundaryKeys) {
-        return CompletableFuture.supplyAsync(() -> 
-            requestGhosts(targetRank, treeId, ghostType, boundaryKeys), virtualExecutor);
+        return cancellable(() -> requestGhosts(targetRank, treeId, ghostType, boundaryKeys));
+    }
+
+    CompletableFuture<SyncResponse> syncGhostsAsync(int targetRank, List<Long> treeIds,
+                                                    com.hellblazer.luciferase.lucien.forest.ghost.GhostType ghostType) {
+        return cancellable(() -> syncGhosts(targetRank, treeIds, ghostType));
+    }
+
+    CompletableFuture<StatsResponse> getRemoteStatsAsync(int targetRank) {
+        return cancellable(() -> getRemoteStats(targetRank));
+    }
+
+    /**
+     * Make a blocking call on a virtual thread, in a gRPC context that cancelling the returned future cancels.
+     * Cancelling a {@link CompletableFuture} alone would leave the call, and its thread, waiting.
+     */
+    private <T> CompletableFuture<T> cancellable(Supplier<T> blockingCall) {
+        var context = Context.current().withCancellation();
+        var response = CompletableFuture.supplyAsync(() -> {
+            var previous = context.attach();
+            try {
+                return blockingCall.get();
+            } finally {
+                context.detach(previous);
+            }
+        }, virtualExecutor);
+        // Also releases the context of a call that completed
+        response.whenComplete((r, t) -> context.cancel(null));
+        return response;
     }
     
     /**
@@ -324,7 +391,8 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
                     .build())
                 .build();
             
-            var response = stub.syncGhosts(request);
+            var response = stub.withDeadlineAfter(requestTimeout.toNanos(), TimeUnit.NANOSECONDS)
+                               .syncGhosts(request);
             if (rejectRanks("sync response", targetRank, RankBounds.badRank(response, maxRank))) {
                 return null;
             }
@@ -463,7 +531,8 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
                 .setRequesterRank(currentRank)
                 .build();
             
-            var response = stub.getGhostStats(request);
+            var response = stub.withDeadlineAfter(statsTimeout.toNanos(), TimeUnit.NANOSECONDS)
+                               .getGhostStats(request);
             if (rejectRanks("stats response", targetRank, RankBounds.badRank(response, maxRank))) {
                 return null;
             }
