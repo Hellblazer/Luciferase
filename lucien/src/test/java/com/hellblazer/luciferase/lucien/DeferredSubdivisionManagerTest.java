@@ -9,6 +9,7 @@ import com.hellblazer.luciferase.lucien.SpatialNodeImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -176,35 +177,23 @@ public class DeferredSubdivisionManagerTest {
     }
 
     @Test
-    void testPriorityBasedProcessing() {
-        // Create manager with priority processing
+    void aFullCandidateSetDropsNothing() {
         manager = new DeferredSubdivisionManager<>(2, true, 0.8);
+        var node = new SpatialNodeImpl<LongEntityID>();
 
-        SpatialNodeImpl<LongEntityID> smallNode = new SpatialNodeImpl<>();
-        SpatialNodeImpl<LongEntityID> mediumNode = new SpatialNodeImpl<>();
-        SpatialNodeImpl<LongEntityID> largeNode = new SpatialNodeImpl<>();
+        manager.deferSubdivision(new MortonKey(1L), node, 5, (byte) 5);
+        assertFalse(manager.isFull());
+        manager.deferSubdivision(new MortonKey(2L), node, 20, (byte) 5);
+        assertTrue(manager.isFull(), "at capacity: the owner processes a batch now");
+        manager.deferSubdivision(new MortonKey(3L), node, 50, (byte) 5);
 
-        // Add entities
-        for (int i = 0; i < 5; i++) {
-            smallNode.addEntity(new LongEntityID(i));
-        }
-        for (int i = 0; i < 20; i++) {
-            mediumNode.addEntity(new LongEntityID(100 + i));
-        }
-        for (int i = 0; i < 50; i++) {
-            largeNode.addEntity(new LongEntityID(200 + i));
-        }
-
-        // Defer subdivisions - should hit limit after 2
-        manager.deferSubdivision(new MortonKey(1L), smallNode, 5, (byte) 5);
-        manager.deferSubdivision(new MortonKey(2L), mediumNode, 20, (byte) 5);
-
-        // This should cause the smallest node to be evicted
-        manager.deferSubdivision(new MortonKey(3L), largeNode, 50, (byte) 5);
-
-        // Small node should have been evicted
-        assertFalse(manager.isDeferred(new MortonKey(1L)));
-        assertTrue(manager.isDeferred(new MortonKey(2L)));
-        assertTrue(manager.isDeferred(new MortonKey(3L)));
+        var processed = new ArrayList<MortonKey>();
+        manager.processAll((key, n, level) -> {
+            processed.add(key);
+            return new DeferredSubdivisionManager.SubdivisionProcessor.Result(false, 0, 0);
+        });
+        // Highest entity count first
+        assertEquals(List.of(new MortonKey(3L), new MortonKey(2L), new MortonKey(1L)), processed);
+        assertFalse(manager.isFull());
     }
 }

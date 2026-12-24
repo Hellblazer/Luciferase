@@ -434,6 +434,11 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
     // ===== SpatialIndex Interface Implementation =====
 
     @Override
+    protected java.util.Collection<MortonKey> nodesMeeting(VolumeBounds box) {
+        return cellsMeeting(box);
+    }
+
+    @Override
     protected NavigableSet<MortonKey> getSpatialIndexRange(VolumeBounds bounds) {
         return getMortonCodeRange(bounds);
     }
@@ -463,9 +468,7 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
 
         var childLevel = (byte) (parentLevel + 1);
 
-        // Get entities to redistribute
-        var parentEntities = new ArrayList<>(parentNode.getEntityIds());
-        if (parentEntities.isEmpty()) {
+        if (parentNode.isEmpty()) {
             return; // Nothing to subdivide
         }
 
@@ -473,7 +476,7 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         var childEntityMap = new HashMap<MortonKey, List<ID>>();
 
         // Determine which child each entity belongs to
-        for (var entityId : parentEntities) {
+        for (var entityId : parentNode.getEntityIds()) {
             var entityPos = entityManager.getEntityPosition(entityId);
             if (entityPos != null) {
                 // Calculate which child this entity belongs to at the finer level
@@ -482,49 +485,51 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
             }
         }
 
-        // Check if subdivision would actually distribute entities. The load-balancing path declines a split that
-        // wouldn't redistribute (all entities in one child octant). The 2:1-balance geometric path (forceGeometric)
-        // proceeds anyway: it must create the finer child cell so the boundary is one level finer, even though the
-        // entities just move down one level into a single child (Luciferase-7gnh2).
-        if (childEntityMap.size() == 1 && !forceGeometric) {
-            // The insert path uses this record to avoid asking again until the count doubles or another child appears
-            parentNode.recordDeclinedSplit(childEntityMap.keySet().iterator().next());
+        // Load-balancing declines a split that wouldn't redistribute (all entities in one child, or none to move). The
+        // 2:1-balance geometric path (forceGeometric) proceeds anyway: the finer child cell must exist to satisfy the
+        // constraint against a finer neighbour, even if the entities just move down into it (Luciferase-7gnh2).
+        var onlyChild = childEntityMap.size() == 1 ? childEntityMap.keySet().iterator().next() : null;
+        keepSpanningEntities(childEntityMap, parentNode);
+        if (!forceGeometric && (onlyChild != null || childEntityMap.isEmpty())) {
+            if (onlyChild != null) {
+                // The insert path uses this record to avoid asking again until the count doubles or another child
+                // appears
+                parentNode.recordDeclinedSplit(onlyChild);
+            }
             return;
         }
 
-        // Create child nodes and redistribute entities
-        // Track which entities we need to remove from parent
-        var entitiesToRemoveFromParent = new HashSet<ID>();
+        // Mark that this node has been subdivided before the children are filled
+        parentNode.setHasChildren(true);
 
-        // Add entities to child nodes
+        var moved = !childEntityMap.isEmpty();
+        if (!moved) {
+            childEntityMap.putAll(spanningCopies(parentMorton, parentLevel, parentNode));
+        }
+
         for (var entry : childEntityMap.entrySet()) {
-            var childMorton = entry.getKey();
-            var childEntities = entry.getValue();
-
-            if (!childEntities.isEmpty()) {
-                // childMorton is a level-(parentLevel+1) key, never equal to the level-parentLevel parentMorton,
-                // so a child node is always created (the former `childMorton == parentMorton` reference-equality
-                // branch was dead code and was removed — review follow-up).
-                var childNode = spatialIndex.computeIfAbsent(childMorton, k -> nodePool.acquire());
-
-                // Add entities to child and mark for removal from parent
-                for (var entityId : childEntities) {
-                    childNode.addEntity(entityId);
-                    // Update entity locations - add child location
-                    entityManager.addEntityLocation(entityId, childMorton);
-                    entitiesToRemoveFromParent.add(entityId);
+            // childMorton is a level-(parentLevel+1) key, never equal to the level-parentLevel parentMorton
+            fillChild(entry.getKey(), childLevel, entry.getValue());
+            if (moved) {
+                for (var entityId : entry.getValue()) {
+                    parentNode.removeEntity(entityId);
+                    entityManager.removeEntityLocation(entityId, parentMorton);
                 }
             }
         }
 
-        // Remove only the entities that were moved to different child nodes
-        for (var entityId : entitiesToRemoveFromParent) {
-            parentNode.removeEntity(entityId);
-            entityManager.removeEntityLocation(entityId, parentMorton);
+        // The forced path refines by one level only
+        if (!forceGeometric) {
+            splitOverfullChildren(childEntityMap.keySet(), childLevel);
         }
+    }
 
-        // Mark that this node has been subdivided
-        parentNode.setHasChildren(true);
+    /**
+     * For the balancer, after a merge: a node whose last child the merge removed is a leaf again, and goes if it holds
+     * nothing.
+     */
+    void pruneNode(MortonKey key) {
+        removeIfDead(key);
     }
 
     @Override
@@ -550,7 +555,7 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
                 return nodePool.acquire();
             });
 
-            node.addEntity(entityId);
+            node.addSpanningEntity(entityId);
             entityManager.addEntityLocation(entityId, mortonCode);
 
             // Note: We don't trigger subdivision for spanning entities

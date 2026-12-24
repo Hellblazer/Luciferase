@@ -87,7 +87,7 @@ public class BulkOperationProcessor<Key extends SpatialKey<Key>, ID extends Enti
         Map<Key, List<SfcEntity<Key, Content>>> groups = new LinkedHashMap<>();
 
         for (var entity : sortedEntities) {
-            // For octree, the node index at a given level is the morton code truncated to that level
+            // The node at a given level is the ancestor of the entity's key at that level
             var nodeIndex = truncateToLevel(entity.sfcIndex, level);
             groups.computeIfAbsent(nodeIndex, k -> new ArrayList<>()).add(entity);
         }
@@ -177,11 +177,13 @@ public class BulkOperationProcessor<Key extends SpatialKey<Key>, ID extends Enti
 
     // Helper method to truncate spatial key to specific level
     private Key truncateToLevel(Key spatialKey, byte level) {
-        // Delegate to the spatial index implementation for proper truncation
-        // This allows each spatial structure to handle its own key truncation logic
-        return spatialIndex.calculateSpatialIndex(new Point3f(0, 0, 0), level);
-        // Note: This is a placeholder - the actual implementation should be provided
-        // by the spatial index based on the key type
+        var key = spatialKey;
+        while (key.getLevel() > level) {
+            @SuppressWarnings("unchecked")
+            var parent = (Key) key.parent();
+            key = parent;
+        }
+        return key;
     }
 
     /**

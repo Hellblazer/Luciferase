@@ -48,6 +48,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
     private final        AtomicInteger    nodesCreated      = new AtomicInteger(0);
     private final        AtomicInteger    entitiesProcessed = new AtomicInteger(0);
     private final        List<ID>         insertedIds       = Collections.synchronizedList(new ArrayList<>());
+    private final        Set<Key>         storedAt          = new HashSet<>();
     private              ProgressListener progressListener;
     private              int              maxDepthReached   = 0;
     private              Consumer<ID>     onNewId;
@@ -106,6 +107,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
 
         // Clear previous build state
         insertedIds.clear();
+        storedAt.clear();
         nodesCreated.set(0);
         entitiesProcessed.set(0);
         maxDepthReached = 0;
@@ -139,6 +141,8 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
                 buildHybrid(index, mortonEntities, startLevel);
                 break;
         }
+        // The strategies store entities in nodes; this makes what they stored a tree the index can read
+        nodesCreated.addAndGet(index.connectToTree(storedAt, startLevel));
         phaseTimes.put("construction", clock.currentTimeMillis() - phaseStart);
 
         var totalTime = clock.currentTimeMillis() - startTime;
@@ -193,6 +197,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
             });
 
             // Add entities to the node
+            storedAt.add(nodeIndex);
             for (var entity : nodeEntities) {
                 var id = newId(index);
                 if (config.isTrackInsertedIds()) {
@@ -205,37 +210,6 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
             }
 
             // Keys are automatically sorted in ConcurrentSkipListMap
-        }
-
-        // Phase 3: Build internal nodes from bottom to top
-        var currentLevelNodes = new HashSet<>(leafNodes.keySet());
-        var currentLevel = maxLevel;
-
-        while (currentLevel > startLevel && !currentLevelNodes.isEmpty()) {
-            var parentNodes = new HashSet<Key>();
-
-            // For each node at current level, ensure its parent exists
-            for (var childIndex : currentLevelNodes) {
-                var parentIndex = childIndex.parent();
-                if (parentIndex != null && !index.getSpatialIndex().containsKey(parentIndex)) {
-                    // Create parent node
-                    var parentNode = index.createNode();
-                    index.getSpatialIndex().put(parentIndex, parentNode);
-                    // Keys are automatically sorted in ConcurrentSkipListMap
-                    nodesCreated.incrementAndGet();
-
-                    // Mark parent as having children
-                    if (parentNode instanceof SpatialNodeImpl) {
-                        ((SpatialNodeImpl<ID>) parentNode).setHasChildren(true);
-                    }
-
-                    parentNodes.add(parentIndex);
-                }
-            }
-
-            // Move up one level
-            currentLevelNodes = parentNodes;
-            currentLevel--;
         }
 
         // Update max depth reached
@@ -257,7 +231,10 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
         }
 
         // Determine the bulk loading level (typically a few levels down from root)
-        var bulkLoadLevel = (byte) Math.min(startLevel + 3, index.getMaxDepth() - 2);
+        // An index whose nodes do not split holds everything at the level asked for
+        var bulkLoadLevel = index.splitsNodes() ? (byte) Math.max(startLevel,
+                                                                  Math.min(startLevel + 3, index.getMaxDepth() - 2))
+                                                : startLevel;
 
         // Phase 1: Bulk load entities at the bulk load level
         var bulkNodes = new HashMap<Key, List<BulkOperationProcessor.SfcEntity<Key, Content>>>();
@@ -289,47 +266,12 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
         // Phase 3: Process stack for nodes that need subdivision
         processStackFrames(index, stack, entities.size());
 
-        // Phase 4: Build internal nodes from bulk load level up to root
-        buildInternalNodesUpward(index, bulkNodes.keySet(), bulkLoadLevel, startLevel);
-
         // Update statistics
         maxDepthReached = Math.max(maxDepthReached, bulkLoadLevel);
 
         // Report final progress
         if (config.isEnableProgressTracking() && progressListener != null) {
             progressListener.onProgress(entitiesProcessed.get(), entities.size(), nodesCreated.get());
-        }
-    }
-
-    /**
-     * Build internal nodes from a set of child nodes up to the root level
-     */
-    private void buildInternalNodesUpward(StackBuilderHost<Key, ID, Content> index, Set<Key> childNodes,
-                                          byte fromLevel, byte toLevel) {
-        var currentLevelNodes = new HashSet<>(childNodes);
-        var currentLevel = fromLevel;
-
-        while (currentLevel > toLevel && !currentLevelNodes.isEmpty()) {
-            var parentNodes = new HashSet<Key>();
-
-            for (var childIndex : currentLevelNodes) {
-                var parentIndex = childIndex.parent();
-                if (parentIndex != null && !index.getSpatialIndex().containsKey(parentIndex)) {
-                    var parentNode = index.createNode();
-                    index.getSpatialIndex().put(parentIndex, parentNode);
-                    // Keys are automatically sorted in ConcurrentSkipListMap
-                    nodesCreated.incrementAndGet();
-
-                    if (parentNode != null) {
-                        parentNode.setHasChildren(true);
-                    }
-
-                    parentNodes.add(parentIndex);
-                }
-            }
-
-            currentLevelNodes = parentNodes;
-            currentLevel--;
         }
     }
 
@@ -343,11 +285,16 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
             return;
         }
 
-        // Initialize stack with root frame
+        // One frame for each cell of the start level: a cell holds its entities there unless it has to split
+        var cells = new TreeMap<Key, List<BulkOperationProcessor.SfcEntity<Key, Content>>>();
+        for (var entity : entities) {
+            cells.computeIfAbsent(entity.sfcIndex, k -> new ArrayList<>()).add(entity);
+        }
         var stack = new ArrayDeque<BuildStackFrame<Key, ID, Content>>();
-        // Get the root key for this spatial index type
-        var rootKey = entities.getFirst().sfcIndex.root();
-        stack.push(new BuildStackFrame<>(rootKey, startLevel, entities, 0, entities.size(), BuildPhase.PROCESS_NODE));
+        for (var cell : cells.descendingMap().entrySet()) {
+            var held = cell.getValue();
+            stack.push(new BuildStackFrame<>(cell.getKey(), startLevel, held, 0, held.size(), BuildPhase.PROCESS_NODE));
+        }
 
         // Process stack
         while (!stack.isEmpty()) {
@@ -397,6 +344,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
             return index.createNode();
         });
 
+        storedAt.add(nodeIndex);
         for (var entity : entities) {
             var id = newId(index);
             if (config.isTrackInsertedIds()) {
@@ -457,7 +405,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
         var level = startLevel;
 
         // Simple heuristic: use adaptive level selection if available
-        if (config.isUseAdaptiveSubdivision()) {
+        if (config.isUseAdaptiveSubdivision() && index.splitsNodes()) {
             // Could be enhanced with density-based logic
             level = (byte) Math.min(startLevel + 2, index.getMaxDepth());
         }
@@ -510,6 +458,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
         });
 
         // Add entities to node
+        storedAt.add(frame.nodeIndex);
         for (var i = frame.startIdx; i < frame.endIdx; i++) {
             var entity = frame.entities.get(i);
 
@@ -582,8 +531,8 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
         }
 
         // Check if we should subdivide
-        var shouldSubdivide = entityCount > index.getMaxEntitiesPerNode() && frame.level < index.getMaxDepth()
-        && entityCount >= subdivisionThreshold;
+        var shouldSubdivide = index.splitsNodes() && entityCount > index.getMaxEntitiesPerNode()
+        && frame.level < index.getMaxDepth() && entityCount >= subdivisionThreshold;
 
         // Debug output for large builds
         if (entityCount > 1000) {
