@@ -80,7 +80,8 @@ class AdaptiveForestSplitStateTest {
 
     @Test
     void aMergedTreeHasTheBoundsOfTheTreesItReplaces() {
-        create(octant().maxEntitiesPerTree(5).minEntitiesPerTree(100).enableAutoMerging(true));
+        // The two hold eight between them, half the maximum, which is as much as a merge takes
+        create(octant().maxEntitiesPerTree(16).minEntitiesPerTree(100).enableAutoMerging(true));
         var left = addRoot("left", 1000, 1400);
         var right = addRoot("right", 1400, 1800);
         for (int i = 0; i < 4; i++) {
@@ -99,13 +100,17 @@ class AdaptiveForestSplitStateTest {
         assertEquals(expected.getMin(), merged.getGlobalBounds().getMin(), "not widened to the default cube");
 
         // A later split divides those bounds, so each octant gets the half of the entities that lies in it
+        for (int i = 4; i < 13; i++) {
+            insert(merged.getTreeId(), new Point3f(1100 + i, 1100, 1100));
+            insert(merged.getTreeId(), new Point3f(1700 + i, 1700, 1700));
+        }
         adapt(forest);
         var held = merged.getChildTreeIds()
                          .stream()
                          .map(id -> forest.getTree(id).getSpatialIndex().entityCount())
                          .filter(count -> count > 0)
                          .toList();
-        assertEquals(List.of(4, 4), held);
+        assertEquals(List.of(13, 13), held);
     }
 
     /**

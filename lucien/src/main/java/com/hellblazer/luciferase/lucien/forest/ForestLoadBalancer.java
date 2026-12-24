@@ -1,8 +1,12 @@
 package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
+import com.hellblazer.luciferase.lucien.collision.CollisionShape;
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntityManager;
 import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -374,6 +378,10 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
      * {@link SpatialIndex#getEntityLocations}), not a hardcoded level 0 — preserving each entity's level
      * across the migration.
      *
+     * <p>Each entity goes into the target before it leaves its source, so one the target refuses, or whose ID the target
+     * already holds, stays in its source. An entity takes its bounds and collision shape with it. The method takes plain
+     * indexes, so it cannot see whether a tree is split or is a child of a split.
+     *
      * @param plan                  the migration plan
      * @param trees                 the tree id → index map
      * @param entityPositionProvider supplies each entity's position
@@ -392,10 +400,13 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
         }
 
         var migratedCount = 0;
-        for (var entityId : plan.getEntityIds()) {
-            try {
-                var content = sourceTree.getEntity(entityId);
-                if (content != null) {
+        try {
+            for (var entityId : plan.getEntityIds()) {
+                try {
+                    var content = sourceTree.getEntity(entityId);
+                    if (content == null) {
+                        continue;
+                    }
                     var position = new Point3f();
                     entityPositionProvider.accept(entityId, position);
 
@@ -405,26 +416,71 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                     // Carry the entity's bounds so a spanning entity stays spanning in the target (otherwise the
                     // 4-arg insert silently re-creates it as a point entity, shrinking its footprint).
                     var bounds = sourceTree.getEntityBounds(entityId);
+                    var shape = sourceTree.getCollisionShape(entityId);
 
-                    sourceTree.removeEntity(entityId);
-                    if (bounds != null) {
-                        targetTree.insert(entityId, position, level, content, bounds);
-                    } else {
-                        targetTree.insert(entityId, position, level, content);
+                    // An insert would keep the entity the target holds under this ID, and this one would be lost
+                    if (targetTree.containsEntity(entityId)) {
+                        log.warn("Entity {} stays in tree {}: tree {} already holds that ID", entityId,
+                                 plan.getSourceTreeId(), plan.getTargetTreeId());
+                        continue;
                     }
-                    migratedCount++;
+                    // Into the target first: a tree that does not take the entity leaves it in its source. A listener
+                    // failure of the target is held until the move is made, so anything insert itself throws is a write
+                    // that did not finish
+                    try (var held = holdListenerFailures(targetTree)) {
+                        var inserted = false;
+                        try {
+                            if (bounds != null) {
+                                targetTree.insert(entityId, position, level, content, bounds);
+                            } else {
+                                targetTree.insert(entityId, position, level, content);
+                            }
+                            inserted = true;
+                        } finally {
+                            if (!inserted) {
+                                Forest.takeBack(targetTree, entityId);
+                            }
+                        }
+                        try {
+                            if (shape != null) {
+                                carryShape(targetTree, entityId, shape, bounds);
+                            }
+                        } finally {
+                            try {
+                                sourceTree.removeEntity(entityId);
+                            } finally {
+                                migratedCount++;
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    log.error("Failed to migrate entity {}: {}", entityId, e.getMessage());
                 }
-            } catch (Exception e) {
-                log.error("Failed to migrate entity {}: {}", entityId, e.getMessage());
+            }
+        } finally {
+            log.info("Migrated {} entities from tree {} to tree {}",
+                    migratedCount, plan.getSourceTreeId(), plan.getTargetTreeId());
+
+            // Ghosts on both trees are stale after entities moved; rebuild once for the batch (Luciferase-fhc9).
+            // Also when an Error ends the batch: what has moved has moved.
+            if (migratedCount > 0) {
+                ghostRebuildHook.run();
             }
         }
+    }
 
-        log.info("Migrated {} entities from tree {} to tree {}",
-                migratedCount, plan.getSourceTreeId(), plan.getTargetTreeId());
+    /** The index's hold on its listeners' failures, or null for an index of a kind that has none. */
+    private EntityManager.ListenerFailureHold holdListenerFailures(SpatialIndex<Key, ID, Content> index) {
+        return index instanceof AbstractSpatialIndex<Key, ID, Content> held ? held.getEntityManager()
+                                                                                  .holdListenerFailures() : null;
+    }
 
-        // Ghosts on both trees are stale after entities moved; rebuild once for the batch (Luciferase-fhc9).
-        if (migratedCount > 0) {
-            ghostRebuildHook.run();
+    /** Give the moved entity its collision shape, and keep the bounds it had if they are not the shape's box. */
+    private void carryShape(SpatialIndex<Key, ID, Content> target, ID entityId, CollisionShape shape,
+                            EntityBounds bounds) {
+        target.setCollisionShape(entityId, shape);
+        if (bounds != null && target instanceof AbstractSpatialIndex<Key, ID, Content> index) {
+            index.getEntityManager().setEntityBounds(entityId, bounds);
         }
     }
 

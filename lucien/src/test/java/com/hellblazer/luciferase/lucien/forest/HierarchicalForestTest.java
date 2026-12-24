@@ -383,4 +383,17 @@ public class HierarchicalForestTest {
         assertEquals(500.0f, stats.levelStats.get(2).minDistance);
         assertEquals(2000.0f, stats.levelStats.get(2).maxDistance);
     }
+
+    @Test
+    void aSplitTreeThatIsNotRemovedStaysInItsLevel() {
+        var bounds = new EntityBounds(new Point3f(0, 0, 0), new Point3f(2000, 2000, 2000));
+        var treeId = hierarchicalForest.createLevelTree(1, bounds, "SplitTree");
+        var tree = hierarchicalForest.getTree(treeId);
+        assertTrue(tree.tryMarkSubdivided());
+        tree.addChildTreeId("child");
+
+        assertFalse(hierarchicalForest.removeTree(treeId));
+
+        assertEquals(1, hierarchicalForest.getHierarchyStatistics().levelStats.get(1).treeCount);
+    }
 }

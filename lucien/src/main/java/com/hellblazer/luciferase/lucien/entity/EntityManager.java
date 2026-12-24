@@ -167,10 +167,11 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     /**
      * Call {@code listener} after every change to an entity, its position, bounds, collision shape or locations, with
      * the id of the entity, or {@code null} when all of them were cleared. It is called on the writing thread and must
-     * not write to this manager. A listener that throws during an insert, update, removal, batch store, bulk-load
-     * finalisation, rebalance or tree build does not stop that write: the failure reaches the caller once the write is
-     * complete, and the listeners after it are told as usual. During {@code clear()}, during the index's
-     * {@code subdivide(Key)}, and during a write made directly through this manager, it propagates at once.
+     * not write to this manager. A listener that throws during one of the index's writes (insert, update, removal,
+     * batch store, bulk-load finalisation, rebalance, tree build, {@code clear()} or {@code subdivide(Key)}) does not
+     * stop that write: the failure reaches the caller once the write is complete, and the listeners after it are told
+     * as usual. An {@code insertBatch} or {@code insertBatchWithSpanning} that fails this way is then taken
+     * out again. During a write made directly through this manager it propagates at once.
      */
     public void addChangeListener(Consumer<ID> listener) {
         changeListeners.add(Objects.requireNonNull(listener, "listener cannot be null"));
@@ -178,7 +179,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
 
     /**
      * Hold back what change listeners throw on this thread until the returned hold is closed, which then throws the
-     * first failure, with the later ones suppressed in it. For a write that changes the entities and the nodes of an
+     * first {@code Error} among the failures, or failing that the first failure, with the others suppressed in it. For a write that changes the entities and the nodes of an
      * index in several steps, each of which tells the listeners: a failure between two of them would leave the nodes
      * holding ids the entities do not record, or the other way round. Holds nest; the outermost one throws.
      */
@@ -210,24 +211,24 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     }
 
     private static final class Hold implements ListenerFailureHold {
-        private int       depth;
-        private Throwable failure;
+        private final List<Throwable> failures = new ArrayList<>();
+        private       int             depth;
 
+        /** A listener that throws one instance again and again is recorded once. */
         private void add(Throwable thrown) {
-            if (failure == null) {
-                failure = thrown;
-            } else if (failure != thrown) {
-                failure.addSuppressed(thrown);
+            if (failures.stream().noneMatch(failure -> failure == thrown)) {
+                failures.add(thrown);
             }
         }
 
         @Override
         public void close() {
-            if (--depth > 0 || failure == null) {
+            if (--depth > 0 || failures.isEmpty()) {
                 return;
             }
-            var thrown = failure;
-            failure = null;
+            var thrown = failures.stream().filter(Error.class::isInstance).findFirst().orElse(failures.get(0));
+            failures.stream().filter(other -> other != thrown).forEach(thrown::addSuppressed);
+            failures.clear();
             if (thrown instanceof Error error) {
                 throw error;
             }

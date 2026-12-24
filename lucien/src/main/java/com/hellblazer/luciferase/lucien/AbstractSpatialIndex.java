@@ -2760,7 +2760,7 @@ implements SpatialIndex<Key, ID, Content>,
     @Override
     public boolean subdivide(Key key) {
         lock.writeLock().lock();
-        try {
+        try (var held = entityManager.holdListenerFailures()) {
             var node = spatialIndex.get(key);
             if (node == null) {
                 log.debug("subdivide: no node at key {}", key);

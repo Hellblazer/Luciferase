@@ -496,14 +496,16 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      */
     private boolean removeTreeInternal(String treeId) {
         var tree = getTree(treeId);
+        if (!super.removeTree(treeId)) {
+            return false; // not there, or split: what is tracked of it stays
+        }
         densityRegions.remove(treeId);
         reportedSplitRefusals.remove(treeId);
         reportedMergeRefusals.removeIf(pair -> pair.contains(treeId));
-        var removed = super.removeTree(treeId);
-        if (removed && tree != null) {
+        if (tree != null) {
             leaveParent(tree);
         }
-        return removed;
+        return true;
     }
 
     /** Take a removed tree off its parent's list. A parent left with no children is a leaf again. */
@@ -548,6 +550,21 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         return true;
     }
     
+    @Override
+    Logger moveLog() {
+        return log;
+    }
+
+    @Override
+    void entityCopied(String treeId, ID entityId, Point3f position) {
+        recordEntity(treeId, entityId, position);
+    }
+
+    @Override
+    void entityReleased(String treeId, ID entityId) {
+        trackEntityRemoval(treeId, entityId);
+    }
+
     /** How many entities density tracking counts against the tree, or zero for a tree it does not know. */
     int trackedEntityCount(String treeId) {
         var region = densityRegions.get(treeId);
@@ -1180,28 +1197,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             for (var child : children) {
                 if (child.getSpatialIndex().containsEntity(entityId)) {
                     release(parent, entityId, child.getTreeId());
-                    trackEntityRemoval(parent.getTreeId(), entityId);
                     break;
                 }
             }
-        }
-    }
-
-    /**
-     * Take out of its old tree an entity that has been copied into another. The copy stands whatever happens here: by
-     * now it may be the only one, so a failure is logged and not passed on to undo the split or the merge.
-     */
-    private void release(TreeNode<Key, ID, Content> from, ID entityId, String toTreeId) {
-        try {
-            entityMoved(entityId, from.getTreeId(), toTreeId);
-        } catch (Throwable e) {
-            log.error("Entity {} is now in tree {}, but a listener to the move failed", entityId, toTreeId, e);
-        }
-        try {
-            from.getSpatialIndex().removeEntity(entityId);
-        } catch (Throwable e) {
-            log.error("Entity {} is now in tree {}, but removing it from tree {} failed", entityId, toTreeId,
-                      from.getTreeId(), e);
         }
     }
 
@@ -1782,46 +1780,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
 
     /**
-     * Copy an entity into a tree as it is held in {@code source}: content, position, bounds, level and collision shape.
-     * The source keeps it, so that a split or a merge that fails has lost nothing.
-     */
-    private void copyEntity(AbstractSpatialIndex<Key, ID, Content> source, ID entityId, Point3f position,
-                            TreeNode<Key, ID, Content> target) {
-        var index = target.getSpatialIndex();
-        var content = source.getEntity(entityId);
-        var bounds = source.getEntityBounds(entityId);
-        // The coarsest level it is stored at, or the root for an entity in no node
-        var stored = source.getEntityLocations(entityId).stream().mapToInt(key -> key.getLevel()).min().orElse(0);
-        var level = (byte) Math.min(stored, index.getMaxDepth());
-
-        if (source.getEntitySpanCount(entityId) > 1) {
-            index.insert(entityId, position, level, content, bounds);
-        } else {
-            // One node in the source, so one node here: bounds given to insert could spread it over several
-            index.insert(entityId, position, level, content);
-            if (bounds != null) {
-                index.getEntityManager().setEntityBounds(entityId, bounds);
-            }
-        }
-        var shape = source.getCollisionShape(entityId);
-        if (shape != null) {
-            index.setCollisionShape(entityId, shape);
-            // Setting a shape gives the entity the shape's box, and the source may have been given other bounds since
-            if (bounds != null) {
-                index.getEntityManager().setEntityBounds(entityId, bounds);
-            }
-        }
-
-        // Forest queries choose trees by their bounds, so these have to reach what the tree holds
-        if (bounds != null) {
-            target.expandGlobalBounds(bounds);
-        } else if (distanceSquared(target.getGlobalBounds(), position) > 0) {
-            target.expandGlobalBounds(new EntityBounds(position, position));
-        }
-        recordEntity(target.getTreeId(), entityId, position);
-    }
-    
-    /**
      * Redistribute entities based on k-means clusters
      */
     private void redistributeEntitiesByClusters(TreeNode<Key, ID, Content> parentTree,
@@ -1953,10 +1911,10 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
 
     /**
      * What a merge of two trees that are not children of a split makes of their space, or null if they cannot be
-     * merged. The children of a split merge only as a set ({@link #mergeSiblingSets}); this is the one pairwise merge:
+     * merged. The children of a split merge only as a set ({@link #mergeSiblingSets}); this is the forest's one pairwise merge:
      * <ul>
-     * <li>Neither tree is a child of a split, and neither is a tetrahedron: the box around a tetrahedron holds space of
-     * other tetrahedra.</li>
+     * <li>Neither tree is split or a child of a split, and neither is a tetrahedron: the box around a tetrahedron holds
+     * space of other tetrahedra.</li>
      * <li>The merged tree has the box around the two. They are not merged if that box holds space of a third tree that
      * neither of the two holds, since the leaves of the forest would then overlap.</li>
      * <li>The box becomes the merged tree's bounds only if both trees had {@link CubicBounds}.</li>
@@ -1966,7 +1924,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         var first = densityRegions.get(tree1.getTreeId());
         var second = densityRegions.get(tree2.getTreeId());
         if (first == null || second == null || tree1.getParentTreeId() != null || tree2.getParentTreeId() != null
-        || tree1.getTreeBounds() instanceof TetrahedralBounds || tree2.getTreeBounds() instanceof TetrahedralBounds) {
+        || tree1.isSubdivided() || tree2.isSubdivided() || tree1.getTreeBounds() instanceof TetrahedralBounds || tree2.getTreeBounds() instanceof TetrahedralBounds) {
             return null;
         }
         var box1 = boxOf(tree1, first);
@@ -2058,11 +2016,15 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     /**
      * Merge two trees that are not children of a split into one
      *
-     * @return false if their space cannot be merged ({@link #planMerge}), or an entity could not be copied; either way
-     *         both trees are as they were
+     * @return false if the two hold more than half the split threshold between them, their space cannot be merged
+     *         ({@link #planMerge}), or an entity could not be copied; either way both trees are as they were
      */
     @SuppressWarnings("unchecked")
     private boolean mergeTrees(TreeNode<Key, ID, Content> tree1, TreeNode<Key, ID, Content> tree2) {
+        // The cap a set merge has: no merge makes a tree the next few insertions would split again
+        if (heldBy(tree1) + heldBy(tree2) > adaptationConfig.maxEntitiesPerTree / 2) {
+            return false;
+        }
         var plan = planMerge(tree1, tree2);
         if (plan == null) {
             log.debug("Trees {} and {} are not merged: their space cannot be merged", tree1.getTreeId(),
