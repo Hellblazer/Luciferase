@@ -189,6 +189,11 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         return null;
     }
 
+    /** The most entities a merge may leave in one tree. A plain forest sets no limit. */
+    int mergeCap() {
+        return Integer.MAX_VALUE;
+    }
+
     /** Where {@link #release} reports what it could not do. */
     Logger moveLog() {
         return log;

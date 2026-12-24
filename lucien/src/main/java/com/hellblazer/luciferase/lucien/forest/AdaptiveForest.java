@@ -1925,11 +1925,15 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
 
     /** The cap a set merge has: no merge makes a tree the next few insertions would split again. */
+    @Override
+    int mergeCap() {
+        return adaptationConfig.maxEntitiesPerTree / 2;
+    }
+
+    /** The count the trees hold is left out, so that a refusal reads the same while it grows. */
     private String sizeRefusal(List<TreeNode<Key, ID, Content>> trees) {
-        var held = trees.stream().mapToInt(this::heldBy).sum();
-        var half = adaptationConfig.maxEntitiesPerTree / 2;
-        return held <= half ? null : "together they hold " + held + " entities, more than " + half
-        + ", half the split threshold";
+        return trees.stream().mapToInt(this::heldBy).sum() <= mergeCap() ? null
+        : "together they hold more than " + mergeCap() + " entities, half the split threshold";
     }
 
     /** An empty index of the kind of {@code like}, configured as it is. */

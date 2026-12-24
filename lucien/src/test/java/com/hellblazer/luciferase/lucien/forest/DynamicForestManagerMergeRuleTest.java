@@ -21,17 +21,19 @@ import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * On an {@link AdaptiveForest} the merge strategy of a {@link DynamicForestManager} picks the candidates, and the
- * forest's own rules decide whether each group may be merged: a group is merged whole or not at all. Each test that
- * takes {@code automatic} runs a merge both ways, by {@code mergeTrees} and by {@code checkAndMergeTrees}. On a plain
- * {@link Forest} no rule applies.
+ * forest's own rules decide what may be merged. A group a caller passes to {@code mergeTrees} is allowed or refused as
+ * a whole; a pass of {@code checkAndMergeTrees} merges as much of each group as the rules allow. Each test that takes
+ * {@code automatic} runs a merge both ways. On a plain {@link Forest} no rule applies.
  */
 @Timeout(60)
 class DynamicForestManagerMergeRuleTest {
@@ -171,24 +173,22 @@ class DynamicForestManagerMergeRuleTest {
     }
 
     /** Each source with the target holds 8; the three hold 12. */
-    @ParameterizedTest
-    @ValueSource(booleans = { false, true })
-    void aGroupIsHeldToHalfTheMaximumAsAWhole(boolean automatic) {
+    @Test
+    void aGroupIsHeldToHalfTheMaximumAsAWhole() {
         var first = cube("first", 0, 0, 0, 4);
         var middle = cube("middle", 512, 0, 0, 4);
         var last = cube("last", 1024, 0, 0, 4);
 
-        assertRefused(automatic, "half the split threshold", middle, first, last);
+        assertRefused(false, "half the split threshold", middle, first, last);
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = { false, true })
-    void aGroupWithOneTreeApartIsRefusedWhole(boolean automatic) {
+    @Test
+    void aGroupWithOneTreeApartIsRefusedWhole() {
         var target = cube("target", 0, 0, 0, 2);
         var near = cube("near", 512, 0, 0, 2);
         var apart = cube("apart", 2048, 0, 0, 2);
 
-        assertRefused(automatic, "neither overlap nor touch", target, near, apart);
+        assertRefused(false, "neither overlap nor touch", target, near, apart);
     }
 
     @Test
@@ -223,13 +223,196 @@ class DynamicForestManagerMergeRuleTest {
         assertRefused(false, "holds space of tree", corner, right, up);
     }
 
+    // ===== What a pass makes of a group =====
+
+    @Test
+    void aPassMergesAsMuchOfAGroupAsTheMaximumAllows() {
+        var first = cube("first", 0, 0, 0, 4);
+        var middle = cube("middle", 512, 0, 0, 4);
+        var last = cube("last", 1024, 0, 0, 4);
+        var left = contents().get(last);
+
+        assertTrue(merge(true, middle, first, last));
+
+        assertNull(forest.getTree(first));
+        assertEquals(8, forest.getTree(middle).getSpatialIndex().entityCount());
+        assertEquals(left, contents().get(last), "the tree left out is not touched");
+        assertEquals(1, warnings().size(), warnings().toString());
+        assertTrue(warnings().get(0).contains("half the split threshold"), warnings().get(0));
+    }
+
+    @Test
+    void aPassLeavesOutATreeThatIsApart() {
+        var target = cube("target", 0, 0, 0, 2);
+        var near = cube("near", 512, 0, 0, 2);
+        var apart = cube("apart", 2048, 0, 0, 2);
+        var left = contents().get(apart);
+
+        assertTrue(merge(true, target, apart, near));
+
+        assertNull(forest.getTree(near));
+        assertEquals(left, contents().get(apart));
+        assertEquals(1, warnings().size(), warnings().toString());
+    }
+
+    /** The far end of a row is reached only once the middle has joined, whatever order the strategy lists them in. */
+    @Test
+    void aPassTakesATreeThatAnotherMakesReachable() {
+        var first = cube("first", 0, 0, 0, 3);
+        var middle = cube("middle", 512, 0, 0, 3);
+        var last = cube("last", 1024, 0, 0, 3);
+
+        assertMerged(true, 9, first, last, middle);
+    }
+
+    /** Three underused quarters of a square beside a busy one: the box around all three covers the busy one. */
+    @Test
+    void aPassIsNotStarvedByAGroupThatCannotBeMergedWhole() {
+        manager.shutdown();
+        ((AdaptiveForest<?, ?, ?>) forest).shutdown();
+        var config = AdaptiveForest.AdaptationConfig.builder().enableAutoSubdivision(false)
+                                                    .enableAutoMerging(false).build();
+        use(new AdaptiveForest<>(ForestConfig.defaultConfig(), config, idGenerator, "starved"));
+        cube("corner", 0, 0, 0, 10);
+        cube("right", 512, 0, 0, 10);
+        cube("up", 0, 512, 0, 10);
+        var busy = hold(add(new Octree<>(idGenerator), "busy", cubic(512, 512, 0)), 512, 512, 0, 0);
+        for (var i = 0; i < 200; i++) {
+            insert(busy, idGenerator.generateID(), new Point3f(520 + 2 * i, 600, 10));
+        }
+        var before = contents().get(busy);
+
+        assertEquals(1, manager.checkAndMergeTrees());
+
+        assertEquals(3, forest.getTreeCount());
+        assertEquals(before, contents().get(busy));
+        assertEquals(230, contents().values().stream().mapToInt(Map::size).sum());
+    }
+
+    @Test
+    void aTreeLeftOutOfAGroupIsOfferedAgainInTheSamePass() {
+        var target = cube("target", 0, 0, 0, 2);
+        var near = cube("near", 512, 0, 0, 2);
+        var apart = cube("apart", 2048, 0, 0, 2);
+        var spare = cube("spare", 2560, 0, 0, 2);
+        var offers = new ArrayList<List<String>>();
+        manager.setMergeStrategy(trees -> {
+            offers.add(trees.stream().map(TreeNode::getTreeId).sorted().toList());
+            var group = offers.size() == 1 ? List.of(target, near, apart) : List.of(apart, spare);
+            return List.of(new DynamicForestManager.MergeGroup(group, group.get(0)));
+        });
+
+        assertEquals(2, manager.checkAndMergeTrees());
+
+        assertEquals(2, offers.size());
+        assertEquals(List.of(apart, spare).stream().sorted().toList(), offers.get(1), "not the target that refused it");
+        assertEquals(4, forest.getTree(apart).getSpatialIndex().entityCount());
+    }
+
+    @Test
+    void theDefaultStrategyProposesNothingOverHalfTheMaximum() {
+        cube("first", 0, 0, 0, 6);
+        cube("second", 512, 0, 0, 6);
+
+        assertEquals(0, manager.checkAndMergeTrees());
+
+        assertEquals(2, forest.getTreeCount());
+        assertEquals(List.of(), warnings(), "not proposed, so not refused");
+    }
+
+    // ===== A forest that changes under a merge =====
+
+    /** The source splits between the copy of its second entity and the removal of it. */
+    @Test
+    void aSourceSplitDuringItsMergeLeavesNoEntityHeldTwice() {
+        var hooked = hooked();
+        var entities = new ForestEntityManager<>(forest, idGenerator);
+        var target = cube("target", 0, 0, 0, 0);
+        var source = cube("source", 512, 0, 0, 0);
+        var held = new ArrayList<LongEntityID>();
+        held.add(managed(entities, target, new Point3f(10, 10, 10)));
+        for (var i = 0; i < 3; i++) {
+            held.add(managed(entities, source, new Point3f(600 + 100 * i, 100, 100)));
+        }
+        var copies = new int[1];
+        hooked.onCopy = treeId -> {
+            if (treeId.equals(target) && ++copies[0] == 2) {
+                for (var i = 0; i < 24; i++) {
+                    held.add(managed(entities, source, new Point3f(520 + 20 * i, 300 + 5 * i, 300)));
+                }
+                hooked.performDensityAnalysis();
+                ForestTestUtil.awaitAdaptation(hooked);
+            }
+        };
+
+        var merged = manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, source), target));
+
+        assertFalse(merged);
+        assertTrue(forest.getTree(source).isSubdivided(), "the fixture splits the source");
+        assertEquals(2, forest.getTree(target).getSpatialIndex().entityCount(), "what moved before the split stays");
+        for (var id : held) {
+            var holders = forest.getAllTrees()
+                                .stream()
+                                .filter(tree -> tree.getSpatialIndex().containsEntity(id))
+                                .toList();
+            assertEquals(1, holders.size(), "trees holding " + id);
+            assertEquals("direct", holders.get(0).getSpatialIndex().getEntity(id));
+            assertEquals(holders.get(0).getTreeId(), entities.getEntityLocation(id).getTreeId(), "entity " + id);
+        }
+    }
+
+    @Test
+    void aTargetRemovedDuringTheMergeKeepsTheSourcesEntities() {
+        var hooked = hooked();
+        var target = cube("target", 0, 0, 0, 1);
+        var source = cube("source", 512, 0, 0, 3);
+        var before = contents().get(source);
+        hooked.onCopy = treeId -> {
+            hooked.onCopy = null;
+            forest.removeTree(target);
+        };
+
+        assertFalse(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, source), target)));
+
+        assertEquals(before, contents().get(source));
+    }
+
+    @Test
+    void aSourceRemovedAfterTheCheckMakesTheMergeReturnFalse() {
+        var hooked = hooked();
+        var target = cube("target", 0, 0, 0, 1);
+        var source = cube("source", 512, 0, 0, 1);
+        hooked.afterCheck = () -> forest.removeTree(source);
+
+        assertFalse(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, source), target)));
+
+        assertEquals(1, forest.getTree(target).getSpatialIndex().entityCount());
+    }
+
+    /** A tree that goes while the rules read it can make the check itself throw. */
+    @Test
+    void aCheckThatThrowsRefusesTheMerge() {
+        var hooked = hooked();
+        var target = cube("target", 0, 0, 0, 1);
+        var source = cube("source", 512, 0, 0, 1);
+        hooked.afterCheck = () -> {
+            throw new NullPointerException("a tree that is gone");
+        };
+        var before = contents();
+
+        assertFalse(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, source), target)));
+        assertFalse(merge(true, target, source));
+
+        assertEquals(before, contents());
+    }
+
     // ===== The log =====
 
-    /** The default strategy offers the same pair on every pass. */
     @Test
     void theAutomaticPassLogsARefusalOnce() {
         var target = cube("target", 0, 0, 0, 6);
         var full = cube("full", 512, 0, 0, 5);
+        offerEveryPass(List.of(target, full));
 
         for (var pass = 0; pass < 3; pass++) {
             assertEquals(0, manager.checkAndMergeTrees());
@@ -239,6 +422,64 @@ class DynamicForestManagerMergeRuleTest {
         // A call by the caller says why each time it is made
         assertFalse(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, full), target)));
         assertEquals(2, warnings().size(), warnings().toString());
+    }
+
+    @Test
+    void aRefusalIsLoggedAgainAfterAPassThatDidNotMeetIt() {
+        var target = cube("target", 0, 0, 0, 6);
+        var full = cube("full", 512, 0, 0, 5);
+        offerEveryPass(List.of(target, full));
+        manager.checkAndMergeTrees();
+        manager.setMergeStrategy(trees -> List.of());
+        manager.checkAndMergeTrees();
+        offerEveryPass(List.of(target, full));
+
+        manager.checkAndMergeTrees();
+
+        assertEquals(2, warnings().size(), warnings().toString());
+    }
+
+    @Test
+    void aRefusalIsLoggedAgainWhenItsReasonChanges() {
+        var target = cube("target", 0, 0, 0, 6);
+        var full = cube("full", 512, 0, 0, 5);
+        offerEveryPass(List.of(target, full));
+        manager.checkAndMergeTrees();
+        var shared = idGenerator.generateID();
+        insert(target, shared, new Point3f(10, 10, 10));
+        insert(full, shared, new Point3f(600, 10, 10));
+
+        manager.checkAndMergeTrees();
+        manager.checkAndMergeTrees();
+
+        assertEquals(2, warnings().size(), warnings().toString());
+        assertTrue(warnings().get(1).contains("both hold entity"), warnings().get(1));
+    }
+
+    /** The count a tree holds is no part of the reason: more entities do not make it a new one. */
+    @Test
+    void aGrowingGroupIsNotLoggedAgain() {
+        var target = cube("target", 0, 0, 0, 6);
+        var full = cube("full", 512, 0, 0, 5);
+        offerEveryPass(List.of(target, full));
+        manager.checkAndMergeTrees();
+        insert(full, idGenerator.generateID(), new Point3f(900, 10, 10));
+
+        manager.checkAndMergeTrees();
+
+        assertEquals(1, warnings().size(), warnings().toString());
+    }
+
+    @Test
+    void aGroupNamingATreeThatIsNotThereIsLoggedOnce() {
+        var target = cube("target", 0, 0, 0, 1);
+        offerEveryPass(List.of(target, "gone"));
+
+        for (var pass = 0; pass < 3; pass++) {
+            manager.checkAndMergeTrees();
+        }
+
+        assertEquals(1, warnings().size(), warnings().toString());
     }
 
     // ===== A plain forest =====
@@ -257,6 +498,60 @@ class DynamicForestManagerMergeRuleTest {
     }
 
     // ===== Fixtures =====
+
+    /** An adaptive forest a test can reach into while a merge is under way. */
+    private static final class Hooked extends AdaptiveForest<MortonKey, LongEntityID, String> {
+        private Consumer<String> onCopy;
+        private Runnable         afterCheck;
+
+        private Hooked(AdaptationConfig config, SequentialLongIDGenerator idGenerator) {
+            super(ForestConfig.defaultConfig(), config, idGenerator, "hooked");
+        }
+
+        @Override
+        void entityCopied(String treeId, LongEntityID entityId, Point3f position) {
+            super.entityCopied(treeId, entityId, position);
+            if (onCopy != null) {
+                onCopy.accept(treeId);
+            }
+        }
+
+        @Override
+        String mergeRefusal(Collection<String> treeIds) {
+            var refusal = super.mergeRefusal(treeIds);
+            if (afterCheck != null) {
+                afterCheck.run();
+            }
+            return refusal;
+        }
+    }
+
+    private Hooked hooked() {
+        manager.shutdown();
+        ((AdaptiveForest<?, ?, ?>) forest).shutdown();
+        var config = AdaptiveForest.AdaptationConfig.builder()
+                                                    .subdivisionStrategy(
+                                                    AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT)
+                                                    .maxEntitiesPerTree(MAX_PER_TREE)
+                                                    .enableAutoMerging(false)
+                                                    .build();
+        var hooked = new Hooked(config, idGenerator);
+        use(hooked);
+        return hooked;
+    }
+
+    /** An entity the manager holds and density tracking counts. */
+    private LongEntityID managed(ForestEntityManager<MortonKey, LongEntityID, String> entities, String treeId,
+                                 Point3f at) {
+        var id = idGenerator.generateID();
+        assertEquals(treeId, entities.insertInto(treeId, id, "direct", at, null));
+        ((AdaptiveForest<MortonKey, LongEntityID, String>) forest).trackEntityInsertion(treeId, id, at);
+        return id;
+    }
+
+    private void offerEveryPass(List<String> group) {
+        manager.setMergeStrategy(trees -> List.of(new DynamicForestManager.MergeGroup(group, group.get(0))));
+    }
 
     private void use(Forest<MortonKey, LongEntityID, String> used) {
         forest = used;
