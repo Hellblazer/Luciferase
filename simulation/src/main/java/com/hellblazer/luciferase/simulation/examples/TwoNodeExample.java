@@ -497,7 +497,7 @@ public class TwoNodeExample {
                 if (shouldMigrate(position, newPosition)) {
                     migrateEntity(entityId, newPosition);
                 } else {
-                    bubble.updateEntityPosition(entityId, newPosition);
+                    bubble.updateEntityPosition(entityId, newPosition, newVelocity);
                     velocities.put(entityId, newVelocity);
                 }
             }
