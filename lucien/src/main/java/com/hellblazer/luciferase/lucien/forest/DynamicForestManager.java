@@ -529,8 +529,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * entities is kept, and the method returns false, when every other tree is in a split set.
      * <p>
      * On an {@link AdaptiveForest} a target is also held to two of the forest's merge rules: it has no
-     * {@link TetrahedralBounds}, and its index is of the same kind and settings as that of the tree being removed, of a
-     * kind a merge can build. The other merge rules do not hold a removal, which has to put the entities somewhere.
+     * {@link TetrahedralBounds}, and its index is of the same kind and settings as that of the tree being removed. The
+     * other merge rules do not hold a removal, which has to put the entities somewhere.
      * Naming a target that fails makes the method return false, whether or not there is anything to move. When none is
      * named, the trees that fail are passed over, and the method returns false if none is left. A plain {@link Forest}
      * refuses no target.
@@ -581,8 +581,12 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                     .filter(t -> forest.removalRefusal(tree, t) == null)
                     .min(Comparator.comparingInt(TreeNode::getEntityCount));
                 if (able.isEmpty()) {
+                    var reasons = otherTrees.stream()
+                        .map(t -> forest.removalRefusal(tree, t))
+                        .distinct()
+                        .collect(Collectors.joining("; "));
                     log.warn("Tree {} is not removed: none of the {} other trees can take its entities: {}", treeId,
-                             otherTrees.size(), forest.removalRefusal(tree, otherTrees.get(0)));
+                             otherTrees.size(), reasons);
                     return false;
                 }
                 targetTreeId = able.get().getTreeId();

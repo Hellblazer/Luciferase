@@ -502,6 +502,7 @@ class DynamicForestManagerMergeRuleTest {
     void aTreeNoOtherCanTakeIsKeptWithOneWarning() {
         var source = cube("source", 0, 0, 0, 2);
         otherSettings(512, 1);
+        otherSettings(1536, 1);
         tetrahedron("tet", 1024);
         var before = contents();
 
@@ -509,6 +510,26 @@ class DynamicForestManagerMergeRuleTest {
 
         assertEquals(before, contents());
         assertEquals(1, warnings().size(), warnings().toString());
+        // Each reason there is, once
+        var warning = warnings().get(0);
+        assertEquals(2, warning.split("differ in node capacity", -1).length, warning);
+        assertTrue(warning.contains("tetrahedral bounds"), warning);
+    }
+
+    /** A merge builds an index and cannot build this kind; a removal builds none. */
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void aTreeIsRemovedIntoOneOfTheSameIndexSubclass(boolean named) {
+        var source = hold(add(new CustomOctree(idGenerator), "source", cubic(0, 0, 0)), 0, 0, 0, 2);
+        var target = hold(add(new CustomOctree(idGenerator), "target", cubic(512, 0, 0)), 512, 0, 0, 2);
+        assertRefused(false, "a merged tree cannot be built", target, source);
+        var arrived = new HashMap<>(contents().get(target));
+        arrived.putAll(contents().get(source));
+
+        assertTrue(manager.removeTree(source, named ? target : null), () -> warnings().toString());
+
+        assertNull(forest.getTree(source));
+        assertEquals(arrived, contents().get(target));
     }
 
     /** Apart, and more than half the maximum between them: a removal has to put the entities somewhere. */
@@ -726,6 +747,12 @@ class DynamicForestManagerMergeRuleTest {
     }
 
     // ===== Fixtures =====
+
+    private static final class CustomOctree extends Octree<LongEntityID, String> {
+        private CustomOctree(SequentialLongIDGenerator idGenerator) {
+            super(idGenerator);
+        }
+    }
 
     /** An adaptive forest a test can reach into while a merge is under way. */
     private static final class Hooked extends AdaptiveForest<MortonKey, LongEntityID, String> {

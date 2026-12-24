@@ -1891,7 +1891,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     private String indexRefusal(List<TreeNode<Key, ID, Content>> trees) {
         var first = trees.get(0).getSpatialIndex();
         for (var tree : trees.subList(1, trees.size())) {
-            var refusal = settingsRefusal(first, tree.getSpatialIndex());
+            var refusal = mergeSettingsRefusal(first, tree.getSpatialIndex());
             if (refusal != null) {
                 return refusal;
             }
@@ -1908,15 +1908,21 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         return null;
     }
 
-    /** Why a merged index cannot take its kind and settings from both of these, or null if it can. */
+    /** As {@link #settingsRefusal}, and a merge builds a new index, which it can only of the kinds it knows. */
+    private String mergeSettingsRefusal(AbstractSpatialIndex<Key, ID, Content> first,
+                                        AbstractSpatialIndex<Key, ID, Content> second) {
+        if (first.getClass() == second.getClass() && !COPYABLE_INDEXES.contains(first.getClass())) {
+            return "a merged tree cannot be built with an index of kind " + first.getClass().getName();
+        }
+        return settingsRefusal(first, second);
+    }
+
+    /** How the kind or settings of these two indexes differ, or null if they do not. */
     private String settingsRefusal(AbstractSpatialIndex<Key, ID, Content> first,
                                    AbstractSpatialIndex<Key, ID, Content> second) {
         if (first.getClass() != second.getClass()) {
             return "their indexes are of different kinds, " + first.getClass().getName() + " and "
             + second.getClass().getName();
-        }
-        if (!COPYABLE_INDEXES.contains(first.getClass())) {
-            return "a merged tree cannot be built with an index of kind " + first.getClass().getName();
         }
         if (first instanceof Prism<?, ?> prism && second instanceof Prism<?, ?> other
         && prism.getWorldSize() != other.getWorldSize()) {
