@@ -12,6 +12,8 @@ import java.util.Set;
 import static com.hellblazer.luciferase.simulation.consensus.ownership.RunRule.Verdict.*;
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** "May the node run this entity, and if not, why?": each answer, from the maps and the outbox. */
 @Timeout(60)
@@ -99,10 +101,14 @@ class RunRuleTest {
         world.log.append(OwnershipCodec.encode(
         new Batch(Batch.FORMAT, new BatchId(B, 99, 0), true, List.of(), null, 0, List.of(), List.of(), 0)));
         world.log.decideAll();
+        var before = world.a().outbox;
         world.catchUp(world.a());
         assertEquals(true, world.a().maps.ownership().isApplied(batch.id()));
-        assertEquals(1, world.a().outbox.undecided().size(), "not yet pruned");
+        // The node has told its outbox, which dropped the batch; one that still lists it freezes nothing either.
+        assertTrue(world.a().outbox.undecided().isEmpty());
         assertEquals(RUN, ask(world, world.a(), "e", true, 1));
+        assertEquals(1, before.undecided().size());
+        assertFalse(before.freezes("e", 0, world.a().maps));
     }
 
     @Test

@@ -7,6 +7,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 
 import java.util.*;
+import java.util.stream.Collectors;
 
 /**
  * What does the node submit now? (RDR-025, "Submitting until it is decided", "Per tick: batching and back-pressure",
@@ -17,13 +18,21 @@ import java.util.*;
  * entities frozen for placement, a reassignment and this tick's crossings, in that order, up to the size limit; or it
  * is empty, for a tombstone that waits for the node. A function of its inputs: it keeps nothing, and returns the next
  * {@link Outbox}.
+ * <p>
+ * Two things are the caller's to do before it asks. It carries out what the blocks it has applied did to its stores, so
+ * that {@link Inputs#cells} holds no entity that a block has taken away. And it has told its outbox, block by block,
+ * which of its own batches took effect ({@link Outbox#applied}): of a closed run the map no longer says.
  */
 public final class SubmitRule {
 
     /** D9: no transfer with fewer members, in CHOAM's membership or in the Fireflies view. */
     public static final int MINIMUM_MEMBERS = 4;
 
-    /** An entity that left its cell for {@code targetBubble} this tick. */
+    /**
+     * An entity that has left its cell for {@code targetBubble}. The caller reports it on every tick for as long as
+     * that holds: a crossing that is refused, held back at the limit or cut for size is not remembered here, so it is
+     * proposed only if it is reported again.
+     */
     public record Crossing(String entityId, UUID targetBubble, EntityState state) {
     }
 
@@ -32,17 +41,18 @@ public final class SubmitRule {
     }
 
     /**
-     * @param node                 the node, its maps, its outbox and the identifiers it has rejected
+     * @param node                 the node, its maps, its outbox and the identifiers it has rejected. The new batch's
+     *                             {@code seen} is the height the maps carry, so the two cannot come from different
+     *                             moments
      * @param created              entities this node created since it started
      * @param cells                for each entity the node holds, the cell of the bubble that holds it
-     * @param height               the height of the last applied block: the new batch's {@code seen}
      * @param padding              whether this node is a padding member
      * @param seed                 the seed entries, on a node that forms the genesis; else empty
      * @param freshRun             a random value, used if the node has to open a new run now
      * @param viewId               the current view, for logs; may be null
      * @param tick                 the current tick, for logs
-     * @param crossings            this tick's crossings
-     * @param removals             this tick's removals
+     * @param crossings            the entities that are outside their cells now, on every tick while they are
+     * @param removals             this tick's removals, each asked once; one of an entity that may not run is refused
      * @param frozenForPlacement   entities held that are placed elsewhere
      * @param reassignmentEntries  the placement changes of a reassignment this node was told to make
      * @param reassignmentMoves    and its moves
@@ -52,11 +62,25 @@ public final class SubmitRule {
      * @param maxUndecided         at this many undecided batches no new batch is made
      * @param maxBatchBytes        a new batch is cut here; it always takes at least one item
      */
-    public record Inputs(RunRule.NodeView node, Set<String> created, Map<String, TetreeKey<?>> cells, long height,
-                         boolean padding, List<PlacementEntry> seed, long freshRun, Digest viewId, long tick,
-                         List<Crossing> crossings, List<String> removals, List<Frozen> frozenForPlacement,
+    public record Inputs(RunRule.NodeView node, Set<String> created, Map<String, TetreeKey<?>> cells, boolean padding,
+                         List<PlacementEntry> seed, long freshRun, Digest viewId, long tick, List<Crossing> crossings,
+                         List<String> removals, List<Frozen> frozenForPlacement,
                          List<PlacementEntry> reassignmentEntries, List<Move> reassignmentMoves, Set<BatchId> ended,
                          Set<Digest> view, Set<Digest> choamMembers, int maxUndecided, int maxBatchBytes) {
+        public Inputs {
+            Objects.requireNonNull(node, "node");
+            Objects.requireNonNull(created, "created");
+            Objects.requireNonNull(cells, "cells");
+            Objects.requireNonNull(seed, "seed");
+            Objects.requireNonNull(crossings, "crossings");
+            Objects.requireNonNull(removals, "removals");
+            Objects.requireNonNull(frozenForPlacement, "frozenForPlacement");
+            Objects.requireNonNull(reassignmentEntries, "reassignmentEntries");
+            Objects.requireNonNull(reassignmentMoves, "reassignmentMoves");
+            Objects.requireNonNull(ended, "ended");
+            Objects.requireNonNull(view, "view");
+            Objects.requireNonNull(choamMembers, "choamMembers");
+        }
     }
 
     /** Moves and removals that were not proposed, counted by why. */
@@ -156,7 +180,7 @@ public final class SubmitRule {
             if (sequence == 0 && !ownership.isCurrent(self, run)) {
                 var batch = new Batch(Batch.FORMAT, new BatchId(self, run, 0), in.padding(),
                                       in.padding() ? List.of() : in.seed(), in.viewId(), in.tick(), List.of(),
-                                      List.of(), in.height());
+                                      List.of(), maps.height());
                 undecided.add(batch);
                 submit.add(batch);
                 sequence = 1;
@@ -192,7 +216,11 @@ public final class SubmitRule {
                                                     .orElse(false));
         }
 
+        /** Whether the entity is still this node's to move. One it no longer holds is not: it left with a block. */
         private boolean mine(String entityId) {
+            if (!in.cells().containsKey(entityId)) {
+                return false;
+            }
             var entry = ownership.owned(entityId);
             if (entry.isPresent()) {
                 return entry.get().owner().equals(self);
@@ -201,12 +229,27 @@ public final class SubmitRule {
                    && !in.node().rejected().contains(entityId);
         }
 
-        /** The removal of an entity that is in the map and this node's; one that never moved needs no batch. */
+        /**
+         * The removal of an entity that is in the map and that this node may run; one that never moved needs no batch.
+         * An entity that is frozen, by an undecided batch or for placement, refuses a removal (RDR-025, "The entity
+         * between proposal and decision").
+         */
         private Optional<Removal> removal(String entityId) {
+            if (!runs(entityId)) {
+                return Optional.empty();
+            }
             return ownership.owned(entityId)
                             .filter(e -> e.owner().equals(self))
-                            .map(e -> new Removal(entityId, e.version()))
-                            .filter(r -> !in.node().outbox().freezes(r.entityId(), r.version(), maps));
+                            .map(e -> new Removal(entityId, e.version()));
+        }
+
+        private RunRule.Verdict verdict(String entityId, TetreeKey<?> cell) {
+            return RunRule.mayRun(entityId, in.created().contains(entityId), cell, in.node());
+        }
+
+        private boolean runs(String entityId) {
+            var cell = in.cells().get(entityId);
+            return cell != null && verdict(entityId, cell) == RunRule.Verdict.RUN;
         }
 
         private boolean four() {
@@ -234,11 +277,18 @@ public final class SubmitRule {
          */
         private void withdraw() {
             var moves = new LinkedHashMap<String, Move>();
+            // Entities with an undecided move of this node's, at their current version, to a node that is there.
+            var goingSomewhere = undecided.stream()
+                                          .flatMap(b -> b.moves().stream())
+                                          .filter(m -> m.source().equals(self) && m.version() == ownership.version(
+                                          m.entityId()) && (m.target().equals(self) || in.view().contains(m.target())))
+                                          .map(Move::entityId)
+                                          .collect(Collectors.toSet());
             for (var batch : undecided) {
                 for (var move : batch.moves()) {
                     if (!move.source().equals(self) || move.target().equals(self) || in.view().contains(move.target())
                         || move.version() != ownership.version(move.entityId()) || !mine(move.entityId())
-                        || pendingToPresent(move.entityId(), move.version())) {
+                        || goingSomewhere.contains(move.entityId())) {
                         continue;
                     }
                     var cell = in.cells().get(move.entityId());
@@ -270,15 +320,6 @@ public final class SubmitRule {
             }
         }
 
-        /** Whether an undecided move of the entity at this version already goes to a node that is there. */
-        private boolean pendingToPresent(String entityId, long version) {
-            return undecided.stream()
-                            .flatMap(b -> b.moves().stream())
-                            .anyMatch(m -> m.entityId().equals(entityId) && m.version() == version
-                                           && m.source().equals(self)
-                                           && (m.target().equals(self) || in.view().contains(m.target())));
-        }
-
         /** The one new batch of this tick, or null. */
         private Batch fill() {
             boolean limited = undecided.size() >= in.maxUndecided();
@@ -304,6 +345,7 @@ public final class SubmitRule {
             var moves = new ArrayList<Move>();
             // What a closed run's batches held, proposed again.
             var again = new ArrayList<Move>();
+            var proposedAgain = new HashSet<String>();
             for (var held : heldMoves) {
                 var entry = maps.placement().get(held.targetBubble()).orElse(null);
                 if (entry == null || entry.node().equals(self) || named.contains(held.entityId())
@@ -311,6 +353,7 @@ public final class SubmitRule {
                     continue;
                 }
                 named.add(held.entityId());
+                proposedAgain.add(held.entityId());
                 again.add(new Move(held.entityId(), held.version(), self, entry.node(), entry.bubble(), held.state(),
                                    null));
             }
@@ -368,7 +411,7 @@ public final class SubmitRule {
                 full |= !(takenRemovals.isEmpty() && takenMoves.isEmpty()) && bytes > in.maxBatchBytes();
                 if (!full) {
                     takenMoves.add(move);
-                } else if (again.contains(move)) {
+                } else if (proposedAgain.contains(move.entityId())) {
                     heldMoves.add(move);
                 }
             }
@@ -378,27 +421,36 @@ public final class SubmitRule {
             return add(entries, takenMoves, takenRemovals);
         }
 
-        /** An entity placed elsewhere: to the bubble the ownership map names, else the one covering where it is. */
+        /**
+         * An entity placed elsewhere (RDR-025, "a node that owns an entity whose bubble is placed on another node"): to
+         * the bubble the ownership map names, or for one that never moved the entry that covers the bubble that holds
+         * it, on the node where that entry is placed.
+         * <p>
+         * The bubble the map names can be this node's own while the node holds the entity in another, placed elsewhere:
+         * two reassignments that overlap split a node's bubbles. The node then proposes a move to itself, which builds
+         * the entity again in the bubble the map names. It goes to no other node, so four members are not needed.
+         */
         private Optional<Move> frozenMove(Frozen frozen) {
             var cell = in.cells().get(frozen.entityId());
-            if (cell == null || RunRule.mayRun(frozen.entityId(), in.created().contains(frozen.entityId()), cell,
-                                               in.node()) != RunRule.Verdict.PLACED_ELSEWHERE) {
+            if (cell == null || verdict(frozen.entityId(), cell) != RunRule.Verdict.PLACED_ELSEWHERE) {
                 return Optional.empty();
             }
             var entry = ownership.owned(frozen.entityId())
                                  .map(e -> maps.placement().get(e.bubble()))
                                  .orElseGet(() -> maps.placement().covering(cell));
-            if (entry.isEmpty() || entry.get().node().equals(self) || !proposable(entry.get().node())) {
+            if (entry.isEmpty()) {
                 return Optional.empty();
             }
-            return Optional.of(new Move(frozen.entityId(), ownership.version(frozen.entityId()), self,
-                                        entry.get().node(), entry.get().bubble(), frozen.state(), null));
+            var target = entry.get().node();
+            if (!target.equals(self) && !proposable(target)) {
+                return Optional.empty();
+            }
+            return Optional.of(new Move(frozen.entityId(), ownership.version(frozen.entityId()), self, target,
+                                        entry.get().bubble(), frozen.state(), null));
         }
 
         private Optional<Move> crossingMove(Crossing crossing) {
-            var cell = in.cells().get(crossing.entityId());
-            if (cell == null || RunRule.mayRun(crossing.entityId(), in.created().contains(crossing.entityId()), cell,
-                                               in.node()) != RunRule.Verdict.RUN) {
+            if (!runs(crossing.entityId())) {
                 return Optional.empty();
             }
             var entry = maps.placement().get(crossing.targetBubble());
@@ -411,17 +463,25 @@ public final class SubmitRule {
 
         /**
          * A tombstone of an entity this node created is dropped only after a batch whose {@code seen} is at or above
-         * the removal (rule 5). Such a batch is wanted if no undecided one has it.
+         * the removal (rule 5). Such a batch is wanted unless one that will release it is on its way: an undecided one,
+         * or one the log has decided above a lower sequence that it has not, which the map counts when the gap closes.
          */
         private boolean tombstoneWaits() {
             var height = ownership.highestTombstone(self);
-            return height.isPresent() && undecided.stream()
-                                                  .noneMatch(b -> b.id().run() == run && b.seen() >= height.getAsLong());
+            if (height.isEmpty()) {
+                return false;
+            }
+            long removal = height.getAsLong();
+            boolean decided = ownership.node(self)
+                                       .filter(state -> state.run() == run)
+                                       .map(state -> state.above().values().stream().anyMatch(seen -> seen >= removal))
+                                       .orElse(false);
+            return !decided && undecided.stream().noneMatch(b -> b.id().run() == run && b.seen() >= removal);
         }
 
         private Batch add(List<PlacementEntry> entries, List<Move> moves, List<Removal> removals) {
             var batch = new Batch(Batch.FORMAT, new BatchId(self, run, sequence++), false, entries, in.viewId(),
-                                  in.tick(), moves, removals, in.height());
+                                  in.tick(), moves, removals, maps.height());
             undecided.add(batch);
             submit.add(batch);
             return batch;

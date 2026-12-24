@@ -19,6 +19,19 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(60)
 class OwnershipRulesTest {
 
+    @Test
+    void theFirstBubbleInIdentifierOrderCoversACellThatHoldsSeveralAndACopyAgrees() {
+        var maps = new OwnershipMaps();
+        var cell = World.cell(1);
+        maps.apply(new Batch(Batch.FORMAT, new BatchId(World.A, 1, 0), false,
+                             java.util.List.of(new PlacementEntry(World.BUBBLE_B, cell, World.B),
+                                               new PlacementEntry(World.BUBBLE_A, cell, World.A)), null, 0,
+                             java.util.List.of(), java.util.List.of(), 0), 1);
+        assertEquals(World.BUBBLE_A, maps.placement().covering(cell).orElseThrow().bubble());
+        assertEquals(World.BUBBLE_A, maps.copy().placement().covering(cell).orElseThrow().bubble());
+        assertEquals(1, maps.copy().height());
+    }
+
     private static final long RUN_A = 10, RUN_B = 20, RUN_C = 30, RUN_P = 40;
 
     private final OwnershipMaps maps = new OwnershipMaps();

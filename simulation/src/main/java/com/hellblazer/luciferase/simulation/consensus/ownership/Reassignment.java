@@ -17,7 +17,9 @@ import java.util.UUID;
  * <p>
  * The first batch holds every placement entry and as many moves as fit. Nothing further is made until it is applied.
  * Each later one holds moves only: every entity the map still gives the lost node whose bubble is on the receiving node,
- * as far as they fit. Every batch names the run the command started with.
+ * as far as they fit. A bubble that somebody else places on the lost node after the first batch is not moved again, so
+ * its entities are left out: the log would skip a move to the receiving node every time it was proposed. Every batch
+ * names the run the command started with.
  *
  * @param lost         the lost node
  * @param receiver     the node that gets its bubbles and entities
@@ -33,7 +35,7 @@ public record Reassignment(Digest lost, Digest receiver, SourceRun sourceRun, Li
         CONTINUE,
         /** A batch of this command is undecided. */
         WAITING,
-        /** The map gives the lost node no bubble and no entity but those left out. */
+        /** No move is left to make: every entity the map still gives the lost node is left out. */
         DONE,
         /** The lost node opened another run: what is left was not reassigned. */
         LOST_NODE_RETURNED,
@@ -45,7 +47,8 @@ public record Reassignment(Digest lost, Digest receiver, SourceRun sourceRun, Li
      * @param progress     where the command stands
      * @param entries      placement entries for the next batch
      * @param moves        moves for the next batch
-     * @param leftOut      entities of the lost node whose bubble is on a third node
+     * @param leftOut      entities of the lost node whose bubble the command cannot move them to: on a third node, or
+     *                     placed on the lost node again after the first batch
      * @param reassignment the command from here on
      */
     public record Step(Progress progress, List<PlacementEntry> entries, List<Move> moves, List<String> leftOut,
@@ -90,7 +93,9 @@ public record Reassignment(Digest lost, Digest receiver, SourceRun sourceRun, Li
             }
         }
         var entries = new ArrayList<PlacementEntry>();
-        if (current.firstBatch == null) {
+        // Whether this batch is the one that holds the entries, which move the lost node's bubbles with the entities.
+        boolean entering = current.firstBatch == null;
+        if (entering) {
             var change = new PlacementEntry.Change(lost, sourceRun);
             maps.placement()
                 .placedOn(lost)
@@ -107,7 +112,7 @@ public record Reassignment(Digest lost, Digest receiver, SourceRun sourceRun, Li
                 continue;
             }
             var host = maps.placement().get(entry.bubble()).map(PlacementEntry::node).orElse(null);
-            if (!lost.equals(host) && !receiver.equals(host)) {
+            if (!receiver.equals(host) && !(entering && lost.equals(host))) {
                 leftOut.add(item.getKey());
             } else if (outbox.freezes(item.getKey(), entry.version(), maps)) {
                 waiting = true;

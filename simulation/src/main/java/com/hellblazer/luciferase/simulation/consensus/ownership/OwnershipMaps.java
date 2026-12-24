@@ -8,6 +8,7 @@ import com.hellblazer.luciferase.lucien.ownership.proto.*;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.TreeMap;
@@ -19,12 +20,17 @@ import java.util.TreeSet;
  * <p>
  * The rules read the two maps, the batch and the height of its block, and nothing else: no clock, no Fireflies view,
  * no entity store. Two nodes that applied the same blocks in the same order have equal maps and equal
- * {@link #checkpoint() checkpoints}. Not thread-safe: one thread applies, and a reader takes a {@link #copy()}.
+ * {@link #checkpoint() checkpoints}.
+ * <p>
+ * Not thread-safe, {@link #copy()} included: one thread applies, and a copy is taken between two blocks, on that thread
+ * or under the lock that guards it. The {@link #height() height} travels with the maps and their copies, so that what is
+ * filled from them cannot name a later block than they hold.
  */
 public final class OwnershipMaps {
 
     private final OwnershipMap ownership;
     private final PlacementMap placement;
+    private       long         height;
 
     public OwnershipMaps() {
         this(new OwnershipMap(), new PlacementMap());
@@ -43,9 +49,19 @@ public final class OwnershipMaps {
         return placement;
     }
 
+    /**
+     * The height of the last block applied to these maps, 0 before the first. It is not part of what two maps are equal
+     * in, nor of the checkpoint's bytes: {@link #restore} is told it.
+     */
+    public long height() {
+        return height;
+    }
+
     /** An independent copy: a tick reads one and no other. */
     public OwnershipMaps copy() {
-        return new OwnershipMaps(ownership.copy(), placement.copy());
+        var copy = new OwnershipMaps(ownership.copy(), placement.copy());
+        copy.height = height;
+        return copy;
     }
 
     /**
@@ -57,6 +73,7 @@ public final class OwnershipMaps {
         if (batch.format() != Batch.FORMAT) {
             throw new UnknownBatchFormatException(batch.format());
         }
+        this.height = Math.max(this.height, height);
         var id = batch.id();
 
         // Rule 1: a repeat, a closed run, or a run that is not current has no effect. Batch 0 opens its run.
@@ -241,10 +258,12 @@ public final class OwnershipMaps {
     /**
      * The maps a checkpoint holds.
      *
+     * @param bytes  the checkpoint
+     * @param height the height of the block that names it: the last one it covers
      * @throws UnknownBatchFormatException the checkpoint is of a format this build does not know
-     * @throws IllegalArgumentException    the bytes are not a checkpoint
+     * @throws IllegalArgumentException    the bytes are not a checkpoint that {@link #checkpoint()} could have written
      */
-    public static OwnershipMaps restore(byte[] bytes) {
+    public static OwnershipMaps restore(byte[] bytes, long height) {
         Checkpoint checkpoint;
         try {
             checkpoint = Checkpoint.parseFrom(bytes);
@@ -254,28 +273,58 @@ public final class OwnershipMaps {
         if (checkpoint.getFormat() != Batch.FORMAT) {
             throw new UnknownBatchFormatException(checkpoint.getFormat());
         }
+        require(height >= 0, "a negative height");
         var maps = new OwnershipMaps();
-        checkpoint.getOwnedList()
-                  .forEach(e -> maps.ownership.put(e.getEntityId(),
-                                                   new OwnershipMap.Owned(OwnershipCodec.digest(e.getOwner()),
-                                                                          OwnershipCodec.bubble(e.getBubble()),
-                                                                          e.getVersion(),
-                                                                          OwnershipCodec.digest(e.getCreator()),
-                                                                          OwnershipCodec.state(e.getState()))));
-        checkpoint.getTombstonesList()
-                  .forEach(t -> maps.ownership.restore(t.getEntityId(),
-                                                       new OwnershipMap.Tombstone(t.getVersion(), OwnershipCodec.digest(
-                                                       t.getCreator()), t.getHeight())));
-        checkpoint.getNodesList().forEach(n -> {
+        maps.height = height;
+        var entities = new HashSet<String>();
+        for (var e : checkpoint.getOwnedList()) {
+            require(e.hasOwner() && e.hasBubble() && e.hasCreator() && e.hasState(), "an entry with a part missing");
+            var id = EntityIds.require(e.getEntityId());
+            require(entities.add(id), "an entity twice");
+            require(e.getVersion() >= 1, "an owned entity that never moved");
+            maps.ownership.put(id, new OwnershipMap.Owned(OwnershipCodec.digest(e.getOwner()),
+                                                          OwnershipCodec.bubble(e.getBubble()), e.getVersion(),
+                                                          OwnershipCodec.digest(e.getCreator()),
+                                                          OwnershipCodec.state(e.getState())));
+        }
+        for (var t : checkpoint.getTombstonesList()) {
+            require(t.hasCreator(), "a tombstone without a creator");
+            var id = EntityIds.require(t.getEntityId());
+            require(entities.add(id), "an entity twice, or both owned and removed");
+            require(t.getVersion() >= 2, "a tombstone of an entity that never moved");
+            require(t.getHeight() >= 1 && t.getHeight() <= height, "a removal after the checkpoint");
+            maps.ownership.restore(id, new OwnershipMap.Tombstone(t.getVersion(),
+                                                                  OwnershipCodec.digest(t.getCreator()),
+                                                                  t.getHeight()));
+        }
+        for (var n : checkpoint.getNodesList()) {
+            require(n.hasNode(), "a run of no node");
+            var node = OwnershipCodec.digest(n.getNode());
+            require(maps.ownership.node(node).isEmpty(), "a node twice");
             var above = new TreeMap<Long, Long>();
-            n.getAboveList().forEach(a -> above.put(a.getSequence(), a.getSeen()));
-            maps.ownership.restore(OwnershipCodec.digest(n.getNode()),
-                                   new OwnershipMap.NodeRun(n.getRun(), n.getPadding(), n.getAppliedThrough(),
-                                                            n.getAppliedThroughSeen(), above,
-                                                            new TreeSet<>(n.getClosedList())));
-        });
-        checkpoint.getPlacementList().forEach(e -> maps.placement.place(OwnershipCodec.placement(e)));
+            for (var a : n.getAboveList()) {
+                require(a.getSequence() > n.getAppliedThrough() + 1, "an applied batch above no gap");
+                require(above.put(a.getSequence(), a.getSeen()) == null, "a sequence twice");
+            }
+            var closed = new TreeSet<>(n.getClosedList());
+            require(closed.size() == n.getClosedCount() && !closed.contains(n.getRun()), "a run closed and current");
+            maps.ownership.restore(node, new OwnershipMap.NodeRun(n.getRun(), n.getPadding(), n.getAppliedThrough(),
+                                                                  n.getAppliedThroughSeen(), above, closed));
+        }
+        for (var record : checkpoint.getPlacementList()) {
+            require(record.hasBubble() && record.hasCell() && record.hasNode() && !record.hasChange(),
+                    "not an entry of a placement map");
+            var entry = OwnershipCodec.placement(record);
+            require(maps.placement.get(entry.bubble()).isEmpty(), "a bubble twice");
+            maps.placement.place(entry);
+        }
         return maps;
+    }
+
+    private static void require(boolean holds, String otherwise) {
+        if (!holds) {
+            throw new IllegalArgumentException("not an ownership checkpoint: " + otherwise);
+        }
     }
 
     /** Maps are equal when their checkpoints are, byte for byte. */

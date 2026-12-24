@@ -23,7 +23,7 @@ public record Move(String entityId, long version, Digest source, Digest target, 
                    SourceRun sourceRun) {
 
     public Move {
-        Objects.requireNonNull(entityId, "entityId");
+        EntityIds.require(entityId);
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(target, "target");
         Objects.requireNonNull(targetBubble, "targetBubble");

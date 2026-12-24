@@ -14,14 +14,16 @@ import java.util.*;
  */
 public final class PlacementMap {
 
-    private final TreeMap<UUID, PlacementEntry> bubbles = new TreeMap<>();
+    private final TreeMap<UUID, PlacementEntry>     bubbles = new TreeMap<>();
+    /** The bubbles on each cell, in identifier order: {@link #covering} is asked for every entity, every tick. */
+    private final HashMap<TetreeKey<?>, TreeSet<UUID>> byCell = new HashMap<>();
 
     PlacementMap() {
     }
 
     PlacementMap copy() {
         var copy = new PlacementMap();
-        copy.bubbles.putAll(bubbles);
+        bubbles.values().forEach(copy::place);
         return copy;
     }
 
@@ -51,10 +53,9 @@ public final class PlacementMap {
     public Optional<PlacementEntry> covering(TetreeKey<?> cell) {
         TetreeKey<?> key = cell;
         while (key != null) {
-            var candidate = key;
-            var found = bubbles.values().stream().filter(e -> e.cell().equals(candidate)).findFirst();
-            if (found.isPresent()) {
-                return found;
+            var there = byCell.get(key);
+            if (there != null) {
+                return get(there.first());
             }
             key = key.getLevel() == 0 ? null : (TetreeKey<?>) key.parent();
         }
@@ -62,6 +63,14 @@ public final class PlacementMap {
     }
 
     void place(PlacementEntry entry) {
-        bubbles.put(entry.bubble(), new PlacementEntry(entry.bubble(), entry.cell(), entry.node()));
+        var before = bubbles.put(entry.bubble(), new PlacementEntry(entry.bubble(), entry.cell(), entry.node()));
+        if (before != null && !before.cell().equals(entry.cell())) {
+            var there = byCell.get(before.cell());
+            there.remove(entry.bubble());
+            if (there.isEmpty()) {
+                byCell.remove(before.cell());
+            }
+        }
+        byCell.computeIfAbsent(entry.cell(), cell -> new TreeSet<>()).add(entry.bubble());
     }
 }

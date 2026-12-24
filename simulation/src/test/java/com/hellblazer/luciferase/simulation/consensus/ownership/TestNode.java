@@ -43,6 +43,21 @@ final class TestNode implements OwnershipLog.Subscriber {
     Reassignment.Progress          progress;
     Set<Digest>                    view     = new TreeSet<>(OwnershipMap.NODE_ORDER);
     ApplyFailure                   failure;
+    // What the world records about this node since it started, apart from anything the code under test keeps. The
+    // invariant checks read these, so that a wrong predicate in the code cannot also be the check's.
+    /** Runs this node has submitted a batch 0 for. */
+    final Set<Long>                openedRuns     = new TreeSet<>();
+    /** Whether it has applied a block holding the batch 0 of one of those runs (I6). */
+    boolean                        appliedOwnOpening;
+    /** Every batch it has submitted, and the ones among all batches that took effect in its maps. */
+    final List<Batch>              submitted      = new ArrayList<>();
+    final Set<BatchId>             appliedIds     = new HashSet<>();
+    /** Removals its behaviour asked for, with the version the entity had then. */
+    final Map<String, Long>        askedRemovals  = new TreeMap<>();
+    /** Ticks whose new batch left out, for size, a crossing that could have gone. */
+    int                            cuts;
+    /** Moves proposed for entities that were frozen for placement. */
+    int                            placementProposals;
     /** The identifier this node takes if it has to open another run; drawn once, so that ticks draw nothing. */
     private long                   nextRun;
     boolean                        alive    = true;
@@ -73,6 +88,11 @@ final class TestNode implements OwnershipLog.Subscriber {
         reassignment = null;
         built = false;
         refusals = SubmitRule.Refusals.NONE;
+        openedRuns.clear();
+        appliedOwnOpening = false;
+        submitted.clear();
+        appliedIds.clear();
+        askedRemovals.clear();
     }
 
     /** The process starts again with an empty map, at the start of the log. */
@@ -86,22 +106,43 @@ final class TestNode implements OwnershipLog.Subscriber {
     /** The process starts again from a checkpoint taken at {@code height}. */
     void restartFrom(byte[] checkpoint, long height) {
         alive = true;
-        maps = OwnershipMaps.restore(checkpoint);
+        maps = OwnershipMaps.restore(checkpoint, height);
         log.restart(height);
+        // The checkpoint stands for the blocks up to its height, this node's own batch 0 perhaps among them.
+        for (long h = 1; h <= height; h++) {
+            noteOwnOpening(world.log.block(h));
+        }
         maps.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
         build();
     }
 
+    /** A new process that begins with another node's checkpoint, taken at {@code height}. */
+    void restartFromCheckpoint(byte[] checkpoint, long height) {
+        restart();
+        restartFrom(checkpoint, height);
+    }
+
     static EntityState state(double x) {
-        return new EntityState(new Point3d(x, 0.5, 0.5), new Vector3f(1, 0, 0), EntityType.PREY, 0.1f, 1L, null);
+        return new EntityState(new Point3d(x, 0.5, 0.5), new Vector3f(1, 0, 0), EntityType.PREY, 0.1f, 1L, null, null,
+                               null);
     }
 
     void create(String entityId, TetreeKey<?> cell) {
+        create(entityId, cell, state(entityId.hashCode() & 0xff));
+    }
+
+    void create(String entityId, TetreeKey<?> cell, EntityState state) {
         if (maps.ownership().creator(entityId).isPresent()) {
             throw new IllegalStateException("the identifier is in the map: " + entityId);
         }
         created.add(entityId);
-        store.put(entityId, new Resident(cell, state(entityId.hashCode() & 0xff)));
+        world.created(entityId, self);
+        store.put(entityId, new Resident(cell, state));
+    }
+
+    /** The node holds the entity in {@code cell} now: it walked there between two of the node's own bubbles. */
+    void hold(String entityId, TetreeKey<?> cell) {
+        store.put(entityId, new Resident(cell, store.get(entityId).state()));
     }
 
     /** The entity has left its cell for {@code bubble}; said again every tick until it is gone. */
@@ -112,6 +153,9 @@ final class TestNode implements OwnershipLog.Subscriber {
     /** The entity leaves the world. One that never moved is deleted at once; a frozen one refuses. */
     void remove(String entityId) {
         if (maps.ownership().creator(entityId).isPresent()) {
+            if (running().contains(entityId)) {
+                askedRemovals.put(entityId, maps.ownership().version(entityId));
+            }
             removing.add(entityId);
         } else if (running().contains(entityId)) {
             store.remove(entityId);
@@ -163,10 +207,19 @@ final class TestNode implements OwnershipLog.Subscriber {
             step = reassignment.next(self, maps, outbox);
             progress = step.progress();
         }
+        var offered = crossings.stream()
+                               .filter(c -> verdict(c.entityId()) == RunRule.Verdict.RUN && maps.placement()
+                                                                                                .get(c.targetBubble())
+                                                                                                .map(e -> !e.node()
+                                                                                                           .equals(self))
+                                                                                                .orElse(false))
+                               .map(SubmitRule.Crossing::entityId)
+                               .toList();
         var decision = SubmitRule.decide(new SubmitRule.Inputs(
-        nodeView(), created, cells, log.height(), padding, seed == null ? List.of() : seed, nextRun, null,
-        world.tick, crossings, List.copyOf(removing), frozen, step == null ? List.of() : step.entries(),
-        step == null ? List.of() : step.moves(), Set.copyOf(ended), view, log.members(), maxUndecided, maxBatchBytes));
+        nodeView(), created, cells, padding, seed == null ? List.of() : seed, nextRun, null, world.tick, crossings,
+        List.copyOf(removing), frozen, step == null ? List.of() : step.entries(),
+        step == null ? List.of() : step.moves(), Set.copyOf(ended), view, log.members(),
+        maxUndecided, maxBatchBytes));
         outbox = decision.outbox();
         if (outbox.run() == nextRun) {
             nextRun = world.freshRun();
@@ -175,12 +228,32 @@ final class TestNode implements OwnershipLog.Subscriber {
                                            refusals.targetAbsent() + decision.refusals().targetAbsent(),
                                            refusals.targetPadding() + decision.refusals().targetPadding(),
                                            refusals.atLimit() + decision.refusals().atLimit());
+        if (decision.newBatch() != null && decision.refusals().equals(SubmitRule.Refusals.NONE)
+            && !offered.isEmpty()) {
+            var taken = decision.newBatch().moves().stream().map(Move::entityId).toList();
+            if (offered.stream().anyMatch(id -> !taken.contains(id) && !removing.contains(id))) {
+                cuts++;
+            }
+        }
+        if (decision.newBatch() != null) {
+            var placed = frozen.stream().map(SubmitRule.Frozen::entityId).toList();
+            placementProposals += (int) decision.newBatch().moves().stream()
+                                                .filter(m -> m.source().equals(self) && placed.contains(m.entityId()))
+                                                .count();
+        }
         removing.clear();
         ended.clear();
         if (step != null) {
-            reassignment = step.reassignment().filled(decision.newBatch());
+            reassignment = switch (step.progress()) {
+                case CONTINUE, WAITING -> step.reassignment().filled(decision.newBatch());
+                case DONE, LOST_NODE_RETURNED, ENTRY_SKIPPED -> null;
+            };
         }
         for (var batch : decision.submit()) {
+            if (batch.opens()) {
+                openedRuns.add(batch.id().run());
+            }
+            submitted.add(batch);
             log.submit(batch).whenComplete((v, e) -> ended.add(batch.id()));
         }
         return decision;
@@ -205,6 +278,13 @@ final class TestNode implements OwnershipLog.Subscriber {
     public void decided(Batch batch, long height) {
         var result = maps.apply(batch, height);
         applied.add(result);
+        if (result.status() == ApplyResult.Status.APPLIED) {
+            appliedIds.add(batch.id());
+            if (batch.id().node().equals(self)) {
+                outbox = outbox.applied(batch.id());
+            }
+        }
+        noteOwnOpening(batch);
         var written = new ArrayList<String>();
         for (var moved : result.moved()) {
             var id = moved.move().entityId();
@@ -233,6 +313,12 @@ final class TestNode implements OwnershipLog.Subscriber {
         result.duplicates().forEach(d -> reports.add("duplicate " + d.entityId() + " of " + d.claimant()));
         result.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
         build();
+    }
+
+    private void noteOwnOpening(Batch batch) {
+        if (batch.opens() && batch.id().node().equals(self) && openedRuns.contains(batch.id().run())) {
+            appliedOwnOpening = true;
+        }
     }
 
     @Override

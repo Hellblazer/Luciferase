@@ -12,8 +12,9 @@ package lucien.ownership;
 // maps with equal bytes, so no message here uses a protobuf map<> (its order is not fixed) and every repeated
 // field of a Checkpoint is written in sorted order.
 //
-// `format` versions the batch format and the rules that apply it. A node that meets a value it does not know
-// stops running every entity and exits. There is no rolling upgrade.
+// `format` versions the batch format and the rules that apply it. A node that meets a value it does not know is
+// to stop running every entity and exit: that is the node of RDR-025's phase 3, and nothing does it yet. There is
+// no rolling upgrade.
 
 // A member digest: the digest in a member's identifier, by which Delos names it (Delos Digest).
 message MemberDigest {
@@ -48,6 +49,13 @@ message Memory {
     int32 energy = 6;
 }
 
+// What an entity's content is. Absent content: kind CONTENT_NONE and no `content`.
+enum ContentKind {
+    CONTENT_NONE = 0;
+    CONTENT_STRING = 1;
+    CONTENT_TYPE = 2;                        // `content` is an EntityType name
+}
+
 message EntityStateRecord {
     double x = 1;
     double y = 2;
@@ -59,6 +67,8 @@ message EntityStateRecord {
     float sensing_radius = 8;
     int64 added_bucket = 9;
     Memory memory = 10;
+    ContentKind content_kind = 11;
+    optional string content = 12;            // at most 4096 bytes of UTF-8
 }
 
 message MoveRecord {

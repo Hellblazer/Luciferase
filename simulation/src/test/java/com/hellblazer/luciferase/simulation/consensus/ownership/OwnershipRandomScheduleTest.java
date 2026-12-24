@@ -3,6 +3,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
+import com.hellblazer.delos.cryptography.Digest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -13,8 +14,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * RDR-025, "Test Plan": randomized. Four nodes, entities going back and forth between three of them, with seeded loss,
- * repetition and lag, and now and then a removal, a cancelled submission or a restart. I1 and I6 hold after every step;
- * at the end, with no more loss, I2, I3 and I5. A failure names its seed.
+ * repetition and lag, and now and then a removal, a cancelled submission, a restart (from the log or from another node's
+ * checkpoint), a change of a view or of CHOAM's members, an operator's reassignment of a stopped node, an identifier
+ * made twice, and limits small enough to cut batches. I1, I4 (a batch that is repeated or late) and I6 are checked at
+ * every step, and so is the safety half of I3: no batch is left that nobody will submit. Every hundred steps, and at
+ * the end, the losses stop and I3, I2 and I5 are asserted. A failure names its seed.
  */
 @Timeout(60)
 class OwnershipRandomScheduleTest {
@@ -26,28 +30,52 @@ class OwnershipRandomScheduleTest {
     private long removals;
     private long restarts;
     private long lost;
+    private long withdrawals;
+    private long reassigned;
+    private long placementProposals;
+    private long duplicates;
+    private long checkpoints;
+    private long cuts;
+    private long viewChanges;
+    private long late;
+
+    private World          world;
+    private List<TestNode> hosts;
+    private Set<String>    goneWithACrash;
+
+    /** Only an entity that never moved, or is on its way out in a batch that may be lost, goes with the node. */
+    private void crash(TestNode host) {
+        for (var id : host.store.keySet()) {
+            if (host.maps.ownership().creator(id).isEmpty()) {
+                goneWithACrash.add(id);
+            }
+        }
+        host.crash();
+    }
 
     private void run(long seed) {
         var random = new Random(seed);
-        var world = World.unopened(seed);
+        world = World.unopened(seed);
         world.settle();
-        var hosts = List.of(world.a(), world.b(), world.c());
+        hosts = List.of(world.a(), world.b(), world.c());
+        goneWithACrash = new HashSet<>();
         var bubbles = List.of(BUBBLE_A, BUBBLE_B, BUBBLE_C);
+        var all = List.of(A, B, C, P);
         var ids = new ArrayList<String>();
         var removed = new HashSet<String>();
-        var goneWithACrash = new HashSet<String>();
         int next = 0;
         for (int i = 0; i < 6; i++) {
             var id = "e" + next++;
             hosts.get(i % 3).create(id, cell(i % 3 + 1));
             ids.add(id);
         }
-        for (int step = 0; step < STEPS; step++) {
+        for (int step = 1; step <= STEPS; step++) {
             var host = hosts.get(random.nextInt(3));
-            var choice = random.nextInt(100);
+            var opened = host.alive && host.outbox.firstBatchApplied(host.self, host.maps);
+            var choice = random.nextInt(130);
             if (choice < 12) {
                 var running = List.copyOf(host.running());
-                if (!running.isEmpty()) {
+                for (int i = random.nextInt(4); i >= 0 && !running.isEmpty(); i--) {
                     host.cross(running.get(random.nextInt(running.size())), bubbles.get(random.nextInt(3)));
                 }
             } else if (choice < 14) {
@@ -60,9 +88,9 @@ class OwnershipRandomScheduleTest {
                     }
                     host.remove(id);
                 }
-            } else if (choice < 15) {
-                var id = "e" + next++;
-                if (host.running().size() + 1 < 8 && host.alive && host.outbox.firstBatchApplied(host.self, host.maps)) {
+            } else if (choice >= 122) {
+                if (opened && host.running().size() + 1 < 8) {
+                    var id = "e" + next++;
                     host.create(id, cell(hosts.indexOf(host) + 1));
                     ids.add(id);
                 }
@@ -90,43 +118,99 @@ class OwnershipRandomScheduleTest {
                 }
             } else if (choice < 99) {
                 var node = List.copyOf(world.nodes.values()).get(random.nextInt(4));
-                for (int i = random.nextInt(4); i >= 0 && node.log.behind(); i--) {
+                for (int i = random.nextInt(4); i >= 0 && node.alive && node.log.behind(); i--) {
                     world.deliver(node);
                 }
-            } else {
-                // Only an entity that never moved, or is on its way out in a batch that may be lost, goes with the node.
-                for (var id : host.store.keySet()) {
-                    if (host.maps.ownership().creator(id).isEmpty()) {
-                        goneWithACrash.add(id);
-                    }
+            } else if (choice < 100) {
+                if (host.alive) {
+                    crash(host);
+                    host.restart();
+                    restarts++;
                 }
-                host.crash();
-                host.restart();
-                restarts++;
+            } else if (choice < 104) {
+                var node = List.copyOf(world.nodes.values()).get(random.nextInt(4));
+                var member = all.get(random.nextInt(4));
+                if (!member.equals(node.self)) {
+                    if (!node.view.remove(member)) {
+                        node.view.add(member);
+                    }
+                    viewChanges++;
+                }
+            } else if (choice < 105) {
+                world.log.members(random.nextInt(4) > 0 ? all : all.subList(0, 3));
+            } else if (choice < 106) {
+                // The target of an undecided move leaves its source's view; a fifth member keeps the view at four.
+                var move = host.outbox.undecided()
+                                      .stream()
+                                      .flatMap(b -> b.moves().stream())
+                                      .filter(m -> m.source().equals(host.self) && !m.target().equals(host.self))
+                                      .findFirst();
+                if (move.isPresent() && host.view.remove(move.get().target())) {
+                    if (random.nextBoolean()) {
+                        host.view.add(World.digest("fifth"));
+                    }
+                    viewChanges++;
+                }
+            } else if (choice < 108) {
+                var stopped = hosts.stream().filter(n -> !n.alive).findFirst();
+                if (opened && host.reassignment == null && stopped.isPresent()) {
+                    host.reassignment = Reassignment.start(stopped.get().self, host.self, host.maps);
+                }
+            } else if (choice < 110) {
+                // A second entity under an identifier that no block has shown yet, and both are sent on their way.
+                var id = ids.get(ids.size() - 1 - random.nextInt(Math.min(3, ids.size())));
+                if (opened && !world.moved(id) && !world.madeBy(id, host.self) && !host.store.containsKey(id)
+                    && host.maps.ownership().creator(id).isEmpty()) {
+                    host.create(id, cell(hosts.indexOf(host) + 1));
+                    host.cross(id, bubbles.get(random.nextInt(3)));
+                    hosts.stream()
+                         .filter(n -> n != host && n.store.containsKey(id))
+                         .forEach(n -> n.cross(id, bubbles.get(random.nextInt(3))));
+                }
+            } else if (choice < 112) {
+                var donor = List.copyOf(world.nodes.values()).get(random.nextInt(4));
+                if (random.nextBoolean() && donor != host && donor.alive && host.alive) {
+                    var checkpoint = donor.maps.checkpoint();
+                    var height = donor.log.height();
+                    crash(host);
+                    host.restartFromCheckpoint(checkpoint, height);
+                    restarts++;
+                    checkpoints++;
+                }
+            } else if (choice < 115) {
+                host.maxBatchBytes = new int[] { 200, 400, 256 * 1024 }[random.nextInt(3)];
+                host.maxUndecided = new int[] { 1, 3, 16 }[random.nextInt(3)];
+            } else if (choice < 118) {
+                if (random.nextInt(3) == 0 && host.alive && hosts.stream().allMatch(n -> n.alive)) {
+                    crash(host);
+                }
+            } else {
+                var stopped = hosts.stream().filter(n -> !n.alive).findFirst();
+                if (stopped.isPresent() && random.nextInt(4) == 0) {
+                    stopped.get().restart();
+                    restarts++;
+                }
             }
             world.check();
-        }
-        // No more loss: everything pending is decided, repeatedly, until nothing moves.
-        hosts.forEach(h -> h.crossing.clear());
-        world.settle();
-
-        world.assertMapsEqual();
-        var maps = world.a().maps;
-        for (var node : world.nodes.values()) {
-            assertTrue(node.outbox.undecided().isEmpty(), () -> "I3: " + node + " " + node.outbox.undecided());
-            assertTrue(node.outbox.heldMoves().isEmpty() && node.outbox.heldRemovals().isEmpty(),
-                       () -> "I3: " + node + " holds " + node.outbox);
-            for (var id : node.store.keySet()) {
-                assertEquals(RunRule.Verdict.RUN, node.verdict(id), () -> "I3: " + id + " frozen at " + node);
+            assertNoBatchIsForgotten();
+            if (step % 100 == 0) {
+                quiesce(all);
             }
         }
-        maps.ownership()
-            .entities()
-            .forEach((id, entry) -> assertEquals(List.of(world.node(entry.owner())), world.runners(id),
-                                                 () -> "I2: " + id + " and its owner " + world.name(entry.owner())));
+
+        var maps = world.a().maps;
+        maps.ownership().entities().forEach((id, entry) -> {
+            if (!world.repeated(id)) {
+                assertEquals(List.of(world.node(entry.owner())), world.runners(id),
+                             () -> "I2: " + id + " and its owner " + world.name(entry.owner()));
+            }
+        });
         // A removal asked of a node that then stopped may never reach the log; one that did is final.
         world.p().applied.forEach(result -> result.removed().forEach(r -> removed.add(r.entityId())));
         for (var id : ids) {
+            if (world.repeated(id)) {
+                continue;
+            }
             boolean run = !world.runners(id).isEmpty();
             if (removed.contains(id)) {
                 assertFalse(run, () -> id + " was removed and is run");
@@ -136,8 +220,82 @@ class OwnershipRandomScheduleTest {
             }
         }
         for (var result : world.p().applied) {
-            moves += result.moved().stream().filter(m -> !m.move().source().equals(m.move().target())).count();
+            for (var moved : result.moved()) {
+                var move = moved.move();
+                if (move.source().equals(move.target())) {
+                    withdrawals++;
+                } else {
+                    moves++;
+                }
+                if (move.sourceRun() != null) {
+                    reassigned++;
+                }
+            }
             removals += result.removed().size();
+        }
+        duplicates += world.p().reports.stream().filter(r -> r.startsWith("duplicate ")).count();
+        hosts.forEach(h -> {
+            cuts += h.cuts;
+            placementProposals += h.placementProposals;
+        });
+        late += world.repeatedOrLate();
+    }
+
+    /** I3 between two steps: each batch that is not applied or closed is pending, on its way, or to be sent again. */
+    private void assertNoBatchIsForgotten() {
+        var pending = new HashSet<BatchId>();
+        world.log.pending().forEach(s -> pending.add(s.batch.id()));
+        for (var node : world.nodes.values()) {
+            if (!node.alive) {
+                continue;
+            }
+            for (var batch : node.submitted) {
+                var id = batch.id();
+                if (node.appliedIds.contains(id) || node.maps.ownership().isClosed(node.self, id.run())
+                    || node.maps.ownership().isApplied(id)) {
+                    continue;
+                }
+                assertTrue(pending.contains(id) || node.ended.contains(id) || world.heightOf(id) > node.log.height(),
+                           () -> "I3: " + node + " has " + id + " and nothing will send it again");
+            }
+        }
+    }
+
+    /**
+     * No more loss: the views are whole again and everything pending is decided until nothing moves, first with the
+     * stopped nodes still stopped, so that a reassignment goes on, then with them back.
+     */
+    private void quiesce(List<Digest> all) {
+        world.log.members(all);
+        for (var node : world.nodes.values()) {
+            node.view.addAll(all);
+            node.crossing.clear();
+            node.maxBatchBytes = 256 * 1024;
+            node.maxUndecided = 16;
+        }
+        world.settle();
+        for (var host : hosts) {
+            if (!host.alive) {
+                host.restart();
+                restarts++;
+            }
+        }
+        world.settle();
+        world.assertMapsEqual();
+        for (var node : world.nodes.values()) {
+            assertTrue(node.outbox.undecided().isEmpty(), () -> "I3: " + node + " " + node.outbox.undecided());
+            assertTrue(node.outbox.heldMoves().isEmpty() && node.outbox.heldRemovals().isEmpty(),
+                       () -> "I3: " + node + " holds " + node.outbox);
+            for (var id : node.store.keySet()) {
+                // A second entity of one identifier is rejected for good: it is not frozen, it has no owner to reach.
+                var verdict = node.verdict(id);
+                if (world.repeated(id) && (verdict == RunRule.Verdict.REJECTED_IDENTIFIER
+                                           || verdict == RunRule.Verdict.OTHER_OWNER
+                                           || verdict == RunRule.Verdict.REMOVED)) {
+                    continue;
+                }
+                assertEquals(RunRule.Verdict.RUN, verdict, () -> "I3: " + id + " frozen at " + node);
+            }
         }
     }
 
@@ -150,7 +308,13 @@ class OwnershipRandomScheduleTest {
                 throw new AssertionError("seed " + seed + ": " + e.getMessage(), e);
             }
         }
-        assertTrue(moves > 600 && removals > 60 && restarts > 60,
-                   () -> "moves " + moves + " removals " + removals + " restarts " + restarts + " lost " + lost);
+        var counts = "moves " + moves + " removals " + removals + " restarts " + restarts + " lost " + lost
+                     + " withdrawals " + withdrawals + " reassigned " + reassigned + " placementProposals "
+                     + placementProposals + " duplicates " + duplicates + " checkpoints " + checkpoints + " cuts " + cuts
+                     + " viewChanges " + viewChanges + " late " + late;
+        System.out.println("RANDOM " + counts);
+        assertTrue(moves > 200 && removals > 30 && restarts > 60 && withdrawals > 0 && reassigned > 0
+                   && placementProposals > 0 && duplicates > 0 && checkpoints > 0 && cuts > 0 && viewChanges > 0
+                   && late > 0, counts);
     }
 }

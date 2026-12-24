@@ -3,11 +3,13 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
+import com.hellblazer.delos.cryptography.Digest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -120,5 +122,98 @@ class ReassignmentTest {
         var command = Reassignment.start(stranger, C, world.c().maps);
         assertEquals(SourceRun.none(), command.sourceRun());
         assertEquals(Reassignment.Progress.DONE, command.next(C, world.c().maps, world.c().outbox).progress());
+    }
+
+    @Test
+    void aFirstBatchThatDiesWithTheSubmittersRunIsEnteredAgain() {
+        var world = lostB();
+        world.c().reassignment = Reassignment.start(B, C, world.c().maps);
+        var first = world.c().tick().newBatch();
+        var dying = world.only(C);
+        // A late opening of another run of C closes the run the first batch is in.
+        world.log.append(OwnershipCodec.encode(
+        new Batch(Batch.FORMAT, new BatchId(C, 12345, 0), false, List.of(), null, 0, List.of(), List.of(), 0)));
+        world.catchUp(world.c());
+        world.c().tick();
+        var opening = world.log.pendingFrom(C).getLast();
+        assertTrue(opening.batch.opens());
+        world.decide(dying);
+        world.decide(opening);
+        world.catchUp(world.c());
+        assertEquals(B, world.c().maps.placement().get(BUBBLE_B).orElseThrow().node(), "the dead batch did nothing");
+
+        var again = world.c().tick().newBatch();
+        assertEquals(first.placement(), again.placement());
+        assertEquals(opening.batch.id().run(), again.id().run());
+        world.settle(world.b());
+        assertEquals(Reassignment.Progress.DONE, world.c().progress);
+        for (int i = 0; i < 6; i++) {
+            assertEquals(List.of(world.c()), world.runners("e" + i));
+        }
+    }
+
+    /** Appends a placement change, as another reassignment from {@code from} to {@code to} would. */
+    private static void place(World world, UUID bubble, Digest from, Digest to, long sequence) {
+        world.catchUp(world.p());
+        var maps = world.p().maps;
+        var entry = maps.placement().get(bubble).orElseThrow();
+        var change = new PlacementEntry.Change(from, SourceRun.of(maps.ownership().node(from).orElseThrow().run()));
+        world.log.append(OwnershipCodec.encode(new Batch(
+        Batch.FORMAT, new BatchId(P, maps.ownership().node(P).orElseThrow().run(), sequence), false,
+        List.of(new PlacementEntry(bubble, entry.cell(), to, change)), null, 0, List.of(), List.of(), 0)));
+        world.deliverAll();
+        assertEquals(to, world.p().maps.placement().get(bubble).orElseThrow().node());
+    }
+
+    @Test
+    void anEntityOnABubbleThatReachesTheLostNodeAfterTheFirstBatchIsLeftOut() {
+        var world = World.open();
+        for (int i = 0; i < 6; i++) {
+            world.a().create("e" + i, cell(1));
+            world.a().cross("e" + i, BUBBLE_B);
+        }
+        world.settle();
+        // B also owns an entity of a bubble that is on another node when the command starts.
+        place(world, BUBBLE_A, A, B, 301);
+        world.c().create("stray", cell(3));
+        world.c().cross("stray", BUBBLE_A);
+        world.settle();
+        world.b().crash();
+        place(world, BUBBLE_A, B, A, 302);
+
+        world.c().maxBatchBytes = 250;
+        world.c().reassignment = Reassignment.start(B, C, world.c().maps);
+        world.c().tick();
+        world.log.decideAll();
+        world.catchUp(world.c());
+        place(world, BUBBLE_A, A, B, 303);
+
+        for (int round = 0; round < 10 && world.c().reassignment != null; round++) {
+            var batch = world.c().tick().newBatch();
+            if (batch != null) {
+                assertTrue(batch.moves().stream().noneMatch(m -> m.entityId().equals("stray")),
+                           () -> "the log would skip it, batch after batch: " + batch.moves());
+            }
+            world.log.decideAll();
+            world.catchUp(world.c());
+        }
+        assertEquals(Reassignment.Progress.DONE, world.c().progress);
+        assertEquals(B, World.owner(world.c(), "stray"));
+    }
+
+    @Test
+    void theCommandWaitsWhileABatchOfItsOwnIsUndecided() {
+        var world = lostB();
+        world.c().maxBatchBytes = 250;
+        world.c().reassignment = Reassignment.start(B, C, world.c().maps);
+        world.c().tick();
+        world.log.decideAll();
+        world.catchUp(world.c());
+        // Fill batches until every entity that is left is in an undecided one.
+        for (var batch = world.c().tick().newBatch(); batch != null; batch = world.c().tick().newBatch()) {
+            assertFalse(batch.moves().isEmpty());
+        }
+        assertEquals(Reassignment.Progress.WAITING, world.c().progress, "not done: nothing of it is decided");
+        assertNotNull(world.c().reassignment);
     }
 }

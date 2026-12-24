@@ -9,7 +9,7 @@ import java.util.Objects;
 public record Removal(String entityId, long version) {
 
     public Removal {
-        Objects.requireNonNull(entityId, "entityId");
+        EntityIds.require(entityId);
         if (version < 0) {
             throw new IllegalArgumentException("version must not be negative: " + version);
         }

@@ -86,7 +86,8 @@ public final class OwnershipCodec {
     }
 
     static Digest digest(MemberDigest record) {
-        var algorithm = DigestAlgorithm.fromDigestCode((byte) record.getAlgorithm());
+        // Not narrowed to a byte: 257 is no digest code. The constructor checks the number of words.
+        var algorithm = DigestAlgorithm.fromDigestCode(record.getAlgorithm());
         var words = record.getHashList().stream().mapToLong(Long::longValue).toArray();
         return new Digest(algorithm, words);
     }
@@ -156,6 +157,9 @@ public final class OwnershipCodec {
     }
 
     private static Move move(MoveRecord record) {
+        if (!(record.hasSource() && record.hasTarget() && record.hasTargetBubble() && record.hasState())) {
+            throw new IllegalArgumentException("a move with a part missing: " + record.getEntityId());
+        }
         return new Move(record.getEntityId(), record.getVersion(), digest(record.getSource()),
                         digest(record.getTarget()), bubble(record.getTargetBubble()), state(record.getState()),
                         record.hasSourceRun() ? sourceRun(record.getSourceRun()) : null);
@@ -195,17 +199,33 @@ public final class OwnershipCodec {
         if (state.type() != null) {
             record.setType(state.type().name());
         }
+        if (state.content() != null) {
+            record.setContentKind(state.contentKind() == EntityState.ContentKind.STRING ? ContentKind.CONTENT_STRING
+                                                                                        : ContentKind.CONTENT_TYPE)
+                  .setContent(state.content());
+        }
         return record.build();
     }
 
     static EntityState state(EntityStateRecord record) {
+        if (!record.hasMemory()) {
+            // Read as it is, a missing memory is an energy of 0: a hunter that has starved.
+            throw new IllegalArgumentException("a state without a behaviour memory");
+        }
         var memory = record.getMemory();
+        var contentKind = switch (record.getContentKind()) {
+            case CONTENT_NONE -> EntityState.ContentKind.NONE;
+            case CONTENT_STRING -> EntityState.ContentKind.STRING;
+            case CONTENT_TYPE -> EntityState.ContentKind.TYPE;
+            default -> throw new IllegalArgumentException("unknown content kind " + record.getContentKindValue());
+        };
         return new EntityState(new Point3d(record.getX(), record.getY(), record.getZ()),
                                new Vector3f(record.getVx(), record.getVy(), record.getVz()),
                                record.hasType() ? EntityType.valueOf(record.getType()) : null,
                                record.getSensingRadius(), record.getAddedBucket(),
                                new BehaviourMemory(memory.hasTarget() ? memory.getTarget() : null, memory.getHeld(),
                                                    memory.getEffort(), memory.getRecovery(), memory.getChase(),
-                                                   memory.getEnergy()));
+                                                   memory.getEnergy()), contentKind,
+                               record.hasContent() ? record.getContent() : null);
     }
 }

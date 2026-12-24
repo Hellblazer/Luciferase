@@ -6,7 +6,8 @@ package com.hellblazer.luciferase.simulation.consensus.ownership;
 import java.util.Objects;
 
 /**
- * A node cannot apply a batch (RDR-025, "Failures"): the node logs the reason, stops running every entity and exits.
+ * A node cannot apply a batch (RDR-025, "Failures"). The node is to log the reason, stop running every entity and exit:
+ * that is the node of phase 3, and nothing here does it. A subscriber is only told.
  *
  * @param cause  which of the two
  * @param height the height of the block with the batch

@@ -120,10 +120,12 @@ class OwnershipExhaustiveScheduleTest {
                .append(node.outbox)
                .append(node.store)
                .append(node.built)
+               .append(node.appliedOwnOpening)
                .append(node.created)
                .append(node.rejected)
                .append(node.crossing)
-               .append(node.ended);
+               .append(node.ended)
+               .append(node.removing);
         }
         try {
             var digest = MessageDigest.getInstance("SHA-256");
@@ -191,6 +193,140 @@ class OwnershipExhaustiveScheduleTest {
         ends = 0;
         var schedules = search(movedBefore, List.of(), null);
         return new Count(memo.size(), schedules, ends);
+    }
+
+    /** The steps of the second search. A ticks only when the schedule says so: it may apply any number of blocks first. */
+    private enum Lag {
+        DECIDE, LOSE, CANCEL, DELIVER_A, TICK_A, DELIVER_B
+    }
+
+    private record LagStep(Lag kind, BatchId batch) {
+    }
+
+    /**
+     * A's move of a new entity is pending, and with it the opening of an older run of A, which closes A's current run if
+     * it is decided after that run's batch 0. B removes the entity as soon as it runs it.
+     */
+    private static World lagging() {
+        var world = World.open();
+        world.a().create(E, cell(1));
+        world.a().cross(E, BUBBLE_B);
+        world.a().tick();
+        world.a().log.submit(new Batch(Batch.FORMAT, new BatchId(A, 777, 0), false, List.of(), null, 0, List.of(),
+                                       List.of(), 0));
+        return world;
+    }
+
+    private static void take(World world, LagStep step) {
+        var submission = step.batch == null ? null : world.log.pending()
+                                                              .stream()
+                                                              .filter(s -> s.batch.id().equals(step.batch))
+                                                              .findFirst()
+                                                              .orElseThrow();
+        switch (step.kind) {
+            case DECIDE -> world.decide(submission);
+            case LOSE -> world.log.lose(submission);
+            case CANCEL -> world.log.cancel(submission);
+            case DELIVER_A -> world.deliver(world.a());
+            case TICK_A -> world.a().tick();
+            case DELIVER_B -> {
+                world.deliver(world.b());
+                if (world.b().running().contains(E)) {
+                    world.b().remove(E);
+                }
+                world.b().tick();
+            }
+        }
+        // B is not what this search is about: it sends again at once what it has to.
+        if (!world.b().ended.isEmpty()) {
+            world.b().tick();
+        }
+        world.check();
+    }
+
+    private static List<LagStep> lagSteps(World world, boolean disturbed) {
+        var steps = new ArrayList<LagStep>();
+        var ids = new LinkedHashSet<BatchId>();
+        world.log.pending().forEach(s -> ids.add(s.batch.id()));
+        for (var id : ids) {
+            steps.add(new LagStep(Lag.DECIDE, id));
+            if (!disturbed) {
+                steps.add(new LagStep(Lag.LOSE, id));
+                steps.add(new LagStep(Lag.CANCEL, id));
+            }
+        }
+        if (world.a().log.behind()) {
+            steps.add(new LagStep(Lag.DELIVER_A, null));
+        }
+        if (world.b().log.behind()) {
+            steps.add(new LagStep(Lag.DELIVER_B, null));
+        }
+        steps.add(new LagStep(Lag.TICK_A, null));
+        return steps;
+    }
+
+    /** Whether the log, as far as it goes, has removed the entity; fails if a later block gives it an entry again. */
+    private static boolean removedForGood(World world) {
+        var maps = new OwnershipMaps();
+        boolean removed = false;
+        for (long h = 1; h <= world.log.height(); h++) {
+            var result = maps.apply(world.log.block(h), h);
+            removed |= result.removed().stream().anyMatch(r -> r.entityId().equals(E));
+            if (removed) {
+                long height = h;
+                assertTrue(maps.ownership().owned(E).isEmpty(), () -> "block " + height + " brought " + E + " back");
+            }
+        }
+        return removed;
+    }
+
+    private long removedEnds;
+
+    /** @return how many schedules continue from the state, or -1 if the last step left the state as it was */
+    private long searchLagging(List<LagStep> path, boolean disturbed, String before) {
+        assertTrue(path.size() < 60, () -> "a schedule does not end: " + path);
+        var world = lagging();
+        path.forEach(step -> take(world, step));
+        var removed = removedForGood(world);
+        var key = key(world, null) + disturbed;
+        if (key.equals(before)) {
+            return -1;
+        }
+        var known = memo.get(key);
+        if (known != null) {
+            return known;
+        }
+        long schedules = 0;
+        for (var step : lagSteps(world, disturbed)) {
+            var longer = new ArrayList<>(path);
+            longer.add(step);
+            var more = searchLagging(longer, disturbed || step.kind == Lag.LOSE || step.kind == Lag.CANCEL, key);
+            schedules += Math.max(0, more);
+        }
+        if (schedules == 0) {
+            assertTrue(world.log.pending().isEmpty() && !world.a().log.behind() && !world.b().log.behind());
+            if (removed) {
+                removedEnds++;
+                assertTrue(world.runners(E).isEmpty(), () -> "removed, and run by " + world.runners(E) + ": " + path);
+            } else {
+                assertEquals(1, world.runners(E).size(), () -> world.runners(E) + " after " + path);
+            }
+            ends++;
+            schedules = 1;
+        }
+        memo.put(key, schedules);
+        return schedules;
+    }
+
+    @Test
+    void everyOrderOfAMoveALateOpeningAndARemovalWithSeveralBlocksAppliedBetweenTicksAndOneDisturbance() {
+        memo.clear();
+        ends = 0;
+        removedEnds = 0;
+        var schedules = searchLagging(List.of(), false, "");
+        System.out.println("LAGGING states=" + memo.size() + " schedules=" + schedules + " ends=" + ends
+                           + " removedEnds=" + removedEnds);
+        assertTrue(memo.size() > 100 && removedEnds > 0, () -> "states " + memo.size() + ", removals " + removedEnds);
     }
 
     @Test
