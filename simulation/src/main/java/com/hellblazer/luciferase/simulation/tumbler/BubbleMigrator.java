@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.tumbler;
 
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.persistence.PersistenceManager;
+import com.hellblazer.luciferase.simulation.persistence.WriteAheadLog;
 import com.hellblazer.luciferase.simulation.bubble.MutationLocks;
 import com.hellblazer.luciferase.simulation.von.Bubble;
 import com.hellblazer.luciferase.simulation.von.Manager;
@@ -19,7 +20,9 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 
 /**
  * Orchestrates bubble migration between servers for load balancing.
@@ -58,6 +61,15 @@ public class BubbleMigrator {
 
     // Cooldown tracking (bubbleId -> last migration time)
     private final Map<UUID, Long> migrationCooldowns = new ConcurrentHashMap<>();
+
+    // Bubbles whose failed commit record could not be cut back out of the WAL and could not be followed by an abort
+    // (bubbleId -> its entities). The log may say they moved while this process holds them, so they are not moved again
+    // by this migrator.
+    private final Map<UUID, List<UUID>> inDoubt = new ConcurrentHashMap<>();
+
+    // Fires the migration deadline. A test fires it by hand.
+    private volatile Function<Duration, Executor> deadline =
+        timeout -> CompletableFuture.delayedExecutor(timeout.toMillis(), TimeUnit.MILLISECONDS);
 
     // Server-specific managers (serverId -> Manager)
     private final Map<UUID, Manager> serverManagers = new ConcurrentHashMap<>();
@@ -114,11 +126,12 @@ public class BubbleMigrator {
      * Drain in-flight migrations, then shut down the executor (Luciferase-n6jrh.2). New
      * migrations are rejected immediately; in-flight ones run to completion so their WAL
      * bracket (ENTITY_DEPARTURE … MIGRATION_COMMIT) lands on an open WAL. Falls back to
-     * {@code shutdownNow()} when the grace period elapses — an interrupted migration aborts
-     * pre-commit (the recoverable MIGRATING_OUT half-bracket), it never half-commits.
+     * {@code shutdownNow()} when the grace period elapses. An interrupt rolls a migration back only where it is seen,
+     * in a neighbor-ack wait still pending; a migration past that wait carries on and may commit. Either way the log
+     * gets one commit record for the whole migration or none, so it never half-commits.
      *
-     * @param grace how long to wait for in-flight migrations; in-flight work is bounded by
-     *              {@code migrationTimeout}, so that is the natural grace value
+     * @param grace how long to wait for in-flight migrations. The lifecycle adapter uses {@code migrationTimeout}, which
+     *              does not bound the work: see {@link #migrationTimeout()}
      * @return true if all in-flight migrations drained within the grace period
      */
     public boolean shutdownGracefully(Duration grace) {
@@ -148,15 +161,17 @@ public class BubbleMigrator {
      * @return whether the migration executor has fully terminated — shut down AND every
      * in-flight task completed. Once true it is true forever: no migration can ever write to
      * the WAL again. {@code PersistenceManagerAdapter} uses this as the clean-shutdown gate
-     * (Luciferase-n6jrh.2): the WAL may only be checkpoint-truncated when this holds.
+     * (Luciferase-n6jrh.2): a clean stop may only compact the WAL when this holds.
      */
     public boolean isTerminated() {
         return migrationExecutor.isTerminated();
     }
 
     /**
-     * @return the configured per-migration timeout (bounds in-flight work; the lifecycle
-     * adapter uses it as the default drain grace)
+     * @return the configured per-migration timeout: how long until a migration that has not begun to commit reports
+     * failure and can no longer commit. It does not bound the worker, whose lock waits, log writes, forces and commit
+     * take as long as they take (the neighbor-ack wait has its own timeout). The lifecycle adapter uses it as the
+     * default drain grace
      */
     public Duration migrationTimeout() {
         return migrationTimeout;
@@ -177,6 +192,35 @@ public class BubbleMigrator {
         this.neighborAckTimeout = timeout;
     }
 
+    /** Replace what runs a migration's deadline after its timeout, for tests. */
+    void setDeadlineExecutor(Function<Duration, Executor> deadline) {
+        this.deadline = deadline;
+    }
+
+    /**
+     * @return whether a commit of this bubble failed and its record could not be cut back out of the WAL, so that no
+     * abort could be written behind it. Its entities are still the source's, and this migrator instance refuses a bubble
+     * with this id in {@link #migrate} for as long as the instance lives, also once a later cut succeeds.
+     * <p>
+     * <b>The loss case.</b> A commit record in the log is terminal. If a commit's write or force fails and the record
+     * cannot be cut out (and the cut forced) before the process stops, or the process dies after the record is written
+     * and before it is cut, the source held the entities but a restart may read them as departed. It reads them at the
+     * source where only a torn half of the line was written, or where the cut was made but not forced and the process
+     * stopped without the machine losing power. No abort can be written behind such a record: every append cuts it first
+     * and fails if it cannot. So a disk that will not shorten the file ends here, even one that would still take
+     * appends. Nothing recovers this. A commit that cannot be cut, and a stop that still cannot cut it, log an ERROR
+     * naming the entity ids for an operator; a process that dies before that logs none.
+     * <p>
+     * Open departures do not stop a bubble from being migrated again. An open departure is a move with no commit on
+     * record, and the commit is forced before the source closes, so the source never closed. Nothing acts on an open
+     * departure: {@code PersistenceManagerAdapter} drops the recovered state, and a {@code MigrationRecoveryStateSink},
+     * where one is installed, marks a state machine that this class does not read. The next migration's commit or abort
+     * closes the earlier departure too.
+     */
+    public boolean isInDoubt(UUID bubbleId) {
+        return inDoubt.containsKey(bubbleId);
+    }
+
     /**
      * Register a Manager for a server.
      */
@@ -195,9 +239,9 @@ public class BubbleMigrator {
 
     /**
      * Set an optional PersistenceManager for WAL-bracketed migration commit logging.
-     * When set, ENTITY_DEPARTURE events are written before entity staging and
-     * MIGRATION_COMMIT events are written at the commit point (after ACKs, before source.close()).
-     * Null disables WAL logging (default).
+     * When set, ENTITY_DEPARTURE events are written and forced before entity staging, one MIGRATION_COMMIT record for
+     * the whole migration is written at the commit point (after ACKs, before source.close()), and a rollback writes a
+     * MIGRATION_ABORT record. Null disables WAL logging (default).
      */
     public void setPersistenceManager(PersistenceManager persistenceManager) {
         this.persistenceManager = persistenceManager;
@@ -210,21 +254,18 @@ public class BubbleMigrator {
      * @param sourceServerId the server currently hosting the bubble; used to decrement source metrics
      *                       after a successful migration (Luciferase-7wzml.44)
      * @param targetServerId the destination server
-     * @return CompletableFuture with migration result
+     * @return CompletableFuture with migration result. It reports a timeout only for a migration that has not started
+     * to commit, and that one never commits; its slot is held until its worker has stopped. A migration past its commit
+     * point has no deadline: the future completes with its real outcome when that arrives. A caller that will wait only
+     * so long uses {@link #awaitOutcome}, which says whether the migration has reached its commit.
      */
     public CompletableFuture<MigrationResult> migrate(Bubble bubble, UUID sourceServerId, UUID targetServerId) {
         var bubbleId = bubble.id();
 
         // Check cooldown (read-only, safe before reservation)
-        var lastMigration = migrationCooldowns.get(bubbleId);
-        if (lastMigration != null) {
-            var elapsed = clock.currentTimeMillis() - lastMigration;
-            if (elapsed < cooldownPeriod.toMillis()) {
-                return CompletableFuture.completedFuture(
-                    new MigrationResult(bubbleId, targetServerId, false,
-                                        "In cooldown (" + (cooldownPeriod.toMillis() - elapsed) + "ms remaining)", 0)
-                );
-            }
+        var cooling = cooldownRefusal(bubbleId);
+        if (cooling != null) {
+            return CompletableFuture.completedFuture(new MigrationResult(bubbleId, targetServerId, false, cooling, 0));
         }
 
         // Luciferase-0frcy.38: atomically reserve the in-flight slot. The previous code did a
@@ -233,12 +274,20 @@ public class BubbleMigrator {
         // containsKey=false and both proceed, the second put() silently overwriting the first
         // (duplicate migration). putIfAbsent makes the duplicate guard atomic.
         long startTime = clock.nanoTime();
-        var state = new MigrationState(bubbleId, targetServerId, startTime);
+        var state = new MigrationState(startTime);
         var existing = inFlightMigrations.putIfAbsent(bubbleId, state);
         if (existing != null) {
             return CompletableFuture.completedFuture(
                 new MigrationResult(bubbleId, targetServerId, false, "Already migrating", 0)
             );
+        }
+
+        // Checked again now that the slot is held: another migration of this bubble may have run, from start to finish,
+        // since the check above. A worker records all of this before it frees the slot.
+        var refusal = refusal(bubble);
+        if (refusal != null) {
+            inFlightMigrations.remove(bubbleId, state);
+            return CompletableFuture.completedFuture(new MigrationResult(bubbleId, targetServerId, false, refusal, 0));
         }
 
         // Check concurrent migration limit AFTER reserving, then back out if we exceeded it. Our
@@ -252,17 +301,22 @@ public class BubbleMigrator {
             );
         }
 
-        CompletableFuture<MigrationResult> submitted;
+        var result = new MigrationFuture(state);
         try {
-            submitted = CompletableFuture.supplyAsync(() -> {
+            CompletableFuture.supplyAsync(() -> {
                 try {
-                    return executeMigration(bubble, sourceServerId, targetServerId, startTime);
+                    return executeMigration(bubble, sourceServerId, targetServerId, state);
                 } finally {
                     // Luciferase-0frcy.38: value-conditional removal so we only clear OUR reservation,
                     // never a subsequent re-reservation of the same bubbleId by another thread.
+                    // Only here: a migration that timed out keeps its slot until its worker has stopped.
                     inFlightMigrations.remove(bubbleId, state);
                 }
-            }, migrationExecutor); // dedicated pool — never block ForkJoinPool.commonPool (0frcy.116)
+            }, migrationExecutor) // dedicated pool — never block ForkJoinPool.commonPool (0frcy.116)
+                             .whenComplete((outcome, ex) -> result.complete(
+                                 ex == null ? outcome
+                                            : new MigrationResult(bubbleId, targetServerId, false,
+                                                                  "Timeout or error: " + ex.getMessage(), 0)));
         } catch (java.util.concurrent.RejectedExecutionException ree) {
             // Migrator drained/shut down (Luciferase-n6jrh.2): reject as a clean failed result
             // rather than throwing at the caller mid-shutdown.
@@ -270,16 +324,80 @@ public class BubbleMigrator {
             return CompletableFuture.completedFuture(
                 new MigrationResult(bubbleId, targetServerId, false, "Migrator is shut down", 0));
         }
-        return submitted
-          .orTimeout(migrationTimeout.toMillis(), TimeUnit.MILLISECONDS)
-          .exceptionally(ex -> {
-              // The supplyAsync body's finally already removed our entry on normal completion; this
-              // value-conditional removal covers the timeout path (orTimeout completes the stage
-              // exceptionally without running the body's finally).
-              inFlightMigrations.remove(bubbleId, state);
-              return new MigrationResult(bubbleId, targetServerId, false,
-                                         "Timeout or error: " + ex.getMessage(), 0);
-          });
+        // The deadline reports failure only if it gets there before the commit: see MigrationState.
+        deadline.apply(migrationTimeout).execute(() -> {
+            if (result.isDone()) {
+                return;
+            }
+            if (state.timeOut()) {
+                log.warn("Migration of bubble {} to server {} timed out after {}ms; it will not commit",
+                         bubbleId, targetServerId, migrationTimeout.toMillis());
+                result.complete(new MigrationResult(
+                    bubbleId, targetServerId, false,
+                    "Timeout or error: migration timed out after " + migrationTimeout.toMillis() + "ms", 0));
+            } else {
+                log.warn("Migration of bubble {} to server {} is committing after {}ms; its outcome will follow",
+                         bubbleId, targetServerId, migrationTimeout.toMillis());
+            }
+        });
+        return result;
+    }
+
+    private String cooldownRefusal(UUID bubbleId) {
+        var lastMigration = migrationCooldowns.get(bubbleId);
+        if (lastMigration == null) {
+            return null;
+        }
+        var remaining = cooldownPeriod.toMillis() - (clock.currentTimeMillis() - lastMigration);
+        return remaining > 0 ? "In cooldown (" + remaining + "ms remaining)" : null;
+    }
+
+    /** Why a bubble whose slot is held may not be migrated, or null. */
+    private String refusal(Bubble bubble) {
+        var cooling = cooldownRefusal(bubble.id());
+        if (cooling != null) {
+            return cooling;
+        }
+        if (bubble.isClosed()) {
+            return "Bubble is closed";
+        }
+        var doubted = inDoubt.get(bubble.id());
+        return doubted == null ? null : "IN DOUBT: an earlier commit of " + doubted.size()
+                                        + " entities failed and may still be in the log";
+    }
+
+    /** Where a bounded wait for a migration ended, see {@link #awaitOutcome}. */
+    public enum Waited {
+        /** The future is complete: it holds the outcome. */
+        FINISHED,
+        /** No outcome yet, and the migration has not begun to commit: it commits or times out. */
+        RUNNING,
+        /** No outcome yet: the migration has reached its commit and will not time out; the future carries the outcome. */
+        COMMIT_IN_PROGRESS
+    }
+
+    /**
+     * Wait up to {@code wait} for a migration. Giving up on the wait does not touch the migration, and the future still
+     * completes with the real outcome later.
+     *
+     * @param migration a future that {@link #migrate} returned
+     * @param wait      the longest the caller will wait
+     * @return whether the outcome is there, and if not, whether the migration has reached its commit
+     * @throws InterruptedException if the caller is interrupted while waiting
+     */
+    public Waited awaitOutcome(CompletableFuture<MigrationResult> migration, Duration wait)
+    throws InterruptedException {
+        try {
+            migration.get(wait.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (ExecutionException | CancellationException e) {
+            // Finished, exceptionally or cancelled: the future says how.
+        } catch (TimeoutException e) {
+            if (!migration.isDone()) {
+                return migration instanceof MigrationFuture running && running.state.committing()
+                       ? Waited.COMMIT_IN_PROGRESS : Waited.RUNNING;
+            }
+        }
+        return Waited.FINISHED;
     }
 
     /**
@@ -290,18 +408,20 @@ public class BubbleMigrator {
      * WAL-bracketed two-phase commit:
      * <ol>
      *   <li>Snapshot source entities (outside the try — no side-effects yet).</li>
-     *   <li>WAL bracket open: ENTITY_DEPARTURE logged per entity (if persistenceManager set).
-     *       Inside the try so a fatal WAL error triggers rollback.</li>
+     *   <li>WAL bracket open: ENTITY_DEPARTURE logged per entity, then forced to disk (if persistenceManager set).
+     *       A WAL error rolls the migration back.</li>
      *   <li>Stage entities onto target (addEntity per entity). Inside the try — if addEntity
      *       throws mid-loop the catch removes all already-staged entities and leaves source open.</li>
      *   <li>Target broadcasts MOVE + waits for neighbor ACKs (the "pre-commit" window).
      *       Source is still authoritative here.</li>
-     *   <li>COMMIT POINT: WAL MIGRATION_COMMIT logged (if persistenceManager set), then
-     *       source.close() — source deactivated. Target becomes the sole authoritative copy.</li>
+     *   <li>COMMIT POINT: one WAL MIGRATION_COMMIT record naming every entity is written and forced (if
+     *       persistenceManager set), then source.close() — source deactivated. Target becomes the sole authoritative
+     *       copy.</li>
      *   <li>Source metrics decremented exactly once (.44 behavior preserved).</li>
      * </ol>
-     * On ANY exception before the commit point: the entities this migration staged are removed from the target
-     * bubble and the source bubble is left open. Only the staged ones: an id the target already held, and that
+     * On ANY exception before the commit point: a MIGRATION_ABORT record cancels the departures logged, the entities
+     * this migration staged are removed from the target bubble and the source bubble is left open. A failure after
+     * the commit point is logged and does not roll back. Only the staged ones: an id the target already held, and that
      * {@code putRecord} refused, is the target's own and stays (Luciferase-onv6v).
      * Metrics are never updated on rollback so they cannot double-count.
      * <p>
@@ -309,8 +429,12 @@ public class BubbleMigrator {
      * split, merge or move of either bubble does not interleave with it.
      */
     private MigrationResult executeMigration(Bubble sourceBubble, UUID sourceServerId, UUID targetServerId,
-                                             long startTime) {
+                                             MigrationState state) {
         var bubbleId = sourceBubble.id();
+        var startTime = state.startTimeNanos;
+        if (state.timedOut()) {
+            return new MigrationResult(bubbleId, targetServerId, false, "Timeout or error: timed out in the queue", 0);
+        }
 
         log.info("Starting migration of bubble {} to server {}", bubbleId, targetServerId);
 
@@ -339,24 +463,26 @@ public class BubbleMigrator {
             // On exception: remove all staged entities from target (rollback); leave source open.
             // Metrics are NEVER updated in the rollback path — no double-count possible.
             var staged = new java.util.ArrayList<String>(entities.size());
+            var wal = persistenceManager;
+            var departed = new ArrayList<UUID>(entities.size());
+            WriteAheadLog.RecordLeftInLogException uncutCommit = null;    // this migration's commit, if left in
             try {
-                // WAL bracket open: ENTITY_DEPARTURE logged before staging (inside try so a WAL
-                // failure that is re-thrown would also be rolled back, though in practice the
-                // per-entity catch absorbs WAL failures as warnings).
-                if (persistenceManager != null) {
+                // WAL bracket open: ENTITY_DEPARTURE logged and forced to disk before staging. Fail loud: when
+                // persistence is enabled the WAL bracket MUST be durable (RDR-016 R2).
+                if (wal != null) {
                     for (var entity : entities) {
                         try {
-                            persistenceManager.logEntityDeparture(
-                                UUID.fromString(entity.id()), bubbleId, targetBubble.id());
+                            var entityId = UUID.fromString(entity.id());
+                            wal.logEntityDeparture(entityId, bubbleId, targetBubble.id());
+                            departed.add(entityId);
                         } catch (java.io.IOException | IllegalArgumentException walEx) {
-                            // Fail loud: when persistence is enabled the WAL bracket MUST be durable. A
-                            // swallowed open-bracket failure leaves an in-flight migration unrecoverable on
-                            // restart. Re-throw so the outer catch rolls back staging and leaves the source
-                            // authoritative (RDR-016 R2). This is pre-staging, so rollback is a no-op here.
                             throw new RuntimeException(
                                 "WAL ENTITY_DEPARTURE log failed for entity " + entity.id() + " in bubble "
                                 + bubbleId + ": " + walEx.getMessage(), walEx);
                         }
+                    }
+                    if (!departed.isEmpty()) {
+                        wal.force();
                     }
                 }
 
@@ -397,27 +523,65 @@ public class BubbleMigrator {
                 }
                 // ackDeadline used only for the elapsed-time log message above; no raw sleep.
 
-                // WAL bracket close: MIGRATION_COMMIT logged per entity. This runs BEFORE the true point of
-                // no return (sourceBubble.close() below), so a WAL failure here MUST abort the migration —
-                // re-throw to the outer catch, which rolls back staging and leaves the source authoritative.
-                // Swallowing it would let the source close with no durable commit record; on restart, recovery
-                // would replay ENTITY_DEPARTURE (MIGRATING_OUT) with no MIGRATION_COMMIT and force the entity
-                // back onto the source while the target also owns it — split-brain ownership (RDR-016 R2).
-                if (persistenceManager != null) {
-                    for (var entity : entities) {
-                        try {
-                            persistenceManager.logMigrationCommit(
-                                UUID.fromString(entity.id()));
-                        } catch (java.io.IOException | IllegalArgumentException walEx) {
-                            throw new RuntimeException(
-                                "WAL MIGRATION_COMMIT log failed for entity " + entity.id() + " in bubble "
-                                + bubbleId + " — aborting migration before source close: " + walEx.getMessage(),
-                                walEx);
+                // The deadline and the commit exclude each other, decided here: a migration the caller has been told
+                // timed out does not commit.
+                if (!state.claimCommit()) {
+                    throw new IllegalStateException("migration timed out before its commit");
+                }
+
+                // COMMIT POINT: one MIGRATION_COMMIT record for the whole migration, so the log holds the commit of
+                // every entity or of none. A failure here aborts the migration (RDR-016 R2): the source must not close
+                // with no durable commit record.
+                if (wal != null && !departed.isEmpty()) {
+                    try {
+                        wal.logMigrationCommit(departed);
+                    } catch (java.io.IOException walEx) {
+                        if (walEx instanceof WriteAheadLog.RecordLeftInLogException left) {
+                            uncutCommit = left;
+                        }
+                        throw new RuntimeException(
+                            "WAL MIGRATION_COMMIT log failed for bubble " + bubbleId
+                            + " — aborting migration before source close: " + walEx.getMessage(), walEx);
+                    }
+                }
+            } catch (Exception e) {
+                // ROLLBACK: cancel the logged departures, then remove all staged entities from target so no entity
+                // exists in both bubbles. Source is left open (close() was not called); it remains authoritative.
+                log.warn("Migration of bubble {} failed, rolling back {} staged entities from target {}: {}",
+                         bubbleId, staged.size(), targetBubble.id(), e.getMessage());
+                var failure = "Error: " + e.getMessage();
+                if (wal != null && !departed.isEmpty()) {
+                    try {
+                        wal.logMigrationAbort(departed);
+                    } catch (Exception walEx) {
+                        // A failed write leaves no abort in the log; after a failed force alone it is there. The abort's
+                        // write first retries the cut-back of a failed commit, so whether it is still there tells the two
+                        // apart.
+                        if (uncutCommit != null && wal.stillInLog(uncutCommit)) {
+                            // The log may say the entities moved while this process keeps them. Fail closed.
+                            inDoubt.put(bubbleId, List.copyOf(departed));
+                            failure = "IN DOUBT: the failed commit could not be cut out of the log ("
+                                      + walEx.getMessage() + "); " + failure;
+                            log.error("IN DOUBT: bubble {} moving to server {}: a restart may read these entities as "
+                                      + "moved, though the source keeps them: {}",
+                                      bubbleId, targetServerId, departed, walEx);
+                        } else {
+                            // No commit record stands: recovery reads the departures as open, or the abort.
+                            log.error("WAL MIGRATION_ABORT log failed for bubble {} moving to server {}; entities {}",
+                                      bubbleId, targetServerId, departed, walEx);
                         }
                     }
                 }
+                staged.forEach(targetBubble::removeEntity);
+                log.info("Rollback complete: {} entities removed from target {}; source {} remains authoritative",
+                         staged.size(), targetBubble.id(), bubbleId);
+                return new MigrationResult(bubbleId, targetServerId, false, failure, 0);
+            }
 
-                // COMMIT POINT — no rollback after this line.
+            // Past the commit point: the move has happened, and nothing below may roll it back.
+            // Record cooldown
+            migrationCooldowns.put(bubbleId, clock.currentTimeMillis());
+            try {
                 // Step 5: Deactivate source bubble — target is now the sole authoritative copy.
                 sourceBubble.close();
 
@@ -435,27 +599,16 @@ public class BubbleMigrator {
                 if (targetMetrics != null) {
                     targetMetrics.addBubble(targetBubble.entityCount());
                 }
-
-                // Record cooldown
-                migrationCooldowns.put(bubbleId, clock.currentTimeMillis());
-
-                long durationMs = (clock.nanoTime() - startTime) / 1_000_000;
-                log.info("Migration complete: bubble {} to server {} in {}ms",
-                         bubbleId, targetServerId, durationMs);
-
-                return new MigrationResult(bubbleId, targetServerId, true, "Success", durationMs);
-
-            } catch (Exception e) {
-                // ROLLBACK: remove all staged entities from target so no entity exists in both bubbles.
-                // Source is left open (close() was not called); it remains authoritative.
-                log.warn("Migration of bubble {} failed, rolling back {} staged entities from target {}: {}",
-                         bubbleId, staged.size(), targetBubble.id(), e.getMessage());
-                staged.forEach(targetBubble::removeEntity);
-                log.info("Rollback complete: {} entities removed from target {}; source {} remains authoritative",
-                         staged.size(), targetBubble.id(), bubbleId);
-                return new MigrationResult(bubbleId, targetServerId, false,
-                                           "Error: " + e.getMessage(), 0);
+            } catch (RuntimeException e) {
+                log.error("Bubble {} moved to server {}, but the clean-up after the commit failed",
+                          bubbleId, targetServerId, e);
             }
+
+            long durationMs = (clock.nanoTime() - startTime) / 1_000_000;
+            log.info("Migration complete: bubble {} to server {} in {}ms",
+                     bubbleId, targetServerId, durationMs);
+
+            return new MigrationResult(bubbleId, targetServerId, true, "Success", durationMs);
         }
     }
 
@@ -501,6 +654,8 @@ public class BubbleMigrator {
     private Bubble selectBubbleForMigration(List<Bubble> bubbles) {
         return bubbles.stream()
                       .filter(b -> !inFlightMigrations.containsKey(b.id()))
+                      .filter(b -> !inDoubt.containsKey(b.id()))
+                      .filter(b -> !b.isClosed())    // refused by migrate: do not pick it again each cycle
                       .filter(b -> !isInCooldown(b.id()))
                       .max(Comparator.comparingInt(Bubble::entityCount))
                       .orElse(null);
@@ -531,9 +686,44 @@ public class BubbleMigrator {
     }
 
     /**
-     * Migration state tracking.
+     * One migration in flight, and the one point where its deadline and its commit are decided against each other:
+     * whichever claims it first has it.
      */
-    private record MigrationState(UUID bubbleId, UUID targetServerId, long startTimeNanos) {
+    private static final class MigrationState {
+        private final long startTimeNanos;
+        private final AtomicReference<Decision> decision = new AtomicReference<>(Decision.OPEN);
+
+        private MigrationState(long startTimeNanos) {
+            this.startTimeNanos = startTimeNanos;
+        }
+
+        private boolean claimCommit() {
+            return decision.compareAndSet(Decision.OPEN, Decision.COMMIT);
+        }
+
+        private boolean timeOut() {
+            return decision.compareAndSet(Decision.OPEN, Decision.TIMED_OUT);
+        }
+
+        private boolean timedOut() {
+            return decision.get() == Decision.TIMED_OUT;
+        }
+
+        private boolean committing() {
+            return decision.get() == Decision.COMMIT;
+        }
+
+        private enum Decision {
+            OPEN, COMMIT, TIMED_OUT
+        }
+    }
+
+    private static final class MigrationFuture extends CompletableFuture<MigrationResult> {
+        private final MigrationState state;
+
+        private MigrationFuture(MigrationState state) {
+            this.state = state;
+        }
     }
 
     /**

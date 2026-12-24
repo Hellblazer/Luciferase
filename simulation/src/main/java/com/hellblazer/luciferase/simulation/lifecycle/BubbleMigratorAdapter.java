@@ -24,8 +24,8 @@ import java.util.Objects;
  * {@code MIGRATION_COMMIT} — the RDR-016 R2 split-brain precondition.
  * <p>
  * {@link #doStop()} drains via {@link BubbleMigrator#shutdownGracefully(Duration)}: in-flight
- * migrations run to completion (bounded by the migrator's per-migration timeout, the default
- * drain grace) and new ones are rejected with a clean failed result. The migrator's executor
+ * migrations run to completion, waited for up to the drain grace (by default the migrator's per-migration timeout,
+ * which does not bound them), and new ones are rejected with a clean failed result. The migrator's executor
  * cannot be revived after drain — a restart attempt fails loud rather than producing a zombie
  * adapter whose migrations are silently rejected.
  * <p>
@@ -33,10 +33,9 @@ import java.util.Objects;
  * timeout across all components and does NOT cancel a drain that exceeds its share — it
  * proceeds to the persistence layer with the drain still running. That residual case is made
  * safe by the {@code PersistenceManagerAdapter} clean-shutdown gate (wired by the 4-arg
- * {@code NodeBootstrap.assemble} to {@link BubbleMigrator#isTerminated()}): the WAL is
- * checkpoint-truncated only when the migration executor has fully terminated; otherwise it is
- * closed crash-safe and retained, so a half-bracket recovers as MIGRATING_OUT instead of being
- * truncated away.
+ * {@code NodeBootstrap.assemble} to {@link BubbleMigrator#isTerminated()}): a clean stop compacts
+ * the WAL only when the migration executor has fully terminated; otherwise it is closed crash-safe
+ * with all of it retained, so nothing is rewritten under a migration that is still writing.
  *
  * @author hal.hildebrand
  */
@@ -48,8 +47,8 @@ public class BubbleMigratorAdapter extends AbstractLifecycleAdapter {
     private final Duration drainGrace;
 
     /**
-     * Create an adapter draining with the migrator's own per-migration timeout as grace —
-     * in-flight work is bounded by that timeout, so it is the natural drain budget.
+     * Create an adapter draining with the migrator's own per-migration timeout as grace. The drain waits that long and
+     * no longer; the timeout does not bound a migration, see {@link BubbleMigrator#migrationTimeout()}.
      *
      * @param migrator the migrator to lifecycle-manage
      */
@@ -91,8 +90,8 @@ public class BubbleMigratorAdapter extends AbstractLifecycleAdapter {
     @Override
     protected void doStop() throws Exception {
         // shutdownGracefully logs a warning itself when the grace elapses and falls back to
-        // interrupting; an interrupted migration aborts pre-commit (recoverable MIGRATING_OUT
-        // half-bracket), never half-commits.
+        // interrupting. A migration still waiting for its neighbor acks then rolls back and records
+        // that in the WAL; one past that wait carries on. Either way it never half-commits.
         migrator.shutdownGracefully(drainGrace);
         // shutdownGracefully re-asserts the interrupt flag if awaitTermination was interrupted;
         // doStop runs on a shared pool worker (ForkJoinPool does not clear the flag between

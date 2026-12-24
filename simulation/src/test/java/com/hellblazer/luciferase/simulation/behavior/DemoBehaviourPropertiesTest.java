@@ -12,6 +12,7 @@ import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble.EntityRecord;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
+import com.hellblazer.luciferase.simulation.viz.PredatorPreyGridSimulation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -723,6 +724,14 @@ class DemoBehaviourPropertiesTest {
         assertTrue(coarse > 0.01, "the hunters do set them off: " + coarse);
         assertEquals(coarse, middle, 0.35 * coarse, "at 16 ms as at 50 ms");
         assertEquals(coarse, fine, 0.35 * coarse, "at 10 ms as at 50 ms");
+    }
+
+    /** The behaviour is tested at steps up to the nominal tick and not above it, so the demo does not step further. */
+    @Test
+    void theDemosStepIsNoLongerThanTheBehaviourHoldsAt() {
+        assertTrue(PredatorPreyGridSimulation.TICK_MS / 1000.0f <= PreyBehavior.NOMINAL_TICK,
+                   "the demo steps " + PredatorPreyGridSimulation.TICK_MS + " ms, past the nominal tick of "
+                   + PreyBehavior.NOMINAL_TICK + " s");
     }
 
     // ---- making room ------------------------------------------------------------------------------------------
