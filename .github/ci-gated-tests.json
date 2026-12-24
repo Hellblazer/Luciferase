@@ -599,12 +599,10 @@
    "disabled": 0,
    "enabled_if_env": 1,
    "requires_javafx": 0,
-   "assumes": 1,
+   "assumes": 0,
    "conditions": 0,
-   "reasons": [
-    "OpenCL not available"
-   ],
-   "decision": "proposed: needs an OpenCL device that GitHub runners lack. The class carries @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true) and assumes a device opens. It casts the same seeded and far-camera rays on the ESVT CPU reader and the OpenCL kernel and requires no mismatch. The comparison logic runs in CI with a stand-in device (InspectionRunnerTest). It should join a GPU schedule on hellmini; none sets RUN_GPU_TESTS today. Run on an Apple M4 Max: 96,384 rays, 0 mismatches."
+   "reasons": [],
+   "decision": "proposed: needs an OpenCL device that GitHub runners lack. The class carries @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true) and fails, not skips, when no device opens. It casts seeded, grazing and far-camera rays on the ESVT CPU reader and the OpenCL kernel and requires no mismatch. The comparison rules run in CI with a stand-in device (InspectionParityRuleTest) and the kernel's triangle arithmetic is pinned by source (ESVTShaderSourcePinTest). It should join a GPU schedule on hellmini; none sets RUN_GPU_TESTS today. Run on an Apple M4 Max: 0 mismatches."
   },
   "render/src/test/java/com/hellblazer/luciferase/gpu/GLComputeTestSupport.java": {
    "annotations": 0,

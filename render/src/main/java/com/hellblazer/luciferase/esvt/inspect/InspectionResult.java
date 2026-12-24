@@ -36,16 +36,24 @@ public sealed interface InspectionResult {
 
     /**
      * The device against the CPU reader on the same rays. A ray is mismatched when one side hits and the other does not,
-     * or both hit and the distances or the points differ by more than {@code tolerance}. The kernel does not report the
-     * node it hit, so nodes are not compared.
+     * or both hit and the distances or the points differ by more than {@code tolerance}, or the CPU reader has a normal
+     * there (a contour's) and the device's differs from it by more than {@code tolerance}. The kernel does not report the
+     * node it hit, so nodes are never compared.
      */
     record Parity(String device, String source, int rays, float tolerance, int cpuHits, int deviceHits, int bothHit,
-                  int hitMissMismatches, int distanceMismatches, int pointMismatches, int mismatches,
-                  float worstDistanceDifference, int worstDistanceRay, float worstPointDifference, int worstPointRay,
-                  boolean hitNodeCompared, List<Mismatch> firstMismatches) implements InspectionResult {
+                  int hitMissMismatches, int distanceMismatches, int pointMismatches, int normalMismatches,
+                  int mismatches, int normalsCompared, float worstDistanceDifference, int worstDistanceRay,
+                  float worstPointDifference, int worstPointRay, float worstNormalDifference, int worstNormalRay,
+                  int toleratedMismatches, int minHits, boolean hitNodeCompared, List<Mismatch> firstMismatches)
+    implements InspectionResult {
+
+        /** Whether the rays differ no more than tolerated and enough of them hit for that to mean anything. */
+        public boolean passed() {
+            return mismatches <= toleratedMismatches && cpuHits >= minHits;
+        }
     }
 
-    /** One mismatched ray, with the CPU reader's account of it. {@code kind} is hitMiss, distance or point. */
+    /** One mismatched ray, with the CPU reader's account of it. {@code kind} is hitMiss, distance, point or normal. */
     record Mismatch(int ray, String kind, InspectionRay input, RayHit cpu, RayHit device,
                     List<ESVTTraversalSink.Step> cpuSteps) {
     }

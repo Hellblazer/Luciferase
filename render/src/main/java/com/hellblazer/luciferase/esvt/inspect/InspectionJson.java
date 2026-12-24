@@ -25,7 +25,16 @@ public final class InspectionJson {
         return mapper.writer(printer).writeValueAsBytes(report);
     }
 
+    /**
+     * A report of schema {@value InspectionReport#SCHEMA}. Unlike a spec, it is read leniently, because later versions
+     * of the schema may add names: an unknown field is skipped, and an unknown event, action or result type reads as
+     * null.
+     */
     public InspectionReport readReport(byte[] json) throws IOException {
-        return mapper.readValue(json, InspectionReport.class);
+        return mapper.readerFor(InspectionReport.class)
+                     .without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,
+                              DeserializationFeature.FAIL_ON_INVALID_SUBTYPE)
+                     .with(DeserializationFeature.READ_UNKNOWN_ENUM_VALUES_AS_NULL)
+                     .readValue(json);
     }
 }

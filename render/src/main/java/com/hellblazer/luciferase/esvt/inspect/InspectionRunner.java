@@ -18,18 +18,24 @@ import java.util.Optional;
 
 /**
  * Runs the actions of an {@link InspectionSpec} in order. An action that cannot run fails with its reason and the rest
- * still run; the verdict is fail when any action failed. One run per instance.
+ * still run; the verdict is fail when any action failed. One run per instance: a second {@link #run} throws.
  */
 public final class InspectionRunner {
 
-    private static final int MAX_PIXELS = 4096 * 4096;
-    private static final int MAX_RAYS   = 1_000_000;
+    private static final int MAX_PIXELS  = 4096 * 4096;
+    private static final int MAX_RAYS    = 1_000_000;
+    private static final int MAX_PAIRS   = 10_000;
+    private static final int MAX_LISTED  = 100;
+    private static final int MAX_SPHERES = 64;
+    private static final int MAX_VOXELS  = 100_000;
+    private static final int MAX_DEPTH   = 21;
 
     private final RayParity                     parity;
     private final Map<String, InspectionResult> results = new HashMap<>();
     private ESVTData                            data;
     private InspectionAction.Camera             camera;
     private BufferedImage                       frame;
+    private boolean                             ran;
 
     public InspectionRunner(ParityDevice device) {
         this.parity = new RayParity(Objects.requireNonNull(device, "device cannot be null"));
@@ -37,6 +43,9 @@ public final class InspectionRunner {
 
     /** @throws IllegalArgumentException if the spec cannot be run at all: wrong version, no action, a repeated id */
     public static void validate(InspectionSpec spec) {
+        if (spec == null) {
+            throw new IllegalArgumentException("the spec is null");
+        }
         if (spec.schema() != null && spec.schema() != InspectionReport.SCHEMA) {
             throw new IllegalArgumentException("spec schema " + spec.schema() + " is not " + InspectionReport.SCHEMA);
         }
@@ -56,6 +65,10 @@ public final class InspectionRunner {
 
     public InspectionReport run(InspectionSpec spec) {
         validate(spec);
+        if (ran) {
+            throw new IllegalStateException("this runner has run: its results and scene would leak into a second run");
+        }
+        ran = true;
         var entries = new ArrayList<InspectionReport.Entry>();
         var verdict = InspectionReport.PASS;
         for (int i = 0; i < spec.actions().size(); i++) {
@@ -66,7 +79,11 @@ public final class InspectionRunner {
                 if (action.id() != null) {
                     results.put(action.id(), result);
                 }
-                var passed = !(result instanceof InspectionResult.Assertion a) || passes(a, (InspectionAction.Assert) action);
+                var passed = switch (result) {
+                    case InspectionResult.Assertion a -> passes(a, (InspectionAction.Assert) action);
+                    case InspectionResult.Parity p -> p.passed();
+                    default -> true;
+                };
                 entry = new InspectionReport.Entry(i, action, passed ? InspectionReport.PASS : InspectionReport.FAIL,
                                                    null, result);
             } catch (RuntimeException | LinkageError e) {
@@ -118,9 +135,10 @@ public final class InspectionRunner {
         int grid = scene.grid() == null ? 32 : scene.grid();
         int depth = scene.depth() == null ? 5 : scene.depth();
         int count = scene.count() == null ? 4 : scene.count();
-        if (grid < 4 || grid > 256 || count < 1 || count > 100_000) {
-            throw new IllegalArgumentException("grid is 4-256 and count is 1-100000");
-        }
+        int most = "spheres".equals(type) ? MAX_SPHERES : MAX_VOXELS;
+        within("grid", grid, 4, 256);
+        within("depth", depth, 1, MAX_DEPTH);
+        within("count of " + type, count, 1, most);
         var voxels = SeededScene.voxels(type, seed, grid, count);
         var builder = scene.contours() == null || scene.contours() ? new ESVTBuilder()
                                                                    : new ESVTBuilder(ESVTBuilder.NO_CONTOURS);
@@ -188,31 +206,64 @@ public final class InspectionRunner {
 
     private InspectionResult parity(InspectionAction.Parity p) {
         var source = p.source() == null ? "seeded" : p.source();
-        int maxMismatches = p.maxMismatches() == null ? 5 : p.maxMismatches();
-        float[] rays;
-        switch (source) {
-            case "seeded" -> {
-                int count = p.rays() == null ? 4096 : p.rays();
-                if (count < 1 || count > MAX_RAYS) {
-                    throw new IllegalArgumentException("rays is 1-" + MAX_RAYS);
-                }
-                rays = InspectionRays.seeded(required(p.seed(), "seed"), count);
-            }
-            case "camera" -> {
-                var cam = requireCamera();
-                if ((long) cam.width() * cam.height() > MAX_RAYS) {
-                    throw new IllegalArgumentException("the camera has more than " + MAX_RAYS + " rays");
-                }
-                rays = new float[cam.width() * cam.height() * 6];
-                for (int y = 0; y < cam.height(); y++) {
-                    for (int x = 0; x < cam.width(); x++) {
-                        System.arraycopy(pixelRay(cam, x, y), 0, rays, (y * cam.width() + x) * 6, 6);
-                    }
-                }
-            }
-            default -> throw new IllegalArgumentException("source is seeded or camera, not '" + source + "'");
+        int listed = p.maxMismatches() == null ? 5 : p.maxMismatches();
+        within("maxMismatches", listed, 0, MAX_LISTED);
+        boolean drawn = "seeded".equals(source) || "grazing".equals(source);
+        if (!drawn && (p.rays() != null || p.seed() != null)) {
+            throw new IllegalArgumentException("rays and seed belong to the sources seeded and grazing");
         }
-        return parity.compare(requireData(), rays, source, maxMismatches);
+        if (!"rays".equals(source) && p.pairs() != null) {
+            throw new IllegalArgumentException("pairs belongs to the source rays");
+        }
+        var rays = switch (source) {
+            case "seeded", "grazing" -> {
+                int count = p.rays() == null ? 4096 : p.rays();
+                within("rays", count, 1, MAX_RAYS);
+                long seed = required(p.seed(), "seed");
+                yield "seeded".equals(source) ? InspectionRays.seeded(seed, count) : InspectionRays.grazing(seed, count);
+            }
+            case "camera" -> cameraRays();
+            case "rays" -> givenRays(required(p.pairs(), "pairs"));
+            default -> throw new IllegalArgumentException("source is seeded, grazing, camera or rays, not '" + source
+                                                          + "'");
+        };
+        int count = rays.length / 6;
+        int tolerated = p.toleratedMismatches() == null ? 0 : p.toleratedMismatches();
+        // one ray in a hundred, rounded up: a run that barely hits the scene compares almost nothing
+        int minHits = p.minHits() == null ? (count + 99) / 100 : p.minHits();
+        within("toleratedMismatches", tolerated, 0, count);
+        within("minHits", minHits, 1, count);
+        return parity.compare(requireData(), rays, source, listed, tolerated, minHits);
+    }
+
+    private float[] cameraRays() {
+        var cam = requireCamera();
+        if ((long) cam.width() * cam.height() > MAX_RAYS) {
+            throw new IllegalArgumentException("the camera has more than " + MAX_RAYS + " rays");
+        }
+        var rays = new float[cam.width() * cam.height() * 6];
+        for (int y = 0; y < cam.height(); y++) {
+            for (int x = 0; x < cam.width(); x++) {
+                System.arraycopy(pixelRay(cam, x, y), 0, rays, (y * cam.width() + x) * 6, 6);
+            }
+        }
+        return rays;
+    }
+
+    private float[] givenRays(List<InspectionRay> pairs) {
+        within("pairs", pairs.size(), 1, MAX_PAIRS);
+        var rays = new float[pairs.size() * 6];
+        for (int i = 0; i < pairs.size(); i++) {
+            var pair = required(pairs.get(i), "pairs[" + i + "]");
+            System.arraycopy(ray(pair.origin(), pair.direction(), null), 0, rays, i * 6, 6);
+        }
+        return rays;
+    }
+
+    private static void within(String name, long value, long least, long most) {
+        if (value < least || value > most) {
+            throw new IllegalArgumentException(name + " is " + least + "-" + most + ", not " + value);
+        }
     }
 
     private InspectionResult.Assertion check(InspectionAction.Assert a) {

@@ -9,6 +9,8 @@ import java.util.Random;
 /** The rays of an inspection, six floats each (origin, unit direction), as both readers receive them. */
 public final class InspectionRays {
 
+    private static final float UNIT = 1e-6f;
+
     private InspectionRays() {
     }
 
@@ -18,13 +20,19 @@ public final class InspectionRays {
                                  List.of(rays[at + 3], rays[at + 4], rays[at + 5]));
     }
 
-    /** A ray through {@code origin} along {@code direction}, which is normalised here. */
+    /**
+     * A ray through {@code origin} along {@code direction}. A direction of unit length (within {@value #UNIT}) is taken
+     * bit for bit, so that a ray copied out of a report is the same ray; any other is normalised.
+     */
     static float[] of(Point3f origin, Vector3f direction) {
         var unit = new Vector3f(direction);
-        if (unit.lengthSquared() == 0f) {
+        float squared = unit.lengthSquared();
+        if (squared == 0f) {
             throw new IllegalArgumentException("a ray needs a direction");
         }
-        unit.normalize();
+        if (Math.abs(squared - 1f) > UNIT) {
+            unit.normalize();
+        }
         return new float[] { origin.x, origin.y, origin.z, unit.x, unit.y, unit.z };
     }
 
@@ -48,6 +56,41 @@ public final class InspectionRays {
                                      forward.y + across * right.y + down * up.y,
                                      forward.z + across * right.z + down * up.z);
         return of(eye, direction);
+    }
+
+    /**
+     * Rays that run inside the grid planes of the unit cube, where rounding decides what they touch: each lies in a
+     * plane {@code m / 2^k} (k 1-6) of one axis, runs along an axis or a diagonal of that plane, and aims at a point of
+     * the 1/64 grid. Every origin is on that grid too, and one in eight is inside the cube.
+     */
+    public static float[] grazing(long seed, int count) {
+        var random = new Random(seed);
+        var rays = new float[count * 6];
+        var origin = new float[3];
+        var direction = new float[3];
+        for (int i = 0; i < count; i++) {
+            int across = random.nextInt(3);
+            int first = (across + 1) % 3, second = (across + 2) % 3;
+            int level = 1 + random.nextInt(6);
+            origin[across] = (1 + random.nextInt((1 << level) - 1)) / (float) (1 << level);
+            direction[across] = 0f;
+            // the eight directions of the plane: (1, 0), (1, 1), (0, 1) and so on around
+            int turn = random.nextInt(8);
+            direction[first] = sign(turn);
+            direction[second] = sign((turn + 6) % 8);
+            // one in eight starts at the point it aims at, inside the cube
+            float back = i % 8 == 7 ? 0f : (64 + random.nextInt(128)) / 64f;
+            for (int axis : new int[] { first, second }) {
+                origin[axis] = (1 + random.nextInt(63)) / 64f - direction[axis] * back;
+            }
+            System.arraycopy(of(new Point3f(origin), new Vector3f(direction)), 0, rays, i * 6, 6);
+        }
+        return rays;
+    }
+
+    /** The cosine's sign of eighth turn {@code turn}: 1, 1, 0, -1, -1, -1, 0, 1. */
+    private static float sign(int turn) {
+        return turn == 2 || turn == 6 ? 0f : turn > 2 && turn < 6 ? -1f : 1f;
     }
 
     /**

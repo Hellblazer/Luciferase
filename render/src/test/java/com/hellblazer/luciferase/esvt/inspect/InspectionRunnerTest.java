@@ -166,4 +166,35 @@ class InspectionRunnerTest {
                      () -> run(FakeParityDevice.agreeing(), "{\"action\":\"render\",\"id\":\"a\"}",
                                "{\"action\":\"render\",\"id\":\"a\"}"));
     }
+
+    @Test
+    void aFrameOfNothingFailsItsAssertion() throws IOException {
+        var report = run(FakeParityDevice.agreeing(), SCENE, """
+            {"action":"camera","position":[3,3,3],"lookAt":[4,4,4],"width":8,"height":8}""", """
+            {"action":"render","id":"f"}""", """
+            {"action":"assert","check":"frameNonEmpty","of":"f"}""");
+        assertEquals("fail", report.actions().get(3).status());
+        assertEquals("0", ((InspectionResult.Assertion) report.actions().get(3).result()).actual());
+        assertEquals("fail", report.verdict());
+    }
+
+    @Test
+    void aFailedSceneLeavesNoSceneForTheActionsAfterIt() throws IOException {
+        var report = run(FakeParityDevice.agreeing(), SCENE, CAMERA, """
+            {"action":"scene","type":"spheres","seed":11,"grid":2}""", """
+            {"action":"raycast","origin":[2,2,2],"direction":[-1,-1,-1]}""", """
+            {"action":"render"}""");
+        for (int i = 3; i < 5; i++) {
+            assertEquals("fail", report.actions().get(i).status());
+            assertTrue(report.actions().get(i).error().startsWith("no scene"), report.actions().get(i).error());
+        }
+    }
+
+    @Test
+    void aRunnerRunsOnce() throws IOException {
+        var runner = new InspectionRunner(FakeParityDevice.agreeing());
+        var spec = spec(SCENE);
+        runner.run(spec);
+        assertThrows(IllegalStateException.class, () -> runner.run(spec));
+    }
 }

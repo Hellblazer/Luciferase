@@ -122,6 +122,10 @@ public final class ESVTOpenCLRenderer extends AbstractOpenCLRenderer<ESVTNodeUni
     }
 
     private float[] copy(FloatBuffer buffer) {
+        // the buffers are native memory: absent before initialize() and freed by close()
+        if (!isInitialized()) {
+            throw new IllegalStateException("the renderer holds no results: not initialized, or closed");
+        }
         var values = new float[rayCount * 4];
         buffer.duplicate().rewind().get(values);
         return values;

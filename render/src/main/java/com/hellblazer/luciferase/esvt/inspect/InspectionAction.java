@@ -48,8 +48,14 @@ public sealed interface InspectionAction {
     record Render(String id) implements InspectionAction {
     }
 
-    /** Cast the same rays on the CPU reader and the device: {@code source} is {@code seeded} or {@code camera}. */
-    record Parity(String id, String source, Integer rays, Long seed, Integer maxMismatches)
+    /**
+     * Cast the same rays on the CPU reader and the device: {@code source} is {@code seeded}, {@code grazing},
+     * {@code camera} or {@code rays}, the last taking the origin and direction of each ray in {@code pairs}. The action
+     * fails when more than {@code toleratedMismatches} rays differ or fewer than {@code minHits} hit on the CPU reader;
+     * {@code maxMismatches} only limits how many differing rays the report describes.
+     */
+    record Parity(String id, String source, Integer rays, Long seed, List<InspectionRay> pairs, Integer maxMismatches,
+                  Integer toleratedMismatches, Integer minHits)
     implements InspectionAction {
     }
 

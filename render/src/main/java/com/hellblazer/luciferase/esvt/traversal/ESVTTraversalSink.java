@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.esvt.traversal;
 
+import java.util.List;
+
 /**
  * Observes the decisions {@link ESVTTraversal} takes on one ray, in the order it takes them. Set with
  * {@link ESVTTraversal#setTraversalSink}; with none set the traversal does nothing more than a null test.
@@ -54,11 +56,18 @@ public interface ESVTTraversalSink {
      * @param childSlot      the child slot (0-7) of a CHILD event, else -1
      * @param childNodeIndex the child's node index, else -1
      * @param tetType        the tetrahedron type of the child (CHILD events) or of the node
-     * @param tEntry         distance along the ray as given to where it enters (for CHILD_HIT, the hit), or null
+     * @param tEntry         distance along the ray as given to where it enters; for CHILD_HIT and
+     *                       CHILD_SKIPPED_NOT_CLOSER, to the hit; for RAY_REORIGINED, the distance the ray was moved;
+     *                       or null
      * @param tExit          distance to where it leaves, or null
+     * @param cellMin        the minimum corner of the cube that node {@code nodeIndex}'s tetrahedron spans, or null
+     *                       when there is no node
+     * @param cellSize       that cube's edge, or null: 2 to the minus {@code level}, except under a cube root (type 6),
+     *                       whose six children span the unit cube as it does, so there it is 2 to the minus
+     *                       {@code level - 1}
      */
     record Step(Event event, int nodeIndex, int level, int childMask, int leafMask, int childSlot, int childNodeIndex,
-                int tetType, Float tEntry, Float tExit) {
+                int tetType, Float tEntry, Float tExit, List<Float> cellMin, Float cellSize) {
     }
 
     void step(Step step);

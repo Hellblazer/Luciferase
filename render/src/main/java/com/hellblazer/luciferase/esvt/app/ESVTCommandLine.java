@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.esvt.app;
 
+import com.hellblazer.luciferase.esvt.inspect.OpenCLParityDevice;
+import com.hellblazer.luciferase.esvt.inspect.ParityDevice;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -23,6 +25,7 @@ import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.function.Supplier;
 
 /**
  * Command-line argument parser for ESVT operations.
@@ -181,7 +184,9 @@ public class ESVTCommandLine {
                 if (specReport == null) {
                     errors.add("inspect --spec requires --out file");
                 }
-                if (!Files.exists(Path.of(specFile))) {
+                if (specFile.isEmpty()) {
+                    errors.add("--spec requires a file");
+                } else if (!Files.exists(Path.of(specFile))) {
                     errors.add("Spec file does not exist: " + specFile);
                 }
             } else if (mode != Mode.HELP) {
@@ -256,11 +261,8 @@ public class ESVTCommandLine {
                         config.outputFile = args[++i];
                     }
                 }
-                case "--spec" -> {
-                    if (i + 1 < args.length) {
-                        config.specFile = args[++i];
-                    }
-                }
+                case "--spec" -> // a missing file name stays a scripted inspection, so that it is refused as one
+                    config.specFile = i + 1 < args.length ? args[++i] : "";
                 case "--out" -> {
                     if (i + 1 < args.length) {
                         config.specReport = args[++i];
@@ -465,10 +467,12 @@ public class ESVTCommandLine {
     }
 
     /** Run the parsed mode and return the exit code {@link #main} ends with. */
-    static int dispatch(Config config) throws Exception {
+    static int dispatch(Config config, Supplier<ParityDevice> device) throws Exception {
         return switch (config.mode) {
             case BUILD -> ESVTBuildMode.run(config);
-            case INSPECT -> config.specFile != null ? ESVTScriptedInspectMode.run(config) : ESVTInspectMode.run(config);
+            case INSPECT -> config.specFile != null
+                            ? new ESVTScriptedInspectMode(config, System.out, device.get()).execute()
+                            : ESVTInspectMode.run(config);
             case OPTIMIZE -> ESVTOptimizeMode.run(config);
             case BENCHMARK -> ESVTBenchmarkMode.run(config);
             case INTERACTIVE -> ESVTInteractiveMode.run(config);
@@ -479,19 +483,28 @@ public class ESVTCommandLine {
         };
     }
 
-    /**
-     * Main entry point for CLI.
-     */
-    public static void main(String[] args) {
+    /** All of {@link #main} but the exit: parse, check, run, and return the exit code. */
+    static int launch(String[] args, Supplier<ParityDevice> device) {
         var config = parse(args);
 
         if (config.mode == Mode.HELP) {
             printUsage(System.out);
-            return;
+            return 0;
+        }
+
+        // A scripted inspection's exit 1 says that it wrote a report: everything that leaves none exits 2
+        boolean scripted = config.mode == Mode.INSPECT && config.specFile != null;
+        if (scripted) {
+            // before anything can refuse the run, so that no earlier run's report is read as this one's
+            var refusal = ESVTScriptedInspectMode.discardOutputs(config);
+            if (refusal.isPresent()) {
+                System.err.println(refusal.get());
+                return ESVTScriptedInspectMode.UNUSABLE;
+            }
         }
 
         if (!validate(config, System.err)) {
-            System.exit(1);
+            return scripted ? ESVTScriptedInspectMode.UNUSABLE : 1;
         }
 
         if (!config.quiet) {
@@ -500,11 +513,18 @@ public class ESVTCommandLine {
         }
 
         try {
-            System.exit(dispatch(config));
+            return dispatch(config, device);
 
         } catch (Exception e) {
             log.error("Error executing ESVT {}: {}", config.mode, e.getMessage(), e);
-            System.exit(1);
+            return scripted ? ESVTScriptedInspectMode.UNUSABLE : 1;
         }
+    }
+
+    /**
+     * Main entry point for CLI.
+     */
+    public static void main(String[] args) {
+        System.exit(launch(args, OpenCLParityDevice::new));
     }
 }

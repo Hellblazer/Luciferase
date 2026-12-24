@@ -48,7 +48,7 @@ class ESVTTraversalSinkTest {
                        .internalCount(2).build();
     }
 
-    /** Seeded rays, then the same rays from 100 times as far, which the traversal moves toward the cube first. */
+    /** Seeded rays, the same rays from 100 times as far, which the traversal moves toward the cube first, and more. */
     private static List<ESVTRay> rays() {
         var packed = InspectionRays.seeded(42, RAYS);
         var rays = new ArrayList<ESVTRay>();
@@ -59,6 +59,12 @@ class ESVTTraversalSinkTest {
                                      packed[at + 2] - back * packed[at + 5], packed[at + 3], packed[at + 4],
                                      packed[at + 5]));
             }
+        }
+        // rays in grid planes, where leaves share what the ray runs through: a leaf can be met and be no closer
+        var grazing = InspectionRays.grazing(1, 5 * RAYS);
+        for (int at = 0; at < grazing.length; at += 6) {
+            rays.add(new ESVTRay(grazing[at], grazing[at + 1], grazing[at + 2], grazing[at + 3], grazing[at + 4],
+                                 grazing[at + 5]));
         }
         rays.add(new ESVTRay(2, 2, 2, 1, 1, 1)); // away from the cube
         return rays;
@@ -126,6 +132,10 @@ class ESVTTraversalSinkTest {
                 Step lastHit = null;
                 for (var step : steps) {
                     seen.add(step.event());
+                    assertNodeCell(step, data.nodes()[0].getTetType() == ESVTChildGeometry.CUBE_ROOT);
+                    if (step.event() == Event.CHILD_SKIPPED_NOT_CLOSER) {
+                        assertTrue(step.tEntry() >= lastHit.tEntry(), "not closer, yet nearer: " + step);
+                    }
                     if (step.event() == Event.NODE_ENTERED) {
                         assertEquals(null, slots.put(step.nodeIndex(), new ArrayList<>()), "a node expanded twice");
                         path.push(step.nodeIndex());
@@ -148,6 +158,13 @@ class ESVTTraversalSinkTest {
                     assertEquals(result.tetType, lastHit.tetType());
                     assertEquals(result.t, lastHit.tEntry(), 4 * Math.ulp(result.t));
                     assertEquals(ESVTTraversal.MAX_DEPTH - 1 - result.scale, lastHit.level());
+                    // the hit lies in the cell of the node that holds the leaf
+                    var hit = new float[] { result.x, result.y, result.z };
+                    for (int axis = 0; axis < 3; axis++) {
+                        float low = lastHit.cellMin().get(axis);
+                        assertTrue(hit[axis] >= low - 1e-4f && hit[axis] <= low + lastHit.cellSize() + 1e-4f,
+                                   "hit outside its node's cell: " + lastHit);
+                    }
                 }
             }
         }
@@ -155,7 +172,73 @@ class ESVTTraversalSinkTest {
         assertTrue(seen.containsAll(EnumSet.of(Event.NODE_ENTERED, Event.NODE_RESUMED, Event.CHILD_ENTERED,
                                                Event.CHILD_HIT, Event.CHILD_SKIPPED_EMPTY,
                                                Event.CHILD_SKIPPED_TETRAHEDRON_MISS, Event.CHILD_SKIPPED_CONTOUR_MISS,
-                                               Event.CHILD_SKIPPED_PRUNED, Event.RAY_MISSED_CUBE, Event.RAY_REORIGINED)),
+                                               Event.CHILD_SKIPPED_PRUNED, Event.CHILD_SKIPPED_NOT_CLOSER,
+                                               Event.RAY_MISSED_CUBE, Event.RAY_REORIGINED)),
                    "reached only " + seen);
+    }
+
+    /**
+     * A node's cell is the cube its tetrahedron spans: side 2^-level on the grid of that side, except that the six
+     * children of a cube root span the same cube as the root.
+     */
+    private static void assertNodeCell(Step step, boolean cubeRoot) {
+        float size = Math.scalb(1f, -(cubeRoot ? Math.max(0, step.level() - 1) : step.level()));
+        assertEquals(size, step.cellSize(), step.toString());
+        for (var low : step.cellMin()) {
+            assertEquals(Math.rint(low / size), low / size, step.toString());
+            assertTrue(low >= 0 && low + size <= 1, step.toString());
+        }
+    }
+
+    private static List<Step> steps(ESVTNodeUnified[] nodes) {
+        var steps = new ArrayList<Step>();
+        var traversal = new ESVTTraversal();
+        traversal.setTraversalSink(steps::add);
+        traversal.castRay(new ESVTRay(-0.2f, 0.05f, 0.13f, 0.75f, 0.53f, 0.39f), nodes, 0);
+        return steps;
+    }
+
+    @Test
+    void aTreeWithoutNodesOrWithAnEmptyRootSaysSo() {
+        var none = steps(new ESVTNodeUnified[0]);
+        assertEquals(List.of(Event.TREE_EMPTY), none.stream().map(Step::event).toList());
+        assertEquals(-1, none.getFirst().nodeIndex());
+        assertEquals(null, none.getFirst().cellMin());
+        assertEquals(null, none.getFirst().cellSize());
+        var empty = steps(new ESVTNodeUnified[] { new ESVTNodeUnified() });
+        assertEquals(List.of(Event.ROOT_INVALID), empty.stream().map(Step::event).toList());
+        assertEquals(1f, empty.getFirst().cellSize());
+    }
+
+    /**
+     * Twelve levels of eight nodes, every node with eight internal children in the next level and the last level empty:
+     * a ray crosses more nodes than the traversal allows itself. (Much deeper and the tetrahedra fall under the
+     * triangle test's determinant epsilon of 1e-7, so that no ray enters them.)
+     */
+    private static ESVTNodeUnified[] endlessTree() {
+        int levels = 12;
+        var nodes = new ESVTNodeUnified[1 + 8 * levels];
+        nodes[0] = new ESVTNodeUnified((byte) 6);
+        nodes[0].setChildMask(0x3F);
+        nodes[0].setChildPtr(1);
+        for (int i = 1; i < nodes.length; i++) {
+            nodes[i] = new ESVTNodeUnified((byte) 0);
+            int level = (i - 1) / 8;
+            if (level < levels - 1) {
+                nodes[i].setChildMask(0xFF);
+                nodes[i].setChildPtr(1 + 8 * (level + 1) - i);
+            }
+        }
+        return nodes;
+    }
+
+    @Test
+    void emptyNodesAndTheIterationLimitAreReported() {
+        var steps = steps(endlessTree());
+        var events = steps.stream().map(Step::event).toList();
+        assertTrue(events.contains(Event.NODE_SKIPPED_NO_CHILDREN));
+        assertEquals(Event.ITERATION_LIMIT, events.getLast());
+        assertEquals(1, events.stream().filter(e -> e == Event.ITERATION_LIMIT).count());
+        assertEquals(null, steps.getLast().cellMin());
     }
 }

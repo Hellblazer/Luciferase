@@ -18,6 +18,7 @@ package com.hellblazer.luciferase.esvt.traversal;
 
 import com.hellblazer.luciferase.esvt.core.ESVTContour;
 import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
+import java.util.List;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
@@ -175,7 +176,32 @@ public final class ESVTTraversal {
     private void emit(ESVTTraversalSink.Event event, int nodeIdx, ESVTNodeUnified node, int scale) {
         sink.step(new ESVTTraversalSink.Step(event, nodeIdx, level(scale), node == null ? 0 : node.getChildMask(),
                                              node == null ? 0 : node.getLeafMask(), -1, -1,
-                                             node == null ? -1 : node.getTetType(), null, null));
+                                             node == null ? -1 : node.getTetType(), null, null,
+                                             node == null ? null : cellMin(scale), node == null ? null : cellSize(scale)));
+    }
+
+    /**
+     * The minimum corner of the cube the current node's tetrahedron spans. At the root level that is the unit cube,
+     * whatever the root's type; below it {@link #currentVerts} holds the node's vertices.
+     */
+    private List<Float> cellMin(int scale) {
+        if (level(scale) == 0) {
+            return List.of(0f, 0f, 0f);
+        }
+        var low = new Float[3];
+        for (int axis = 0; axis < 3; axis++) {
+            low[axis] = Math.min(Math.min(currentVerts[axis], currentVerts[3 + axis]),
+                                 Math.min(currentVerts[6 + axis], currentVerts[9 + axis]));
+        }
+        return List.of(low);
+    }
+
+    private float cellSize(int scale) {
+        if (level(scale) == 0) {
+            return 1f;
+        }
+        float high = Math.max(Math.max(currentVerts[0], currentVerts[3]), Math.max(currentVerts[6], currentVerts[9]));
+        return high - cellMin(scale).getFirst();
     }
 
     /**
@@ -191,7 +217,7 @@ public final class ESVTTraversal {
         }
         int childType = childNodeIdx >= 0 && childNodeIdx < nodes.length ? nodes[childNodeIdx].getTetType() : -1;
         sink.step(new ESVTTraversalSink.Step(event, nodeIdx, level(scale), node.getChildMask(), node.getLeafMask(), slot,
-                                             childNodeIdx, childType, tEntry, tExit));
+                                             childNodeIdx, childType, tEntry, tExit, cellMin(scale), cellSize(scale)));
     }
 
     private ESVTNodeUnified read(ESVTNodeUnified[] nodes, int index) {
@@ -311,7 +337,7 @@ public final class ESVTTraversal {
             if (sink != null) {
                 sink.step(new ESVTTraversalSink.Step(ESVTTraversalSink.Event.RAY_REORIGINED, rootIdx, 0,
                                                      rootNode.getChildMask(), rootNode.getLeafMask(), -1, -1, rootType,
-                                                     tShift, null));
+                                                     tShift, null, List.of(0f, 0f, 0f), 1f));
             }
             if (!intersector.intersectUnitCube(rayOrigin, rayDir, aabbResult)) {
                 if (sink != null) {
@@ -504,9 +530,8 @@ public final class ESVTTraversal {
                                 parentIdx, childIdx, childType,
                                 (byte) childEntryFace, scale);
                             bestResult.exitFace = (byte) tetResult.exitFace;
-                            if (refinedNormal != null) {
-                                bestResult.normal = refinedNormal;
-                            }
+                            // null without a contour: a nearer leaf must not keep a farther leaf's normal
+                            bestResult.normal = refinedNormal;
                         }
                         // Continue to check other children at same level (may find closer hit)
                         continue;
@@ -627,9 +652,8 @@ public final class ESVTTraversal {
                                 parentIdx, childIdx, childType,
                                 (byte) childEntryFace, scale);
                             bestResult.exitFace = (byte) tetResult.exitFace;
-                            if (refinedNormal != null) {
-                                bestResult.normal = refinedNormal;
-                            }
+                            // null without a contour: a nearer leaf must not keep a farther leaf's normal
+                            bestResult.normal = refinedNormal;
                         }
                         continue;
                     }

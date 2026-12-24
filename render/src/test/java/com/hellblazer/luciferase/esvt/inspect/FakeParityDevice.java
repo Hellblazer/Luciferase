@@ -30,6 +30,8 @@ public final class FakeParityDevice implements ParityDevice {
                 cast.distance()[i] = hit.distance();
                 for (int axis = 0; axis < 3; axis++) {
                     cast.points()[3 * i + axis] = hit.point().get(axis);
+                    // a hit without a contour normal has the kernel's face normal, which is not compared
+                    cast.normals()[3 * i + axis] = hit.normal() == null ? 0f : hit.normal().get(axis);
                 }
             }
         }
