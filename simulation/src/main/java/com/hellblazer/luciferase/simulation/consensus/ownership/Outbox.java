@@ -114,7 +114,7 @@ public final class Outbox {
      * {@link SubmitRule} asks before it proposes anything again.
      * <p>
      * Every report of a batch applied before the restore is passed before this call. One passed after it is counted
-     * against the new maps, and {@link SubmitRule#decide} throws from then on.
+     * against the new maps, and {@link SubmitRule#decide} throws until another restore.
      */
     public Outbox restored(long applications) {
         return new Outbox(this, applications);

@@ -29,6 +29,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * I1, I2, I5 and I6 after every step taken and {@link World#deliver} holds I4 on every delivery; at every end the test
  * also says who has the entity.
  */
+// A guard against a search that does not end, not a bound on speed. The longest method takes about 8 s on a laptop and is
+// estimated at 20 to 30 s on a CI runner, whose speed varies by about two.
 @Timeout(60)
 class OwnershipExhaustiveScheduleTest {
 
@@ -161,7 +163,6 @@ class OwnershipExhaustiveScheduleTest {
     private final Set<String>       outcomes = new TreeSet<>();
     private long                    ends;
 
-    /** @return how many schedules continue from the state that {@code path} reaches */
     /**
      * A new world that has taken the schedule. The setup is the same every time and a search has checked each prefix
      * of a schedule when it first reached it, so the setup is checked on the empty schedule alone and otherwise only
@@ -176,6 +177,7 @@ class OwnershipExhaustiveScheduleTest {
         return world;
     }
 
+    /** @return how many schedules continue from the state that {@code path} reaches */
     private long search(boolean movedBefore, List<Step> path, Kind crash) {
         assertTrue(path.size() < 60, () -> "a schedule does not end: " + path);
         var world = replay(path, checking -> start(movedBefore, checking),
@@ -431,7 +433,8 @@ class OwnershipExhaustiveScheduleTest {
     }
 
     private static String gapKey(World world, List<GapStep> path, boolean refusal) {
-        return key(world, null) + world.a().askedRemovals + refusal + asked(path, Gap.REMOVE) + asked(path, Gap.CROSS);
+        return key(world, null) + world.a().askedRemovals + refusal + world.a().refusals.mayNotRun()
+               + asked(path, Gap.REMOVE) + asked(path, Gap.CROSS);
     }
 
     /** Where the schedule stood when the late opening reached A: how far each thing asked of A had got. */
@@ -472,6 +475,9 @@ class OwnershipExhaustiveScheduleTest {
                 refusedByTheRule[0] = !w.open(w.a());
             }
             take(w, step);
+            if (step.kind == Gap.TICK_A) {
+                assertEquals(refusedByTheRule[0] ? 1 : 0, w.a().refusals.mayNotRun(), "removals refused, after a tick");
+            }
         });
         boolean refusal = refusedByTheRule[0];
         var key = gapKey(world, path, refusal);

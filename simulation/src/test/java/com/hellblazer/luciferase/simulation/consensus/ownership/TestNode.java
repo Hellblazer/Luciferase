@@ -114,10 +114,13 @@ final class TestNode implements OwnershipLog.Subscriber {
         outbox = outbox.restored(maps.applications());
         log.restart(height);
         maps.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
-        // One given to this node at another version than it last applied has been away: build() takes the snapshot.
-        store.keySet()
-             .removeIf(id -> !keeps(id) || maps.ownership().owned(id).map(e -> e.owner().equals(self)).orElse(false)
-                                           && maps.ownership().version(id) != before.ownership().version(id));
+        // One given to this node by an entry that is not the one it last applied has been away, or is another entity
+        // of the identifier: build() takes the snapshot.
+        store.keySet().removeIf(id -> {
+            var now = maps.ownership().owned(id);
+            return !keeps(id) || now.isPresent() && now.get().owner().equals(self)
+                                 && !now.equals(before.ownership().owned(id));
+        });
         crossing.keySet().retainAll(store.keySet());
         for (var id : store.keySet()) {
             if (RunRule.identifierRepeats(id, created.contains(id), self, maps)) {

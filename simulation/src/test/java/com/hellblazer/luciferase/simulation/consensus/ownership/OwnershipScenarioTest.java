@@ -1464,6 +1464,39 @@ class OwnershipScenarioTest {
         assertEquals(List.of(world.a()), world.runners(E));
     }
 
+    /**
+     * Once a tombstone is dropped the identifier may be made again, and its version starts over: a store that went by
+     * the version would keep the first life's state.
+     */
+    @Test
+    void anIdentifierMadeAgainUnderACheckpointIsBuiltFromTheMapsSnapshot() {
+        var world = World.open();
+        world.c().create(E, cell(3));
+        world.c().cross(E, BUBBLE_A);
+        world.settle();
+        assertEquals(List.of(world.a()), world.runners(E));
+        // A removes it, and applies nothing more.
+        world.a().remove(E);
+        decideNewBatch(world, world.a());
+        world.catchUp(world.b());
+        world.catchUp(world.c());
+        // C, which made it, sends the batch that releases the tombstone, and makes the identifier again.
+        decideNewBatch(world, world.c());
+        world.catchUp(world.b());
+        world.catchUp(world.c());
+        assertTrue(world.c().maps.ownership().creator(E).isEmpty(), "the tombstone is still there");
+        world.c().create(E, cell(3), TestNode.state(99));
+        world.c().cross(E, BUBBLE_A);
+        decideNewBatch(world, world.c());
+        world.catchUp(world.b());
+        assertEquals(world.a().maps.ownership().version(E), world.b().maps.ownership().version(E));
+
+        world.a().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
+        assertEquals(TestNode.state(99), world.a().store.get(E).state());
+        world.settle();
+        assertEquals(List.of(world.a()), world.runners(E));
+    }
+
     @Test
     void anEntityStillHeldAtTheSameVersionKeepsItsStateThroughARestore() {
         var world = World.open();

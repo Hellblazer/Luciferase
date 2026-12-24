@@ -479,9 +479,9 @@ class SubmitRuleTest {
         }
     }
 
-    /** A report queued before a restore and passed after it counts against maps that never applied its batch. */
+    /** A report queued before a restore and passed after it counts against the new maps, which did not apply it. */
     @Test
-    void reportsPassedAfterTheRestoreTheyWereQueuedBeforeMakeEveryLaterDecisionThrow() {
+    void aReportPassedAfterTheRestoreItWasQueuedBeforeMakesDecisionsThrowUntilAnotherRestore() {
         var world = World.open();
         var a = world.a();
         var queued = new BatchId(B, 909, 0);
@@ -498,6 +498,9 @@ class SubmitRuleTest {
         world.catchUp(a);
         assertNull(a.failure);
         assertThrows(IllegalStateException.class, a::tick);
+        // Another restore starts both counts again.
+        a.restartFrom(a.maps.checkpoint(), a.log.height());
+        a.tick();
     }
 
     @Test
