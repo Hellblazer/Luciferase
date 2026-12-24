@@ -1010,8 +1010,11 @@ the node tells its *outbox* (the record of what it has submitted or still has
 to submit), and before it decides again brings its stores to what the maps
 hold. It keeps an entity that they give it, and one that it created and that
 they have no record of. It also keeps one that it created and that they record
-another creator for, and rejects it. It drops the rest, and builds from the
-snapshots what they give it that it did not hold at that version.
+another creator for, and rejects it. It drops the rest, and builds from its
+snapshot each entity that they give it, unless it already holds the entity and
+their entry for it (creator, version, bubble and snapshot) is the one that the
+maps held before the restore. The version alone does not tell, because it
+starts again when an identifier is used again.
 
 The node does not ask `CHOAM.active()` whether it has caught up. After a rejoin
 through a checkpoint that call turns true at the first reconfiguration block,
