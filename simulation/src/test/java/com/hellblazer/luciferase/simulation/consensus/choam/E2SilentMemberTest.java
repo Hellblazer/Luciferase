@@ -90,8 +90,14 @@ class E2SilentMemberTest {
      */
     @Test
     void whatReturnsAfterTheNextReconfiguration(@TempDir Path dir) throws Exception {
-        for (var members : new int[] { 5, 7 }) {
-            for (var shortEpochs : new boolean[] { false, true }) {
+        // -De2.members and -De2.shortEpochs narrow the run to one size or one epoch length
+        var sizes = System.getProperty("e2.members") == null ? new int[] { 5, 7 }
+                                                             : new int[] { Integer.getInteger("e2.members") };
+        var epochs = System.getProperty("e2.shortEpochs") == null ? new boolean[] { false, true }
+                                                                  : new boolean[] { Boolean.getBoolean(
+                                                                  "e2.shortEpochs") };
+        for (var members : sizes) {
+            for (var shortEpochs : epochs) {
                 var settings = shortEpochs ? ChoamSettings.standard().withEpochs(20, 2) : ChoamSettings.standard();
                 for (int run = 1; run <= runs; run++) {
                     window(dir.resolve(members + "-" + shortEpochs + "-" + run), members, settings, shortEpochs, run);
@@ -132,7 +138,8 @@ class E2SilentMemberTest {
                 var seated = after.isEmpty() ? "no reconfiguration"
                                              : String.valueOf(after.getLast()
                                                                    .contains(victim.member().getId().toString()));
-                record(("E2 reconfiguration members=%d shortEpochs=%s run %d: before {%s} decided/submitted@median per "
+                record(("E2 reconfiguration assertions=" + getClass().desiredAssertionStatus()
+                + " members=%d shortEpochs=%s run %d: before {%s} decided/submitted@median per "
                 + "10 s after the stop %s; reconfiguration lines after the stop %d; the last still seats the stopped "
                 + "member: %s; CHOAM lines on a view that is not BFT: %d").formatted(members, shortEpochs, run,
                                                                                load.figures(observers, from, stopped),
