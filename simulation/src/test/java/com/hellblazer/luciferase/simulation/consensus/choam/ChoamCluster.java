@@ -463,6 +463,29 @@ final class ChoamCluster implements AutoCloseable {
     }
 
     /**
+     * Submit transactions and wait until every observer has applied all of them, submitting the missing ones again
+     * every few seconds. One submission is not enough to rely on: CHOAM drops some at the end of a view. A transaction
+     * may therefore be applied more than once.
+     */
+    boolean submitUntilApplied(List<Node> through, Collection<Node> observers, List<Long> ids, Duration within) {
+        var deadline = System.nanoTime() + within.toNanos();
+        var next = 0;
+        while (System.nanoTime() < deadline) {
+            var missing = ids.stream()
+                             .filter(id -> !observers.stream().allMatch(n -> n.ledger.contains(id)))
+                             .toList();
+            if (missing.isEmpty()) {
+                return true;
+            }
+            for (var id : missing) {
+                through.get(next++ % through.size()).submit(id, 64, within);
+            }
+            awaitApplied(observers, missing, Duration.ofSeconds(3));
+        }
+        return false;
+    }
+
+    /**
      * Submit through one node, a new transaction about every second, until it has applied one of them. For asking
      * whether the group still decides, and whether a node's submissions are taken.
      *

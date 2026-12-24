@@ -15,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -48,10 +49,9 @@ class E5RejoinSignatureTest {
             var survivor = cluster.nodes().stream().filter(n -> n != victim).findFirst().orElseThrow();
             var ids = new ArrayList<Long>();
             for (long id = 0; id < 10; id++) {
-                survivor.submit(id, 64, WAIT);
                 ids.add(id);
             }
-            assertTrue(cluster.awaitApplied(cluster.nodes(), ids, WAIT), cluster.states());
+            assertTrue(cluster.submitUntilApplied(List.of(survivor), cluster.nodes(), ids, WAIT), cluster.states());
             cluster.stop(victim.index());
             assertTrue(cluster.awaitViews(WAIT), "not removed: " + cluster.states());
             assertEquals(0, creator.containing(MESSAGE).size(), "no member had failed to verify before");

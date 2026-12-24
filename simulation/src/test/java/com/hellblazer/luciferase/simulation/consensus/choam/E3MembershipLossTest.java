@@ -123,9 +123,9 @@ class E3MembershipLossTest {
     private void load(ChoamCluster cluster, int count) {
         var ids = new ArrayList<Long>();
         for (long id = 0; id < count; id++) {
-            cluster.node((int) (id % 4)).submit(id, 64, WAIT);
             ids.add(id);
         }
-        assertTrue(cluster.awaitApplied(cluster.nodes(), ids, WAIT), "not applied: " + cluster.states());
+        assertTrue(cluster.submitUntilApplied(cluster.nodes(), cluster.nodes(), ids, WAIT),
+                   "not applied: " + cluster.states());
     }
 }

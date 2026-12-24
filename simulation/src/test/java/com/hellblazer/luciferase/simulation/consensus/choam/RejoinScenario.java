@@ -115,11 +115,9 @@ final class RejoinScenario implements AutoCloseable {
         var running = cluster.running();
         var ids = new ArrayList<Long>();
         for (int i = 0; i < count; i++) {
-            var txn = next++;
-            running.get(i % running.size()).submit(txn, 64, WAIT);
-            ids.add(txn);
+            ids.add(next++);
         }
-        if (!cluster.awaitApplied(running, ids, WAIT)) {
+        if (!cluster.submitUntilApplied(running, running, ids, WAIT)) {
             throw new AssertionError("The load was not applied: " + cluster.states());
         }
     }

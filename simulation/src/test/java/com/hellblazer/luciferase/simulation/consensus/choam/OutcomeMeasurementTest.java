@@ -184,10 +184,9 @@ class OutcomeMeasurementTest {
                 var survivor = cluster.node((gone + 1) % 4);
                 var ids = new ArrayList<Long>();
                 for (long id = 0; id < 10; id++) {
-                    survivor.submit(id, 64, WAIT);
                     ids.add(id);
                 }
-                assertTrue(cluster.awaitApplied(cluster.nodes(), ids, WAIT), cluster.states());
+                assertTrue(cluster.submitUntilApplied(List.of(survivor), cluster.nodes(), ids, WAIT), cluster.states());
 
                 cluster.stop(gone);
                 disk.close();

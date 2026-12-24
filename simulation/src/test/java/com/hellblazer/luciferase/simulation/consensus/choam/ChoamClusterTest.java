@@ -39,11 +39,11 @@ class ChoamClusterTest {
         try (var cluster = ChoamCluster.builder(dir).start()) {
             var ids = new ArrayList<Long>();
             for (long id = 0; id < 20; id++) {
-                cluster.node((int) (id % 4)).submit(id, 64, WAIT);
                 ids.add(id);
             }
 
-            assertTrue(cluster.awaitApplied(cluster.nodes(), ids, WAIT), "not applied: " + cluster.states());
+            assertTrue(cluster.submitUntilApplied(cluster.nodes(), cluster.nodes(), ids, WAIT),
+                       "not applied: " + cluster.states());
             assertTrue(cluster.awaitSameState(cluster.nodes(), WAIT), "the ledgers differ: " + cluster.states());
             var view = cluster.node(0).applied().getLast().diadem();
             var members = cluster.nodes().stream().map(n -> n.member().getId()).collect(Collectors.toSet());
@@ -95,8 +95,8 @@ class ChoamClusterTest {
             // and it is a member that CHOAM can run with
             try (var cluster = ChoamCluster.builder(dir).diskMember(loaded).start()) {
                 var disk = cluster.nodes().stream().filter(n -> n.member().getId().equals(id)).findFirst().orElseThrow();
-                disk.submit(1, 64, WAIT);
-                assertTrue(cluster.awaitApplied(cluster.nodes(), List.of(1L), WAIT), cluster.states());
+                assertTrue(cluster.submitUntilApplied(List.of(disk), cluster.nodes(), List.of(1L), WAIT),
+                           cluster.states());
             }
         }
     }
