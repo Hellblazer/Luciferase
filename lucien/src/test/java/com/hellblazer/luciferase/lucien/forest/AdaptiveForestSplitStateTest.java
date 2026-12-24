@@ -108,18 +108,21 @@ class AdaptiveForestSplitStateTest {
     }
 
     /**
-     * Two heaps of points give eight k-means centres of which only two are used, and which two varies from run to
-     * run, so this is repeated: the two used centres are the first two in few of the draws.
+     * Two heaps of points give eight k-means centres of which only two are used, and which two depends on the seed,
+     * so this is repeated over seeds: the two used centres are the first two for few of them.
      */
     @Test
     void kMeansPutsEveryEntityInItsClustersChild() {
         for (int draw = 0; draw < 32; draw++) {
-            create(AdaptiveForest.AdaptationConfig.builder()
-                                                  .subdivisionStrategy(
-                                                  AdaptiveForest.AdaptationConfig.SubdivisionStrategy.K_MEANS)
-                                                  .maxEntitiesPerTree(5)
-                                                  .enableAutoSubdivision(false)
-                                                  .enableAutoMerging(false));
+            var config = AdaptiveForest.AdaptationConfig.builder()
+                                                        .subdivisionStrategy(
+                                                        AdaptiveForest.AdaptationConfig.SubdivisionStrategy.K_MEANS)
+                                                        .maxEntitiesPerTree(5)
+                                                        .enableAutoSubdivision(false)
+                                                        .enableAutoMerging(false)
+                                                        .build();
+            idGenerator = new SequentialLongIDGenerator();
+            forest = new AdaptiveForest<>(ForestConfig.defaultConfig(), config, idGenerator, "split-state", draw);
             var rootId = addRoot("root", 0, 1000);
             for (int i = 0; i < 8; i++) {
                 insert(rootId, new Point3f(100, 100, 100));
