@@ -228,8 +228,10 @@ has no cell there, so `lookup` and `planeIntersectAll` miss it in that part.
 
 An entity with bounds that was never spanned (a policy that does not span) is held in one node and looked at through
 it. `entitiesInRegion` and `findCollisionsInRegion` of a `Tetree` or a `PyramidIndex` do not return one whose box meets
-the region while its node does not, and no index's `rayIntersectAll` or `planeIntersectAll` returns one whose node the
-ray or the plane misses.
+the region while its node does not; `planeIntersectAll` returns none whose node the plane misses, and `rayIntersectAll`
+of `Octree`, `SFCArrayIndex`, `Tetree` and `PyramidIndex` none whose node the ray misses. `Prism` never spans, whatever
+its policy: its `findCollisionsInRegion` does not return a box that reaches the region away from its node, while its
+`entitiesInRegion` and `rayIntersectAll` do.
 
 A position written through `getEntityManager()` (`updateEntityPosition`, `createOrUpdateEntity`) is refused like one
 given to `insert`.
