@@ -33,23 +33,24 @@ import java.util.stream.Collectors;
  * give it is built from their snapshot unless the node already holds it and their entry is the one the maps held before
  * the restore: the same creator, version, bubble and snapshot.
  * <p>
- * A move or removal is taken up for one entity as the map then has it, and the node gives it up once the map's entry for
- * the entity has changed since: by the effects it is told of, and at a restore by the same comparison of entries
+ * A move or removal is taken up for one entity as the map then has it, and the node gives it up once the map's entry
+ * for the entity has changed since: by the effects it is told of, and at a restore by the same comparison of entries
  * ({@link Outbox}). That reaches only what the node has still to submit. A batch already submitted is applied by
  * identifier, version and owner, and is submitted again until decided.
  * <p>
- * Identifier, version and owner name one state of one entity because an identifier is used once. A node of a cluster
- * mints the identifier of every entity it creates ({@link CreatedEntities}, {@link EntityIdMinter}); no caller, saved
- * world or seed supplies one, and a minted one is not given again, after a restart or a restore of a checkpoint
- * included (RDR-025, "Entity identifiers").
+ * Identifier, version and owner name one state of one entity because an identifier is used once. A node of a cluster is
+ * to mint the identifier of every entity it creates ({@link CreatedEntities}): no caller, saved world or seed is to
+ * supply one, and a minted one is not given again, after a restart or a restore of a checkpoint included (RDR-025,
+ * "Entity identifiers"). {@link Inputs#created} takes only what {@link CreatedEntities} holds.
  * <p>
- * The log does not check who made an identifier, so a caller that breaks that rule, by putting an identifier of its own
- * into {@link Inputs#created} and a store, can still use one again once its tombstone is dropped, and two things are
- * then possible that the give-up above does not reach. A batch still undecided when the identifier's next entity reaches
- * this node at the version it names can remove that entity, or move it with the earlier one's snapshot: it can be left
- * behind by an operator's reassignment or, for a move and its withdrawal, by whichever of the two loses, and where the
- * move's target has left the view the node makes no withdrawal for the later entity, so the batch takes it to the
- * departed node. And two entities of one identifier that leave the same entry across a restore cannot be told apart.
+ * The log does not check who made an identifier, and a store takes any string. A node that breaks the rule, by storing
+ * and submitting an entity under an identifier that it did not mint, can use one again once its tombstone is dropped,
+ * and two things are then possible that the give-up above does not reach. A batch still undecided when the identifier's
+ * next entity reaches this node at the version it names can remove that entity, or move it with the earlier one's
+ * snapshot: it can be left behind by an operator's reassignment or, for a move and its withdrawal, by whichever of the
+ * two loses, and where the move's target has left the view the node makes no withdrawal for the later entity, so the
+ * batch takes it to the departed node. And two entities of one identifier that leave the same entry across a restore
+ * cannot be told apart.
  * The same rule is what lets the removals passed to {@link #decide}, which are identifiers only, be asked of no other
  * entity than the one meant.
  * <p>
@@ -82,8 +83,14 @@ import java.util.stream.Collectors;
  * The removals passed to {@link #decide} are asked about entities the node holds after the blocks' effects were carried
  * out.
  * <p>
- * Phase 3 takes the identifier of each new entity from {@link CreatedEntities} and from nowhere else. It must not queue
- * a report without its effects or a restore without both maps, or pass an old removal request to a later tick.
+ * Phase 3 is to take the identifier of each new entity from {@link CreatedEntities} and from nowhere else. The node
+ * calls {@link CreatedEntities#forget} on the thread that decides, with its copy of the maps and its outbox: when it
+ * deletes an entity of its own that never moved; after it has passed a report to the outbox, for each removal effect of
+ * an entity that it created, whichever node held it; and after a restore, for each identifier of its own that the
+ * restored maps hold a tombstone for. Without the last two the identifiers it holds grow without bound.
+ * <p>
+ * Phase 3 must not queue a report without its effects or a restore without both maps, or pass an old removal request to
+ * a later tick.
  * <p>
  * Two things in Delos v0.5.1 bear on this. {@code BlockDispatcher} does not call {@code beginBlock} and
  * {@code endBlock} in pairs: the genesis block gets {@code endBlock} alone, and {@code processBlock} has no
@@ -119,7 +126,7 @@ public final class SubmitRule {
      * @param node                 the node, its maps, its outbox and the identifiers it has rejected. The new batch's
      *                             {@code seen} is the height the maps carry, so the two cannot come from different
      *                             moments
-     * @param created              entities this node created since it started ({@link CreatedEntities#ids})
+     * @param created              entities this node created and has not forgotten ({@link CreatedEntities#snapshot})
      * @param cells                for each entity the node holds, the cell of the bubble that holds it
      * @param padding              whether this node is a padding member
      * @param seed                 the seed entries, on a node that forms the genesis; else empty
@@ -140,7 +147,8 @@ public final class SubmitRule {
      * @param maxUndecided         at this many undecided batches no new batch is made
      * @param maxBatchBytes        a new batch is cut here; it always takes at least one item
      */
-    public record Inputs(RunRule.NodeView node, Set<String> created, Map<String, TetreeKey<?>> cells, boolean padding,
+    public record Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
+                         boolean padding,
                          List<PlacementEntry> seed, long freshRun, Digest viewId, long tick, List<Crossing> crossings,
                          List<String> removals, List<Frozen> frozenForPlacement,
                          List<PlacementEntry> reassignmentEntries, List<Move> reassignmentMoves, Set<BatchId> ended,

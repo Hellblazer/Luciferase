@@ -493,7 +493,7 @@ final class World {
             if (!node.alive || node.failure != null || !open(node) || map.isPadding(node.self)) {
                 continue;
             }
-            for (var id : node.created) {
+            for (var id : node.creations.snapshot().ids()) {
                 if (shown.containsKey(id) || ended.getOrDefault(id, Set.of()).contains(node.self) || run.contains(id)) {
                     continue;
                 }
@@ -532,8 +532,10 @@ final class World {
         }
     }
 
-    /** Creates an entity on A and moves it to {@code to}, applied everywhere. */
-    /** The same for an identifier of the test's choice, past the minter ({@link TestNode#createPastTheMinter}). */
+    /**
+     * Creates an entity on A under an identifier of the test's choice, past the minter
+     * ({@link TestNode#createPastTheMinter}), and moves it to B, applied everywhere.
+     */
     void moveToB(String entityId) {
         a().createPastTheMinter(entityId, cell(1));
         a().cross(entityId, BUBBLE_B);
@@ -541,6 +543,7 @@ final class World {
         assertEquals(List.of(b()), runners(entityId));
     }
 
+    /** The same under the identifier that A mints. */
     String moveToB() {
         var entityId = a().create(cell(1));
         a().cross(entityId, BUBBLE_B);

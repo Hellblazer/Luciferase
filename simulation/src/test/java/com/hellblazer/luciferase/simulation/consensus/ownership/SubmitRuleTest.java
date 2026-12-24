@@ -417,6 +417,7 @@ class SubmitRuleTest {
     @Test
     void aSecondBatchOfABlockAppliedDuringADecisionIsRefused() {
         var world = World.open();
+        world.a().createPastTheMinter("e", cell(1));
         world.a().createPastTheMinter("x", cell(1));
         world.a().cross("x", BUBBLE_B);
         world.a().tick();
@@ -437,7 +438,7 @@ class SubmitRuleTest {
 
     /**
      * A decides on its live maps, not on a copy, and {@code during} runs once while it does: as it asks the view how
-     * many members there are, for the move of "e".
+     * many members there are, for the move of "e", which A must have created.
      */
     private static SubmitRule.Decision decideOnTheLiveMaps(World world, Runnable during) {
         var a = world.a();
@@ -455,7 +456,8 @@ class SubmitRuleTest {
         };
         view.addAll(a.view);
         return SubmitRule.decide(new SubmitRule.Inputs(
-        new RunRule.NodeView(true, A, a.maps, a.outbox, Set.of()), Set.of("e"), Map.of("e", cell(1)), false, List.of(),
+        new RunRule.NodeView(true, A, a.maps, a.outbox, Set.of()), a.creations.snapshot(), Map.of("e", cell(1)), false,
+        List.of(),
         1, null, 1, List.of(new SubmitRule.Crossing("e", BUBBLE_B, TestNode.state(1))), List.of(), List.of(), List.of(),
         List.of(), Set.of(), view, view, 16, 1 << 20));
     }
@@ -526,11 +528,12 @@ class SubmitRuleTest {
     void anInputThatIsMissingIsRefused() {
         var world = World.open();
         var node = world.a().nodeView();
+        var none = world.a().creations.snapshot();
         assertThrows(NullPointerException.class, () -> new SubmitRule.Inputs(
-        null, Set.of(), Map.of(), false, List.of(), 1, null, 1, List.of(), List.of(), List.of(), List.of(), List.of(),
+        null, none, Map.of(), false, List.of(), 1, null, 1, List.of(), List.of(), List.of(), List.of(), List.of(),
         Set.of(), Set.of(), Set.of(), 1, 1));
         assertThrows(NullPointerException.class, () -> new SubmitRule.Inputs(
-        node, Set.of(), Map.of(), false, List.of(), 1, null, 1, List.of(), List.of(), List.of(), List.of(), List.of(),
+        node, none, Map.of(), false, List.of(), 1, null, 1, List.of(), List.of(), List.of(), List.of(), List.of(),
         null, Set.of(), Set.of(), 1, 1));
     }
 

@@ -33,8 +33,7 @@ final class TestNode implements OwnershipLog.Subscriber {
     final TreeMap<String, Resident> store   = new TreeMap<>();
     /** The minter of this incarnation, and the entities it created: a restarted node has new ones. */
     private Minter                 minter;
-    private CreatedEntities        creations;
-    Set<String>                    created;
+    CreatedEntities                creations;
     final Set<String>              rejected = new TreeSet<>();
     final List<String>             reports  = new ArrayList<>();
     final Set<BatchId>             ended    = new LinkedHashSet<>();
@@ -94,12 +93,12 @@ final class TestNode implements OwnershipLog.Subscriber {
     private void startCreating() {
         minter = new Minter();
         creations = new CreatedEntities(minter);
-        created = creations.ids();
     }
 
     /**
      * The node's minter: random UUIDs from the world's seeded source, which a restart does not rewind. It is also the
-     * back door for a test of what happens to a caller that breaks the minting rule: an identifier it is told to repeat.
+     * back door for a test of what happens to a caller that breaks the minting rule: an identifier it is told to
+     * repeat.
      */
     private final class Minter implements EntityIdMinter {
         private final EntityIdMinter random = new RandomEntityIdMinter(world::freshUuid);
@@ -167,8 +166,9 @@ final class TestNode implements OwnershipLog.Subscriber {
                                  && !now.equals(before.ownership().owned(id));
         });
         crossing.keySet().retainAll(store.keySet());
+        List.copyOf(creations.snapshot().ids()).forEach(this::forgetRemoved);
         for (var id : store.keySet()) {
-            if (RunRule.identifierRepeats(id, created.contains(id), self, maps)) {
+            if (RunRule.identifierRepeats(id, creations.contains(id), self, maps)) {
                 rejected.add(id);
             }
         }
@@ -176,12 +176,21 @@ final class TestNode implements OwnershipLog.Subscriber {
         build();
     }
 
+    /** An entity of this node's that has been removed, by whichever node held it: it need not be remembered. */
+    private void forgetRemoved(String entityId) {
+        if (creations.contains(entityId) && maps.ownership().tombstone(entityId)
+                                                .map(t -> t.creator().equals(self))
+                                                .orElse(false)) {
+            creations.forget(entityId, maps, outbox);
+        }
+    }
+
     private boolean keeps(String entityId) {
         var owner = maps.ownership().owned(entityId).map(OwnershipMap.Owned::owner);
         if (owner.isPresent() && owner.get().equals(self)) {
             return true;
         }
-        return created.contains(entityId) && maps.ownership()
+        return creations.contains(entityId) && maps.ownership()
                                                  .creator(entityId)
                                                  .map(c -> !c.equals(self))
                                                  .orElse(true);
@@ -208,15 +217,22 @@ final class TestNode implements OwnershipLog.Subscriber {
     }
 
     /**
-     * A caller that breaks the minting rule: an entity under an identifier of the test's choice, which another node, or
-     * this one earlier, may have used. The model has no public way to do this; the test's minter is made to repeat.
+     * A node that breaks the minting rule: an entity under an identifier of the test's choice, which another node, or
+     * this one earlier, may have used. It takes the seeded minter, which only this package can give
+     * {@link CreatedEntities}; if the node still counts the identifier as created here, the store is written again.
      */
     void createPastTheMinter(String entityId, TetreeKey<?> cell) {
         createPastTheMinter(entityId, cell, null);
     }
 
     void createPastTheMinter(String entityId, TetreeKey<?> cell, EntityState state) {
-        creations.forget(entityId);
+        if (creations.contains(entityId)) {
+            if (maps.ownership().creator(entityId).isPresent()) {
+                throw new IllegalStateException("the map holds " + entityId);
+            }
+            created(entityId, cell, state);
+            return;
+        }
         minter.repeat = entityId;
         try {
             created(creations.create(maps), cell, state);
@@ -249,7 +265,9 @@ final class TestNode implements OwnershipLog.Subscriber {
         boolean runs = running().contains(entityId);
         if (runs && maps.ownership().creator(entityId).isEmpty()) {
             store.remove(entityId);
-            creations.forget(entityId);
+            if (creations.contains(entityId)) {
+                creations.forget(entityId, maps, outbox);
+            }
             return;
         }
         if (runs) {
@@ -269,7 +287,7 @@ final class TestNode implements OwnershipLog.Subscriber {
 
     RunRule.Verdict verdict(String entityId) {
         var resident = store.get(entityId);
-        return resident == null ? null : RunRule.mayRun(entityId, created.contains(entityId), resident.cell(),
+        return resident == null ? null : RunRule.mayRun(entityId, creations.contains(entityId), resident.cell(),
                                                         nodeView());
     }
 
@@ -321,7 +339,8 @@ final class TestNode implements OwnershipLog.Subscriber {
         // As the tick does (RDR-025, "The node's tick"): it decides on a copy of the maps.
         var copied = new RunRule.NodeView(true, self, maps.copy(), outbox, rejected);
         var decision = SubmitRule.decide(new SubmitRule.Inputs(
-        copied, created, cells, padding, seed == null ? List.of() : seed, nextRun, null, world.tick, crossings,
+        copied, creations.snapshot(), cells, padding, seed == null ? List.of() : seed, nextRun, null, world.tick,
+        crossings,
         List.copyOf(removing), frozen, step == null ? List.of() : step.entries(),
         step == null ? List.of() : step.moves(), Set.copyOf(ended), view, log.members(),
         maxUndecided, maxBatchBytes));
@@ -472,11 +491,12 @@ final class TestNode implements OwnershipLog.Subscriber {
             }
         }
         for (var id : written) {
-            if (RunRule.identifierRepeats(id, created.contains(id), self, maps)) {
+            if (RunRule.identifierRepeats(id, creations.contains(id), self, maps)) {
                 rejected.add(id);
                 reports.add("duplicate " + id + " here and at " + maps.ownership().creator(id).orElseThrow());
             }
         }
+        result.removed().forEach(removed -> forgetRemoved(removed.entityId()));
         result.duplicates().forEach(d -> reports.add("duplicate " + d.entityId() + " of " + d.claimant()));
         result.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
         build();

@@ -29,9 +29,10 @@ import static org.junit.jupiter.api.Assertions.*;
  * stopped hosts and gives each life its own mark, and no seed reaches either case that {@link SubmitRule} leaves open.
  * An identifier is made again only past the minter, as a caller that breaks the minting rule would.
  * <p>
- * A third search has the same disturbances and no such caller: every entity comes from its node's minter. Where the
- * second would make a forgotten identifier again, this one creates through the node's own path. It fails if any
- * identifier is given twice, over restarts, checkpoint joins and restores into a running node.
+ * A third search has the same disturbances and no such caller: every entity comes from its node's
+ * {@link CreatedEntities}. Where the second would make a forgotten identifier again, this one creates through the
+ * node's own path, and every node forgets its removed entities, over restarts, checkpoint joins and restores into a
+ * running node.
  */
 @Timeout(60)
 class OwnershipRandomScheduleTest {
@@ -470,7 +471,7 @@ class OwnershipRandomScheduleTest {
         // 200 seeds, as the other searches: a withdrawal that counts is a few in 100 seeds, and 60 can hold none.
         var counts = runSeeds(200);
         System.out.println("RANDOM " + counts);
-        assertTrue(moves > 200 && removals > 30 && restarts > 60 && withdrawals > 0 && reassigned > 0
+        assertTrue(moves > 600 && removals > 100 && restarts > 200 && withdrawals > 0 && reassigned > 0
                    && placementProposals > 0 && duplicates > 0 && checkpoints > 0 && cuts > 0 && viewChanges > 0
                    && late > 0, counts);
     }
@@ -488,11 +489,13 @@ class OwnershipRandomScheduleTest {
     @Test
     void theMinterGivesNoIdentifierTwiceThroughRestartsAndLiveRestores() {
         minting = true;
-        var counts = runSeeds(200) + " afterForgetting " + afterForgetting + " forALaterLife " + forALaterLife
-                     + " closings " + closings + " liveRestores " + liveRestores;
+        var counts = runSeeds(200) + " afterForgetting " + afterForgetting + " closings " + closings + " liveRestores "
+                     + liveRestores;
         System.out.println("MINTED " + counts);
-        // World.freshUuid fails a seed in which a minter repeats, and TestNode one in which the maps hold what it gives.
+        // The minters share the world's one seeded source, so that they differ is given here, not tested. What can fail
+        // a seed is a node's own path: create() refuses an identifier that the maps or the node hold already, and
+        // forget() an entity that the maps or the outbox still show in the world.
         assertTrue(afterForgetting > 30 && restarts > 60 && checkpoints > 0 && closings > 0 && liveRestores > 0
-                   && forALaterLife == 0 && duplicates == 0, counts);
+                   && duplicates == 0, counts);
     }
 }

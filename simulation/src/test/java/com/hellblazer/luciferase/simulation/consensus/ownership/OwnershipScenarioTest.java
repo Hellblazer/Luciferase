@@ -1195,8 +1195,8 @@ class OwnershipScenarioTest {
 
     /**
      * Two operator commands that overlap (lost nodes still running, D10): B's bubbles go to C, C's own go to A. C walks
-     * entity, which the first brought it on B's bubble, into its own bubble before it hears of the second. The map names a
-     * bubble of C's for E and C holds it in one placed on A, so C proposes a move to itself.
+     * entity, which the first brought it on B's bubble, into its own bubble before it hears of the second. The map
+     * names a bubble of C's for E and C holds it in one placed on A, so C proposes a move to itself.
      */
     @Test
     void twoOverlappingReassignmentsThatSplitANodesBubblesLeaveNothingFrozen() {
@@ -1593,8 +1593,9 @@ class OwnershipScenarioTest {
 
     /**
      * Without a restore: A applies every block, but none between the ones that end the first life and the one that
-     * brings the second. An operator gives A's bubbles and entities to B, B removes entity, C releases the tombstone, B's
-     * bubbles go to A, and C makes E again, with the same state, and moves it to A: the two lives leave the same entry.
+     * brings the second. An operator gives A's bubbles and entities to B, B removes entity, C releases the tombstone,
+     * B's bubbles go to A, and C makes E again, with the same state, and moves it to A: the two lives leave the same
+     * entry.
      */
     private void endTheLifeAndBringTheNextBack(World world) {
         endTheLifeAndBringTheNextBack(world, TestNode.state(entity.hashCode() & 0xff));
@@ -1705,9 +1706,10 @@ class OwnershipScenarioTest {
     }
 
     /**
-     * Why a node's identifiers are random and not a counter it takes up again from the maps after a restart. An entity
-     * that never moved is in no map. Of one that moved and was removed, the tombstone is all that is left, and once it
-     * is dropped the maps, and so a checkpoint, hold nothing of the identifier.
+     * Why a plain counter is not used for a node's identifiers: the maps keep no highest identifier for a restarted
+     * node to go on from. An entity that never moved is in no map. Of one that moved and was removed, the tombstone is
+     * all that is left, and once it is dropped the maps, and so a checkpoint, hold nothing of the identifier. The maps
+     * do keep each node's closed runs, which could qualify a counter; RDR-025 D18 chooses random UUIDs.
      */
     @Test
     void theMapsKeepNoTraceOfAnEntityThatNeverMovedOrWhoseTombstoneIsDropped() {
@@ -1802,10 +1804,10 @@ class OwnershipScenarioTest {
     }
 
     /**
-     * The same limit with no operator, again only for an identifier forced past the minter. A's move to B is still in a committee member's queue when B leaves A's view, and
-     * A's withdrawal is decided first. A removes the entity, C releases the tombstone, makes the identifier again and
-     * moves it to A, and the queued batch is decided: the later entity goes to B with the earlier one's snapshot, and no
-     * refusal is counted.
+     * The same limit with no operator, again only for an identifier forced past the minter. A's move to B is still in a
+     * committee member's queue when B leaves A's view, and A's withdrawal is decided first. A removes the entity, C
+     * releases the tombstone, makes the identifier again and moves it to A, and the queued batch is decided: the later
+     * entity goes to B with the earlier one's snapshot, and no refusal is counted.
      */
     @Test
     void limitAMoveOutlivedByItsWithdrawalTakesTheNextLifeToTheDepartedTarget() {

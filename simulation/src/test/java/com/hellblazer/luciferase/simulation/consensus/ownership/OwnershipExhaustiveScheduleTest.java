@@ -126,7 +126,7 @@ class OwnershipExhaustiveScheduleTest {
                .append(node.store)
                .append(node.built)
                .append(world.open(node))
-               .append(node.created)
+               .append(node.creations.snapshot().ids())
                .append(node.rejected)
                .append(node.crossing)
                .append(node.ended)
