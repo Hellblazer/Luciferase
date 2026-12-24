@@ -934,6 +934,25 @@ class SimulationBubbleTest {
         assertEquals(1, stops.get());
     }
 
+    /** A tick that throws schedules no next one: the next start() begins a new run instead of doing nothing. */
+    @Test
+    void startAfterATickThrewTicksAgain() throws Exception {
+        var ticking = new AtomicReference<Thread>();
+        var throwing = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                  WorldBounds.DEFAULT), 0);
+        throwing.beforeParking = () -> {
+            ticking.set(Thread.currentThread());
+            throw new IllegalStateException("the tick fails");
+        };
+        simulation = new SimulationBubble(bubble, throwing, 16L);
+        simulation.start();
+        await().atMost(Duration.ofSeconds(60)).until(() -> ticking.get() != null && !ticking.get().isAlive());
+
+        simulation.start();
+
+        awaitTicks(simulation, 3);
+    }
+
     /**
      * No tick interval leaves the controller running: on either side of the second past which a queued tick is far off,
      * of the two seconds shutdown() waits, and of the two together.

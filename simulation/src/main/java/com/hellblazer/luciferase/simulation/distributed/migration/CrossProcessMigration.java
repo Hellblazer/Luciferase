@@ -158,6 +158,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     // How long stop() waits, at least, for running migrations to report their own result
     private static final long MIN_STOP_WAIT_MS = 5_000;
     private static final long CONTROLLER_STOP_WAIT_NS = TimeUnit.SECONDS.toNanos(2);
+    private volatile     long controllerStopWaitNs    = CONTROLLER_STOP_WAIT_NS; // a field so a test can lengthen it
+    private final        java.util.concurrent.atomic.AtomicBoolean stoppingLater = new java.util.concurrent.atomic.AtomicBoolean();
     private final        Clock wallClock = Clock.system(); // for a wait on another thread, which setClock() must not stop
 
     // An attempt's gate: whether its migration may still run
@@ -248,8 +250,9 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
 
     /**
      * Stop accepting migrations, end the ones that have not finished, and stop the controller and cleanup scheduler.
-     * The controller is stopped once it has no event to evaluate; a migration still running after the waits below, and
-     * two seconds more, leaves it running.
+     * The controller is stopped once it has no event to evaluate. This waits up to two seconds for that, and not at all
+     * when a callback of a migration's future made the call, since the callback may be running on that very event. Past
+     * that it returns, and a thread of its own stops the controller when the event has returned.
      * <p>
      * A migration that has not started never runs: its future fails {@code COORDINATOR_STOPPED} and its request id is
      * free. One that is running cannot be interrupted: this method waits for it, five seconds or
@@ -280,7 +283,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     private void end(boolean fromCallback) {
         stopped = true;
         endAttempts(fromCallback);
-        stopController();
+        // a callback may be running on the event it would wait for
+        stopController(fromCallback ? 0 : controllerStopWaitNs);
         // Luciferase-77tn: Shutdown cleanup scheduler
         if (cleanupScheduler != null) {
             cleanupScheduler.shutdown();
@@ -300,16 +304,16 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
 
     /**
      * Stop the controller where that cannot break an event. Prime-Mover 1.0.6, stopped while it evaluates one, throws
-     * a {@code NullPointerException} on the event's own thread once the event returns ({@code tick.EventChain}). An
-     * event that outlasts the wait leaves the controller running with nothing to do.
+     * a {@code NullPointerException} on the event's own thread once the event returns ({@code tick.EventChain}). So it
+     * is stopped once it has no event to evaluate: here if that comes within {@code waitNs}, else by another thread.
      */
-    private void stopController() {
-        var deadline = wallClock.nanoTime() + CONTROLLER_STOP_WAIT_NS;
+    private void stopController(long waitNs) {
+        var deadline = wallClock.nanoTime() + waitNs;
         var interrupted = false;
         try {
             while (!controller.isIdle()) {
                 if (wallClock.nanoTime() - deadline >= 0) {
-                    log.warn("A migration is still running: its controller is left running");
+                    stopControllerOnceIdle();
                     return;
                 }
                 LockSupport.parkNanos(100_000);
@@ -321,6 +325,24 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 Thread.currentThread().interrupt();
             }
         }
+    }
+
+    private void stopControllerOnceIdle() {
+        if (!stoppingLater.compareAndSet(false, true)) {
+            return;  // a thread is already waiting to
+        }
+        log.debug("A migration event is still being evaluated: its controller is stopped when it returns");
+        Thread.ofVirtual().name("CrossProcessMigration-Stop").start(() -> {
+            while (!controller.isIdle()) {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+            }
+            controller.stop();
+        });
+    }
+
+    /** Package-private seam: how long {@link #stop()} waits for the controller to have nothing to evaluate. */
+    void setControllerStopWaitForTesting(long millis) {
+        this.controllerStopWaitNs = TimeUnit.MILLISECONDS.toNanos(millis);
     }
 
     /** Package-private seam: whether the controller is still running, so that a test can see that stop() stopped it. */

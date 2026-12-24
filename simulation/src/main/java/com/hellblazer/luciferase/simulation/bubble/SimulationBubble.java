@@ -208,7 +208,8 @@ public class SimulationBubble {
     /**
      * Start the simulation bubble.
      * Triggers the initial physicsTick() event, and starts the Prime-Mover controller on the first call. Does nothing
-     * if the simulation is already running.
+     * if the simulation is already running. A tick that threw schedules no next one, so a start() after it begins a new
+     * run.
      * <p>
      * A restart within one tick interval of the last tick runs its first tick only when the stopped run's next one
      * would have fallen due: up to one interval late.
@@ -220,7 +221,10 @@ public class SimulationBubble {
             throw new IllegalStateException("SimulationBubble has been shut down");
         }
         if (running) {
-            return;
+            if (!chain.hasFailed()) {
+                return;
+            }
+            log.warn("A tick of the last run threw: starting a new run");
         }
         running = true;
         var run = new EventChain(controller::getTotalEvents, wallClock);

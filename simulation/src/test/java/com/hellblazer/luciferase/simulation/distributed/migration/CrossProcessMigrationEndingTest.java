@@ -268,6 +268,29 @@ class CrossProcessMigrationEndingTest {
     }
 
     /**
+     * A future's callback runs on the event of the migration that completed it. A stop() made there cannot stop the
+     * controller under that event, and must not wait for the event to end: it is stopped once it has.
+     */
+    @Test
+    void stopFromAFuturesCallbackDoesNotWaitForItsOwnEvent() throws Exception {
+        migration.setControllerStopWaitForTesting(90_000L); // longer than the wait for the callback below
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        b.onAdd = () -> block(inAdd, release);
+        var future = migration.migrate(ENTITY, a, b);
+        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+        var returned = new CountDownLatch(1);
+        future.whenComplete((result, exception) -> {
+            migration.stop();
+            returned.countDown();
+        });
+        release.countDown();
+
+        assertTrue(returned.await(60, TimeUnit.SECONDS), "stop() waited for the event it was called from");
+        poll(() -> !migration.isControllerRunningForTesting());
+    }
+
+    /**
      * Two migrations' callbacks, on two threads, each call stop(). Neither migration is told of until its own callback
      * returns, so the two calls must not wait for each other.
      */
@@ -420,6 +443,7 @@ class CrossProcessMigrationEndingTest {
                 release.countDown();
             }
             assertTrue(eventThread.get().join(java.time.Duration.ofSeconds(60)), "the event ran to its end");
+            poll(() -> !migration.isControllerRunningForTesting()); // left running by stop(), stopped now it is over
 
             assertEquals(List.of(), uncaught);
         } finally {
