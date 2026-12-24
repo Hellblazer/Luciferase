@@ -426,6 +426,7 @@ class PredatorPreyGridStatusTest {
                 "updateEntities(data.entities, data.tick, data.entityBoxes);",
                 "drawSpecies(species, entityMotion, now, scale, buildMesh, view);",
                 "entityBoxes.draw(carried.from?.boxes ?? null, carried.to?.boxes ?? null, carried.a);",
+                "entityBoxes.cover(species.mesh.instanceMatrix.array, entityMotion.alive(species.type));",
                 "readBodySize(new URLSearchParams(window.location.search).get('bodySize'), storedBodySize);",
                 "const carried = entityMotion.attached();",
                 "const silent = entityMotion.silent(now);",
@@ -450,6 +451,9 @@ class PredatorPreyGridStatusTest {
             for (var line : wiring) {
                 assertTrue(page.contains(line), "TEXT CHECK: the page script has the line " + line);
             }
+            // cover() stretches what draw() has just placed: before it, the next draw would put the outlines back.
+            assertTrue(page.indexOf("entityBoxes.draw(carried.from") < page.indexOf("entityBoxes.cover(species"),
+                       "TEXT CHECK: the boxes are drawn before they are stretched");
             assertTrue(Pattern.compile("(?s)hide: \\(lines\\) => \\{\\s*scene\\.remove\\(lines\\);\\s*lines\\.material\\.dispose\\(\\);").matcher(page).find(),
                        "TEXT CHECK: hiding an outline removes it from the scene and disposes its material");
             assertTrue(Pattern.compile("(?s)entityWs\\.onclose = \\(\\) => \\{[^}]*entityMotion\\.dropAttached\\(\\);[^}]*entityBoxes\\.clear\\(\\);").matcher(page).find(),

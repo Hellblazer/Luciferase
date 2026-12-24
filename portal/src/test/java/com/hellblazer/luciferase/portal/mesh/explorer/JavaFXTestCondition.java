@@ -20,9 +20,14 @@ import org.junit.jupiter.api.extension.ConditionEvaluationResult;
 import org.junit.jupiter.api.extension.ExecutionCondition;
 import org.junit.jupiter.api.extension.ExtensionContext;
 
+import java.util.Optional;
+import java.util.function.UnaryOperator;
+
 /**
- * Custom JUnit 5 condition to check if JavaFX can be initialized.
- * This properly detects headless environments for JavaFX tests.
+ * Skips a {@code @RequiresJavaFX} test where the JavaFX toolkit is not to be started: when {@code CI} is
+ * {@code "true"}, as the other CI gates read it; when {@code -Dskip.javafx.tests=true}; and on Linux or Unix with no
+ * {@code DISPLAY} under {@code java.awt.headless=true}; and when the JavaFX classes are absent. {@code GITHUB_ACTIONS}
+ * and other CI variables are not read.
  * 
  * @author hal.hildebrand
  */
@@ -32,45 +37,37 @@ public class JavaFXTestCondition implements ExecutionCondition {
     
     @Override
     public ConditionEvaluationResult evaluateExecutionCondition(ExtensionContext context) {
-        // Check if explicitly disabled
-        if (Boolean.parseBoolean(System.getProperty(SKIP_JAVAFX_TESTS))) {
-            return ConditionEvaluationResult.disabled("JavaFX tests disabled by system property");
+        // spelled out, so the CI gate inventory counts this file's read of CI
+        var ci = System.getenv("CI");
+        UnaryOperator<String> environment = name -> name.equals("CI") ? ci : System.getenv(name);
+        var reason = reasonToSkip(environment, System.getProperty("os.name"),
+                                  Boolean.getBoolean("java.awt.headless"), Boolean.getBoolean(SKIP_JAVAFX_TESTS));
+        if (reason.isPresent()) {
+            return ConditionEvaluationResult.disabled(reason.get());
         }
-        
-        // Check for CI environment indicators
-        if (isRunningInCI()) {
-            return ConditionEvaluationResult.disabled("JavaFX tests disabled in CI environment");
-        }
-        
         // Check if JavaFX runtime is available
         if (!isJavaFXAvailable()) {
             return ConditionEvaluationResult.disabled("JavaFX runtime not available");
         }
-        
-        // Check for display availability on Unix-like systems
-        String os = System.getProperty("os.name").toLowerCase();
-        if ((os.contains("nix") || os.contains("nux") || os.contains("mac")) && 
-            System.getenv("DISPLAY") == null && System.getProperty("java.awt.headless", "false").equals("true")) {
-            return ConditionEvaluationResult.disabled("No display available for JavaFX");
-        }
-        
         return ConditionEvaluationResult.enabled("JavaFX tests can run");
     }
-    
-    private boolean isRunningInCI() {
-        // Check common CI environment variables
-        return System.getenv("CI") != null ||
-               System.getenv("CONTINUOUS_INTEGRATION") != null ||
-               System.getenv("GITHUB_ACTIONS") != null ||
-               System.getenv("JENKINS_URL") != null ||
-               System.getenv("TRAVIS") != null ||
-               System.getenv("CIRCLECI") != null ||
-               System.getenv("GITLAB_CI") != null ||
-               System.getenv("BUILDKITE") != null ||
-               System.getenv("DRONE") != null ||
-               System.getenv("TF_BUILD") != null; // Azure DevOps
+
+    /** Why a test is to be skipped in this environment, or empty. */
+    static Optional<String> reasonToSkip(UnaryOperator<String> environment, String osName, boolean headless,
+                                         boolean skipProperty) {
+        if (skipProperty) {
+            return Optional.of("JavaFX tests disabled by system property");
+        }
+        if ("true".equals(environment.apply("CI"))) {
+            return Optional.of("JavaFX tests disabled in CI environment");
+        }
+        var os = osName.toLowerCase();
+        if ((os.contains("nix") || os.contains("nux")) && environment.apply("DISPLAY") == null && headless) {
+            return Optional.of("No display available for JavaFX");
+        }
+        return Optional.empty();
     }
-    
+
     private boolean isJavaFXAvailable() {
         try {
             // Try to load a JavaFX class
