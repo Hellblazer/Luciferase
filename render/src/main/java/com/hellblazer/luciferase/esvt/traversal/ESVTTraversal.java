@@ -271,11 +271,8 @@ public final class ESVTTraversal {
      */
     public ESVTResult castRay(ESVTRay ray, ESVTNodeUnified[] nodes, int[] contours, int[] farPointers, int rootIdx) {
         var result = new ESVTResult();
-        // the direction as given: the clamp of a zero component below tilts the ray by up to 2^-21, which a far camera
-        // would turn into a lateral shift of that much times its distance (4.8e-4 at 1000); the move to the cube moves
-        // along the direction as given and the tilt is about the point it moves to
-        var givenDir = ray.getDirection();
-        ray.prepareForTraversal();
+        // The direction is taken as given, zero components and all: nothing here divides by one but the unit cube test,
+        // which treats a zero exactly (ESVTRay.prepareForTraversal, which nudges it, is not called)
         stack.reset();
 
         if (nodes == null || nodes.length == 0 || rootIdx < 0 || rootIdx >= nodes.length) {
@@ -327,11 +324,11 @@ public final class ESVTTraversal {
         // one rounding (fma: origin + tShift * dir, tShift a float), and the traversal works in distances from there;
         // tShift is added back to the distance reported. The kernel and the shader do the same.
         float tShift = 0f;
-        float dirLength = (float) Math.sqrt(givenDir.x * givenDir.x + givenDir.y * givenDir.y + givenDir.z * givenDir.z);
+        float dirLength = (float) Math.sqrt(rayDir.x * rayDir.x + rayDir.y * rayDir.y + rayDir.z * rayDir.z);
         if (aabbResult.tEntry * dirLength > REORIGIN_DISTANCE) {
             tShift = aabbResult.tEntry - REORIGIN_MARGIN / dirLength;
-            rayOrigin = new Point3f(Math.fma(tShift, givenDir.x, rayOrigin.x), Math.fma(tShift, givenDir.y, rayOrigin.y),
-                                    Math.fma(tShift, givenDir.z, rayOrigin.z));
+            rayOrigin = new Point3f(Math.fma(tShift, rayDir.x, rayOrigin.x), Math.fma(tShift, rayDir.y, rayOrigin.y),
+                                    Math.fma(tShift, rayDir.z, rayOrigin.z));
             // the cube's entry and exit again, from the new origin: the first pair carries the float error of the
             // camera distance (6e-5 at 1000)
             if (sink != null) {
