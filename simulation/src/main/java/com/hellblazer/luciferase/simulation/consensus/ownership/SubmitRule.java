@@ -30,12 +30,13 @@ import java.util.stream.Collectors;
  * A checkpoint delivers no effects, so after one has replaced its maps the caller brings its stores to what the maps
  * hold, before it decides again. It keeps an entity that they give to this node, and one that this node created and that
  * they have no record of or record another creator for (a repeated identifier), and drops the rest. An entity that they
- * give it is built from their snapshot unless their entry is the one the maps held before the restore: the same creator,
- * version, bubble and snapshot. The version alone does not tell: once a tombstone is dropped the identifier may be made
- * again, and its version starts over. Two entities of one identifier that leave the same entry cannot be told apart. The
- * outbox has no such check: a removal or move that it holds from a closed run is matched by identifier, version and owner
- * alone, so after a restore it acts on a later entity of the identifier that has both. Each of these takes an identifier
- * used twice, which a cluster's random identifiers rule out (RDR-025, "Entity identifiers").
+ * give it is built from their snapshot unless the node already holds it and their entry is the one the maps held before
+ * the restore: the same creator, version, bubble and snapshot. The version alone does not tell: once a tombstone is
+ * dropped the identifier may be made again, and its version starts over. Two entities of one identifier that leave the
+ * same entry cannot be told apart. The outbox has no such check: a removal or move that it holds from a closed run is
+ * matched by identifier, version and owner alone, so after a restore it acts on a later entity of the identifier that has
+ * both. Each of these takes an identifier used twice, which a cluster's random identifiers make unexpected (RDR-025,
+ * "Entity identifiers").
  * <p>
  * This has to be done before the next decision: a creator that had not applied a removal still finds the tombstone in
  * the checkpoint, because rule 5 waits for a batch of the creator filled after the removal. Once such a batch is applied
@@ -46,9 +47,10 @@ import java.util.stream.Collectors;
  * outbox belongs to the thread that decides, and phase 3 has to hand the reports over to it under one lock with the
  * maps. CHOAM's thread takes the lock at a block's first batch, holds it through them all, queuing each report, and
  * releases it at {@code endBlock} if it took it: {@code CHOAM.execute} does not say which batch of a block is the last.
- * The tick holds the lock to copy the maps and take what is queued, then passes that to the outbox, in order, and decides
- * on the copy without the lock. The copy's count then matches, and its height, which a new batch states as
- * {@code seen}, is that of a block that is wholly in it.
+ * If processing the block throws, the lock stays held, and the node has to exit, as RDR-025 ("Failures") has a node that
+ * cannot apply a batch do. The tick holds the lock to copy the maps and take what is queued, then passes that to the
+ * outbox, in order, and decides on the copy without the lock. The copy's count then matches, and its height, which a new
+ * batch states as {@code seen}, is that of a block that is wholly in it.
  * <p>
  * A restore of a checkpoint goes into the same queue, in its place among the reports: a report queued before a restore
  * and passed after {@link Outbox#restored} is counted against the new maps, which count only what they apply themselves,
