@@ -1235,6 +1235,56 @@ class OwnershipScenarioTest {
         assertEquals(List.of(world.a(), world.b()), world.runners(E));
     }
 
+    /** CHOAM numbers every block: a new world's genesis and first checkpoint hold no batch. */
+    @Test
+    void theFirstBatchOfANewWorldFollowsBlocksThatHoldNone() {
+        var world = World.unopened(1);
+        world.a().tick();
+        world.log.appendEmpty();
+        world.log.appendEmpty();
+        world.settle();
+        for (var node : world.nodes.values()) {
+            assertNull(node.failure, () -> node + " failed: " + node.failure);
+            assertTrue(node.outbox.isOpen(node.self, node.maps), () -> node + " is not open");
+        }
+    }
+
+    @Test
+    void aBlockWithTwoBatchesOfWhichOneIsNotReportedIsCaughtAtTheNextDecision() {
+        var world = World.open();
+        world.a().create(E, cell(1));
+        world.a().cross(E, BUBBLE_B);
+        world.a().tick();
+        world.b().create("f", cell(2));
+        world.b().cross("f", BUBBLE_A);
+        world.b().tick();
+        var mine = world.only(A);
+        var theirs = world.only(B);
+        world.a().unreported.add(theirs.batch.id());
+        world.log.decideTogether(List.of(mine, theirs));
+        world.deliver(world.a());
+        assertNull(world.a().failure);
+        assertThrows(IllegalStateException.class, () -> world.a().tick());
+    }
+
+    @Test
+    void aNodeThatRestoresACheckpointGoesOnThroughTheCheckpointsOwnBlock() {
+        var world = World.open();
+        world.moveToB(E);
+        var checkpoint = world.a().maps.checkpoint();
+        var height = world.a().log.height();
+        world.b().crash();
+        world.b().restart();
+        world.b().restartFrom(checkpoint, height);
+        // The block that names the checkpoint follows the last one it covers, and holds no batch.
+        world.log.appendEmpty();
+        world.b().tick();
+        world.settle();
+        assertNull(world.b().failure);
+        assertEquals(List.of(world.b()), world.runners(E));
+        world.assertMapsEqual();
+    }
+
     /** A node that runs nothing: its run is not open. */
     private static void assertStopped(TestNode node, String... entities) {
         for (var id : entities) {

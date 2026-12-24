@@ -20,11 +20,17 @@ import java.util.stream.Collectors;
  * {@link Outbox}.
  * <p>
  * Two things are the caller's to do before it asks. It carries out what the blocks it has applied did to its stores, so
- * that {@link Inputs#cells} holds no entity that a block has taken away. And it has told its outbox of each of those
- * blocks ({@link Outbox#blockApplied}), or of the checkpoint that replaced its maps ({@link Outbox#restored}): of a
- * closed run the map no longer says which batches took effect. The caller applies a block, tells the outbox and
- * decides, one at a time: {@link #decide} throws {@link IllegalStateException} if batches are undecided and a block was
- * not reported, or if a block is applied while it decides.
+ * that {@link Inputs#cells} holds no entity that a block has taken away. And it has reported to its outbox every batch
+ * applied to the maps it passes ({@link Outbox#report}), or the checkpoint that replaced them ({@link Outbox#restored}):
+ * of a closed run the map no longer says which batches took effect. {@link #decide} throws
+ * {@link IllegalStateException} if the number reported is not the number the maps have applied.
+ * <p>
+ * CHOAM's thread applies while the node's tick decides on a copy (RDR-025, "The node's tick" and "Applying"), so the
+ * outbox belongs to the thread that decides, and phase 3 has to hand the reports over to it under one lock with the
+ * maps. CHOAM's thread holds the lock from the start of a block to its end, applies each batch and queues its report.
+ * The tick holds it to copy the maps and take the queued reports, then passes them to the outbox, in order, and decides
+ * on the copy without the lock. The copy's count then matches, and its height, which a new batch states as
+ * {@code seen}, is that of a block that is wholly in it.
  * <p>
  * A node whose run a late opening closed has stopped ({@link RunRule}). The first call after the block that closed it
  * opens a new run; a removal passed to that call was asked for while the node still ran the entity, and waits for the
@@ -127,7 +133,7 @@ public final class SubmitRule {
         private final List<Move>    heldMoves    = new ArrayList<>();
         private final List<Removal> heldRemovals = new ArrayList<>();
 
-        private final long    height;
+        private final long    applications;
         /** The block that closed the node's run has come since it last decided: it ran its entities until then. */
         private final boolean justStopped;
 
@@ -145,11 +151,11 @@ public final class SubmitRule {
             this.maps = in.node().maps();
             this.ownership = maps.ownership();
             var outbox = in.node().outbox();
-            height = maps.height();
-            if (!outbox.undecided().isEmpty() && outbox.heard() != height) {
+            applications = maps.applications();
+            if (outbox.reports() != applications) {
                 throw new IllegalStateException(
-                "the maps are at height " + height + " and the outbox has heard of " + outbox.heard()
-                + ": every applied block is reported before the node decides");
+                "the maps have applied " + applications + " batches and the outbox has had " + outbox.reports()
+                + " reports: every applied batch is reported before the node decides");
             }
             run = outbox.run();
             sequence = outbox.nextSequence();
@@ -176,11 +182,8 @@ public final class SubmitRule {
                 // ran it is asked once, so it waits. A node that has stopped runs nothing and refuses the rest.
                 in.removals().forEach(id -> removal(id, true).ifPresent(heldRemovals::add));
             }
-            if (maps.height() != height) {
-                throw new IllegalStateException("a block was applied while the node was deciding");
-            }
             return new Decision(List.copyOf(submit),
-                                new Outbox(run, sequence, height, undecided, heldMoves, heldRemovals), newBatch,
+                                new Outbox(run, sequence, applications, undecided, heldMoves, heldRemovals), newBatch,
                                 new Refusals(fewerThanFour, targetAbsent, targetPadding, atLimit));
         }
 

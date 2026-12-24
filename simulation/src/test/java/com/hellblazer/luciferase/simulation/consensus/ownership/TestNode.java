@@ -50,6 +50,8 @@ final class TestNode implements OwnershipLog.Subscriber {
     /** Every batch it has submitted, and the ones among all batches that took effect in its maps. */
     final List<Batch>              submitted      = new ArrayList<>();
     final Set<BatchId>             appliedIds     = new HashSet<>();
+    /** Batches whose application the node does not report to its outbox: a caller that breaks the contract. */
+    final Set<BatchId>             unreported     = new HashSet<>();
     /** Removals its behaviour asked for, with the version the entity had then. */
     final Map<String, Long>        askedRemovals  = new TreeMap<>();
     /** Ticks whose new batch left out, for size, a crossing that could have gone. */
@@ -104,7 +106,7 @@ final class TestNode implements OwnershipLog.Subscriber {
     void restartFrom(byte[] checkpoint, long height) {
         alive = true;
         maps = OwnershipMaps.restore(checkpoint, height);
-        outbox = outbox.restored(height);
+        outbox = outbox.restored(maps.applications());
         log.restart(height);
         maps.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
         build();
@@ -209,8 +211,10 @@ final class TestNode implements OwnershipLog.Subscriber {
                                                                                                 .orElse(false))
                                .map(SubmitRule.Crossing::entityId)
                                .toList();
+        // As the tick does (RDR-025, "The node's tick"): it decides on a copy of the maps.
+        var copied = new RunRule.NodeView(true, self, maps.copy(), outbox, rejected);
         var decision = SubmitRule.decide(new SubmitRule.Inputs(
-        nodeView(), created, cells, padding, seed == null ? List.of() : seed, nextRun, null, world.tick, crossings,
+        copied, created, cells, padding, seed == null ? List.of() : seed, nextRun, null, world.tick, crossings,
         List.copyOf(removing), frozen, step == null ? List.of() : step.entries(),
         step == null ? List.of() : step.moves(), Set.copyOf(ended), view, log.members(),
         maxUndecided, maxBatchBytes));
@@ -275,7 +279,9 @@ final class TestNode implements OwnershipLog.Subscriber {
         if (result.status() == ApplyResult.Status.APPLIED) {
             appliedIds.add(batch.id());
         }
-        outbox = outbox.blockApplied(batch.id(), result.status(), height);
+        if (!unreported.contains(batch.id())) {
+            outbox = outbox.report(batch.id(), result.status());
+        }
         var written = new ArrayList<String>();
         for (var moved : result.moved()) {
             var id = moved.move().entityId();

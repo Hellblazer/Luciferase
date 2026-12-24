@@ -204,25 +204,33 @@ final class World {
         while (!unreadable && replayed < log.height()) {
             long height = replayed + 1;
             try {
-                var batch = log.block(height);
-                noteWhetherDead(batch, height);
-                var buried = List.copyOf(whole.ownership().tombstones().keySet());
-                var result = whole.apply(batch, height);
-                result.moved().forEach(m -> {
-                    everMoved.add(m.move().entityId());
-                    shown.putIfAbsent(m.move().entityId(), new Shown(height, m.now().creator()));
-                });
-                result.removed()
-                      .forEach(r -> ended.computeIfAbsent(r.entityId(), id -> new HashSet<>())
-                                         .addAll(creators.getOrDefault(r.entityId(), Set.of())));
-                buried.stream()
-                      .filter(id -> !whole.ownership().tombstones().containsKey(id))
-                      .forEach(shown::remove);
+                var batches = log.batches(height);
+                int late = 0;
+                for (var batch : batches) {
+                    late += noteWhetherDead(batch, height) ? 1 : 0;
+                    replay(batch, height);
+                }
+                if (!batches.isEmpty() && late == batches.size()) {
+                    dead.add(height);
+                }
                 replayed++;
             } catch (UnknownBatchFormatException e) {
                 unreadable = true;
             }
         }
+    }
+
+    private void replay(Batch batch, long height) {
+        var buried = List.copyOf(whole.ownership().tombstones().keySet());
+        var result = whole.apply(batch, height);
+        result.moved().forEach(m -> {
+            everMoved.add(m.move().entityId());
+            shown.putIfAbsent(m.move().entityId(), new Shown(height, m.now().creator()));
+        });
+        result.removed()
+              .forEach(r -> ended.computeIfAbsent(r.entityId(), id -> new HashSet<>())
+                                 .addAll(creators.getOrDefault(r.entityId(), Set.of())));
+        buried.stream().filter(id -> !whole.ownership().tombstones().containsKey(id)).forEach(shown::remove);
     }
 
     /** The height of the first block with the batch, or 0 if the log does not hold it. */
@@ -238,13 +246,13 @@ final class World {
     }
 
     /** From the identifiers in the log alone, not from the maps: which run of a node is current at each block. */
-    private void noteWhetherDead(Batch batch, long height) {
+    private boolean noteWhetherDead(Batch batch, long height) {
         firstAt.putIfAbsent(batch.id(), height);
         var node = batch.id().node();
         var run = batch.id().run();
         var past = closed.computeIfAbsent(node, n -> new HashSet<>());
         if (!inLog.add(batch.id()) || past.contains(run)) {
-            dead.add(height);
+            return true;
         } else if (batch.opens()) {
             openings.computeIfAbsent(node, n -> new TreeMap<>()).put(height, run);
             var previous = current.put(node, run);
@@ -252,9 +260,10 @@ final class World {
                 past.add(previous);
             }
         } else if (!Long.valueOf(run).equals(current.get(node))) {
-            dead.add(height);
             inLog.remove(batch.id());
+            return true;
         }
+        return false;
     }
 
     /** Delivers every block the node has not seen. */
@@ -350,6 +359,9 @@ final class World {
                 assertTrue(running.isEmpty(), () -> "I6: " + node + " runs " + running + " while its run is not open");
             }
             for (var id : running) {
+                // Unless the map makes it the owner: the entity it then runs is the other one, moved to it.
+                assertTrue(!node.rejected.contains(id) || node.self.equals(owner(node, id)),
+                           () -> node + " runs " + id + ", which it has rejected");
                 run.add(id);
                 var other = runner.put(id, node);
                 if (other == null || cutOff.contains(node.self) || cutOff.contains(other.self)) {
@@ -390,20 +402,21 @@ final class World {
                 || !open(owner) || map.isPadding(owner.self)) {
                 return;
             }
-            assertTrue(waitsForTheLog(owner, id, entry.version()) || placedElsewhere(owner, id),
+            assertTrue(waitsForTheLog(owner, id, entry.version()) || placedElsewhere(whole, owner, id),
                        () -> "I2: " + id + " is owned by " + owner + ", which does not run it and has no listed reason");
         });
         // Never in the map: run or frozen by its creator, held there by a padding member, or waiting for its run to open.
         // A node that has not caught up may know of a change of placement that the log has since undone.
         for (var node : nodes.values()) {
-            if (!node.alive || node.failure != null || node.log.behind() || !open(node) || map.isPadding(node.self)) {
+            if (!node.alive || node.failure != null || !open(node) || map.isPadding(node.self)) {
                 continue;
             }
             for (var id : node.created) {
                 if (shown.containsKey(id) || ended.getOrDefault(id, Set.of()).contains(node.self) || run.contains(id)) {
                     continue;
                 }
-                assertTrue(waitsForTheLog(node, id, 0) || placedElsewhere(node, id),
+                assertTrue(waitsForTheLog(node, id, 0) || placedElsewhere(whole, node, id)
+                           || node.log.behind() && placedElsewhere(node.maps, node, id),
                            () -> "I2: " + id + " is in no map and " + node + ", its creator, does not run it");
             }
         }
@@ -419,10 +432,10 @@ final class World {
                            .anyMatch(r -> r.entityId().equals(entityId) && r.version() == version));
     }
 
-    /** Whether the node holds the entity in a bubble that the log places on another node, or on none. */
-    private boolean placedElsewhere(TestNode node, String entityId) {
+    /** Whether the node holds the entity in a bubble that {@code maps} places on another node, or on none. */
+    private static boolean placedElsewhere(OwnershipMaps maps, TestNode node, String entityId) {
         var resident = node.store.get(entityId);
-        return resident != null && whole.placement()
+        return resident != null && maps.placement()
                                         .entries()
                                         .stream()
                                         .noneMatch(e -> e.cell().equals(resident.cell()) && e.node().equals(node.self));

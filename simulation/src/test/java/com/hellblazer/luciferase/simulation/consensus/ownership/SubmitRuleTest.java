@@ -384,40 +384,47 @@ class SubmitRuleTest {
     }
 
     @Test
-    void aDecisionIsRefusedWhenABlockWasAppliedAndNotReported() {
+    void aDecisionIsRefusedWhenABatchWasAppliedAndNotReported() {
         var world = World.open();
         world.a().create("e", cell(1));
         world.a().cross("e", BUBBLE_B);
         world.a().tick();
+        var batch = world.a().outbox.undecided().getFirst().id();
         world.decide(world.only(A));
         var height = world.log.height();
-        world.a().maps.apply(world.log.block(height), height);
+        var status = world.a().maps.apply(world.log.block(height), height).status();
         assertThrows(IllegalStateException.class, () -> world.a().tick());
-        var batch = world.a().outbox.undecided().getFirst().id();
-        assertThrows(IllegalStateException.class,
-                     () -> world.a().outbox.blockApplied(batch, ApplyResult.Status.APPLIED, height + 1));
-        world.a().outbox = world.a().outbox.blockApplied(batch, ApplyResult.Status.APPLIED, height);
+        world.a().outbox = world.a().outbox.report(batch, status);
         assertTrue(world.a().outbox.undecided().isEmpty());
+        world.a().tick();
     }
 
+    /**
+     * A caller that lets a block be applied, and reports it, while it decides: the decision's outbox replaces the one
+     * that had the report, and the next decision finds it missing.
+     */
     @Test
-    void aDecisionThatABlockOverlapsIsRefused() {
+    void aReportThatADecisionOverwritesIsCaughtByTheNext() {
         var world = World.open();
         world.a().create("e", cell(1));
         world.a().cross("e", BUBBLE_B);
-        var opening = new Batch(Batch.FORMAT, new BatchId(P, 909, 0), true, List.of(), null, 0, List.of(), List.of(),
-                                0);
-        var view = new TreeSet<Digest>(OwnershipMap.NODE_ORDER) {
-            @Override
-            public int size() {
-                world.a().maps.apply(opening, world.log.height() + 1);
-                return super.size();
-            }
-        };
-        view.addAll(world.a().view);
-        world.a().view = view;
+        world.a().tick();
+        var batch = world.a().outbox.undecided().getFirst().id();
+        var decided = world.a().maps.copy();
+        var view = world.a().view;
+        var inputs = new SubmitRule.Inputs(
+        new RunRule.NodeView(true, A, decided, world.a().outbox, Set.of()), Set.of("e"), Map.of("e", cell(1)), false,
+        List.of(), 1, null, 1, List.of(), List.of(), List.of(), List.of(), List.of(), Set.of(), view, view, 16,
+        1 << 20);
+        world.decide(world.only(A));
+        var height = world.log.height();
+        var result = world.a().maps.apply(world.log.block(height), height);
+        world.a().outbox = SubmitRule.decide(inputs).outbox();
+        assertEquals(1, world.a().outbox.undecided().size());
         var refused = assertThrows(IllegalStateException.class, () -> world.a().tick());
-        assertTrue(refused.getMessage().contains("while the node was deciding"), refused::getMessage);
+        assertTrue(refused.getMessage().contains("reported"), refused::getMessage);
+        assertEquals(ApplyResult.Status.APPLIED, result.status());
+        assertEquals(batch, world.a().outbox.undecided().getFirst().id());
     }
 
     @Test

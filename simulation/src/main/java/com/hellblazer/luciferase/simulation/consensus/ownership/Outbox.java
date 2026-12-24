@@ -25,7 +25,7 @@ public final class Outbox {
 
     private final long                       run;
     private final long                       nextSequence;
-    private final long                       heard;
+    private final long                       reports;
     private final List<Batch>                undecided;
     private final List<Move>                 heldMoves;
     private final List<Removal>              heldRemovals;
@@ -34,18 +34,19 @@ public final class Outbox {
     /**
      * @param run          the node's run, a random value chosen when it started (and again when a run is closed)
      * @param nextSequence the sequence of the next batch of that run; 0 before its batch 0 is made
-     * @param heard        the height of the last block the node has told this outbox of, or decided at
+     * @param reports      how many applied batches the node has told this outbox of, to be compared with
+     *                     {@link OwnershipMaps#applications}
      * @param undecided    batches that the node did not yet know as applied or closed when it last decided, in the
      *                     order they were made. A closed run's stay until the new run opens
      * @param heldMoves    moves of a closed run's batches that have not gone into a batch of the new run
      * @param heldRemovals removals that are not in a batch yet: asked in the tick the node stopped, held back at the
      *                     limit, cut for size, or taken out of a closed run's batch
      */
-    public Outbox(long run, long nextSequence, long heard, List<Batch> undecided, List<Move> heldMoves,
+    public Outbox(long run, long nextSequence, long reports, List<Batch> undecided, List<Move> heldMoves,
                   List<Removal> heldRemovals) {
         this.run = run;
         this.nextSequence = nextSequence;
-        this.heard = heard;
+        this.reports = reports;
         this.undecided = List.copyOf(undecided);
         this.heldMoves = List.copyOf(heldMoves);
         this.heldRemovals = List.copyOf(heldRemovals);
@@ -76,33 +77,29 @@ public final class Outbox {
     }
 
     /**
-     * This outbox after the node applied a block. The node says so for every block, as it applies it and before it
-     * asks {@link SubmitRule} again, one at a time: {@code id} and {@code status} are the batch and what
-     * {@link OwnershipMaps#apply} answered for it.
+     * This outbox after the node applied a batch to its maps: {@code id} is the batch and {@code status} what
+     * {@link OwnershipMaps#apply} answered for it. The node reports every batch it applies, its own or not and with or
+     * without effect, and has reported them all when it asks {@link SubmitRule} again. A block holds any number of
+     * batches, none included, so the reports are counted and no height is compared.
      * <p>
      * A batch of the node's that took effect leaves the undecided batches. The map answers for its current run only,
      * so a run that a later block closes would otherwise leave the batch among the undecided, to be proposed again:
      * and an entity that has since been removed, and forgotten, would come back.
-     *
-     * @throws IllegalStateException if batches are undecided and a block before this one was not reported
      */
-    public Outbox blockApplied(BatchId id, ApplyResult.Status status, long height) {
-        if (!undecided.isEmpty() && height > heard + 1) {
-            throw new IllegalStateException(
-            "the block at height " + height + " follows one at " + heard + ": every applied block is reported");
-        }
+    public Outbox report(BatchId id, ApplyResult.Status status) {
         var rest = status == ApplyResult.Status.APPLIED ? undecided.stream().filter(b -> !b.id().equals(id)).toList()
                                                         : undecided;
-        return new Outbox(run, nextSequence, Math.max(heard, height), rest, heldMoves, heldRemovals);
+        return new Outbox(run, nextSequence, reports + 1, rest, heldMoves, heldRemovals);
     }
 
     /**
-     * This outbox after the node's maps were replaced by a checkpoint's, taken at {@code height}. The blocks up to it
-     * are not reported. A checkpoint does not say which batches of a closed run took effect; what they did is in the
-     * node's stores, which {@link SubmitRule} asks before it proposes anything again.
+     * This outbox after the node's maps were replaced by a checkpoint's. {@code applications} is what
+     * {@link OwnershipMaps#applications} answers for the restored maps, before any batch is applied to them; the reports
+     * from here on are counted from it. A checkpoint does not say which batches of a closed run took effect; what they
+     * did is in the node's stores, which {@link SubmitRule} asks before it proposes anything again.
      */
-    public Outbox restored(long height) {
-        return new Outbox(run, nextSequence, Math.max(heard, height), undecided, heldMoves, heldRemovals);
+    public Outbox restored(long applications) {
+        return new Outbox(run, nextSequence, applications, undecided, heldMoves, heldRemovals);
     }
 
     public long run() {
@@ -113,8 +110,8 @@ public final class Outbox {
         return nextSequence;
     }
 
-    public long heard() {
-        return heard;
+    public long reports() {
+        return reports;
     }
 
     public List<Batch> undecided() {
@@ -148,18 +145,18 @@ public final class Outbox {
     @Override
     public boolean equals(Object other) {
         return this == other || other instanceof Outbox o && run == o.run && nextSequence == o.nextSequence
-               && heard == o.heard && undecided.equals(o.undecided) && heldMoves.equals(o.heldMoves)
+               && reports == o.reports && undecided.equals(o.undecided) && heldMoves.equals(o.heldMoves)
                && heldRemovals.equals(o.heldRemovals);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(run, nextSequence, heard, undecided, heldMoves, heldRemovals);
+        return Objects.hash(run, nextSequence, reports, undecided, heldMoves, heldRemovals);
     }
 
     @Override
     public String toString() {
-        return "Outbox[run=" + run + ", nextSequence=" + nextSequence + ", heard=" + heard + ", undecided="
+        return "Outbox[run=" + run + ", nextSequence=" + nextSequence + ", reports=" + reports + ", undecided="
                + undecided + ", heldMoves=" + heldMoves + ", heldRemovals=" + heldRemovals + "]";
     }
 }
