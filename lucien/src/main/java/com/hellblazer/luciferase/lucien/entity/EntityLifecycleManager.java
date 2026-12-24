@@ -284,28 +284,48 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     }
 
     /**
-     * The boxes that are looked for by their bounds and hold {@code position}: one with more cells than the limit is in
-     * one node, and a PyramidIndex box has no cell where neither root pyramid is. Such a box answers at the levels one
-     * in its cells does: a level whose key at the point is the key of the level it was filed at, and, where nodes have
-     * parents, finer levels and a coarser one from which the lookup goes down to it. The caller holds the lock.
+     * The boxes that hold {@code position} and are found by their bounds. Those recorded with
+     * {@link #markFoundByBounds}, one with more cells than the limit or a PyramidIndex box that reaches between the two
+     * roots, answer at the levels a box in cells does: a level whose key at the point is the key of the level it was
+     * filed at, and, where nodes have parents, finer levels and a coarser one from which the lookup goes down to it.
+     * Where the location of the point stopped short of the level asked for, at a cell that no box is filed under, every
+     * spanned box is looked at so. The caller holds the lock.
      */
     private List<ID> boxesAt(Key key, Point3f position, byte level) {
-        var away = core.entityManager().entitiesAwayFromNodes();
-        if (away.isEmpty()) {
+        var recorded = core.entityManager().hasBoxesFoundByBounds();
+        var stoppedShort = callback.stoppedShort(key, position, level);
+        if (!recorded && !stoppedShort) {
             return List.of();
         }
         var found = new ArrayList<ID>();
-        var hierarchy = callback.hasNodeHierarchy();
-        var reached = hierarchy ? reachedLevel(key, position, level) : level;
-        for (var entityId : away) {
-            var filed = core.entityManager().getBoundsLevel(entityId);
-            var bounds = filed < 0 ? null : core.entityManager().getEntityBounds(entityId);
-            if (bounds != null && bounds.intersectsCube(position.x, position.y, position.z, 0) && (hierarchy ?
-            reached >= filed : key.equals(callback.calculateSpatialIndex(position, filed)))) {
-                found.add(entityId);
+        if (recorded) {
+            var hierarchy = callback.hasNodeHierarchy();
+            var reached = hierarchy ? reachedLevel(key, position, level) : level;
+            core.entityManager().forEachFoundByBounds((entityId, filed) -> {
+                var bounds = core.entityManager().getEntityBounds(entityId);
+                if (bounds != null && bounds.intersectsCube(position.x, position.y, position.z, 0) && (hierarchy ?
+                reached >= filed : key.equals(callback.calculateSpatialIndex(position, filed)))) {
+                    found.add(entityId);
+                }
+            });
+        }
+        if (stoppedShort) {
+            for (var entityId : core.entityManager().spannedBoxesHolding(position)) {
+                var spanned = core.entityManager().getSpanLevel(entityId);
+                if (key.equals(callback.calculateSpatialIndex(position, spanned))) {
+                    found.add(entityId);
+                }
             }
         }
         return found;
+    }
+
+    /**
+     * Have the box of the entity, filed at {@code level}, looked up by its bounds as well as in its cells: some part of
+     * it has no cell. For the index that files it.
+     */
+    public void markFoundByBounds(ID entityId, byte level) {
+        core.entityManager().markFoundByBounds(entityId, level);
     }
 
     /** The level of the node that {@link #lookupAt} ends at. */

@@ -2242,6 +2242,11 @@ implements SpatialIndex<Key, ID, Content>,
         }
 
         @Override
+        public boolean stoppedShort(Key spatialIndex, Point3f position, byte level) {
+            return AbstractSpatialIndex.this.stoppedShort(spatialIndex, position, level);
+        }
+
+        @Override
         public Key subdivisionChildOf(Key spatialIndex, byte level, Point3f position) {
             return AbstractSpatialIndex.this.subdivisionChildOf(spatialIndex, level, position);
         }
@@ -3198,7 +3203,24 @@ implements SpatialIndex<Key, ID, Content>,
             entityLifecycle.insertAtPosition(entityId, position, level);
         }
         // One node holds a box of any number of cells: the queries that go by boxes look at it directly
-        entityManager.markFoundByBounds(entityId, level);
+        markFoundByBounds(entityId, level);
+    }
+
+    /**
+     * Have the box of the entity, filed at {@code level}, looked up by its bounds as well as in its cells: some part of
+     * it has no cell.
+     */
+    protected void markFoundByBounds(ID entityId, byte level) {
+        entityLifecycle.markFoundByBounds(entityId, level);
+    }
+
+    /**
+     * Whether {@link #calculateSpatialIndex} gave, for {@code position} and {@code level}, the key of a cell above the
+     * level that a spanned box is not filed under; a lookup then looks at every spanned box by its bounds. Overridden
+     * by {@code PyramidIndex}.
+     */
+    protected boolean stoppedShort(Key spatialIndex, Point3f position, byte level) {
+        return false;
     }
 
     /**

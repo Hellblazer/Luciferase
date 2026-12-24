@@ -103,6 +103,13 @@ public interface EntityLifecycleGeometry<Key extends SpatialKey<Key>, ID extends
     boolean hasNodeHierarchy();
 
     /**
+     * Whether {@link #calculateSpatialIndex} gave, for {@code position} and {@code level}, the key of a cell above the
+     * level that a spanned box is not filed under, so that a box holding the point may be in none of the cells a lookup
+     * reads.
+     */
+    boolean stoppedShort(Key spatialIndex, Point3f position, byte level);
+
+    /**
      * The child cell of the node at {@code level} that {@link #handleNodeSubdivision} would put an entity at
      * {@code position} in. The subdivision records this cell when it declines a split, and the insert path compares it
      * with the next entity's.

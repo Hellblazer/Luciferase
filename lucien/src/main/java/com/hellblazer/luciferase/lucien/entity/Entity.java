@@ -49,8 +49,6 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     // and is covered by ConcurrentHashMap.newKeySet above.)
     // The level the entity was spanned at, -1 for one that was not (see EntityManager.getSpanLevel)
     private volatile byte           spanLevel = -1;
-    // The level of a box looked for by its bounds, -1 for one that is all in cells (EntityManager.markFoundByBounds)
-    private volatile byte           boundsLevel = -1;
     private volatile Point3f        position;
     private volatile long           positionVersion;
     private volatile EntityBounds   bounds;
@@ -85,14 +83,6 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
         // racy under any concurrent insert/move sequence.
         this.locations = ConcurrentHashMap.newKeySet();
         this.bounds = bounds;
-    }
-
-    byte getBoundsLevel() {
-        return boundsLevel;
-    }
-
-    void setBoundsLevel(byte level) {
-        boundsLevel = level;
     }
 
     byte getSpanLevel() {

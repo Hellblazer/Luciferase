@@ -222,18 +222,23 @@ The queries that find a box over the limit far from the cells that hold it are `
 
 `lookup(point, level)` also returns it for a point inside its bounds, at the levels a box in cells answers at: a level
 whose key at the point is the key of the level the box was filed at (that level itself, and on a `PyramidIndex` any
-level whose element there is the same tetrahedron), and on an `Octree` or a `Tetree` also finer levels, and a coarser
-one from which the lookup goes down that far through split nodes. An index with no entity away from its nodes pays one
-emptiness check for this; otherwise `lookup` tests each such entity.
+level whose element there is the same), and on an `Octree` or a `Tetree` also finer levels, and a coarser one from which
+the lookup goes down that far through split nodes. `lookup` tests each box filed this way, and an index with none pays
+one emptiness check (a `PyramidIndex` has one more case, below).
 
 `bounding(volume)` answers with nodes, and a box over the limit has only the one at its position (and its centre's):
 `bounding(volume)` returns only those nodes, and `getEntitySpanCount`, `getEntityLocations` and `nodeCount` report
 them. `frustumCullVisible(frustum)` tests each entity's position and not its box, and `kNearestNeighbors` measures to
 the position, as they do for every entity.
 
-A `PyramidIndex` spans a box over the leaves of its two root pyramids, which leave out the points whose z lies between x
-and y. A box that reaches there is looked at by its bounds as a box over the limit is, so `lookup`, the plane queries
-and the others above find it there. Those queries test such a box one by one.
+A `PyramidIndex` spans a box over the leaves of its two root pyramids, and its cells miss a point of the box in two
+ways. The roots leave out the points whose z lies between x and y; a box that reaches there is looked at by its bounds
+as a box over the limit is, so `lookup`, the plane queries and the others above find it there, testing such boxes one by
+one. Inside the roots, the location of a point can also stop at a pyramid above the level asked for, where no child
+takes the point; no box is filed under such a key, so `lookup` there looks through every entity for the spanned boxes
+that hold the point.
+
+A forest move between `PyramidIndex` trees files the box at level 0, and a lookup at its earlier level misses it.
 
 An entity with bounds that was never spanned (a policy that does not span) is held in one node and looked at through
 it. `entitiesInRegion` and `findCollisionsInRegion` of a `Tetree` or a `PyramidIndex` do not return one whose box meets

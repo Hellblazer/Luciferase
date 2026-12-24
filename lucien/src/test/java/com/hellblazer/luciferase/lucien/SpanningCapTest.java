@@ -2,6 +2,8 @@
 package com.hellblazer.luciferase.lucien;
 
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntityID;
+import com.hellblazer.luciferase.lucien.entity.EntityIDGenerator;
 import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
@@ -14,12 +16,14 @@ import com.hellblazer.luciferase.lucien.forest.TreeMetadata;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
+import com.hellblazer.luciferase.lucien.pyramid.PyramidKey;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
@@ -63,14 +67,18 @@ class SpanningCapTest {
             return index(EntitySpanningPolicy.withSpanning());
         }
 
-        @SuppressWarnings("unchecked")
         <K extends SpatialKey<K>> AbstractSpatialIndex<K, LongEntityID, String> index(EntitySpanningPolicy policy) {
-            var ids = new SequentialLongIDGenerator();
-            return (AbstractSpatialIndex<K, LongEntityID, String>) switch (this) {
-                case OCTREE -> new Octree<LongEntityID, String>(ids, 4, (byte) 21, policy);
-                case SFC -> new SFCArrayIndex<LongEntityID, String>(ids, 4, (byte) 21, policy);
-                case TETREE -> new Tetree<LongEntityID, String>(ids, 4, (byte) 21, policy);
-                case PYRAMID -> new PyramidIndex<LongEntityID, String>(ids, 4, (byte) 21, policy);
+            return index(new SequentialLongIDGenerator(), policy);
+        }
+
+        @SuppressWarnings("unchecked")
+        <K extends SpatialKey<K>, I extends EntityID> AbstractSpatialIndex<K, I, String> index(
+        EntityIDGenerator<I> ids, EntitySpanningPolicy policy) {
+            return (AbstractSpatialIndex<K, I, String>) switch (this) {
+                case OCTREE -> new Octree<I, String>(ids, 4, (byte) 21, policy);
+                case SFC -> new SFCArrayIndex<I, String>(ids, 4, (byte) 21, policy);
+                case TETREE -> new Tetree<I, String>(ids, 4, (byte) 21, policy);
+                case PYRAMID -> new PyramidIndex<I, String>(ids, 4, (byte) 21, policy);
             };
         }
 
@@ -126,8 +134,15 @@ class SpanningCapTest {
         return (byte) tree.getEntityLocations(id).stream().mapToInt(key -> key.getLevel()).min().orElseThrow();
     }
 
-    /** By its box far from its position, and by its position. */
+    /** By its box far from its position, and by its position, for a box filed at the level it was spanned at. */
     private static void assertFound(AbstractSpatialIndex<?, LongEntityID, String> tree, Kind kind, LongEntityID id) {
+        // A PyramidIndex key of that level can be a tet of a shallower one, so its cells do not name it
+        assertFound(tree, kind, id,
+                    kind == Kind.PYRAMID ? tree.getEntityManager().getSpanLevel(id) : heldAt(tree, id));
+    }
+
+    private static void assertFound(AbstractSpatialIndex<?, LongEntityID, String> tree, Kind kind, LongEntityID id,
+                                    byte filedAt) {
         var cube = kind.corner();
         if (!tree.containsEntity(OTHER)) {
             // At the finest level: a tetree's one cell at level 0 does not hold every point of the domain
@@ -146,11 +161,8 @@ class SpanningCapTest {
                                                : tree.getEntityLocations(id).iterator().next().getLevel();
         assertTrue(tree.lookup(AT, level).contains(id),
                    "lookup at its position, level " + level + ", held " + tree.getEntityLocations(id));
-        // A PyramidIndex key of the level a box was filed at can be a tet of a shallower one
-        var filedAt = kind == Kind.PYRAMID ? tree.getEntityManager().getSpanLevel(id) : heldAt(tree, id);
-        assertTrue(tree.lookup(kind.inCorner(), filedAt).contains(id)
-                   || tree.lookup(kind.inCorner(), heldAt(tree, id)).contains(id),
-                   "lookup at a point of its box, held " + tree.getEntityLocations(id));
+        assertTrue(tree.lookup(kind.inCorner(), filedAt).contains(id),
+                   "lookup at a point of its box, level " + filedAt + ", held " + tree.getEntityLocations(id));
         assertTrue(tree.kNearestNeighbors(AT, 1, Float.MAX_VALUE).contains(id), "nearest neighbours");
         assertFoundByTheOtherQueries(tree, kind, id);
     }
@@ -291,13 +303,30 @@ class SpanningCapTest {
                         .anyMatch(met -> ID.equals(met.entityId())), "planeIntersectAll, " + what);
     }
 
-    @Test
-    void aPyramidBoxWhollyBetweenTheRootsIsFoundByItsBox() {
+    /**
+     * A box that reaches between the roots in one order of x and y only, and a point of it there: no cell of the box is
+     * at that point, so a lookup finds it by its bounds, at the level it was filed at and at any other whose key there
+     * is the same.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void aPyramidBoxBetweenTheRootsIsFoundByItsBox(boolean mirrored) {
         var index = pyramid();
-        var at = new Point3f(1_500_000, 1_000_000, 1_250_000);
-        index.insert(ID, at, (byte) 11, "a", new EntityBounds(at, 3_000));
+        AbstractSpatialIndex<PyramidKey, LongEntityID, String> keys = index;
+        var filed = (byte) 10;
+        var box = new EntityBounds(xy(-2_871, 990_158, -5_089, mirrored), xy(2_427, 993_794, 5_825, mirrored));
+        index.insert(ID, xy(0, 991_976, 368, mirrored), filed, "a", box);
+        var point = xy(776, 993_644.75f, 5_825, mirrored);
+        assertEquals(keys.calculateSpatialIndex(point, filed), keys.calculateSpatialIndex(point, (byte) 15),
+                     "fixture: one element at both levels");
 
-        assertFoundThere(index, new Point3f(at.x + 2_500, at.y, at.z), (byte) 11, "wholly between");
+        assertTrue(index.lookup(point, filed).contains(ID), "the level filed at");
+        assertTrue(index.lookup(point, (byte) 15).contains(ID), "a level with the same element");
+    }
+
+    /** The point, with x and y exchanged when {@code mirrored}. */
+    private static Point3f xy(float x, float y, float z, boolean mirrored) {
+        return mirrored ? new Point3f(y, x, z) : new Point3f(x, y, z);
     }
 
     /** A box clear of that part is in its cells and is not checked one by one. */
@@ -504,6 +533,76 @@ class SpanningCapTest {
         assertFalse(index.lookup(point, LEVEL).contains(ID), "written directly");
     }
 
+    /**
+     * A lookup tests the boxes that are looked for by their bounds, and no other entity that is away from its node: the
+     * ids of those, which count their own hashing, are not looked at.
+     */
+    @ParameterizedTest
+    @EnumSource
+    void aLookupDoesNoWorkForAnAwayEntityThatIsNotLookedForByItsBounds(Kind kind) {
+        lookupWork(kind);
+    }
+
+    private static <K extends SpatialKey<K>> void lookupWork(Kind kind) {
+        var hashed = new AtomicInteger();
+        AbstractSpatialIndex<K, CountedID, String> index = kind.index(
+        () -> new CountedID(-1, hashed), EntitySpanningPolicy.withSpanning());
+        for (int i = 0; i < 200; i++) {
+            var id = new CountedID(i, hashed);
+            var at = new Point3f(1_500_000 + 50 * i, 1_600_000, 1_900_000);
+            index.insert(id, at, LEVEL, "p");
+            index.getEntityManager().updateEntityPosition(id, new Point3f(at.x + 7, at.y, at.z));
+        }
+        assertEquals(200, index.getEntityManager().entitiesAwayFromNodes().size(), "fixture: away");
+        var far = new Point3f(1_000, 2_000, 50_000);
+
+        hashed.set(0);
+        assertTrue(index.lookup(far, LEVEL).isEmpty());
+        assertEquals(0, hashed.get(), "with no box looked for by its bounds");
+
+        var boxHashed = new AtomicInteger();
+        var box = new CountedID(5_000, boxHashed);
+        index.insert(box, AT, LEVEL, "a", kind.box());
+        hashed.set(0);
+        assertEquals(List.of(box), index.lookup(kind.inCorner(), LEVEL));
+        assertTrue(index.lookup(far, LEVEL).isEmpty());
+        assertEquals(0, hashed.get(), "beside one that is");
+
+        index.removeEntity(box);
+        boxHashed.set(0);
+        assertTrue(index.lookup(far, LEVEL).isEmpty());
+        assertEquals(0, boxHashed.get(), "a removed box is not looked at");
+
+        index.insert(box, AT, LEVEL, "a", kind.box());
+        index.clear();
+        boxHashed.set(0);
+        assertTrue(index.lookup(far, LEVEL).isEmpty());
+        assertEquals(0, boxHashed.get(), "nor is one that was cleared away");
+    }
+
+    private record CountedID(long id, AtomicInteger hashed) implements EntityID {
+        @Override
+        public int hashCode() {
+            hashed.incrementAndGet();
+            return Long.hashCode(id);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof CountedID counted && counted.id == id;
+        }
+
+        @Override
+        public int compareTo(EntityID other) {
+            return Long.compare(id, ((CountedID) other).id);
+        }
+
+        @Override
+        public String toDebugString() {
+            return "Counted[" + id + "]";
+        }
+    }
+
     /** As a copy of it arrives: coarse in an unsplit tree, then spanned again as the tree splits. */
     @ParameterizedTest
     @EnumSource(names = { "OCTREE", "TETREE" })
@@ -602,7 +701,13 @@ class SpanningCapTest {
         assertTrue(entities.updatePosition(ID, AT));
 
         assertOneNode(to, ID);
-        assertFound(to, kind, ID);
+        if (kind == Kind.PYRAMID) {
+            // A forest move between PyramidIndex trees files the box in the root cell, at level 0
+            assertEquals(List.of(0), levels(to, ID));
+            assertFound(to, kind, ID, (byte) 0);
+        } else {
+            assertFound(to, kind, ID);
+        }
     }
 
     @ParameterizedTest

@@ -236,6 +236,20 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
     }
 
     /**
+     * A key of a pyramid above {@code level} is where {@link #calculateSpatialIndex} found no child to take the point. A
+     * box is filed only in leaves, the tetrahedra and the pyramids of its level, so no such key holds one. Between the
+     * roots the boxes that reach there are looked at by their bounds as it is (see {@link #reachesBetweenTheRoots}), so
+     * this answers for a point inside a root.
+     */
+    @Override
+    protected boolean stoppedShort(PyramidKey key, Point3f position, byte level) {
+        var reached = key.getLevel();
+        float x = position.x, y = position.y, z = position.z;
+        return reached > 0 && reached < level && key.getTypeAtLevel(reached) >= Pyramid.TYPE_6 && (z <= Math.min(x, y)
+        || z >= Math.max(x, y));
+    }
+
+    /**
      * Search the children of each {@code parents} pyramid at step {@code l} to find the child
      * (pyramid or tet) that contains {@code position}. Writes {@code coordBits[l]} and
      * {@code typeBits[l]} on PYRAMID or TET matches.
@@ -425,7 +439,7 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
 
         if (reachesBetweenTheRoots(bounds)) {
             // The box has no cell there: the queries that go by boxes look at it directly
-            entityManager.markFoundByBounds(entityId, level);
+            markFoundByBounds(entityId, level);
         }
 
         // Element-level coverage (Luciferase-401t): descend the pyramid SFC from both roots, pruning any
