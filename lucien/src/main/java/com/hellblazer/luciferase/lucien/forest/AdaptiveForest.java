@@ -1911,7 +1911,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
 
     /**
      * What a merge of two trees that are not children of a split makes of their space, or null if they cannot be
-     * merged. The children of a split merge only as a set ({@link #mergeSiblingSets}); this is the one pairwise merge:
+     * merged. The children of a split merge only as a set ({@link #mergeSiblingSets}); this is the forest's one pairwise merge:
      * <ul>
      * <li>Neither tree is split or a child of a split, and neither is a tetrahedron: the box around a tetrahedron holds
      * space of other tetrahedra.</li>

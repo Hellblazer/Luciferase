@@ -558,6 +558,19 @@ public class DynamicForestManagerTest {
         
         // Should have fewer trees after merging
         assertTrue(forest.getTreeCount() < 5);
+
+        // Every entity is in the tree its manager has it in, and in no other
+        for (int i = 0; i < 4; i++) {
+            var id = new LongEntityID(i);
+            var holders = forest.getAllTrees()
+                                .stream()
+                                .filter(tree -> tree.getSpatialIndex().containsEntity(id))
+                                .map(TreeNode::getTreeId)
+                                .toList();
+            assertEquals(1, holders.size(), "trees holding " + id);
+            assertEquals(holders.get(0), entityManager.getEntityLocation(id).getTreeId());
+            assertEquals("Entity " + i, entityManager.getEntityContent(id));
+        }
     }
     
     @Test

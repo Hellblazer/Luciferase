@@ -86,6 +86,32 @@ class DynamicForestManagerSplitSetTest {
         assertSetIntact(rootId, childIds, 16);
     }
 
+    @Test
+    void aMergeThatNamesASplitTreeAsAnUnlistedTargetIsRefused() {
+        var rootId = splitCube(false);
+        var childIds = List.copyOf(forest.getTree(rootId).getChildTreeIds());
+        var loose = tree("loose", 1024, 1536);
+        var held = direct(loose, new Point3f(1100, 1100, 1100));
+
+        assertFalse(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(loose), rootId)));
+
+        assertEquals(List.of(loose), holders(held));
+        assertSetIntact(rootId, childIds, 17);
+    }
+
+    @Test
+    void aMergeThatNamesAChildAsAnUnlistedTargetIsRefused() {
+        var rootId = splitCube(false);
+        var childIds = List.copyOf(forest.getTree(rootId).getChildTreeIds());
+        var loose = tree("loose", 1024, 1536);
+        var held = direct(loose, new Point3f(1100, 1100, 1100));
+
+        assertFalse(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(loose), childIds.get(0))));
+
+        assertEquals(List.of(loose), holders(held));
+        assertSetIntact(rootId, childIds, 17);
+    }
+
     // ===== Removal =====
 
     @Test
@@ -142,14 +168,112 @@ class DynamicForestManagerSplitSetTest {
     @Test
     void theEntitiesOfARemovedTreeDoNotGoToASplitTree() {
         var rootId = splitCube(false);
+        var childIds = List.copyOf(forest.getTree(rootId).getChildTreeIds());
         var loose = tree("loose", 1024, 1536);
         var held = direct(loose, new Point3f(1100, 1100, 1100));
+        // Fuller than the split parent and every child, so a choice by count alone would not take it
+        var other = tree("other", 1536, 2048);
+        for (var i = 0; i < 5; i++) {
+            direct(other, new Point3f(1600 + i, 1600, 1600));
+        }
+        forest.refreshAllStatistics();
 
         assertTrue(manager.removeTree(loose, null));
 
-        assertEquals(0, forest.getTree(rootId).getSpatialIndex().entityCount());
-        assertEquals(1, holders(held).size());
-        assertTrue(forest.getTree(holders(held).get(0)).isLeaf());
+        assertEquals(List.of(other), holders(held));
+        assertSetIntact(rootId, childIds, 22);
+    }
+
+    @Test
+    void aTreeWithOnlyASplitSetToTakeItsEntitiesIsKept() {
+        var rootId = splitCube(false);
+        var childIds = List.copyOf(forest.getTree(rootId).getChildTreeIds());
+        var loose = tree("loose", 1024, 1536);
+        var held = direct(loose, new Point3f(1100, 1100, 1100));
+
+        assertFalse(manager.removeTree(loose, null));
+
+        assertEquals(List.of(loose), holders(held));
+        assertSetIntact(rootId, childIds, 17);
+    }
+
+    @Test
+    void aSplitTreeNamedAsTheReceiverIsRefused() {
+        var rootId = splitCube(false);
+        var full = tree("full", 1024, 1536);
+        var held = direct(full, new Point3f(1100, 1100, 1100));
+        var empty = tree("empty", 1536, 2048);
+
+        assertFalse(manager.removeTree(full, rootId));
+        assertFalse(manager.removeTree(empty, rootId), "also with nothing to move");
+
+        assertEquals(List.of(full), holders(held));
+        assertNotNull(forest.getTree(empty));
+    }
+
+    @Test
+    void aChildNamedAsTheReceiverIsRefused() {
+        var rootId = splitCube(false);
+        var childId = forest.getTree(rootId).getChildTreeIds().get(0);
+        var full = tree("full", 1024, 1536);
+        var held = direct(full, new Point3f(1100, 1100, 1100));
+        var empty = tree("empty", 1536, 2048);
+
+        assertFalse(manager.removeTree(full, childId));
+        assertFalse(manager.removeTree(empty, childId), "also with nothing to move");
+
+        assertEquals(List.of(full), holders(held));
+        assertNotNull(forest.getTree(empty));
+    }
+
+    /** How a split tree is removed: its children first, which leaves it a leaf again. */
+    @Test
+    void aSplitTreeCanBeRemovedAfterItsChildren() {
+        var rootId = splitCube(false);
+        var childIds = List.copyOf(forest.getTree(rootId).getChildTreeIds());
+        var loose = tree("loose", 1024, 1536);
+
+        childIds.forEach(id -> assertTrue(manager.removeTree(id, null), id));
+
+        assertFalse(forest.getTree(rootId).isSubdivided());
+        assertEquals(16, forest.getTree(loose).getSpatialIndex().entityCount());
+        assertTrue(manager.removeTree(rootId, null));
+        assertEquals(1, forest.getTreeCount());
+    }
+
+    @Test
+    void aChildIsNotSplitByTheManager() {
+        var rootId = splitCube(false);
+        var childIds = List.copyOf(forest.getTree(rootId).getChildTreeIds());
+
+        childIds.forEach(id -> assertFalse(manager.splitTree(forest.getTree(id)), id));
+
+        assertSetIntact(rootId, childIds, 16);
+        assertEquals(9, forest.getTreeCount());
+    }
+
+    @Test
+    void theSplitStrategyIsNotOfferedTheTreesOfASplitSet() {
+        splitCube(false);
+        var loose = tree("loose", 1024, 1536);
+        var offered = new ArrayList<String>();
+        manager.setSplitStrategy(new DynamicForestManager.SplitStrategy<>() {
+            @Override
+            public boolean shouldSplit(TreeNode<MortonKey, LongEntityID, String> tree) {
+                offered.add(tree.getTreeId());
+                return false;
+            }
+
+            @Override
+            public List<DynamicForestManager.SplitSpecification> createSplits(
+            TreeNode<MortonKey, LongEntityID, String> tree) {
+                return List.of();
+            }
+        });
+
+        manager.checkAndSplitTrees();
+
+        assertEquals(List.of(loose), offered);
     }
 
     @Test
@@ -253,6 +377,34 @@ class DynamicForestManagerSplitSetTest {
         held.forEach(id -> assertEquals(1, holders(id).size(), "trees holding " + id));
     }
 
+    @Test
+    void aManagerMoveIsCountedAgainstTheTreeThatReceivesIt() {
+        var adaptive = adaptive();
+        var target = tree("target", 0, 512);
+        var source = tree("source", 512, 1024);
+        var held = direct(source, new Point3f(600, 600, 600));
+        adaptive.trackEntityInsertion(source, held, new Point3f(600, 600, 600));
+
+        assertTrue(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, source), target)));
+
+        assertEquals(1, adaptive.trackedEntityCount(target));
+    }
+
+    @Test
+    void removingThroughTheEntityManagerUntracksWhatAManagerMoveCounted() {
+        var adaptive = adaptive();
+        var target = tree("target", 0, 512);
+        var source = tree("source", 512, 1024);
+        var id = idGenerator.generateID();
+        entities.insertInto(source, id, "managed", new Point3f(600, 600, 600), null);
+        assertTrue(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, source), target)));
+        assertEquals(1, adaptive.trackedEntityCount(target), "counted by the move");
+
+        assertTrue(entities.remove(id));
+
+        assertEquals(0, adaptive.trackedEntityCount(target));
+    }
+
     /** Copying over an entity of the same id would leave one of the two nowhere. */
     @Test
     void anEntityWhoseIdTheTargetHoldsStaysWhereItIs() {
@@ -275,6 +427,19 @@ class DynamicForestManagerSplitSetTest {
         forest = new Forest<>(ForestConfig.defaultConfig());
         entities = new ForestEntityManager<>(forest, idGenerator);
         manager = new DynamicForestManager<>(forest, entities, () -> new Octree<>(idGenerator));
+    }
+
+    private AdaptiveForest<MortonKey, LongEntityID, String> adaptive() {
+        var config = AdaptiveForest.AdaptationConfig.builder()
+                                                    .enableAutoSubdivision(false)
+                                                    .enableAutoMerging(false)
+                                                    .build();
+        var adaptive = new AdaptiveForest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig(), config,
+                                                                           idGenerator, "tracking");
+        forest = adaptive;
+        entities = new ForestEntityManager<>(forest, idGenerator);
+        manager = new DynamicForestManager<>(forest, entities, () -> new Octree<>(idGenerator));
+        return adaptive;
     }
 
     private String splitCube(boolean managedInOneOctant) {

@@ -75,6 +75,65 @@ class ForestLoadBalancerMigrationTest {
         }
     }
 
+    /** An Octree that refuses inserts, or stores one and then fails as an index with a failing listener does. */
+    private static final class FailingOctree extends Octree<LongEntityID, String> {
+        private final boolean store;
+
+        private FailingOctree(boolean store) {
+            super(new SequentialLongIDGenerator());
+            this.store = store;
+        }
+
+        @Override
+        public void insert(LongEntityID entityId, Point3f position, byte level, String content) {
+            if (store) {
+                super.insert(entityId, position, level, content);
+            }
+            throw new IllegalStateException("forced " + entityId);
+        }
+    }
+
+    private static void migrateFirst(Fixture f, SpatialIndex<MortonKey, LongEntityID, String> target) {
+        f.trees().put(1, target);
+        var plan = new ForestLoadBalancer.MigrationPlan<>(0, 1, java.util.Set.of(new LongEntityID(0)), 0.5);
+        f.balancer().executeMigration(plan, f.trees(), (id, pt) -> pt.set(f.positions().get(id)));
+    }
+
+    @Test
+    void anEntityTheTargetRefusesStaysInItsSource() {
+        var f = fixture(2);
+        var target = new FailingOctree(false);
+
+        migrateFirst(f, target);
+
+        assertEquals("e0", f.source().getEntity(new LongEntityID(0)));
+        assertEquals(2, f.source().entityCount());
+        assertEquals(0, target.entityCount());
+    }
+
+    @Test
+    void anEntityTheTargetStoredBeforeItThrewIsInTheTargetAlone() {
+        var f = fixture(2);
+        var target = new FailingOctree(true);
+
+        migrateFirst(f, target);
+
+        assertEquals("e0", target.getEntity(new LongEntityID(0)));
+        assertFalse(f.source().containsEntity(new LongEntityID(0)));
+        assertEquals(1, f.source().entityCount());
+    }
+
+    @Test
+    void anEntityWhoseIdTheTargetHoldsStaysInItsSource() {
+        var f = fixture(2);
+        f.target().insert(new LongEntityID(0), new Point3f(500, 500, 500), LEVEL, "another");
+
+        migrateFirst(f, f.target());
+
+        assertEquals("e0", f.source().getEntity(new LongEntityID(0)));
+        assertEquals("another", f.target().getEntity(new LongEntityID(0)));
+    }
+
     @Test
     void migrationPreservesSpanningEntityBoundsAndSpan() {
         // substantive-critic SIG-1/SIG-2: a spanning entity must survive migration as a spanning entity with

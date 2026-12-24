@@ -374,6 +374,10 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
      * {@link SpatialIndex#getEntityLocations}), not a hardcoded level 0 — preserving each entity's level
      * across the migration.
      *
+     * <p>Each entity goes into the target before it leaves its source, so one the target refuses, or whose ID the target
+     * already holds, stays in its source. The method takes plain indexes, so it cannot see whether a tree is split or is
+     * a child of a split.
+     *
      * @param plan                  the migration plan
      * @param trees                 the tree id → index map
      * @param entityPositionProvider supplies each entity's position
@@ -406,13 +410,28 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                     // 4-arg insert silently re-creates it as a point entity, shrinking its footprint).
                     var bounds = sourceTree.getEntityBounds(entityId);
 
-                    sourceTree.removeEntity(entityId);
-                    if (bounds != null) {
-                        targetTree.insert(entityId, position, level, content, bounds);
-                    } else {
-                        targetTree.insert(entityId, position, level, content);
+                    // An insert would keep the entity the target holds under this ID, and this one would be lost
+                    if (targetTree.containsEntity(entityId)) {
+                        log.warn("Entity {} stays in tree {}: tree {} already holds that ID", entityId,
+                                 plan.getSourceTreeId(), plan.getTargetTreeId());
+                        continue;
                     }
-                    migratedCount++;
+                    // Into the target first: a tree that does not take the entity leaves it in its source
+                    var inserted = false;
+                    try {
+                        if (bounds != null) {
+                            targetTree.insert(entityId, position, level, content, bounds);
+                        } else {
+                            targetTree.insert(entityId, position, level, content);
+                        }
+                        inserted = true;
+                    } finally {
+                        // An index finishes an insert whose listener fails and then throws: that move is completed
+                        if (inserted || targetTree.containsEntity(entityId)) {
+                            sourceTree.removeEntity(entityId);
+                            migratedCount++;
+                        }
+                    }
                 }
             } catch (Exception e) {
                 log.error("Failed to migrate entity {}: {}", entityId, e.getMessage());

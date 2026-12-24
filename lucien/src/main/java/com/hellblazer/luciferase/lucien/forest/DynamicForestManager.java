@@ -56,11 +56,15 @@ import java.util.stream.Collectors;
  *       merges an underutilized tree into an underutilized neighbour or nearby tree, and an empty tree counts as
  *       underutilized;
  *       {@link #removeEmptyTrees()} releases empty trees on request</li>
- *   <li>The sets a split made are left alone: on a forest that splits trees in place, such as an
- *       {@link AdaptiveForest}, neither a split tree nor a child of one is merged, whatever the merge strategy picks,
- *       and a split tree is neither removed nor split again. The forest's own merge puts a set back together</li>
+ *   <li>The sets a split made are left to the forest: on a forest that splits trees in place, such as an
+ *       {@link AdaptiveForest}, this manager does not merge a split tree or a child of one, as a source or as the
+ *       target, does not split either, whatever the strategies pick, and does not move another tree's entities into
+ *       either. It does not remove a split tree while it has children. {@link #removeTree} still removes a child the
+ *       caller names, and moves its entities to a tree outside every split set; the set it belonged to is then
+ *       incomplete and is not merged back</li>
  *   <li>Entity migration during split, merge and removal: every entity the source tree's index holds is moved, with its
- *       content, position, bounds, level and collision shape, and no tree is removed while it still holds one</li>
+ *       content, position, bounds, level and collision shape, and no tree is removed while it still holds one. That
+ *       holds only while nothing else writes to the tree: the operations lock no tree against other writers</li>
  *   <li>Thread-safe concurrent operations</li>
  *   <li>Pluggable split/merge strategies</li>
  *   <li>Performance monitoring and statistics</li>
@@ -400,7 +404,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * Create a dynamic forest manager.
      *
      * @param forest        the forest to manage
-     * @param entityManager an entity manager of the forest; like every one, it follows the entities this manager moves
+     * @param entityManager only checked to be non-null: every entity manager of the forest follows the entities this
+     *                      manager moves, this one or not
      * @param treeFactory   factory for creating new trees
      */
     public DynamicForestManager(Forest<Key, ID, Content> forest,
@@ -413,7 +418,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * Create a dynamic forest manager with its own time source. The three-argument constructor uses the forest's clock.
      *
      * @param forest        the forest to manage
-     * @param entityManager an entity manager of the forest; like every one, it follows the entities this manager moves
+     * @param entityManager only checked to be non-null: every entity manager of the forest follows the entities this
+     *                      manager moves, this one or not
      * @param treeFactory   factory for creating new trees
      * @param clock         time source for tree creation and operation statistics
      */
@@ -504,8 +510,12 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * Remove a tree from the forest, migrating its entities. An entity the target tree does not take stays in this
      * tree, and a tree that still holds an entity is kept (the method returns false).
      * <p>
-     * A split tree is not removed while it has children, and takes no entities: the method returns false. A child of a
-     * split can be removed; its set is then incomplete, and is not merged back.
+     * A split tree is not removed while it has children: the method returns false. To remove one, remove its children
+     * first; when the last has gone the tree is a leaf again and can be removed. A child of a split can be removed; its
+     * set is then incomplete, and is not merged back.
+     * <p>
+     * A split tree or a child of one does not receive entities: naming one as the target makes the method return false,
+     * whether or not there is anything to move, and none is chosen when no target is named.
      *
      * @param treeId            the ID of the tree to remove
      * @param targetTreeId      optional target tree for entity migration
@@ -522,6 +532,11 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                      tree.getChildTreeIds().size());
             return false;
         }
+        var named = targetTreeId == null ? null : forest.getTree(targetTreeId);
+        if (named != null && inSplitSet(named)) {
+            log.warn("Tree {} is not removed: target {} is split or is a child of a split", treeId, targetTreeId);
+            return false;
+        }
         
         // Migrate entities if any exist
         var held = tree.getSpatialIndex().entityCount();
@@ -529,11 +544,12 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             if (targetTreeId == null) {
                 // Select a target tree automatically
                 var otherTrees = forest.getAllTrees().stream()
-                    .filter(t -> !t.getTreeId().equals(treeId) && !t.isSubdivided())
+                    .filter(t -> !t.getTreeId().equals(treeId) && !inSplitSet(t))
                     .collect(Collectors.toList());
                 
                 if (otherTrees.isEmpty()) {
-                    log.error("Cannot remove tree {} with entities: no other tree can take them", treeId);
+                    log.error("Cannot remove tree {} with entities: no other tree outside a split set can take them",
+                              treeId);
                     return false;
                 }
                 
@@ -542,12 +558,6 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                     .min(Comparator.comparingInt(TreeNode::getEntityCount))
                     .map(TreeNode::getTreeId)
                     .orElse(null);
-            } else {
-                var target = forest.getTree(targetTreeId);
-                if (target != null && target.isSubdivided()) {
-                    log.warn("Tree {} is not removed: target {} is split and holds no entities", treeId, targetTreeId);
-                    return false;
-                }
             }
             
             log.info("Migrating {} entities from tree {} to {}", held, treeId, targetTreeId);
@@ -608,13 +618,15 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     }
 
     /**
-     * Check for and execute tree splits based on the current strategy.
+     * Check for and execute tree splits based on the current strategy. The strategy is not offered a split tree or a
+     * child of a split.
      *
      * @return number of trees split
      */
     public int checkAndSplitTrees() {
         var splitCount = 0;
         var treesToSplit = forest.getAllTrees().stream()
+            .filter(tree -> !inSplitSet(tree))
             .filter(splitStrategy::shouldSplit)
             .collect(Collectors.toList());
         
@@ -662,16 +674,17 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * entities already moved into them. Every entity is then in exactly one tree, and the next pass may split the tree
      * again. The statistics count only the entities that moved.
      *
-     * <p>A tree that has already been split in place is not split again, and the method returns false. A child of such a
-     * split can be split: it is replaced by the new trees, and its set is then incomplete.
+     * <p>Neither a tree that has been split in place nor a child of one is split, and the method returns false: the
+     * forest's own split is what subdivides a child.
      *
      * @param tree the tree to split
      * @return true if every entity moved into a new tree and the original tree was removed; false otherwise
      */
     public boolean splitTree(TreeNode<Key, ID, Content> tree) {
         var treeId = tree.getTreeId();
-        if (tree.isSubdivided()) {
-            log.warn("Tree {} is not split: it already is, and its children belong to it", treeId);
+        if (inSplitSet(tree)) {
+            log.warn("Tree {} is not split: it is split or is a child of a split, which the forest's own split "
+                     + "subdivides", treeId);
             return false;
         }
         log.info("Splitting tree {} with {} entities", treeId, tree.getEntityCount());
@@ -754,8 +767,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * still holds an entity stays in the forest with that entity, the entities already moved stay in the target, and
      * the method returns false. The statistics of a source tree count the entities that moved out of it.
      *
-     * <p>A group that names a split tree or a child of a split is refused as a whole: those merge only as a complete set
-     * into their parent, which is the forest's own merge.
+     * <p>A group that names a split tree or a child of a split, as one of its trees or as its target, is refused as a
+     * whole: those merge only as a complete set into their parent, which is the forest's own merge.
      *
      * @param mergeGroup the group of trees to merge
      * @return true if every source tree was emptied into the target and removed
@@ -766,7 +779,12 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             .filter(id -> !id.equals(targetId))
             .collect(Collectors.toList());
         
-        for (var id : mergeGroup.getTreeIds()) {
+        // A group need not list its target among its trees
+        var named = new ArrayList<>(mergeGroup.getTreeIds());
+        if (targetId != null) {
+            named.add(targetId);
+        }
+        for (var id : named) {
             var tree = forest.getTree(id);
             if (tree != null && inSplitSet(tree)) {
                 log.warn("Trees {} are not merged into {}: tree {} is split or is a child of a split", sourceIds,

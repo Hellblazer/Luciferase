@@ -25,6 +25,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReadWriteLock;
@@ -440,7 +441,12 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             
             // Remove from the tree
             var spatialIndex = treeNode.getSpatialIndex();
-            var removed = spatialIndex.removeEntity(entityId);
+            boolean removed;
+            try {
+                removed = spatialIndex.removeEntity(entityId);
+            } finally {
+                forest.entityReleased(location.getTreeId(), entityId);
+            }
             
             if (removed) {
                 log.debug("Removed entity {} from tree {}", entityId, location.getTreeId());
@@ -458,12 +464,14 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     /**
      * Update an entity's position, potentially migrating it to a different tree. A migration puts the entity into the
      * new tree before it takes it out of the old one, so a tree that does not take it leaves it where it was, and the
-     * method throws. When a change listener of either index fails, the index finishes its write: the method throws, and
-     * the entity is tracked where it then is.
+     * method throws. It takes the collision shape along and moves shape and bounds by as much as the position, as an
+     * update within a tree does. When a change listener of either index fails, the index finishes its write: the method
+     * throws, and the entity is tracked where it then is.
      *
      * @param entityId    the entity ID
      * @param newPosition the new position
      * @return true if the update was successful, false if entity not found
+     * @throws IllegalStateException if the tree to migrate to already holds an entity with this ID; nothing is changed
      */
     public boolean updatePosition(ID entityId, Point3f newPosition) {
         lock.writeLock().lock();
@@ -496,28 +504,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     return false;
                 }
                 
-                // Get entity data from current tree
-                var currentIndex = currentTree.getSpatialIndex();
-                var content = currentIndex.getEntity(entityId);
-                var bounds = currentIndex.getEntityBounds(entityId);
-                
-                // Into the new tree first: the old one gives the entity up only once the new one holds it
-                var newIndex = newTree.getSpatialIndex();
-                var heldBefore = newIndex.containsEntity(entityId);
-                var inserted = false;
-                try {
-                    newIndex.insert(entityId, newPosition, (byte)0, content, bounds);
-                    inserted = true;
-                } finally {
-                    if (inserted || !heldBefore && newIndex.containsEntity(entityId)) {
-                        // Update location tracking and tree bounds
-                        entityLocations.put(entityId, new TreeLocation(newTreeId, newPosition));
-                        if (bounds != null) {
-                            newTree.expandGlobalBounds(bounds);
-                        }
-                        currentIndex.removeEntity(entityId);
-                    }
-                }
+                migrate(entityId, currentTree, newTree, newPosition);
                 
                 log.info("Migrated entity {} from tree {} to tree {}", entityId, currentTreeId, newTreeId);
                 
@@ -545,6 +532,67 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         }
     }
     
+    /** Move an entity to another tree at a new position. The caller holds the write lock. */
+    private void migrate(ID entityId, TreeNode<Key, ID, Content> from, TreeNode<Key, ID, Content> to,
+                         Point3f newPosition) {
+        var currentIndex = from.getSpatialIndex();
+        var newIndex = to.getSpatialIndex();
+        // An insert would keep the entity the new tree holds under this ID, and the move would then drop this one
+        if (newIndex.containsEntity(entityId)) {
+            throw new IllegalStateException("Entity " + entityId + " stays in tree " + from.getTreeId() + ": tree "
+                                            + to.getTreeId() + " already holds that ID");
+        }
+        var content = currentIndex.getEntity(entityId);
+        var oldPosition = currentIndex.getEntityPosition(entityId);
+        var delta = new Vector3f();
+        if (oldPosition != null) {
+            delta.sub(newPosition, oldPosition);
+        }
+        var bounds = translate(currentIndex.getEntityBounds(entityId), delta);
+        var shape = currentIndex.getCollisionShape(entityId);
+
+        // Into the new tree first: the old one gives the entity up only once the new one holds it
+        var inserted = false;
+        try {
+            newIndex.insert(entityId, newPosition, (byte)0, content, bounds);
+            inserted = true;
+        } finally {
+            if (inserted || newIndex.containsEntity(entityId)) {
+                entityLocations.put(entityId, new TreeLocation(to.getTreeId(), newPosition));
+                try {
+                    // The shape moves only once the entity has: the old tree shares it until then
+                    if (shape != null) {
+                        shape.translate(delta);
+                        newIndex.setCollisionShape(entityId, shape);
+                    }
+                    to.expandGlobalBounds(new EntityBounds(newPosition, newPosition));
+                    var reached = newIndex.getEntityBounds(entityId);
+                    if (reached != null) {
+                        to.expandGlobalBounds(reached);
+                    }
+                    forest.entityCopied(to.getTreeId(), entityId, newPosition);
+                } finally {
+                    try {
+                        currentIndex.removeEntity(entityId);
+                    } finally {
+                        forest.entityReleased(from.getTreeId(), entityId);
+                    }
+                }
+            }
+        }
+    }
+
+    private static EntityBounds translate(EntityBounds bounds, Vector3f delta) {
+        if (bounds == null) {
+            return null;
+        }
+        var min = new Point3f(bounds.getMin());
+        min.add(delta);
+        var max = new Point3f(bounds.getMax());
+        max.add(delta);
+        return new EntityBounds(min, max);
+    }
+
     /**
      * Get the tree location for an entity.
      *

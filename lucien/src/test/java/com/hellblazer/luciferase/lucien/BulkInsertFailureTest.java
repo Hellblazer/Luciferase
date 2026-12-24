@@ -90,7 +90,6 @@ class BulkInsertFailureTest {
         assertSubdivisionIsNotDeferred(index);
     }
 
-    /** A caller that was already bulk loading stays in that mode: the batch did not turn it on. */
     /** The fourth entity's ID fails: the three stored before it go too, as for {@code insertBatch}. */
     @Test
     void anInsertBatchWithSpanningThatThrowsStoresNothing() {
@@ -116,6 +115,7 @@ class BulkInsertFailureTest {
         }
     }
 
+    /** A caller that was already bulk loading stays in that mode: the batch did not turn it on. */
     @Test
     void aFailedBatchLeavesTheCallersBulkLoadingOn() {
         var index = index();

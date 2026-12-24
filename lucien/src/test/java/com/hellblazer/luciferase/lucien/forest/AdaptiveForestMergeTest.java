@@ -246,6 +246,28 @@ class AdaptiveForestMergeTest {
         assertEquals(1, forest.getTreeCount());
     }
 
+    /** A split tree holds no entities and has no parent, but its space is its children's: it merges with no other tree. */
+    @Test
+    void aSplitTreeIsNotMergedWithAnotherRoot() throws Exception {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = merging(10, 100);
+        var parent = root(forest, new Octree<>(idGenerator), "parent", 0);
+        for (int i = 0; i < 16; i++) {
+            insert(forest, parent, new Point3f((i % 2 == 0 ? 50 : 300) + i, 100, 100));
+        }
+        adapt(forest);
+        assertTrue(forest.getTree(parent).isSubdivided(), "split");
+        var loose = root(forest, new Octree<>(idGenerator), "loose", 400);
+        insert(forest, loose, new Point3f(500, 500, 500));
+        var merge = AdaptiveForest.class.getDeclaredMethod("mergeTrees", TreeNode.class, TreeNode.class);
+        merge.setAccessible(true);
+
+        assertEquals(false, merge.invoke(forest, forest.getTree(parent), forest.getTree(loose)));
+        assertEquals(false, merge.invoke(forest, forest.getTree(loose), forest.getTree(parent)));
+
+        assertEquals(0, forest.getMergeCount());
+        assertEquals(4, forest.getTreeCount());
+    }
+
     @Test
     void aRemovedChildTreeLeavesItsParent() {
         AdaptiveForest<MortonKey, LongEntityID, String> forest = merging(10, 100);

@@ -170,8 +170,8 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * not write to this manager. A listener that throws during one of the index's writes (insert, update, removal,
      * batch store, bulk-load finalisation, rebalance, tree build, {@code clear()} or {@code subdivide(Key)}) does not
      * stop that write: the failure reaches the caller once the write is complete, and the listeners after it are told
-     * as usual. A batch insert that fails this way is then taken out again. During a write made directly through this
-     * manager it propagates at once.
+     * as usual. An {@code insertBatch} or {@code insertBatchWithSpanning} that fails this way is then taken
+     * out again. During a write made directly through this manager it propagates at once.
      */
     public void addChangeListener(Consumer<ID> listener) {
         changeListeners.add(Objects.requireNonNull(listener, "listener cannot be null"));

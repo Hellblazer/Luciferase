@@ -130,19 +130,21 @@ class ForestEntityManagerListenerFailureTest {
         assertHeldAndTrackedIn(first, AT);
     }
 
-    /** The target holds another entity of that ID and refuses the move: that it holds the ID says nothing. */
+    /** An insert would keep the target's content, and the move would then drop the source: it is not made. */
     @Test
-    void aRefusedMigrationToATreeThatHoldsTheIdAlreadyKeepsTheSource() {
+    void aMigrationToATreeThatHoldsTheIdAlreadyIsRefused() {
         manager.insertInto(first, id, "a", AT, null);
-        var target = (RefusingOctree) forest.getTree(second).getSpatialIndex();
+        var target = forest.getTree(second).getSpatialIndex();
         target.insert(id, LATER, (byte) 0, "another", null);
-        target.refusing = true;
         migrateTo = second;
 
         assertThrows(IllegalStateException.class, () -> manager.updatePosition(id, LATER));
 
         assertEquals("a", forest.getTree(first).getSpatialIndex().getEntity(id));
+        assertEquals(AT, forest.getTree(first).getSpatialIndex().getEntityPosition(id));
+        assertEquals("another", target.getEntity(id));
         assertEquals(first, manager.getEntityLocation(id).getTreeId());
+        assertEquals(AT, manager.getEntityPosition(id));
     }
 
     private static TreeMetadata metadata(String name) {
