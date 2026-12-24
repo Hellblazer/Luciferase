@@ -225,8 +225,9 @@ class SpanningHighEdgeTest {
     }
 
     @Test
-    void theCapIsOnBoxesThatReachPastTheDomainOnly() {
-        assertFalse(AbstractSpatialIndex.exceedsSpanningCap(cube(10, EDGE - 10), (byte) 21, 1), "inside");
+    void theCapIsOnEveryBoxInsideTheDomainOrPastIt() {
+        assertTrue(AbstractSpatialIndex.exceedsSpanningCap(cube(10, EDGE - 10), (byte) 21, 1), "inside");
+        assertFalse(AbstractSpatialIndex.exceedsSpanningCap(cube(10, 100), (byte) 21, 1), "inside, few cells");
         assertTrue(AbstractSpatialIndex.exceedsSpanningCap(cube(10, EDGE + 10), (byte) 21, 1), "past the high edge");
         assertTrue(AbstractSpatialIndex.exceedsSpanningCap(cube(-1e30f, 1e30f), (byte) 21, 6), "no overflow");
         assertFalse(AbstractSpatialIndex.exceedsSpanningCap(cube(-1e30f, 1e30f), (byte) 2, 6), "few cells");

@@ -126,7 +126,11 @@ public class Constants {
     }
 
     /**
-     * Most cells a box that reaches past the domain is spanned over: the limit PyramidIndex puts on its own spanning.
+     * Most cells a box is spanned over. Every index counts, from the box and the level, the cells a filing would take
+     * before it enumerates any, whether the box lies inside the domain or reaches past it. A box with more than this at
+     * the level to be used is not spanned: it is held in one node and found by the queries that go by boxes. A split
+     * does not span an entity into children at a level where its box has more than this; it stays in the nodes it is
+     * in. A {@code Tetree} counts six cells to a cube.
      */
     public static final int MAX_SPANNING_CELLS = 1_000_000;
 

@@ -361,9 +361,6 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
         return Constants.lengthAtLevel(level);
     }
 
-    /** Defensive cap on the spanning cube-grid enumeration to avoid pathological memory blow-up. */
-    private static final int MAX_SPANNING_CELLS = 1_000_000;
-
     @Override
     protected Point3f nearestPositionWithCell(Point3f position) {
         return Constants.nearestPositionWithCell(position);
@@ -396,9 +393,10 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
      *
      * <p><b>Fallbacks (never leaves the entity in zero nodes).</b> {@code null} bounds, {@code level == 0},
      * inverted/empty clamped ranges (bounds outside the domain), an up-front cube-grid count exceeding
-     * {@link #MAX_SPANNING_CELLS}, a post-descent element count exceeding the same cap, and an empty leaf set
+     * {@link Constants#MAX_SPANNING_CELLS}, a post-descent element count exceeding the same cap, and an empty leaf set
      * (bounds entirely in the uncovered third — no root pyramid owns them) all fall back to single-node
-     * insertion at the entity position. Spanning does not trigger subdivision.
+     * insertion at the entity position; the two over the cap also mark the entity so that the queries that go by boxes
+     * look at it directly. Spanning does not trigger subdivision.
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
@@ -429,10 +427,8 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
         long cellsX = (long) (maxX - minX) / cellSize + 1;
         long cellsY = (long) (maxY - minY) / cellSize + 1;
         long cellsZ = (long) (maxZ - minZ) / cellSize + 1;
-        if (cellsX * cellsY * cellsZ > MAX_SPANNING_CELLS) {
-            log.warn("Spanning grid {}x{}x{} exceeds cap {} at level {} — falling back to single-node insert",
-                     cellsX, cellsY, cellsZ, MAX_SPANNING_CELLS, level);
-            super.insertWithSpanning(entityId, bounds, level);
+        if (cellsX * cellsY * cellsZ > Constants.MAX_SPANNING_CELLS) {
+            insertUnspanned(entityId, bounds, level);
             return;
         }
 
@@ -451,12 +447,10 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
             collectSpanningLeaves(root, coordBits, typeBits, 0, level, bounds, keys);
         }
 
-        if (keys.size() > MAX_SPANNING_CELLS) {
-            // The descent can yield more leaves than cube cells (multiple elements per cube), so re-check the
-            // actual element count against the cap (the up-front cube-grid estimate is only a lower bound).
-            log.warn("Spanning produced {} elements exceeding cap {} at level {} — falling back to single-node "
-                     + "insert", keys.size(), MAX_SPANNING_CELLS, level);
-            super.insertWithSpanning(entityId, bounds, level);
+        if (keys.size() > Constants.MAX_SPANNING_CELLS) {
+            // The descent can yield more leaves than cube cells (several elements to a cube), so the count of the
+            // cube grid above is only a lower bound
+            insertUnspanned(entityId, bounds, level);
             return;
         }
 
@@ -481,7 +475,7 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
      */
     private void collectSpanningLeaves(Pyramid parent, int[] coordBits, int[] typeBits, int parentLevel,
                                        byte targetLevel, EntityBounds bounds, Set<PyramidKey> out) {
-        if (out.size() > MAX_SPANNING_CELLS) {
+        if (out.size() > Constants.MAX_SPANNING_CELLS) {
             return; // cap exceeded — stop descending; the caller detects the overflow and falls back
         }
         int row = parent.type() - Pyramid.TYPE_6;

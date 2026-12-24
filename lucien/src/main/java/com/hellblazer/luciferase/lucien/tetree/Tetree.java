@@ -1766,13 +1766,18 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         return Constants.nearestPositionWithCell(position);
     }
 
+    @Override
+    protected int cellsPerCube() {
+        return 6;
+    }
+
     /**
      * Optimized tetrahedral spanning insertion using SFC ranges
      * Finds all tetrahedra that intersect with the entity bounds
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
-        if (exceedsSpanningCap(bounds, level, 6)) {
+        if (exceedsSpanningCap(bounds, level, cellsPerCube())) {
             insertUnspanned(entityId, bounds, level);
             return;
         }

@@ -202,16 +202,21 @@ then look at such an entity directly, so they do not depend on which cells hold 
 
 At level 0 a `Tetree` has one cell, the type 0 root tetrahedron.
 
-In `Octree`, `SFCArrayIndex` and `Tetree`, a box that reaches past the domain and has more than
-`Constants.MAX_SPANNING_CELLS` (1,000,000) cells of it at the level asked for is not spanned: the entity is filed at its
-position (and at its box's centre where the memory-efficient path filed it there), and a warning is logged. `Tetree`
-counts six tetrahedra to a cube. A box wholly inside the domain has no such limit in these three. `PyramidIndex` applies
-its own limit of the same size to every box, and counts cubes.
+#### The limit on spanned cells
 
-In `Octree`, `SFCArrayIndex` and `Tetree` these queries find one over the cap far from the one cell that holds it:
-`entitiesInRegion`, `findCollisionsInRegion`, `findCollisions`, `findAllCollisions`, `planeIntersectAll`,
-`rayIntersectAll`, `frustumCullVisible(frustum, cameraPosition)` and `frustumCullIntersecting`. In `PyramidIndex`
-`findCollisionsInRegion` and `planeIntersectAll` do not. In all four, `bounding(volume)` answers with cells,
+A box is spanned over at most `Constants.MAX_SPANNING_CELLS` (1,000,000) cells. Every index counts the cells from the
+box and the level before it enumerates any, for a box inside the domain as for one that reaches past it, and for every
+path that spans: insert, update, batch insert, the forest's moves, the balancer's migration and a node split. `Tetree`
+counts six tetrahedra to a cube, the others one cube each.
+
+A box with more than that at the level asked for is not spanned: the entity is filed at its position (and at its box's
+centre where the memory-efficient path filed it there), and a warning is logged. A node split does not move an entity
+down to a level where its box has more than the limit; the entity stays in the cells it has, is found by its box like
+the other, and the warning is logged.
+
+The queries that find a box over the limit far from the cells that hold it are `entitiesInRegion`,
+`findCollisionsInRegion`, `findCollisions`, `findAllCollisions`, `planeIntersectAll`, `rayIntersectAll`,
+`frustumCullVisible(frustum, cameraPosition)` and `frustumCullIntersecting`. `bounding(volume)` answers with cells,
 `frustumCullVisible(frustum)` tests each entity's position and not its box, and `kNearestNeighbors` measures to the
 position, as they do for every entity.
 
@@ -230,7 +235,7 @@ lookup at a coarser level. `ForestEntityManager.updatePosition` therefore files 
 entity of one node goes down through every split node around the new position, whatever level it was held at before,
 into the cell a node subdivision picks. The copies a split, merge or removal makes, and `ForestLoadBalancer`'s
 migration, do the same for an entity its source reaches from its root; one the source did not reach (inserted at a fixed
-level with nothing split above it) keeps its level.
+level with nothing split above it) keeps the level it is held at, whatever level it was spanned at.
 
 #### A spanned entity and the level it was spanned at
 
@@ -241,7 +246,7 @@ forest update, split, merge or removal, and `ForestLoadBalancer`'s migration, ca
 not split that deep around the entity holds it coarser, in the root node when the tree is not split at all. When a node
 that holds it splits, whether by an insert, a deferred subdivision or a balancer, the entity moves down into the
 children its box meets and the child of its position, and on down while the children are split, as far as the level
-recorded. This holds under every spanning policy: a box below the policy's threshold at the coarser level stays
+recorded and the limit above allow. This holds under every spanning policy: a box below the policy's threshold at the coarser level stays
 spanned.
 
 Filing the entity again changes `getEntitySpanCount`, `getEntityLocations` and `nodeCount`, and the index's change

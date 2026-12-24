@@ -1859,15 +1859,17 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * Insert at {@code level} an entity held at that level elsewhere. One that was spanned there, given its box, stays
-     * spanned here, whatever the spanning policy would make of the box.
+     * Insert at {@code level} an entity held at that level elsewhere. One that was spanned, given its box, stays spanned
+     * here, whatever the spanning policy would make of the box: over the cells of {@code level}, recorded as spanned at
+     * {@code spannedAt}.
      *
-     * @param spanned the box of an entity that was spanned at {@code level}, or null for one that was not
+     * @param spanned the box of an entity that was spanned, or null for one that was not
      */
-    public void insertAsHeld(ID entityId, Point3f position, byte level, Content content, EntityBounds spanned) {
+    public void insertAsHeld(ID entityId, Point3f position, byte level, byte spannedAt, Content content,
+                             EntityBounds spanned) {
         lock.writeLock().lock();
         try {
-            insertArriving(entityId, position, level, level, content, spanned);
+            insertArriving(entityId, position, level, spannedAt, content, spanned);
         } finally {
             lock.writeLock().unlock();
         }
@@ -2986,7 +2988,8 @@ implements SpatialIndex<Key, ID, Content>,
     /**
      * Move the spanning entities of a split node that were spanned at a deeper level into the children that hold them:
      * those their box meets, and the one that holds their position. A child that is split passes them on. One spanned at
-     * the node's own level or above stays. Called for a node that has been split, under the write lock.
+     * the node's own level or above stays, and so does one whose box is over the cap at the children's level. Called for
+     * a node that has been split, under the write lock.
      */
     protected void spanIntoChildren(Key key, byte level, SpatialNodeImpl<ID> node) {
         if (level >= maxDepth) {
@@ -3000,6 +3003,12 @@ implements SpatialIndex<Key, ID, Content>,
             var bounds = entityManager.getEntityBounds(entityId);
             var position = entityManager.getEntityPosition(entityId);
             if (bounds == null || position == null) {
+                continue;
+            }
+            if (exceedsSpanningCap(bounds, childLevel, cellsPerCube())) {
+                // It stays in the cells it has; the queries that go by boxes look at it directly
+                warnOverCap(entityId, bounds, childLevel);
+                entityManager.markAwayFromNodes(entityId);
                 continue;
             }
             var cells = new LinkedHashSet<Key>(childrenMeeting(key, level, bounds));
@@ -3149,15 +3158,12 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * Whether a box that reaches past the domain has more than {@link Constants#MAX_SPANNING_CELLS} cells of it to span
-     * at {@code level}, with {@code cellsPerCube} cells to the cube. A box wholly inside the domain is not limited.
+     * Whether the box has more than {@link Constants#MAX_SPANNING_CELLS} cells of the domain at {@code level}, with
+     * {@code cellsPerCube} cells to the cube. Computed from the box's corners: nothing is enumerated.
      */
     protected static boolean exceedsSpanningCap(EntityBounds bounds, byte level, int cellsPerCube) {
         var min = bounds.getMin();
         var max = bounds.getMax();
-        if (Constants.nearestPositionWithCell(min) == min && Constants.nearestPositionWithCell(max) == max) {
-            return false;
-        }
         var size = Constants.lengthAtLevel(level);
         double cells = cellsPerCube;
         cells *= Math.max(0, Constants.lastCell(max.x, size) - Constants.firstCell(min.x, size) + 1);
@@ -3166,14 +3172,22 @@ implements SpatialIndex<Key, ID, Content>,
         return cells > Constants.MAX_SPANNING_CELLS;
     }
 
+    /** The cells of this index in one cube of its grid. */
+    protected int cellsPerCube() {
+        return 1;
+    }
+
+    private void warnOverCap(ID entityId, EntityBounds bounds, byte level) {
+        log.warn("Entity {} is not spanned: its box {} to {} has more than {} cells at level {}", entityId,
+                 bounds.getMin(), bounds.getMax(), Constants.MAX_SPANNING_CELLS, level);
+    }
+
     /**
-     * File a box that {@link #exceedsSpanningCap} refuses to span in the node of the entity's position alone, as
-     * PyramidIndex does with a box past its cap. One already in a node is left there; the insert or update that asked
-     * then adds the cell of its position.
+     * File a box with more than {@link Constants#MAX_SPANNING_CELLS} cells in the node of the entity's position alone.
+     * One already in a node is left there; the insert or update that asked then adds the cell of its position.
      */
     protected void insertUnspanned(ID entityId, EntityBounds bounds, byte level) {
-        log.warn("Entity {} is not spanned: its box {} to {} reaches past the domain and has more than {} cells of it "
-                 + "at level {}", entityId, bounds.getMin(), bounds.getMax(), Constants.MAX_SPANNING_CELLS, level);
+        warnOverCap(entityId, bounds, level);
         var position = entityManager.getEntityPosition(entityId);
         if (position != null && entityManager.getEntityLocations(entityId).isEmpty()) {
             entityLifecycle.insertAtPosition(entityId, position, level);
