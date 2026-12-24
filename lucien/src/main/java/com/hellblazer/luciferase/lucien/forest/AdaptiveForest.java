@@ -55,7 +55,8 @@ import java.util.stream.Collectors;
  * Key features:
  * - Advanced entity density tracking and analysis
  * - Automatic tree subdivision when density thresholds are exceeded
- * - Tree merging when density falls below minimum thresholds
+ * - Tree merging when density falls below minimum thresholds: the children of a split merge only as a complete set,
+ *   back into the tree they were split from; two trees that are not children of a split may merge with each other
  * - Adaptive partitioning based on spatial distribution patterns
  * - Background adaptation with minimal impact on queries
  * 
@@ -185,8 +186,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         final float volume;
         /** Whether the bounds were given to the tree, rather than the default cube a tree without them gets. */
         final boolean declared;
-        /** Set for a tree merged from tetrahedra: its box holds space of other tetrahedra, so it is not split. */
-        final boolean neverSplit;
+        /** The children the split of this tree made, which merge back into it only all together; null unless split. */
+        volatile List<String> splitChildren;
         final AtomicInteger entityCount = new AtomicInteger(0);
         final AtomicReference<Float> density = new AtomicReference<>(0.0f);
         final ConcurrentHashMap<ID, Point3f> entityPositions = new ConcurrentHashMap<>();
@@ -196,7 +197,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             this.treeId = treeId;
             this.bounds = extent.box();
             this.volume = extent.volume();
-            this.neverSplit = extent.neverSplit();
             this.declared = declared;
             this.lastUpdateTime = clock.currentTimeMillis();
         }
@@ -212,11 +212,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         }
     }
 
-    /** The space density tracking gives a tree: its box, the volume it holds, and whether it may be split. */
-    private record Extent(EntityBounds box, float volume, boolean neverSplit) {
+    /** The space density tracking gives a tree: its box and the volume it holds. */
+    private record Extent(EntityBounds box, float volume) {
     }
 
-    /** What a merge of two trees makes of their space. */
+    /** What a merge of two roots makes of their space. */
     private record MergePlan(Extent extent, boolean cubeBounds) {
     }
 
@@ -444,7 +444,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                     var box = treeBounds.toAABB();
                     treeNode.expandGlobalBounds(box);
                     treeNode.setTreeBounds(treeBounds);
-                    extent = new Extent(box, treeBounds.volume(), false);
+                    extent = new Extent(box, treeBounds.volume());
                     declared = true;
                     log.debug("Tree {} initialized with metadata bounds: {}", treeId, box);
                 }
@@ -465,7 +465,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                     // Initialize bounds by expanding from empty
                     treeNode.expandGlobalBounds(box);
                 }
-                extent = new Extent(box, calculateVolume(box), false);
+                extent = new Extent(box, calculateVolume(box));
             }
 
             var region = new DensityRegion<ID>(treeId, extent, declared, clock());
@@ -651,6 +651,10 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 }
             }
             
+            if (adaptationConfig.enableAutoMerging) {
+                mergeSiblingSets();
+            }
+
             // Process low density trees for potential merging
             if (!lowDensityTrees.isEmpty()) {
                 considerMerging(lowDensityTrees);
@@ -724,10 +728,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         var kind = tree.getSpatialIndex().getClass();
         if (!COPYABLE_INDEXES.contains(kind)) {
             return prefix + "the forest cannot make child trees with an index of kind " + kind.getName();
-        }
-        var region = densityRegions.get(tree.getTreeId());
-        if (region != null && region.neverSplit) {
-            return prefix + "it was merged from tetrahedra, so its box holds space that other trees hold";
         }
         return tetSplitRefusal(tree.getTreeId(), tree.getTreeBounds());
     }
@@ -896,6 +896,10 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      */
     private void commitSplit(TreeNode<Key, ID, Content> parent, List<TreeNode<Key, ID, Content>> children,
                              ForestEvent.TreeSubdivided subdivided) {
+        var region = densityRegions.get(parent.getTreeId());
+        if (region != null) {
+            region.splitChildren = subdivided.childIds();
+        }
         handOver(parent, children);
         subdivisionCount.incrementAndGet();
 
@@ -971,6 +975,141 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         }
     }
     
+    /**
+     * Merge each complete set of children that is underused back into its parent. The deepest sets go first, so that
+     * one analysis can collapse a tree that was split more than once.
+     */
+    private void mergeSiblingSets() {
+        var parents = getAllTrees().stream()
+                                   .filter(TreeNode::isSubdivided)
+                                   .sorted(Comparator.<TreeNode<Key, ID, Content>>comparingInt(
+                                   TreeNode::getHierarchyLevel).reversed())
+                                   .toList();
+        for (var parent : parents) {
+            try {
+                var children = siblingSet(parent);
+                if (children != null && isUnderused(parent, children)) {
+                    mergeIntoParent(parent, children);
+                }
+            } catch (Throwable e) {
+                log.error("Adaptation failed in forest [{}]", forestId, e);
+            }
+        }
+    }
+
+    /**
+     * The children the split of {@code parent} made, if every one of them is still in the forest and is a leaf;
+     * otherwise null. A set that has lost a child is never complete again (tree ids are not reused), and a child that
+     * has split holds its entities in its own children until they have merged back.
+     */
+    private List<TreeNode<Key, ID, Content>> siblingSet(TreeNode<Key, ID, Content> parent) {
+        var region = densityRegions.get(parent.getTreeId());
+        var made = region == null ? null : region.splitChildren;
+        if (made == null) {
+            return null;
+        }
+        var children = new ArrayList<TreeNode<Key, ID, Content>>(made.size());
+        for (var childId : made) {
+            var child = getTree(childId);
+            if (child == null || child.isSubdivided()) {
+                return null;
+            }
+            children.add(child);
+        }
+        return children;
+    }
+
+    /**
+     * Whether the parent of this set would be underused: what the set holds is under the merge threshold and, over the
+     * parent's volume, under a tenth of the density threshold, as a single tree has to be to merge; and no more than
+     * half the split threshold, so that the parent is not split again by the next few insertions.
+     */
+    private boolean isUnderused(TreeNode<Key, ID, Content> parent, List<TreeNode<Key, ID, Content>> children) {
+        var region = densityRegions.get(parent.getTreeId());
+        var held = heldBy(parent) + children.stream().mapToInt(this::heldBy).sum();
+        return held < adaptationConfig.minEntitiesPerTree && held <= adaptationConfig.maxEntitiesPerTree / 2
+        && held / region.volume < adaptationConfig.densityThreshold * 0.1f;
+    }
+
+    /** The entities of a tree, whether or not all of them have been reported to density tracking. */
+    private int heldBy(TreeNode<Key, ID, Content> tree) {
+        var region = densityRegions.get(tree.getTreeId());
+        return Math.max(region == null ? 0 : region.entityCount.get(), tree.getSpatialIndex().entityCount());
+    }
+
+    /**
+     * Move every entity of the children into their parent, remove the children and make the parent a leaf again. A
+     * failure before every entity has been copied leaves the children as they were and the parent split.
+     */
+    private void mergeIntoParent(TreeNode<Key, ID, Content> parent, List<TreeNode<Key, ID, Content>> children) {
+        var parentId = parent.getTreeId();
+        var childIds = children.stream().map(TreeNode::getTreeId).toList();
+        // A move DSOC has deferred is not yet in the index: the parent is filled from the indexes
+        children.forEach(child -> child.getSpatialIndex().applyDeferredMoves());
+
+        var seen = new HashSet<>(parent.getSpatialIndex().getEntitiesWithPositions().keySet());
+        for (var child : children) {
+            for (var entityId : child.getSpatialIndex().getEntitiesWithPositions().keySet()) {
+                if (!seen.add(entityId)) {
+                    if (reportedMergeRefusals.add(Set.copyOf(childIds))) {
+                        log.error("The children of tree {} are not merged: two of the set hold entity {}", parentId,
+                                  entityId);
+                    }
+                    return;
+                }
+            }
+        }
+        log.info("Merging the {} children of tree {} back into it", children.size(), parentId);
+
+        var arrived = new ArrayList<ID>();
+        ForestEvent.TreesMerged merged = null;
+        try {
+            for (var child : children) {
+                var index = child.getSpatialIndex();
+                index.getEntitiesWithPositions().forEach((entityId, position) -> {
+                    arrived.add(entityId);
+                    copyEntity(index, entityId, position, parent);
+                });
+            }
+            merged = new ForestEvent.TreesMerged(clock().currentTimeMillis(), forestId, childIds, parentId);
+        } finally {
+            if (merged == null) {
+                takeBack(parent, arrived);
+            }
+        }
+
+        // The merge is committed: from here it is not undone, whatever fails
+        childIds.forEach(parent::removeChildTreeId);
+        parent.clearSubdivided();
+        densityRegions.get(parentId).splitChildren = null;
+        for (var child : children) {
+            for (var entityId : child.getSpatialIndex().getEntitiesWithPositions().keySet()) {
+                release(child, entityId, parentId);
+            }
+        }
+        mergeCount.incrementAndGet();
+
+        try {
+            emitEvent(merged);
+        } finally {
+            childIds.forEach(this::removeTreeInternal);
+            triggerGhostUpdatesAfterRepartitioning(parent.getSpatialIndex());
+        }
+    }
+
+    /** Take out of a split parent what a merge that did not finish had copied into it. */
+    private void takeBack(TreeNode<Key, ID, Content> parent, List<ID> arrived) {
+        for (var entityId : arrived) {
+            try {
+                parent.getSpatialIndex().removeEntity(entityId);
+            } catch (Throwable e) {
+                log.warn("A listener failed while entity {} of a failed merge was removed from tree {}", entityId,
+                         parent.getTreeId(), e);
+            }
+            trackEntityRemoval(parent.getTreeId(), entityId);
+        }
+    }
+
     /**
      * Establish bidirectional hierarchy links between parent and children.
      * Sets parent→children and child→parent relationships, propagates hierarchy level.
@@ -1535,7 +1674,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             
             var tree1Id = lowDensityTrees.get(i);
             var tree1 = getTree(tree1Id);
-            if (tree1 == null) continue;
+            // A child of a split merges with its whole set or not at all
+            if (tree1 == null || tree1.getParentTreeId() != null) continue;
             
             // Find a suitable merge partner
             for (int j = i + 1; j < lowDensityTrees.size(); j++) {
@@ -1545,7 +1685,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 
                 var tree2Id = lowDensityTrees.get(j);
                 var tree2 = getTree(tree2Id);
-                if (tree2 == null) continue;
+                if (tree2 == null || tree2.getParentTreeId() != null) continue;
                 
                 // Check if trees are adjacent or overlapping
                 if (areTreesAdjacent(tree1, tree2)) {
@@ -1812,20 +1952,21 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
 
     /**
-     * What a merge of the two trees makes of their space, or null if their space cannot be merged. This is the whole
-     * rule for the bounds of a merged tree:
+     * What a merge of two trees that are not children of a split makes of their space, or null if they cannot be
+     * merged. The children of a split merge only as a set ({@link #mergeSiblingSets}); this is the one pairwise merge:
      * <ul>
-     * <li>The box around tetrahedra holds space of other tetrahedra. A tree merged from a tetrahedron, or from a tree
-     * that was, gets no tree bounds, and is never split.</li>
-     * <li>Otherwise the merged tree has the box around the two. They are not merged if that box holds space of a third
-     * tree that neither of the two holds, since the leaves of the forest would then overlap.</li>
+     * <li>Neither tree is a child of a split, and neither is a tetrahedron: the box around a tetrahedron holds space of
+     * other tetrahedra.</li>
+     * <li>The merged tree has the box around the two. They are not merged if that box holds space of a third tree that
+     * neither of the two holds, since the leaves of the forest would then overlap.</li>
      * <li>The box becomes the merged tree's bounds only if both trees had {@link CubicBounds}.</li>
      * </ul>
      */
     private MergePlan planMerge(TreeNode<Key, ID, Content> tree1, TreeNode<Key, ID, Content> tree2) {
         var first = densityRegions.get(tree1.getTreeId());
         var second = densityRegions.get(tree2.getTreeId());
-        if (first == null || second == null) {
+        if (first == null || second == null || tree1.getParentTreeId() != null || tree2.getParentTreeId() != null
+        || tree1.getTreeBounds() instanceof TetrahedralBounds || tree2.getTreeBounds() instanceof TetrahedralBounds) {
             return null;
         }
         var box1 = boxOf(tree1, first);
@@ -1835,18 +1976,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                     Math.min(box1.getMinZ(), box2.getMinZ())),
         new Point3f(Math.max(box1.getMaxX(), box2.getMaxX()), Math.max(box1.getMaxY(), box2.getMaxY()),
                     Math.max(box1.getMaxZ(), box2.getMaxZ())));
-        if (isTetrahedral(tree1, first) || isTetrahedral(tree2, second)) {
-            return new MergePlan(new Extent(box, first.volume + second.volume, true), false);
-        }
         if (holdsSpaceOfAnotherTree(box, tree1, box1, tree2, box2)) {
             return null;
         }
         var cubes = tree1.getTreeBounds() instanceof CubicBounds && tree2.getTreeBounds() instanceof CubicBounds;
-        return new MergePlan(new Extent(box, calculateVolume(box), false), cubes);
-    }
-
-    private boolean isTetrahedral(TreeNode<Key, ID, Content> tree, DensityRegion<ID> region) {
-        return region.neverSplit || tree.getTreeBounds() instanceof TetrahedralBounds;
+        return new MergePlan(new Extent(box, calculateVolume(box)), cubes);
     }
 
     /** The box a tree holds: its cube, or the bounds it was given, or else what its entities have reached. */
@@ -1922,7 +2056,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
 
     /**
-     * Merge two trees into one
+     * Merge two trees that are not children of a split into one
      *
      * @return false if their space cannot be merged ({@link #planMerge}), or an entity could not be copied; either way
      *         both trees are as they were
@@ -1931,8 +2065,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     private boolean mergeTrees(TreeNode<Key, ID, Content> tree1, TreeNode<Key, ID, Content> tree2) {
         var plan = planMerge(tree1, tree2);
         if (plan == null) {
-            log.debug("Trees {} and {} are not merged: the box around them holds space of another tree",
-                      tree1.getTreeId(), tree2.getTreeId());
+            log.debug("Trees {} and {} are not merged: their space cannot be merged", tree1.getTreeId(),
+                      tree2.getTreeId());
             return false;
         }
         log.info("Merging trees {} and {}", tree1.getTreeId(), tree2.getTreeId());
@@ -1944,10 +2078,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         // Create new merged tree, with the kind of index the two have
         var mergedIndex = emptyIndexLike(tree1.getSpatialIndex());
 
-        // Two children of one split are replaced on their parent by the merged tree. Any other merged tree is a root
-        var parentId = tree1.getParentTreeId();
-        var parent = parentId != null && parentId.equals(tree2.getParentTreeId()) ? getTree(parentId) : null;
-
         // Use simple naming - the hash-based ID will ensure uniqueness
         var metadata = TreeMetadata.builder()
             .name("MergedTree")
@@ -1957,9 +2087,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             .property("mergeTime", clock().currentTimeMillis());
         if (plan.cubeBounds()) {
             metadata.property("initialBounds", new CubicBounds(plan.extent().box()));
-        }
-        if (parent != null) {
-            metadata.property("parentId", parentId);
         }
 
         var mergedId = addTreeInternal(mergedIndex, metadata.build(), plan.cubeBounds() ? null : plan.extent());
@@ -1986,11 +2113,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             }
         }
         // The merge is committed: from here it is not undone, whatever fails
-        if (parent != null) {
-            mergedTree.setParentTreeId(parentId);
-            mergedTree.setHierarchyLevel(parent.getHierarchyLevel() + 1);
-            parent.addChildTreeId(mergedId);
-        }
         for (var source : sources) {
             for (var entityId : source.getSpatialIndex().getEntitiesWithPositions().keySet()) {
                 release(source, entityId, mergedId);
@@ -2076,8 +2198,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * them creates is left for the next check, however many entities it holds.
      * <p>
      * A tree is not split, by any strategy, if its index is not an Octree, Tetree, SFCArrayIndex, PyramidIndex or Prism
-     * itself (a subclass of one included), since the forest cannot make child trees of another kind, or if it was
-     * merged from tetrahedra, since its box holds space other trees hold.
+     * itself (a subclass of one included), since the forest cannot make child trees of another kind.
      * <p>
      * With the TETRAHEDRAL strategy a cube is split into the six tetrahedra of types 0 to 5 at its own level, so it
      * must be a Tetree grid cell: its edge a power of two no larger than 2^20, and each coordinate of its anchor a

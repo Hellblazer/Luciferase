@@ -97,8 +97,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
     /**
      * The tree that takes an entity at {@code position} which is meant for {@code treeId}: that tree, unless it has been
-     * split. A split tree holds no entities, so below it the child whose bounds contain the position takes it. Failing
-     * that, a tree merged from some of the children whose box contains it, and failing that the nearest child.
+     * split. A split tree holds no entities, so below it the child whose bounds contain the position takes it, and
+     * failing that the nearest child.
      */
     String leafFor(String treeId, Point3f position) {
         var tree = treeMap.get(treeId);
@@ -117,9 +117,6 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
                 }
                 var box = bounds != null ? bounds.toAABB() : child.getGlobalBounds();
                 var distance = box == null ? Float.MAX_VALUE : distanceSquared(box, position);
-                if (bounds == null && distance == 0) {
-                    distance = -1;
-                }
                 if (best == null || distance < nearest) {
                     best = child;
                     nearest = distance;

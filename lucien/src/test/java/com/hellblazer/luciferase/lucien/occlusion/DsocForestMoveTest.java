@@ -67,6 +67,50 @@ class DsocForestMoveTest {
         }
     }
 
+    /** The same when the move is deferred in a child, and the child's set then merges back into its parent. */
+    @Test
+    void aSetMergeKeepsADeferredMove() throws Exception {
+        var ids = new SequentialLongIDGenerator();
+        var config = AdaptiveForest.AdaptationConfig.builder()
+                                                    .subdivisionStrategy(
+                                                    AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT)
+                                                    .maxEntitiesPerTree(1000)
+                                                    .minEntitiesPerTree(500)
+                                                    .enableAutoSubdivision(false)
+                                                    .enableAutoMerging(true)
+                                                    .build();
+        var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig(), config, ids,
+                                                                        "dsoc-set");
+        try {
+            var rootId = forest.addTree(new Octree<>(ids), TreeMetadata.builder()
+                                                                       .name("scene")
+                                                                       .treeType(TreeMetadata.TreeType.OCTREE)
+                                                                       .property("initialBounds", new CubicBounds(
+                                                                       new EntityBounds(new Point3f(0, 0, 0),
+                                                                                        new Point3f(1000, 1000,
+                                                                                                    1000))))
+                                                                       .build());
+            // Counted but never inserted, to have the tree split
+            var counted = java.util.stream.IntStream.range(0, 1501).mapToObj(i -> ids.generateID()).toList();
+            counted.forEach(id -> forest.trackEntityInsertion(rootId, id, new Point3f(1, 1, 1)));
+            ForestTestUtil.adapt(forest);
+            counted.forEach(id -> forest.trackEntityRemoval(rootId, id));
+            var child = forest.getTree(forest.getTree(rootId).getChildTreeIds().get(0)).getSpatialIndex();
+            var setup = new DsocDeferredMoveTest.Setup(
+            new DsocOcclusionScene.Kind("child", () -> child, 1000f, (byte) 14), true);
+            var destination = deferAMove(setup);
+
+            var analyse = AdaptiveForest.class.getDeclaredMethod("performDensityAnalysis");
+            analyse.setAccessible(true);
+            analyse.invoke(forest);
+
+            assertEquals(1, forest.getTreeCount(), "merged");
+            assertEquals(destination, forest.getTree(rootId).getSpatialIndex().getEntityPosition(setup.e));
+        } finally {
+            forest.shutdown();
+        }
+    }
+
     private static Point3f deferAMove(DsocDeferredMoveTest.Setup setup) throws Exception {
         setup.hideWithTbv();
         setup.defer(setup.farSpot);

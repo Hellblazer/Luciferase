@@ -166,36 +166,12 @@ class AdaptiveForestMergeTest {
         assertNotNull(forest.getTree(other));
     }
 
-    @Test
-    void theMergedChildrenOfASplitAreReplacedOnTheirParent() {
-        AdaptiveForest<MortonKey, LongEntityID, String> forest = merging(10, 100);
-        var parent = root(forest, new Octree<>(idGenerator), "parent", 0, 1000);
-        for (int i = 0; i < 16; i++) {
-            insert(forest, parent, new Point3f((i % 2 == 0 ? 100 : 600) + i, 100, 100));
-        }
-        adapt(forest);
-        assertEquals(2, forest.getTree(parent).getChildTreeIds().size());
-
-        forest.performDensityAnalysis();
-
-        var merged = forest.getAllTrees()
-                           .stream()
-                           .filter(tree -> !tree.getTreeId().equals(parent))
-                           .toList();
-        assertEquals(1, merged.size(), "the two children merged");
-        var child = merged.get(0);
-        assertEquals(List.of(child.getTreeId()), forest.getTree(parent).getChildTreeIds());
-        assertEquals(parent, child.getParentTreeId());
-        assertEquals(1, child.getHierarchyLevel());
-        assertTrue(forest.getTree(parent).isSubdivided());
-    }
-
     /**
-     * Two split roots side by side, each with a crowded child and a quiet one, the quiet ones touching. Their merge
-     * belongs to neither parent. When the other child of the first root merges with it too, that root has no child.
+     * Two split roots side by side, each with a crowded child and a quiet one, the quiet ones touching. The quiet ones
+     * have different parents, so they are not merged; when the first root's set is underused it merges back into it.
      */
     @Test
-    void mergedChildrenOfDifferentParentsLeaveBoth() {
+    void childrenOfDifferentParentsAreNotMerged() {
         AdaptiveForest<MortonKey, LongEntityID, String> forest = merging(10, 5);
         var first = root(forest, new Octree<>(idGenerator), "first", 0, 1000);
         var second = root(forest, new Octree<>(idGenerator), "second", 1000, 2000);
@@ -208,35 +184,27 @@ class AdaptiveForestMergeTest {
             insert(forest, second, new Point3f(1100 + i, 1100, 1100));
         }
         adapt(forest);
-        var crowdedFirst = childWith(forest, first, 14);
-        var crowdedSecond = childWith(forest, second, 14);
+        var firstChildren = List.copyOf(forest.getTree(first).getChildTreeIds());
+        var secondChildren = List.copyOf(forest.getTree(second).getChildTreeIds());
 
         forest.performDensityAnalysis();
 
-        assertEquals(List.of(crowdedFirst), forest.getTree(first).getChildTreeIds());
-        assertEquals(List.of(crowdedSecond), forest.getTree(second).getChildTreeIds());
-        var merged = forest.getAllTrees()
-                           .stream()
-                           .filter(tree -> !List.of(first, second, crowdedFirst, crowdedSecond)
-                                                .contains(tree.getTreeId()))
-                           .toList();
-        assertEquals(1, merged.size());
-        assertNull(merged.get(0).getParentTreeId());
-        assertEquals(0, merged.get(0).getHierarchyLevel());
+        assertEquals(0, forest.getMergeCount());
+        assertEquals(6, forest.getTreeCount());
 
-        var tree = forest.getTree(crowdedFirst);
-        tree.getSpatialIndex().entitiesInRegion(new com.hellblazer.luciferase.lucien.Spatial.Cube(0, 0, 0, 1000))
-            .stream()
-            .limit(12)
-            .forEach(id -> {
-                tree.getSpatialIndex().removeEntity(id);
-                forest.trackEntityRemoval(crowdedFirst, id);
-            });
+        var crowded = childWith(forest, first, 14);
+        var tree = forest.getTree(crowded);
+        tree.getSpatialIndex().getEntitiesWithPositions().keySet().stream().limit(12).toList().forEach(id -> {
+            tree.getSpatialIndex().removeEntity(id);
+            forest.trackEntityRemoval(crowded, id);
+        });
         forest.performDensityAnalysis();
 
-        assertNull(forest.getTree(crowdedFirst), "merged");
-        assertTrue(forest.getTree(first).getChildTreeIds().isEmpty());
-        assertFalse(forest.getTree(first).isSubdivided(), "a tree with no children is a leaf");
+        assertEquals(1, forest.getMergeCount());
+        firstChildren.forEach(id -> assertNull(forest.getTree(id), "merged"));
+        assertFalse(forest.getTree(first).isSubdivided());
+        assertEquals(4, forest.getTree(first).getSpatialIndex().entityCount());
+        assertEquals(secondChildren, forest.getTree(second).getChildTreeIds());
     }
 
     @Test

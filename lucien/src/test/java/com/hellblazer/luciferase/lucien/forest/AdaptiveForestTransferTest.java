@@ -227,6 +227,62 @@ class AdaptiveForestTransferTest {
         assertBoundsAndShape(id, forest.getAllTrees());
     }
 
+    @Test
+    void aSetMergeKeepsEveryEntity() {
+        create(SubdivisionStrategy.OCTANT, 40, 30);
+        var rootId = root("root", 0, 1024);
+        populate(rootId, 0);
+        var fillers = fillers(rootId);
+        adapt(forest);
+        assertEquals(8, children(rootId).size(), "split");
+        take(fillers);
+
+        forest.performDensityAnalysis();
+
+        assertEquals(1, forest.getTreeCount(), "merged");
+        assertHeldOnce(List.of(forest.getTree(rootId)));
+    }
+
+    @Test
+    void aSetMergeKeepsBoundsLevelAndShape() {
+        create(SubdivisionStrategy.OCTANT, 40, 30);
+        var rootId = spanningRoot("root", 0, 1024);
+        var before = shaped(rootId, 0);
+        before.putAll(shaped(rootId, 512));
+        var fillers = fillers(rootId);
+        adapt(forest);
+        assertEquals(8, children(rootId).size(), "split");
+        take(fillers);
+
+        forest.performDensityAnalysis();
+
+        assertEquals(1, forest.getTreeCount(), "merged");
+        assertShapesKept(before, List.of(forest.getTree(rootId)));
+    }
+
+    /** Enough entities for a check to split the tree at a threshold of 40. */
+    private List<LongEntityID> fillers(String treeId) {
+        var fillers = new ArrayList<LongEntityID>();
+        for (int i = 0; i < 61; i++) {
+            var at = new Point3f(600 + i, 700, 800);
+            var id = idGenerator.generateID();
+            forest.getTree(treeId).getSpatialIndex().insert(id, at, (byte) 10, "filler");
+            forest.trackEntityInsertion(treeId, id, at);
+            fillers.add(id);
+        }
+        return fillers;
+    }
+
+    private void take(List<LongEntityID> fillers) {
+        for (var tree : forest.getAllTrees()) {
+            for (var id : fillers) {
+                if (tree.getSpatialIndex().removeEntity(id)) {
+                    forest.trackEntityRemoval(tree.getTreeId(), id);
+                }
+            }
+        }
+    }
+
     private LongEntityID shapedThenBounded(String treeId) {
         var at = new Point3f(100, 100, 100);
         var id = direct(treeId, at, null, true);

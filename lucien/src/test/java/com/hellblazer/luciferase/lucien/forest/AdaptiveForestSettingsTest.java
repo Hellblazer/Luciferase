@@ -17,6 +17,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
+import java.util.HashSet;
 import java.util.List;
 
 import static com.hellblazer.luciferase.lucien.forest.AdaptiveForest.AdaptationConfig.SubdivisionStrategy;
@@ -166,10 +167,20 @@ class AdaptiveForestSettingsTest {
         fillAndSplit(rootId);
         children(rootId).forEach(child -> assertSame(clock, index(child).getClock()));
 
+        var left = new Octree<LongEntityID, String>(idGenerator);
+        var right = new Octree<LongEntityID, String>(idGenerator);
+        left.setClock(clock);
+        right.setClock(clock);
+        var sources = List.of(root("left", left, 1024, 1536), root("right", right, 1536, 2048));
+
         forest.performDensityAnalysis();
-        var merged = forest.getAllTrees().stream().filter(tree -> !tree.getTreeId().equals(rootId)).toList();
-        assertTrue(merged.size() < 8, "some of the children merged");
-        merged.forEach(tree -> assertSame(clock, index(tree.getTreeId()).getClock()));
+
+        var before = new HashSet<>(children(rootId));
+        before.add(rootId);
+        var merged = forest.getAllTrees().stream().filter(tree -> !before.contains(tree.getTreeId())).toList();
+        assertEquals(1, merged.size(), "the two roots merged");
+        sources.forEach(treeId -> assertNull(forest.getTree(treeId)));
+        assertSame(clock, index(merged.get(0).getTreeId()).getClock());
     }
 
     private void create(SubdivisionStrategy strategy, int max, int min) {

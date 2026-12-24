@@ -58,7 +58,7 @@ received the entity. Lookups: `getEntityLocation`, `getEntityPosition`, `getEnti
 
 ## Adaptive forest
 
-`AdaptiveForest` subdivides a tree when it grows past a threshold, and merges trees that become small. It decides from per-tree density counts that are updated only by `trackEntityInsertion`, `trackEntityRemoval` and `trackEntityMovement`. Nothing in the main code calls those for entities added through a `ForestEntityManager`, so a caller that wants adaptation has to call them itself. The thresholds are
+`AdaptiveForest` subdivides a tree when it grows past a threshold, and merges trees that become small (below). It decides from per-tree density counts that are updated only by `trackEntityInsertion`, `trackEntityRemoval` and `trackEntityMovement`. Nothing in the main code calls those for entities added through a `ForestEntityManager`, so a caller that wants adaptation has to call them itself. The thresholds are
 set on an `AdaptiveForest.AdaptationConfig`, which has a `builder()`:
 
 ```java
@@ -92,7 +92,7 @@ from one thread is exposed too while automatic subdivision or merging is on.
 whose bounds contain the position, or failing that the nearest. When a tree is removed, the manager forgets the entities
 it still had in it.
 
-A child or merged tree gets an index of the source's kind (`Octree`, `Tetree`, `SFCArrayIndex`, `PyramidIndex` or
+A child tree, or the new tree of a pairwise merge, gets an index of the source's kind (`Octree`, `Tetree`, `SFCArrayIndex`, `PyramidIndex` or
 `Prism`; the tetrahedra of a cube are `Tetree`s) with these settings of the source:
 
 - node capacity, maximum depth and spanning policy
@@ -108,14 +108,23 @@ owners (bound to a channel, a tree ID and keys of the source), change listeners,
 camera, frames and statistics of DSOC.
 
 A tree whose index is not one of those classes itself, a subclass included, is not split, by any strategy:
-`checkAndAdapt()` throws, and the background checks log it once. Two trees are merged only when their indexes are of one
+`checkAndAdapt()` throws, and the background checks log it once. Two trees are merged pairwise only when their indexes
+are of one
 kind, agree on the settings above other than the clock (and, for `Prism`, on world size) and hold no entity ID in
 common; any other pair is left alone and logged once. A balancing strategy of a class outside this project agrees only
-with one that `equals` it. Two children of one split are replaced on their parent by the merged tree.
+with one that `equals` it.
 
-A merge of boxes takes the box around the two, and keeps it as the merged tree's `CubicBounds` when both trees had
-`CubicBounds`. The two are not merged when that box holds space of a third tree that neither covers, as for two diagonal
-octants. A tree merged from tetrahedra has no tree bounds and is never split.
+The children of a split merge only as a complete set, back into the tree they were split from, which keeps its ID,
+index, bounds and settings and is a leaf again. The set merges when every child the split made is still there and is a
+leaf, and the entities it holds, N, are under `minEntitiesPerTree`, at most `maxEntitiesPerTree / 2`, and under a tenth
+of `densityThreshold` per unit of the parent's volume. Listeners get one `TreesMerged` event that names the parent as
+`mergedId` and the whole set as `sourceIds`. A merge that fails leaves the children as they were and the parent split.
+
+Trees that are not children of a split can merge two at a time, and this is the only pairwise merge. The new tree takes
+the box around the two, and keeps it as its `CubicBounds` when both trees had `CubicBounds`. The two are not merged when
+that box holds space of a third tree that neither covers, as for two diagonal octants, or when either has
+`TetrahedralBounds`. Merging runs in the periodic density analysis. See
+[TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md#merging).
 
 Runtime controls: `setAdaptationEnabled(boolean)`, `checkAndAdapt()`, `whenAdaptationQuiescent()`,
 `getSubdivisionCount()`, `getMergeCount()`, `getAdaptationStatistics()`, `getLeaves()`, `getTreesAtLevel(int)`,
