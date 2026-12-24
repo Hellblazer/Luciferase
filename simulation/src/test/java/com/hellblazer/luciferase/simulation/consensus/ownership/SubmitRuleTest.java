@@ -392,9 +392,9 @@ class SubmitRuleTest {
         var batch = world.a().outbox.undecided().getFirst().id();
         world.decide(world.only(A));
         var height = world.log.height();
-        var status = world.a().maps.apply(world.log.block(height), height).status();
+        var result = world.a().maps.apply(world.log.block(height), height);
         assertThrows(IllegalStateException.class, () -> world.a().tick());
-        world.a().outbox = world.a().outbox.report(batch, status);
+        world.a().outbox = world.a().outbox.report(batch, result);
         assertTrue(world.a().outbox.undecided().isEmpty());
         world.a().tick();
     }
@@ -407,8 +407,8 @@ class SubmitRuleTest {
         var opening = new Batch(Batch.FORMAT, new BatchId(P, 909, 0), true, List.of(), null, 0, List.of(), List.of(),
                                 0);
         var refused = assertThrows(IllegalStateException.class, () -> decideOnTheLiveMaps(world, () -> {
-            var status = world.a().maps.apply(opening, world.log.height() + 1).status();
-            world.a().outbox = world.a().outbox.report(opening.id(), status);
+            var result = world.a().maps.apply(opening, world.log.height() + 1);
+            world.a().outbox = world.a().outbox.report(opening.id(), result);
         }));
         assertTrue(refused.getMessage().contains("while the node was deciding"), refused::getMessage);
     }
@@ -426,11 +426,11 @@ class SubmitRuleTest {
         var mine = world.only(A);
         var theirs = world.only(B);
         var height = world.log.decideTogether(List.of(theirs, mine));
-        var first = world.a().maps.apply(theirs.batch, height).status();
+        var first = world.a().maps.apply(theirs.batch, height);
         world.a().outbox = world.a().outbox.report(theirs.batch.id(), first);
         var refused = assertThrows(IllegalStateException.class, () -> decideOnTheLiveMaps(world, () -> {
-            var status = world.a().maps.apply(mine.batch, height).status();
-            world.a().outbox = world.a().outbox.report(mine.batch.id(), status);
+            var result = world.a().maps.apply(mine.batch, height);
+            world.a().outbox = world.a().outbox.report(mine.batch.id(), result);
         }));
         assertTrue(refused.getMessage().contains("while the node was deciding"), refused::getMessage);
     }
@@ -479,6 +479,25 @@ class SubmitRuleTest {
         }
     }
 
+    /**
+     * A held item whose entry has not changed, and that is not the node's to propose: here the entity is B's, and A
+     * holds neither. The reports and a restore give up only what has changed, so this is the decision's to give up.
+     */
+    @Test
+    void aHeldItemThatIsNotTheNodesIsGivenUpAndCounted() {
+        var world = World.open();
+        world.moveToB("e");
+        world.moveToB("f");
+        var a = world.a();
+        var move = new Move("e", 1, A, C, BUBBLE_C, TestNode.state(1), null);
+        a.outbox = new Outbox(a.outbox.run(), a.outbox.nextSequence(), a.outbox.reports(), a.outbox.undecided(),
+                              List.of(move), List.of(new Removal("f", 1)));
+        var decision = a.tick();
+        assertNull(decision.newBatch());
+        assertTrue(decision.outbox().heldMoves().isEmpty() && decision.outbox().heldRemovals().isEmpty());
+        assertEquals(2, decision.refusals().overtaken());
+    }
+
     /** A report queued before a restore and passed after it counts against the new maps, which did not apply it. */
     @Test
     void aReportPassedAfterTheRestoreItWasQueuedBeforeMakesDecisionsThrowUntilAnotherRestore() {
@@ -488,7 +507,7 @@ class SubmitRuleTest {
         var checkpoint = a.maps.checkpoint();
         a.restartFrom(checkpoint, a.log.height());
         a.tick();
-        a.outbox = a.outbox.report(queued, ApplyResult.Status.APPLIED);
+        a.outbox = a.outbox.report(queued, ApplyResult.ignored(ApplyResult.Status.APPLIED));
         assertThrows(IllegalStateException.class, a::tick);
         // Later blocks count on both sides, so the difference stays.
         world.b().create("f", cell(2));

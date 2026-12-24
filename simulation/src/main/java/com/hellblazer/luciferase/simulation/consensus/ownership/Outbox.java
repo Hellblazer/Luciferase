@@ -6,14 +6,28 @@ package com.hellblazer.luciferase.simulation.consensus.ownership;
 import com.hellblazer.delos.cryptography.Digest;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * What a node has submitted or still has to submit. It is the node's own and is lost when the node stops; the two maps
  * are the log's. Immutable: {@link SubmitRule} returns the next one. Two are equal when their parts are.
+ * <p>
+ * A move or removal is taken up for one entity as the map then has it. An identifier may be used again once its
+ * tombstone is dropped, and the next entity of it can have the same version and owner, so an item names what it was
+ * taken up for only for as long as the map's entry for the identifier stands. The outbox is told when an entry changes:
+ * by the effects of each applied batch ({@link #report}) and, where a checkpoint delivers none, by the maps before and
+ * after it ({@link #restored}). From then on the item is overtaken. One that is held is given up at once. One in an
+ * undecided batch is marked: the batch is still submitted until it is decided, but the item is not taken out of it to
+ * be proposed again if its run closes, and no withdrawal is made for it. {@link SubmitRule} counts what is given up in
+ * {@link SubmitRule.Refusals#overtaken}.
  * <p>
  * A class rather than a record, for the index of {@link #freezes}: a node asks it of every entity, every tick.
  */
@@ -23,12 +37,18 @@ public final class Outbox {
     private record Waiting(long version, BatchId batch) {
     }
 
+    /** The move or removal of an entity in an undecided batch, whose entry in the map has changed since. */
+    private record Overtaken(BatchId batch, String entityId) {
+    }
+
     private final long                       run;
     private final long                       nextSequence;
     private final long                       reports;
     private final List<Batch>                undecided;
     private final List<Move>                 heldMoves;
     private final List<Removal>              heldRemovals;
+    private final Set<Overtaken>             overtaken;
+    private final int                        givenUp;
     private final Map<String, List<Waiting>> waiting;
 
     /**
@@ -44,12 +64,19 @@ public final class Outbox {
      */
     public Outbox(long run, long nextSequence, long reports, List<Batch> undecided, List<Move> heldMoves,
                   List<Removal> heldRemovals) {
+        this(run, nextSequence, reports, undecided, heldMoves, heldRemovals, Set.of(), 0);
+    }
+
+    private Outbox(long run, long nextSequence, long reports, List<Batch> undecided, List<Move> heldMoves,
+                   List<Removal> heldRemovals, Set<Overtaken> overtaken, int givenUp) {
         this.run = run;
         this.nextSequence = nextSequence;
         this.reports = reports;
         this.undecided = List.copyOf(undecided);
         this.heldMoves = List.copyOf(heldMoves);
         this.heldRemovals = List.copyOf(heldRemovals);
+        this.overtaken = Collections.unmodifiableSet(overtaken);
+        this.givenUp = givenUp;
         this.waiting = new HashMap<>();
         for (var batch : this.undecided) {
             batch.moves().forEach(m -> waits(m.entityId(), m.version(), batch.id()));
@@ -71,6 +98,8 @@ public final class Outbox {
         this.undecided = from.undecided;
         this.heldMoves = from.heldMoves;
         this.heldRemovals = from.heldRemovals;
+        this.overtaken = from.overtaken;
+        this.givenUp = from.givenUp;
         this.waiting = from.waiting;
     }
 
@@ -89,7 +118,7 @@ public final class Outbox {
     }
 
     /**
-     * This outbox after the node applied a batch to its maps: {@code id} is the batch and {@code status} what
+     * This outbox after the node applied a batch to its maps: {@code id} is the batch and {@code result} what
      * {@link OwnershipMaps#apply} answered for it. The node reports every batch it applies, its own or not and with or
      * without effect, and has reported them all when it asks {@link SubmitRule} again. A block holds any number of
      * batches, none included, so the reports are counted and no height is compared.
@@ -97,27 +126,95 @@ public final class Outbox {
      * A batch of the node's that took effect leaves the undecided batches. The map answers for its current run only,
      * so a run that a later block closes would otherwise leave the batch among the undecided, to be proposed again:
      * and an entity that has since been removed, and forgotten, would come back.
+     * <p>
+     * What waits for an entity that the batch moved or removed is overtaken: its entry has changed.
      */
-    public Outbox report(BatchId id, ApplyResult.Status status) {
-        if (status != ApplyResult.Status.APPLIED || undecided.stream().noneMatch(b -> b.id().equals(id))) {
-            return new Outbox(this, reports + 1);
+    public Outbox report(BatchId id, ApplyResult result) {
+        var rest = undecided;
+        if (result.status() == ApplyResult.Status.APPLIED && undecided.stream().anyMatch(b -> b.id().equals(id))) {
+            rest = undecided.stream().filter(b -> !b.id().equals(id)).toList();
         }
-        var rest = undecided.stream().filter(b -> !b.id().equals(id)).toList();
-        return new Outbox(run, nextSequence, reports + 1, rest, heldMoves, heldRemovals);
+        var changed = new HashSet<String>();
+        Stream.concat(result.moved().stream().map(m -> m.move().entityId()),
+                      result.removed().stream().map(ApplyResult.Removed::entityId))
+              .filter(waiting::containsKey)
+              .forEach(changed::add);
+        return after(rest, reports + 1, changed);
     }
 
     /**
-     * This outbox after the node's maps were replaced by a checkpoint's. {@code applications} is what
-     * {@link OwnershipMaps#applications} answers for the restored maps, before any batch is applied to them; the reports
-     * from here on are counted from it. A checkpoint does not say which batches of a closed run took effect; what they
-     * did is in the node's stores, which the node brings to what the restored maps hold ({@link SubmitRule}) and which
-     * {@link SubmitRule} asks before it proposes anything again.
+     * This outbox after the node's maps {@code before} were replaced by a checkpoint's, {@code after}. {@code before}
+     * has every batch applied that has been reported; {@code after} is the restored maps before any batch is applied to
+     * them, and the reports from here on are counted from its {@link OwnershipMaps#applications}. A checkpoint does not
+     * say which batches of a closed run took effect; what they did is in the node's stores, which the node brings to
+     * what the restored maps hold ({@link SubmitRule}) and which {@link SubmitRule} asks before it proposes anything
+     * again.
+     * <p>
+     * It delivers no effects either. What waits for an entity whose entry differs between the two maps, its tombstone
+     * included, is overtaken. That includes what the item's own batch did, if that took effect unseen. Two entities of
+     * one identifier that leave the same entry cannot be told apart.
      * <p>
      * Every report of a batch applied before the restore is passed before this call. One passed after it is counted
      * against the new maps, and {@link SubmitRule#decide} throws until another restore.
      */
-    public Outbox restored(long applications) {
-        return new Outbox(this, applications);
+    public Outbox restored(OwnershipMaps before, OwnershipMaps after) {
+        var was = before.ownership();
+        var now = after.ownership();
+        var changed = new HashSet<String>();
+        waiting.keySet()
+               .stream()
+               .filter(id -> !was.owned(id).equals(now.owned(id)) || !was.tombstone(id).equals(now.tombstone(id)))
+               .forEach(changed::add);
+        return after(undecided, after.applications(), changed);
+    }
+
+    /**
+     * This outbox with the undecided batches {@code rest} and {@code reportsNow} reports, after the entries of the
+     * entities {@code changed} have changed.
+     */
+    private Outbox after(List<Batch> rest, long reportsNow, Set<String> changed) {
+        if (changed.isEmpty() && rest == undecided) {
+            return new Outbox(this, reportsNow);
+        }
+        var moves = heldMoves.stream().filter(m -> !changed.contains(m.entityId())).toList();
+        var removals = heldRemovals.stream().filter(r -> !changed.contains(r.entityId())).toList();
+        int dropped = heldMoves.size() - moves.size() + heldRemovals.size() - removals.size();
+        return new Outbox(run, nextSequence, reportsNow, rest, moves, removals, marks(rest, changed),
+                          givenUp + dropped);
+    }
+
+    /**
+     * The items of {@code batches} that are marked, and those of the entities {@code changed}. The set keeps the order
+     * of the batches, so that equal outboxes print alike.
+     */
+    private Set<Overtaken> marks(List<Batch> batches, Set<String> changed) {
+        var marks = new LinkedHashSet<Overtaken>();
+        for (var batch : batches) {
+            Stream.concat(batch.moves().stream().map(Move::entityId), batch.removals().stream().map(Removal::entityId))
+                  .filter(id -> changed.contains(id) || isOvertaken(batch.id(), id))
+                  .forEach(id -> marks.add(new Overtaken(batch.id(), id)));
+        }
+        return marks;
+    }
+
+    /**
+     * The outbox that {@link SubmitRule} remembers after a decision: the marks of the batches that are still undecided
+     * stay, and what was given up has been counted.
+     */
+    Outbox decided(long run, long nextSequence, long reports, List<Batch> undecided, List<Move> heldMoves,
+                   List<Removal> heldRemovals) {
+        return new Outbox(run, nextSequence, reports, undecided, heldMoves, heldRemovals, marks(undecided, Set.of()),
+                          0);
+    }
+
+    /** Whether the item of the entity in the undecided batch is overtaken. */
+    boolean isOvertaken(BatchId batch, String entityId) {
+        return !overtaken.isEmpty() && overtaken.contains(new Overtaken(batch, entityId));
+    }
+
+    /** How many held items have been given up since the last decision. */
+    int givenUp() {
+        return givenUp;
     }
 
     public long run() {
@@ -150,6 +247,9 @@ public final class Outbox {
      * <p>
      * A held removal or move is not yet in a batch. It freezes the entity all the same: the behaviour already asked
      * for the removal, and a closed run's entities stay frozen until they are proposed again.
+     * <p>
+     * An overtaken item in an undecided batch still counts: the batch is in flight, and the log goes by identifier,
+     * version and owner.
      */
     public boolean freezes(String entityId, long version, OwnershipMaps maps) {
         for (var item : waiting.getOrDefault(entityId, List.of())) {
@@ -164,17 +264,18 @@ public final class Outbox {
     public boolean equals(Object other) {
         return this == other || other instanceof Outbox o && run == o.run && nextSequence == o.nextSequence
                && reports == o.reports && undecided.equals(o.undecided) && heldMoves.equals(o.heldMoves)
-               && heldRemovals.equals(o.heldRemovals);
+               && heldRemovals.equals(o.heldRemovals) && overtaken.equals(o.overtaken) && givenUp == o.givenUp;
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(run, nextSequence, reports, undecided, heldMoves, heldRemovals);
+        return Objects.hash(run, nextSequence, reports, undecided, heldMoves, heldRemovals, overtaken, givenUp);
     }
 
     @Override
     public String toString() {
         return "Outbox[run=" + run + ", nextSequence=" + nextSequence + ", reports=" + reports + ", undecided="
-               + undecided + ", heldMoves=" + heldMoves + ", heldRemovals=" + heldRemovals + "]";
+               + undecided + ", heldMoves=" + heldMoves + ", heldRemovals=" + heldRemovals + ", overtaken="
+               + overtaken + ", givenUp=" + givenUp + "]";
     }
 }
