@@ -81,6 +81,11 @@ public final class EventChain {
         return stopped;
     }
 
+    /** Whether an event of the chain threw, after which none of it is posted. */
+    public boolean hasFailed() {
+        return failed;
+    }
+
     /**
      * Whether none is queued or running: the last event of the chain has run and the controller has counted it, or an
      * event threw, which the controller does not count, and its thread has ended.
