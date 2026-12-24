@@ -7,6 +7,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.AppenderBase;
@@ -35,8 +36,19 @@ final class LogWatch implements AutoCloseable {
         }
     };
 
+    private final Level previous;
+
     LogWatch(String loggerName) {
+        this(loggerName, null);
+    }
+
+    /** Watch the logger at this level until closed; {@code null} leaves its level as configured. */
+    LogWatch(String loggerName, Level level) {
         this.logger = (Logger) LoggerFactory.getLogger(loggerName);
+        this.previous = logger.getLevel();
+        if (level != null) {
+            logger.setLevel(level);
+        }
         appender.start();
         logger.addAppender(appender);
     }
@@ -50,5 +62,6 @@ final class LogWatch implements AutoCloseable {
     public void close() {
         logger.detachAppender(appender);
         appender.stop();
+        logger.setLevel(previous);
     }
 }
