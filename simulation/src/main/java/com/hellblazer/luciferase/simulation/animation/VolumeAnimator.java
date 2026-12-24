@@ -153,8 +153,8 @@ public class VolumeAnimator implements AutoCloseable {
      * Kairos controller binding for the calling thread.
      * <p>
      * The controller is stopped once no frame is queued on it or being evaluated, since Prime-Mover, stopped while it
-     * evaluates an event, throws on that event's thread ({@link EventChain}). This waits up to two seconds for that;
-     * after that, a thread of its own stops the controller when the frames have ended. Events of the caller's own on
+     * evaluates an event, throws on that event's thread ({@link EventChain}). This waits up to two seconds per
+     * pending run for that; after that, a thread of its own stops the controller when the frames have ended. Events of the caller's own on
      * this controller are not waited for.
      * <p>
      * <b>Precondition:</b> must be called on the same thread that called {@link #start()}.

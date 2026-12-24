@@ -592,8 +592,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      * nothing is recorded.
      * <p>
      * This method returns without waiting for the migration, which runs as one event on the coordinator's own
-     * controller, so migrations run one at a time, in the order accepted. Per-entity locking prevents concurrent
-     * migrations of the same entity (C1). An event that finds the entity's lock held, as it is while
+     * controller, so migrations run one at a time. Their order is not guaranteed. Per-entity locking prevents
+     * concurrent migrations of the same entity (C1). An event that finds the entity's lock held, as it is while
      * {@link #tryHold} has it, blocks that controller's event thread for up to
      * {@link MigrationConfig#maxLockRetries()} x {@link MigrationConfig#lockRetryIntervalNs()} (50 ms by default), and
      * every migration queued behind it waits too; if the lock is still held, the migration fails

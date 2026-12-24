@@ -103,7 +103,7 @@ public class ThreeProcessTopologyTest {
 
         // Phase 1: Wait for all nodes to be ready
         assertThat(waitForNodesReady(budget.left()))
-            .as("All 3 nodes should start and be ready within 20 seconds")
+            .as("All 3 nodes should start and be ready within the 90 s run budget")
             .isTrue();
         System.out.println("✓ All 3 nodes ready");
 

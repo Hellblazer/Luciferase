@@ -93,19 +93,19 @@ public class TwoProcessMigrationTest {
 
         // Phase 1: Wait for both nodes to be ready
         assertThat(waitForNodesReady(budget.left()))
-            .as("Both nodes should start and be ready within 15 seconds")
+            .as("Both nodes should start and be ready within the 90 s run budget")
             .isTrue();
         System.out.println("✓ Both nodes ready");
 
         // Phase 2: Wait for Node1 to spawn entities
         assertThat(pollForMarker(0, "ENTITIES_SPAWNED", budget.left()))
-            .as("Node 1 should spawn 20 entities within 10 seconds")
+            .as("Node 1 should spawn 20 entities within the 90 s run budget")
             .isTrue();
         System.out.println("✓ Entities spawned in Node 1");
 
         // Phase 3: Wait for first migration to Node2
         assertThat(pollForMarker(1, "ENTITY_ARRIVED", budget.left()))
-            .as("At least one entity should migrate from Node 1 to Node 2 within 30 seconds")
+            .as("At least one entity should migrate from Node 1 to Node 2 within the 90 s run budget")
             .isTrue();
         System.out.println("✓ Entity migration detected");
 
