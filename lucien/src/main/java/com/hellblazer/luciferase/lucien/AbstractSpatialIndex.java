@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.internal.SettingsComparison;
 import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.lucien.FineGrainedLockingStrategy.LockingConfig;
 import com.hellblazer.luciferase.lucien.balancing.DefaultBalancingStrategy;
@@ -418,6 +419,88 @@ implements SpatialIndex<Key, ID, Content>,
             throw new IllegalArgumentException("Tree builder config cannot be null");
         }
         this.treeBuilder = new StackBasedTreeBuilder<>(config, indexClock);
+    }
+
+    /**
+     * Give this index the settings of {@code source}: the subdivision strategy, bulk operation, locking, parallel and
+     * tree builder configurations (copies), the balancing strategy (the same object, {@link TreeBalancingStrategy} has
+     * no copy) and whether balancing is automatic, ghost type and ghost creation algorithm, DSOC configuration and
+     * buffer size, and the clock. The subdivision strategy is typed by the key of the index, so it is taken only from
+     * an index of this class.
+     * <p>
+     * What an index holds or is wired to is not a setting and stays behind: entities, ghost elements, the distributed
+     * ghost manager and element owners (bound to a channel, a tree ID and keys of the source), change listeners, a
+     * bulk load in progress, and the camera, frames, statistics and deferred moves of DSOC.
+     *
+     * @param source the index to take the settings from
+     */
+    @SuppressWarnings("unchecked")
+    public void adoptSettings(AbstractSpatialIndex<?, ID, Content> source) {
+        if (source.getClass() == getClass()) {
+            configureSubdivisionStrategy((SubdivisionStrategy<Key, ID, Content>) source.subdivisionStrategy.copy());
+        }
+        configureBulkOperations(source.bulkConfig.copy());
+        configureFineGrainedLocking(source.core.lockingStrategy().getConfig().copy());
+        configureParallelOperations(source.parallelOperations.getConfig().copy());
+        configureTreeBuilder(source.treeBuilder.getConfig().copy());
+        setBalancingStrategy(source.getBalancingStrategy());
+        setAutoBalancingEnabled(source.autoBalancingEnabled);
+        setGhostType(source.getGhostType());
+        setGhostCreationAlgorithm(source.getGhostCreationAlgorithm());
+        var occlusion = source.dsoc;
+        if (occlusion != null) {
+            enableDSOC(occlusion.getConfig().copy(), occlusion.getBufferWidth(), occlusion.getBufferHeight());
+        }
+        setClock(source.clock);
+    }
+
+    /**
+     * The first setting {@link #adoptSettings} copies, other than the subdivision strategy and the clock, in which
+     * this index and {@code other} differ, or null if they agree on all of them.
+     */
+    public String differingSetting(AbstractSpatialIndex<?, ID, Content> other) {
+        if (!SettingsComparison.same(bulkConfig, other.bulkConfig)) {
+            return "bulk operation configuration";
+        }
+        if (!SettingsComparison.same(core.lockingStrategy().getConfig(), other.core.lockingStrategy().getConfig())) {
+            return "locking configuration";
+        }
+        if (!SettingsComparison.same(parallelOperations.getConfig(), other.parallelOperations.getConfig())) {
+            return "parallel operation configuration";
+        }
+        if (!SettingsComparison.same(treeBuilder.getConfig(), other.treeBuilder.getConfig())) {
+            return "tree builder configuration";
+        }
+        if (!SettingsComparison.same(getBalancingStrategy(), other.getBalancingStrategy())) {
+            return "balancing strategy";
+        }
+        if (autoBalancingEnabled != other.autoBalancingEnabled) {
+            return "automatic balancing";
+        }
+        if (getGhostType() != other.getGhostType()) {
+            return "ghost type";
+        }
+        if (getGhostCreationAlgorithm() != other.getGhostCreationAlgorithm()) {
+            return "ghost creation algorithm";
+        }
+        var mine = dsoc;
+        var theirs = other.dsoc;
+        if (mine == null || theirs == null) {
+            return mine == theirs ? null : "DSOC";
+        }
+        return mine.getBufferWidth() == theirs.getBufferWidth() && mine.getBufferHeight() == theirs.getBufferHeight()
+        && SettingsComparison.same(mine.getConfig(), theirs.getConfig()) ? null : "DSOC";
+    }
+
+    /**
+     * Apply every entity move that DSOC has deferred, so that the index holds each entity where it was last put. A
+     * thread that holds the index's read lock applies none.
+     */
+    public void applyDeferredMoves() {
+        var controller = dsoc;
+        if (controller != null) {
+            controller.applyAllDeferred();
+        }
     }
 
     /**

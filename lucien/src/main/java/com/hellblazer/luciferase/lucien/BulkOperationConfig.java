@@ -22,7 +22,7 @@ package com.hellblazer.luciferase.lucien;
  *
  * @author hal.hildebrand
  */
-public class BulkOperationConfig {
+public class BulkOperationConfig implements Cloneable {
 
     private boolean                           deferSubdivision         = false;
     private boolean                           preSortByMorton          = false;
@@ -35,6 +35,19 @@ public class BulkOperationConfig {
     private StackBasedTreeBuilder.BuildConfig stackBuilderConfig       = StackBasedTreeBuilder.defaultConfig();
     private boolean                           useDynamicLevelSelection = false;
     private boolean                           useAdaptiveSubdivision   = false;
+
+    /** A configuration with these settings, changed independently of this one. */
+    public BulkOperationConfig copy() {
+        try {
+            var copy = (BulkOperationConfig) clone();
+            if (stackBuilderConfig != null) {
+                copy.stackBuilderConfig = stackBuilderConfig.copy();
+            }
+            return copy;
+        } catch (CloneNotSupportedException e) {
+            throw new AssertionError(e);
+        }
+    }
 
     /**
      * A configuration for large batch loads: deferred subdivision, pre-sorting, batches of 5000, and spatial keys

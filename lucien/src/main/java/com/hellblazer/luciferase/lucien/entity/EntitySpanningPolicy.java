@@ -73,9 +73,6 @@ public class EntitySpanningPolicy {
         this.memoryEfficiencyRatio = Math.max(0.0f, Math.min(1.0f, memoryEfficiencyRatio));
     }
 
-    /**
-     * Create an adaptive spanning policy that adjusts based on usage patterns
-     */
     @Override
     public boolean equals(Object other) {
         return other == this || other instanceof EntitySpanningPolicy policy && strategy == policy.strategy
@@ -91,6 +88,9 @@ public class EntitySpanningPolicy {
                                       adaptiveThreshold, memoryEfficiencyRatio);
     }
 
+    /**
+     * Create an adaptive spanning policy that adjusts based on usage patterns
+     */
     public static EntitySpanningPolicy adaptive() {
         return new EntitySpanningPolicy(SpanningStrategy.SPAN_TO_OVERLAPPING, true, 0.05f,
                                         SpanningOptimization.ADAPTIVE, 1500, true, 0.75f);

@@ -199,6 +199,54 @@ class AdaptiveForestTransferTest {
         assertShapesKept(before, children(rootId));
     }
 
+    /** Bounds given after a collision shape are the entity's bounds: setting the shape again must not undo them. */
+    @Test
+    void aSplitKeepsBoundsGivenAfterACollisionShape() {
+        create(SubdivisionStrategy.OCTANT, 5, 0);
+        var rootId = root("root", 0, 1024);
+        var id = shapedThenBounded(rootId);
+        for (int i = 0; i < 10; i++) {
+            direct(rootId, new Point3f(10 + i, 10, 10), null, true);
+        }
+
+        adapt(forest);
+
+        assertBoundsAndShape(id, children(rootId));
+    }
+
+    @Test
+    void aMergeKeepsBoundsGivenAfterACollisionShape() {
+        create(SubdivisionStrategy.OCTANT, 10_000, 100);
+        var left = root("left", 0, 512);
+        root("right", 512, 1024);
+        var id = shapedThenBounded(left);
+
+        forest.performDensityAnalysis();
+
+        assertEquals(1, forest.getTreeCount(), "merged");
+        assertBoundsAndShape(id, forest.getAllTrees());
+    }
+
+    private LongEntityID shapedThenBounded(String treeId) {
+        var at = new Point3f(100, 100, 100);
+        var id = direct(treeId, at, null, true);
+        var index = forest.getTree(treeId).getSpatialIndex();
+        index.setCollisionShape(id, new SphereShape(at, 2));
+        index.getEntityManager().setEntityBounds(id, box(at, 50));
+        return id;
+    }
+
+    private void assertBoundsAndShape(LongEntityID id, List<TreeNode<MortonKey, LongEntityID, String>> trees) {
+        var index = trees.stream()
+                         .map(TreeNode::getSpatialIndex)
+                         .filter(i -> i.containsEntity(id))
+                         .findFirst()
+                         .orElseThrow();
+        assertEquals(String.valueOf(box(new Point3f(100, 100, 100), 50)),
+                     String.valueOf(index.getEntityBounds(id)));
+        assertEquals(SphereShape.class, index.getCollisionShape(id).getClass());
+    }
+
     private void create(SubdivisionStrategy strategy, int max, int min) {
         var config = AdaptiveForest.AdaptationConfig.builder()
                                                     .subdivisionStrategy(strategy)

@@ -13,11 +13,14 @@ import com.hellblazer.luciferase.lucien.prism.PrismKey;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidKey;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
+import com.hellblazer.luciferase.lucien.tetree.Tetree;
+import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
 
+import static com.hellblazer.luciferase.lucien.forest.AdaptiveForest.AdaptationConfig.SubdivisionStrategy;
 import static com.hellblazer.luciferase.lucien.forest.ForestTestUtil.adapt;
 import static com.hellblazer.luciferase.lucien.forest.ForestTestUtil.awaitAdaptation;
 import static org.junit.jupiter.api.Assertions.*;
@@ -78,10 +81,41 @@ class AdaptiveForestSplitKindTest {
         assertEquals(1, forest.getTreeCount());
     }
 
+    /** A cube's tetrahedra would go into plain Tetrees, so a tree of a user's own kind is refused as elsewhere. */
+    @Test
+    void aTetrahedralForestRefusesASubclassOfOctree() {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.TETRAHEDRAL);
+        assertRefusedKind(forest, new Octree<>(idGenerator) {
+        });
+    }
+
+    @Test
+    void aTetrahedralForestRefusesASubclassOfTetree() {
+        AdaptiveForest<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String> forest = create(
+        SubdivisionStrategy.TETRAHEDRAL);
+        assertRefusedKind(forest, new Tetree<>(idGenerator) {
+        });
+    }
+
+    private <Key extends SpatialKey<Key>> void assertRefusedKind(AdaptiveForest<Key, LongEntityID, String> forest,
+                                                                 AbstractSpatialIndex<Key, LongEntityID, String> index) {
+        var treeId = addCrowded(forest, index);
+
+        var refusal = assertThrows(IllegalStateException.class, forest::checkAndAdapt);
+        awaitAdaptation(forest);
+
+        assertTrue(refusal.getMessage().contains("cannot make child trees"), refusal.getMessage());
+        assertFalse(forest.getTree(treeId).isSubdivided());
+        assertEquals(1, forest.getTreeCount());
+    }
+
     private <Key extends SpatialKey<Key>> AdaptiveForest<Key, LongEntityID, String> create() {
+        return create(SubdivisionStrategy.OCTANT);
+    }
+
+    private <Key extends SpatialKey<Key>> AdaptiveForest<Key, LongEntityID, String> create(SubdivisionStrategy strategy) {
         var config = AdaptiveForest.AdaptationConfig.builder()
-                                                    .subdivisionStrategy(
-                                                    AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT)
+                                                    .subdivisionStrategy(strategy)
                                                     .maxEntitiesPerTree(5)
                                                     .enableAutoSubdivision(true)
                                                     .enableAutoMerging(false)

@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -100,6 +101,85 @@ class AdaptiveForestCheckOrderTest {
             } finally {
                 forest.shutdown();
             }
+        }
+    }
+
+    /**
+     * A split copies entities into its children. The copies are counted, but they are not insertions: with a check at
+     * every insertion, a child that receives them is not split while its parent is being split.
+     */
+    @Test
+    void theCopiesASplitMakesDoNotTriggerACheck() {
+        var idGenerator = new SequentialLongIDGenerator();
+        var forest = octantForest(idGenerator, 5, 1, new InlineExecutor());
+        try {
+            var index = new Octree<LongEntityID, String>(idGenerator);
+            var rootId = addCube(forest, index, 1024);
+
+            // The eighth insertion is over the threshold and splits the root, on this thread
+            insertCluster(forest, idGenerator, index, rootId, 8);
+
+            assertEquals(1, forest.getSubdivisionCount(), "the root only");
+            assertEquals(9, forest.getTreeCount(), "the root and its octants");
+        } finally {
+            forest.shutdown();
+        }
+    }
+
+    /** As above, with the adaptation thread and a check every fifty insertions, so no insertion here triggers one. */
+    @Test
+    void oneCheckSplitsOneCrowdedTreeOnce() {
+        var idGenerator = new SequentialLongIDGenerator();
+        var forest = octantForest(idGenerator, 100, 50, null);
+        try {
+            var index = new Octree<LongEntityID, String>(idGenerator);
+            var rootId = addCube(forest, index, 1024);
+            insertCluster(forest, idGenerator, index, rootId, 199);
+
+            ForestTestUtil.adapt(forest);
+
+            assertEquals(1, forest.getSubdivisionCount());
+            assertEquals(8, forest.getDescendants(rootId).size());
+        } finally {
+            forest.shutdown();
+        }
+    }
+
+    private static AdaptiveForest<MortonKey, LongEntityID, String> octantForest(SequentialLongIDGenerator idGenerator,
+                                                                               int max, int interval,
+                                                                               ScheduledThreadPoolExecutor executor) {
+        var config = AdaptiveForest.AdaptationConfig.builder()
+                                                    .subdivisionStrategy(
+                                                    AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT)
+                                                    .maxEntitiesPerTree(max)
+                                                    .densityCheckInterval(interval)
+                                                    .enableAutoSubdivision(false)
+                                                    .enableAutoMerging(false)
+                                                    .build();
+        return executor == null
+        ? new AdaptiveForest<>(ForestConfig.defaultConfig(), config, idGenerator, "check-order")
+        : new AdaptiveForest<>(ForestConfig.defaultConfig(), config, idGenerator, "check-order", executor);
+    }
+
+    private static String addCube(AdaptiveForest<MortonKey, LongEntityID, String> forest,
+                                  Octree<LongEntityID, String> index, float edge) {
+        var bounds = new EntityBounds(new Point3f(0, 0, 0), new Point3f(edge, edge, edge));
+        return forest.addTree(index, TreeMetadata.builder()
+                                                 .name("root")
+                                                 .treeType(TreeMetadata.TreeType.OCTREE)
+                                                 .property("initialBounds", new CubicBounds(bounds))
+                                                 .build());
+    }
+
+    /** Entities close together near the origin, all in the first octant of the first octant and so on. */
+    private static void insertCluster(AdaptiveForest<MortonKey, LongEntityID, String> forest,
+                                      SequentialLongIDGenerator idGenerator, Octree<LongEntityID, String> index,
+                                      String treeId, int count) {
+        for (int i = 0; i < count; i++) {
+            var id = idGenerator.generateID();
+            var position = new Point3f(1 + i % 20, 1 + (i / 20) % 10, 1);
+            index.insert(id, position, (byte) 10, "e" + i);
+            forest.trackEntityInsertion(treeId, id, position);
         }
     }
 }

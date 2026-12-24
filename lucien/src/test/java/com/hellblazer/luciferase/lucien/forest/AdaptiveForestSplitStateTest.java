@@ -11,6 +11,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -208,6 +209,82 @@ class AdaptiveForestSplitStateTest {
                              .stream()
                              .mapToInt(id -> forest.getTree(id).getSpatialIndex().entityCount())
                              .sum());
+    }
+
+    /** A tetrahedron's density is over its own volume, a sixth of the box around it. */
+    @Test
+    void theDensityOfATetrahedronIsOverItsOwnVolume() {
+        create(octant().maxEntitiesPerTree(5)
+                       .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL));
+        var rootId = addRoot("root", 0, 64);
+        for (int i = 0; i < 8; i++) {
+            insert(rootId, new Point3f(40 + i, 10, 20)); // x >= z >= y: type 0
+        }
+
+        adapt(forest);
+
+        var first = forest.getTree(rootId).getChildTreeIds().get(0);
+        assertEquals(8, forest.trackedEntityCount(first));
+        assertEquals(8f / (64f * 64 * 64 / 6), forest.trackedDensity(first), 1e-9f);
+    }
+
+    @Test
+    void aKMeansSplitWithTwoClustersReportsKMeans() {
+        var reported = splitAndReport(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.K_MEANS, 16);
+        assertEquals(List.of(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.K_MEANS), reported);
+    }
+
+    /** K-means of fewer than eight positions splits into octants. */
+    @Test
+    void aKMeansSplitOfTooFewEntitiesReportsTheOctantsItMade() {
+        var reported = splitAndReport(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.K_MEANS, 6);
+        assertEquals(List.of(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT), reported);
+    }
+
+    /** The adaptive strategy reports the split it chose: here along x, where the entities vary most. */
+    @Test
+    void anAdaptiveSplitReportsTheAxisItChose() {
+        var reported = splitAndReport(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.ADAPTIVE, 16);
+        assertEquals(List.of(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.BINARY_X), reported);
+    }
+
+    @Test
+    void theBeyChildrenOfATetrahedronAreReportedAsTetrahedral() {
+        create(octant().maxEntitiesPerTree(5)
+                       .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL));
+        var rootId = addRoot("root", 0, 64);
+        for (int i = 0; i < 8; i++) {
+            insert(rootId, new Point3f(40 + i, 10, 20));
+        }
+        adapt(forest);
+        var reported = new ArrayList<AdaptiveForest.AdaptationConfig.SubdivisionStrategy>();
+        forest.addEventListener(event -> {
+            if (event instanceof ForestEvent.TreeSubdivided split) {
+                reported.add(split.strategy());
+            }
+        });
+
+        adapt(forest);
+
+        assertEquals(List.of(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL), reported);
+    }
+
+    /** Split a tree of entities in two heaps far apart along x, and return the strategies the split events name. */
+    private List<AdaptiveForest.AdaptationConfig.SubdivisionStrategy> splitAndReport(
+    AdaptiveForest.AdaptationConfig.SubdivisionStrategy strategy, int entities) {
+        create(octant().maxEntitiesPerTree(3).subdivisionStrategy(strategy));
+        var rootId = addRoot("root", 0, 1000);
+        for (int i = 0; i < entities; i++) {
+            insert(rootId, new Point3f(i % 2 == 0 ? 100 : 900, 100, 100));
+        }
+        var reported = new ArrayList<AdaptiveForest.AdaptationConfig.SubdivisionStrategy>();
+        forest.addEventListener(event -> {
+            if (event instanceof ForestEvent.TreeSubdivided split) {
+                reported.add(split.strategy());
+            }
+        });
+        adapt(forest);
+        return reported;
     }
 
     private static Clock failingOnce(AtomicBoolean failed, BooleanSupplier when) {

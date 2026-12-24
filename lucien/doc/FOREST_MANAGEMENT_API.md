@@ -80,15 +80,42 @@ and a five-argument form also takes the seed of the `K_MEANS` strategy (default 
 entity positions and that seed.
 
 A split or a merge moves every entity the source index holds, whether or not it was tracked, with its content, position,
-bounds, level and collision shape; `ForestEntityManager` follows the move. Velocity history (dynamics) is not carried.
-Nothing locks the forest against callers meanwhile, so an entity added to or removed from a tree while that tree is
-being split or merged can be lost or come back.
+bounds, level and collision shape; `ForestEntityManager` follows the move. A move that DSOC has deferred is applied
+first. Velocity history (dynamics) is not carried.
+
+Nothing locks the forest during a split or a merge. An entity added to, removed from or updated in a tree while that
+tree is being split or merged can be lost, can come back, or can have the update undone. The splits and merges run on a
+thread of the forest's own, and its periodic analysis runs there every ten seconds, so a caller that uses the forest
+from one thread is exposed too while automatic subdivision or merging is on.
+
+`ForestEntityManager.insert` and `updatePosition` never put an entity into a split tree: they go to the leaf below it
+whose bounds contain the position, or failing that the nearest. When a tree is removed, the manager forgets the entities
+it still had in it.
 
 A child or merged tree gets an index of the source's kind (`Octree`, `Tetree`, `SFCArrayIndex`, `PyramidIndex` or
-`Prism`) with its node capacity, depth, spanning policy and subdivision strategy. A tree with any other index is not
-split: `checkAndAdapt()` throws, and the background checks log it once. Two trees are merged only when they agree on all
-of those (and, for `Prism`, on world size) and hold no entity ID in common; any other pair is left alone and logged once.
-Two children of one split are replaced on their parent by the merged tree.
+`Prism`; the tetrahedra of a cube are `Tetree`s) with these settings of the source:
+
+- node capacity, maximum depth and spanning policy
+- the subdivision strategy (a copy; not carried to the `Tetree`s of another kind of index, whose keys differ)
+- bulk operation, locking, parallel operation and tree builder configurations (copies)
+- the balancing strategy (the same object, since it has no copy) and whether balancing is automatic
+- ghost type and ghost creation algorithm
+- the DSOC configuration and buffer size, when DSOC is on
+- the clock (a clock set on the forest takes precedence)
+
+What an index holds or is wired to stays with the source: ghost elements, the distributed ghost manager and element
+owners (bound to a channel, a tree ID and keys of the source), change listeners, a bulk load in progress, and the
+camera, frames and statistics of DSOC.
+
+A tree whose index is not one of those classes itself, a subclass included, is not split, by any strategy:
+`checkAndAdapt()` throws, and the background checks log it once. Two trees are merged only when their indexes are of one
+kind, agree on the settings above other than the clock (and, for `Prism`, on world size) and hold no entity ID in
+common; any other pair is left alone and logged once. A balancing strategy of a class outside this project agrees only
+with one that `equals` it. Two children of one split are replaced on their parent by the merged tree.
+
+A merge of boxes takes the box around the two, and keeps it as the merged tree's `CubicBounds` when both trees had
+`CubicBounds`. The two are not merged when that box holds space of a third tree that neither covers, as for two diagonal
+octants. A tree merged from tetrahedra has no tree bounds and is never split.
 
 Runtime controls: `setAdaptationEnabled(boolean)`, `checkAndAdapt()`, `whenAdaptationQuiescent()`,
 `getSubdivisionCount()`, `getMergeCount()`, `getAdaptationStatistics()`, `getLeaves()`, `getTreesAtLevel(int)`,
@@ -105,7 +132,8 @@ forest.whenAdaptationQuiescent().join();
 ```
 
 The `TETRAHEDRAL` strategy splits only a cube that is a Tetree grid cell. `addTree` throws for `initialBounds` that
-are not one, and `checkAndAdapt()` throws for a tree it finds it cannot split. See
+are not one, so `DynamicForestManager.addTree` throws for such bounds too, and `checkAndAdapt()` throws for a tree it
+finds it cannot split. See
 [TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md).
 
 `createForestGhostLayers()` builds ghost layers for the forest's trees. See [GHOST_API.md](GHOST_API.md).
