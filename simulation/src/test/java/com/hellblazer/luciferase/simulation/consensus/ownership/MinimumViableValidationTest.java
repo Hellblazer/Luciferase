@@ -23,10 +23,10 @@ class MinimumViableValidationTest {
         var a = world.a();
         var b = world.b();
         var c = world.c();
-        a.create("from-a", cell(1));
-        b.create("from-b", cell(2));
-        a.create("stays-a", cell(1));
-        b.create("lost-with-b", cell(2));
+        a.createPastTheMinter("from-a", cell(1));
+        b.createPastTheMinter("from-b", cell(2));
+        a.createPastTheMinter("stays-a", cell(1));
+        b.createPastTheMinter("lost-with-b", cell(2));
 
         a.cross("from-a", BUBBLE_C);
         b.cross("from-b", BUBBLE_C);

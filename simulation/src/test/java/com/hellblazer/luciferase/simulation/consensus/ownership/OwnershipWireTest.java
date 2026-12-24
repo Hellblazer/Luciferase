@@ -57,7 +57,7 @@ class OwnershipWireTest {
     private static OwnershipMaps maps(boolean reversed) {
         var world = World.open();
         for (var id : reversed ? List.of("z", "m", "a") : List.of("a", "m", "z")) {
-            world.a().create(id, cell(1));
+            world.a().createPastTheMinter(id, cell(1));
         }
         world.a().cross("a", BUBBLE_B);
         world.a().cross("m", BUBBLE_B);
@@ -72,7 +72,7 @@ class OwnershipWireTest {
         world.b().tick();
         var held = world.only(B);
         world.b().crossing.clear();
-        world.b().create("later", cell(2));
+        world.b().createPastTheMinter("later", cell(2));
         world.b().cross("later", BUBBLE_C);
         world.b().tick();
         world.decide(world.log.pendingFrom(B).get(1));
@@ -316,7 +316,7 @@ class OwnershipWireTest {
         var world = World.open();
         var next = new Batch(Batch.FORMAT + 1, new BatchId(World.digest("newer"), 1, 0), false, List.of(), null, 0,
                              List.of(), List.of(), 0);
-        world.a().create("e", cell(1));
+        world.a().createPastTheMinter("e", cell(1));
         world.log.append(OwnershipCodec.encode(next));
         world.a().cross("e", BUBBLE_B);
         world.a().tick();

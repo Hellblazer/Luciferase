@@ -10,6 +10,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 
 import javax.vecmath.Point3d;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -23,7 +24,12 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(60)
 class OwnershipScenarioTest {
 
-    private static final String E = "e";
+    /** The identifier a test is mostly about, as the node that made it first minted it. */
+    private String entity;
+    /** The three that {@link #twoCommands} makes beside it. */
+    private String f;
+    private String g;
+    private String h;
 
     /** The new batch of {@code node}'s tick, decided and in the log; nobody has applied it yet. */
     private static long decideNewBatch(World world, TestNode node) {
@@ -39,36 +45,36 @@ class OwnershipScenarioTest {
     @Test
     void aMoveThatComesOutOfTheLogAgainAfterTheEntityWasRemovedDoesNotBringItBack() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         var move = decideNewBatch(world, world.a());
         world.deliverAll();
-        world.b().remove(E);
+        world.b().remove(entity);
         decideNewBatch(world, world.b());
         world.deliverAll();
-        assertTrue(world.c().maps.ownership().tombstone(E).isPresent());
+        assertTrue(world.c().maps.ownership().tombstone(entity).isPresent());
 
         world.log.repeat(move);
         world.deliverAll();
-        assertNull(owner(world.c(), E), "before the tombstone is dropped");
-        assertTrue(world.runners(E).isEmpty());
+        assertNull(owner(world.c(), entity), "before the tombstone is dropped");
+        assertTrue(world.runners(entity).isEmpty());
 
         world.settle();
         world.nodes.values()
-                   .forEach(n -> assertTrue(n.maps.ownership().tombstone(E).isEmpty(), n + " kept the tombstone"));
+                   .forEach(n -> assertTrue(n.maps.ownership().tombstone(entity).isEmpty(), n + " kept the tombstone"));
         world.log.repeat(move);
         world.deliverAll();
         world.settle();
-        assertNull(owner(world.c(), E), "after the tombstone is dropped");
-        assertTrue(world.runners(E).isEmpty());
+        assertNull(owner(world.c(), entity), "after the tombstone is dropped");
+        assertTrue(world.runners(entity).isEmpty());
         world.assertMapsEqual();
     }
 
     @Test
     void aRemovalDecidedWhileABatchOfTheCreatorIsUndecidedKeepsItsTombstone() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         var first = world.only(A);
         world.a().view.remove(B);
@@ -76,10 +82,10 @@ class OwnershipScenarioTest {
         var withdrawal = world.log.pendingFrom(A).get(1);
         world.decide(withdrawal);
         world.deliverAll();
-        assertEquals(List.of(world.a()), world.runners(E));
+        assertEquals(List.of(world.a()), world.runners(entity));
         world.a().crossing.clear();
 
-        world.a().remove(E);
+        world.a().remove(entity);
         var removal = decideNewBatch(world, world.a());
         world.deliverAll();
         // A now sends a batch whose seen is at or above the removal; it is decided before the first one.
@@ -87,13 +93,13 @@ class OwnershipScenarioTest {
         assertTrue(empty.moves().isEmpty() && empty.removals().isEmpty() && empty.seen() >= removal);
         world.decide(world.log.pendingFrom(A).getLast());
         world.deliverAll();
-        assertTrue(world.c().maps.ownership().tombstone(E).isPresent(), "an earlier batch of A is still undecided");
+        assertTrue(world.c().maps.ownership().tombstone(entity).isPresent(), "an earlier batch of A is still undecided");
 
         world.decide(first);
         world.deliverAll();
-        assertNull(owner(world.c(), E));
-        assertTrue(world.runners(E).isEmpty());
-        assertTrue(world.c().maps.ownership().tombstone(E).isEmpty(), "every batch up to the empty one is applied");
+        assertNull(owner(world.c(), entity));
+        assertTrue(world.runners(entity).isEmpty());
+        assertTrue(world.c().maps.ownership().tombstone(entity).isEmpty(), "every batch up to the empty one is applied");
         world.assertMapsEqual();
     }
 
@@ -103,37 +109,37 @@ class OwnershipScenarioTest {
             for (boolean lostBatchRemoves : new boolean[] { false, true }) {
                 var world = World.open();
                 if (lostNodeCreated) {
-                    world.b().create(E, cell(2));
-                    world.b().cross(E, BUBBLE_A);
+                    entity = world.b().create(cell(2));
+                    world.b().cross(entity, BUBBLE_A);
                     world.settle();
-                    world.a().cross(E, BUBBLE_B);
+                    world.a().cross(entity, BUBBLE_B);
                     world.settle();
                 } else {
-                    world.moveToB(E);
+                    entity = world.moveToB();
                 }
-                assertEquals(List.of(world.b()), world.runners(E));
+                assertEquals(List.of(world.b()), world.runners(entity));
                 if (lostBatchRemoves) {
-                    world.b().remove(E);
+                    world.b().remove(entity);
                 } else {
-                    world.b().cross(E, BUBBLE_A);
+                    world.b().cross(entity, BUBBLE_A);
                 }
                 world.b().tick();
                 var stale = world.only(B);
 
                 world.c().reassignment = Reassignment.start(B, C, world.c().maps);
                 world.settle(world.b());
-                assertEquals(C, owner(world.c(), E));
-                assertEquals(List.of(world.c()), world.runners(E).stream().filter(n -> n != world.b()).toList());
-                world.c().remove(E);
+                assertEquals(C, owner(world.c(), entity));
+                assertEquals(List.of(world.c()), world.runners(entity).stream().filter(n -> n != world.b()).toList());
+                world.c().remove(entity);
                 world.settle(world.b());
-                assertNull(owner(world.c(), E));
+                assertNull(owner(world.c(), entity));
 
                 world.decide(stale);
                 world.settle();
                 for (var node : world.nodes.values()) {
-                    assertNull(owner(node, E), () -> node + " has it back");
+                    assertNull(owner(node, entity), () -> node + " has it back");
                 }
-                assertTrue(world.runners(E).isEmpty());
+                assertTrue(world.runners(entity).isEmpty());
                 world.assertMapsEqual();
             }
         }
@@ -143,14 +149,14 @@ class OwnershipScenarioTest {
     void aRemovalAndAReassignmentUndecidedTogetherDecideInLogOrder() {
         for (boolean removalFirst : new boolean[] { true, false }) {
             var world = World.open();
-            world.moveToB(E);
-            world.b().remove(E);
+            entity = world.moveToB();
+            world.b().remove(entity);
             world.b().tick();
             var removal = world.only(B);
             world.c().reassignment = Reassignment.start(B, C, world.c().maps);
             world.c().tick();
             var reassignment = world.only(C);
-            assertTrue(world.runners(E).isEmpty(), "nobody runs it while both are undecided");
+            assertTrue(world.runners(entity).isEmpty(), "nobody runs it while both are undecided");
 
             world.decide(removalFirst ? removal : reassignment);
             world.deliverAll();
@@ -158,11 +164,11 @@ class OwnershipScenarioTest {
             world.deliverAll();
             world.settle();
             if (removalFirst) {
-                assertNull(owner(world.a(), E));
-                assertTrue(world.runners(E).isEmpty());
+                assertNull(owner(world.a(), entity));
+                assertTrue(world.runners(entity).isEmpty());
             } else {
-                assertEquals(C, owner(world.a(), E));
-                assertEquals(List.of(world.c()), world.runners(E));
+                assertEquals(C, owner(world.a(), entity));
+                assertEquals(List.of(world.c()), world.runners(entity));
             }
             world.assertMapsEqual();
         }
@@ -170,6 +176,7 @@ class OwnershipScenarioTest {
 
     @Test
     void tombstonesAreDroppedExceptThoseOfACreatorThatStopped() {
+        var lates = new ArrayList<String>();
         var world = World.open();
         var creators = List.of(world.a(), world.b(), world.c());
         var bubbles = List.of(BUBBLE_A, BUBBLE_B, BUBBLE_C);
@@ -179,11 +186,10 @@ class OwnershipScenarioTest {
             int i = round % (cStopped ? 2 : 3);
             var creator = creators.get(i);
             var other = creators.get((i + 1) % (cStopped ? 2 : 3));
-            var id = "e" + round;
             if (creator == world.c()) {
                 created++;
             }
-            creator.create(id, cell(i + 1));
+            var id = creator.create(cell(i + 1));
             creator.cross(id, bubbles.get((i + 1) % (cStopped ? 2 : 3)));
             if (cStopped) {
                 world.settle(world.c());
@@ -199,16 +205,16 @@ class OwnershipScenarioTest {
             if (round == 9) {
                 // C's last entities are removed only after it has stopped.
                 for (int k = 0; k < 3; k++) {
-                    var late = "late" + k;
+                    var late = world.c().create(cell(3));
+                    lates.add(late);
                     created++;
-                    world.c().create(late, cell(3));
                     world.c().cross(late, BUBBLE_A);
                 }
                 world.settle();
             }
         }
-        for (int k = 0; k < 3; k++) {
-            world.a().remove("late" + k);
+        for (var late : lates) {
+            world.a().remove(late);
         }
         world.settle(world.c());
         var tombstones = world.a().maps.ownership().tombstones();
@@ -218,14 +224,15 @@ class OwnershipScenarioTest {
         assertEquals(3, tombstones.size());
 
         // A creator with nothing to send and no decision: one empty batch per block with a removal, not one per tick.
+        var xs = new ArrayList<String>();
         for (int i = 0; i < 3; i++) {
-            world.a().create("x" + i, cell(1));
-            world.a().cross("x" + i, BUBBLE_B);
+            xs.add(world.a().create(cell(1)));
+            world.a().cross(xs.get(i), BUBBLE_B);
         }
         world.settle(world.c());
         assertTrue(world.log.pendingFrom(A).isEmpty());
         for (int i = 0; i < 3; i++) {
-            world.b().remove("x" + i);
+            world.b().remove(xs.get(i));
             var removal = decideNewBatch(world, world.b());
             world.catchUp(world.a());
             world.catchUp(world.b());
@@ -238,8 +245,8 @@ class OwnershipScenarioTest {
             assertTrue(newest.moves().isEmpty() && newest.removals().isEmpty() && newest.seen() >= removal);
         }
         // A block without a removal calls for none.
-        world.b().create("y", cell(2));
-        world.b().cross("y", BUBBLE_A);
+        var y = world.b().create(cell(2));
+        world.b().cross(y, BUBBLE_A);
         decideNewBatch(world, world.b());
         world.catchUp(world.a());
         for (int tick = 0; tick < 20; tick++) {
@@ -251,14 +258,14 @@ class OwnershipScenarioTest {
     @Test
     void aCancelledSubmissionLeavesTheEntityFrozenUntilTheBatchIsDecided() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         var first = world.only(A);
         world.log.cancel(first);
         for (int tick = 0; tick < 5; tick++) {
             world.tickAll();
-            assertTrue(world.runners(E).isEmpty(), "no timer gives the entity back");
+            assertTrue(world.runners(entity).isEmpty(), "no timer gives the entity back");
         }
         var again = world.log.pendingFrom(A);
         assertEquals(2, again.size(), "the same batch is submitted again once");
@@ -267,9 +274,9 @@ class OwnershipScenarioTest {
         world.a().tick();
         world.decide(first);
         world.deliverAll();
-        assertEquals(List.of(world.b()), world.runners(E));
+        assertEquals(List.of(world.b()), world.runners(entity));
         world.settle();
-        assertEquals(List.of(world.b()), world.runners(E));
+        assertEquals(List.of(world.b()), world.runners(entity));
         world.assertMapsEqual();
     }
 
@@ -277,8 +284,8 @@ class OwnershipScenarioTest {
     void aTargetThatLeavesWhileTheBatchIsUndecidedLeavesOneOwner() {
         for (boolean moveFirst : new boolean[] { true, false }) {
             var world = World.open();
-            world.a().create(E, cell(1));
-            world.a().cross(E, BUBBLE_B);
+            entity = world.a().create(cell(1));
+            world.a().cross(entity, BUBBLE_B);
             world.a().tick();
             var move = world.only(A);
             world.a().view.remove(B);
@@ -296,9 +303,9 @@ class OwnershipScenarioTest {
             world.deliverAll();
             var expected = moveFirst ? B : A;
             for (var node : world.nodes.values()) {
-                assertEquals(expected, owner(node, E), () -> node.toString());
+                assertEquals(expected, owner(node, entity), () -> node.toString());
             }
-            assertEquals(List.of(world.node(expected)), world.runners(E));
+            assertEquals(List.of(world.node(expected)), world.runners(entity));
             world.assertMapsEqual();
         }
     }
@@ -307,36 +314,36 @@ class OwnershipScenarioTest {
     void theTargetMayApplyTheBlockLongBeforeTheSourceAndTheReverse() {
         for (boolean targetFirst : new boolean[] { true, false }) {
             var world = World.open();
-            world.a().create(E, cell(1));
-            world.a().cross(E, BUBBLE_B);
+            entity = world.a().create(cell(1));
+            world.a().cross(entity, BUBBLE_B);
             decideNewBatch(world, world.a());
             var early = targetFirst ? world.b() : world.a();
             var late = targetFirst ? world.a() : world.b();
             world.deliver(early);
             for (int tick = 0; tick < 20; tick++) {
                 world.tickAll();
-                assertEquals(targetFirst ? List.of(world.b()) : List.of(), world.runners(E), "tick " + tick);
+                assertEquals(targetFirst ? List.of(world.b()) : List.of(), world.runners(entity), "tick " + tick);
             }
             world.deliver(late);
-            assertEquals(List.of(world.b()), world.runners(E));
+            assertEquals(List.of(world.b()), world.runners(entity));
         }
     }
 
     @Test
     void aNodeThatRestartsInTheMiddleOfALongLogDoesNotRunWhatALaterBlockGivesAway() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.settle();
         for (int i = 0; i < 5; i++) {
-            world.a().create("filler" + i, cell(1));
-            world.a().cross("filler" + i, BUBBLE_C);
+            var filler = world.a().create(cell(1));
+            world.a().cross(filler, BUBBLE_C);
             world.settle();
         }
-        world.b().cross(E, BUBBLE_C);
+        world.b().cross(entity, BUBBLE_C);
         decideNewBatch(world, world.b());
         world.catchUp(world.c());
-        assertEquals(List.of(world.c()), world.runners(E));
+        assertEquals(List.of(world.c()), world.runners(entity));
 
         world.b().crash();
         world.b().restart();
@@ -347,10 +354,10 @@ class OwnershipScenarioTest {
             world.deliver(world.b());
             world.b().tick();
             world.check();
-            assertFalse(world.b().running().contains(E), "at height " + world.b().log.height());
+            assertFalse(world.b().running().contains(entity), "at height " + world.b().log.height());
         }
         world.settle();
-        assertEquals(List.of(world.c()), world.runners(E));
+        assertEquals(List.of(world.c()), world.runners(entity));
         world.assertMapsEqual();
     }
 
@@ -358,8 +365,8 @@ class OwnershipScenarioTest {
     void aQueuedBatchOfACrashedSourceCountsOnlyIfItComesBeforeTheNewRunOpens() {
         for (boolean batchFirst : new boolean[] { true, false }) {
             var world = World.open();
-            world.moveToB(E);
-            world.b().cross(E, BUBBLE_C);
+            entity = world.moveToB();
+            world.b().cross(entity, BUBBLE_C);
             world.b().tick();
             var queued = world.only(B);
             world.b().crash();
@@ -374,8 +381,8 @@ class OwnershipScenarioTest {
             world.deliverAll();
             world.settle();
             var expected = batchFirst ? world.c() : world.b();
-            assertEquals(List.of(expected), world.runners(E));
-            assertEquals(expected.self, owner(world.a(), E));
+            assertEquals(List.of(expected), world.runners(entity));
+            assertEquals(expected.self, owner(world.a(), entity));
             if (!batchFirst) {
                 assertEquals(ApplyResult.Status.CLOSED_RUN,
                              world.a().applied.stream()
@@ -393,27 +400,27 @@ class OwnershipScenarioTest {
         for (boolean fromCreator : new boolean[] { true, false }) {
             var world = World.open();
             if (fromCreator) {
-                world.a().create(E, cell(1));
+                entity = world.a().create(cell(1));
             } else {
-                world.c().create(E, cell(3));
-                world.c().cross(E, BUBBLE_A);
+                entity = world.c().create(cell(3));
+                world.c().cross(entity, BUBBLE_A);
                 world.settle();
             }
-            world.a().cross(E, BUBBLE_B);
+            world.a().cross(entity, BUBBLE_B);
             world.a().tick();
             var first = world.only(A);
             world.a().view.remove(B);
             world.a().tick();
             world.decide(world.log.pendingFrom(A).get(1));
             world.deliverAll();
-            assertEquals(List.of(world.a()), world.runners(E));
+            assertEquals(List.of(world.a()), world.runners(entity));
             world.a().view.add(B);
 
-            world.a().cross(E, BUBBLE_C);
+            world.a().cross(entity, BUBBLE_C);
             decideNewBatch(world, world.a());
             world.deliverAll();
-            assertEquals(List.of(world.c()), world.runners(E));
-            world.c().remove(E);
+            assertEquals(List.of(world.c()), world.runners(entity));
+            world.c().remove(entity);
             decideNewBatch(world, world.c());
             world.deliverAll();
             // Whatever the creator may send to drop the tombstone is decided before the first batch comes out.
@@ -423,16 +430,16 @@ class OwnershipScenarioTest {
                      .forEach(world.log::decide);
             world.deliverAll();
             if (!fromCreator) {
-                assertTrue(world.b().maps.ownership().tombstone(E).isEmpty(), "dropped before the first batch");
+                assertTrue(world.b().maps.ownership().tombstone(entity).isEmpty(), "dropped before the first batch");
             }
 
             world.decide(first);
             world.deliverAll();
             world.settle();
             for (var node : world.nodes.values()) {
-                assertNull(owner(node, E), () -> node + " has it back");
+                assertNull(owner(node, entity), () -> node + " has it back");
             }
-            assertTrue(world.runners(E).isEmpty());
+            assertTrue(world.runners(entity).isEmpty());
             world.assertMapsEqual();
         }
     }
@@ -441,23 +448,24 @@ class OwnershipScenarioTest {
     void whenTheLogStopsDecidingNoNewBatchIsMadeAtTheLimitAndTheOthersKeepRunning() {
         var world = World.open();
         world.a().maxUndecided = 3;
+        var es = new ArrayList<String>();
         for (int i = 0; i < 10; i++) {
-            world.a().create("e" + i, cell(1));
+            es.add(world.a().create(cell(1)));
         }
-        world.a().create("stays", cell(1));
+        var stays = world.a().create(cell(1));
         for (int i = 0; i < 10; i++) {
-            world.a().cross("e" + i, BUBBLE_B);
+            world.a().cross(es.get(i), BUBBLE_B);
             var refused = world.a().refusals.atLimit();
             world.tickAll();
             assertEquals(Math.min(i + 1, 3), world.a().outbox.undecided().size());
             if (i >= 3) {
                 assertTrue(world.a().refusals.atLimit() > refused, "tick " + i);
-                assertEquals(List.of(world.a()), world.runners("e" + i), "not proposed, so it keeps running");
+                assertEquals(List.of(world.a()), world.runners(es.get(i)), "not proposed, so it keeps running");
             } else {
-                assertTrue(world.runners("e" + i).isEmpty());
+                assertTrue(world.runners(es.get(i)).isEmpty());
             }
         }
-        assertEquals(List.of(world.a()), world.runners("stays"));
+        assertEquals(List.of(world.a()), world.runners(stays));
         assertEquals(3, world.log.pendingFrom(A).size());
     }
 
@@ -468,12 +476,12 @@ class OwnershipScenarioTest {
             var present = List.of(A, B, C, P).subList(0, members);
             world.log.members(present);
             world.a().view.retainAll(present);
-            world.a().create(E, cell(1));
-            world.a().cross(E, BUBBLE_B);
+            entity = world.a().create(cell(1));
+            world.a().cross(entity, BUBBLE_B);
             var decision = world.a().tick();
             assertNull(decision.newBatch(), members + " members");
             assertEquals(1, decision.refusals().fewerThanFour());
-            assertEquals(List.of(world.a()), world.runners(E));
+            assertEquals(List.of(world.a()), world.runners(entity));
             assertTrue(world.log.pending().isEmpty());
         }
         // Each of the two counts alone refuses.
@@ -484,41 +492,41 @@ class OwnershipScenarioTest {
             } else {
                 world.a().view.remove(P);
             }
-            world.a().create(E, cell(1));
-            world.a().cross(E, BUBBLE_B);
+            entity = world.a().create(cell(1));
+            world.a().cross(entity, BUBBLE_B);
             assertNull(world.a().tick().newBatch());
             assertEquals(1, world.a().refusals.fewerThanFour());
         }
         // Four, of which one leaves while a batch is undecided.
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().create("other", cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        var other = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         world.a().view.remove(P);
-        world.a().cross("other", BUBBLE_B);
+        world.a().cross(other, BUBBLE_B);
         var decision = world.a().tick();
         assertNull(decision.newBatch());
         assertEquals(1, decision.refusals().fewerThanFour());
-        assertEquals(RunRule.Verdict.UNDECIDED, world.a().verdict(E));
-        assertEquals(RunRule.Verdict.RUN, world.a().verdict("other"));
+        assertEquals(RunRule.Verdict.UNDECIDED, world.a().verdict(entity));
+        assertEquals(RunRule.Verdict.RUN, world.a().verdict(other));
         assertEquals(1, world.a().outbox.undecided().size(), "it is what the operator is told about");
     }
 
     @Test
     void aNodeThatIsCutOffAndStillRunningStopsWhenItAppliesTheReassignment() {
         var world = World.open();
-        world.moveToB(E);
+        entity = world.moveToB();
         world.cutOff.add(B);
         world.c().reassignment = Reassignment.start(B, C, world.c().maps);
         decideNewBatch(world, world.c());
         world.catchUp(world.c());
         // The stated limit: two nodes run it until the cut-off node sees the log again.
-        assertTrue(world.b().running().contains(E));
-        assertTrue(world.c().running().contains(E));
+        assertTrue(world.b().running().contains(entity));
+        assertTrue(world.c().running().contains(entity));
         world.catchUp(world.b());
-        assertEquals(List.of(world.c()), world.runners(E));
-        assertFalse(world.b().store.containsKey(E));
+        assertEquals(List.of(world.c()), world.runners(entity));
+        assertFalse(world.b().store.containsKey(entity));
         world.cutOff.clear();
         world.settle();
         world.assertMapsEqual();
@@ -566,11 +574,11 @@ class OwnershipScenarioTest {
                 assertTrue(node.reports.contains("padding " + bubble), () -> node + " says " + node.reports);
                 assertEquals(1, node.maps.paddingConflicts().size());
             }
-            world.p().create(E, cell(3));
-            assertEquals(RunRule.Verdict.PADDING, world.p().verdict(E));
-            world.a().create("f", cell(3));
-            assertEquals(RunRule.Verdict.PLACED_ELSEWHERE, world.a().verdict("f"));
-            assertTrue(world.runners(E).isEmpty());
+            entity = world.p().create(cell(3));
+            assertEquals(RunRule.Verdict.PADDING, world.p().verdict(entity));
+            var f = world.a().create(cell(3));
+            assertEquals(RunRule.Verdict.PLACED_ELSEWHERE, world.a().verdict(f));
+            assertTrue(world.runners(entity).isEmpty());
 
             // Once from a checkpoint.
             var checkpoint = world.a().maps.checkpoint();
@@ -586,8 +594,8 @@ class OwnershipScenarioTest {
     void aBubbleReassignedWhileAMoveIntoItIsUndecidedEndsWithOneRunner() {
         for (boolean moveFirst : new boolean[] { true, false }) {
             var world = World.open();
-            world.a().create(E, cell(1));
-            world.a().cross(E, BUBBLE_B);
+            entity = world.a().create(cell(1));
+            world.a().cross(entity, BUBBLE_B);
             world.a().tick();
             var move = world.only(A);
             world.c().reassignment = Reassignment.start(B, C, world.c().maps);
@@ -598,10 +606,10 @@ class OwnershipScenarioTest {
             world.decide(moveFirst ? reassignment : move);
             world.deliverAll();
             world.settle(world.b());
-            assertEquals(C, owner(world.a(), E));
-            assertEquals(List.of(world.c()), world.runners(E).stream().filter(n -> n != world.b()).toList());
+            assertEquals(C, owner(world.a(), entity));
+            assertEquals(List.of(world.c()), world.runners(entity).stream().filter(n -> n != world.b()).toList());
             world.settle();
-            assertEquals(List.of(world.c()), world.runners(E));
+            assertEquals(List.of(world.c()), world.runners(entity));
             world.assertMapsEqual();
         }
     }
@@ -620,21 +628,21 @@ class OwnershipScenarioTest {
         world.b().restart();
         world.settle();
         assertEquals(List.of(older), world.log.pendingFrom(B));
-        world.moveToB("moves");
-        world.a().create("goes", cell(1));
-        world.a().cross("goes", BUBBLE_B);
+        var moves = world.moveToB();
+        var goes = world.a().create(cell(1));
+        world.a().cross(goes, BUBBLE_B);
         world.settle();
-        world.b().create("idle", cell(2));
+        var idle = world.b().create(cell(2));
 
-        world.b().cross("moves", BUBBLE_C);
-        world.b().remove("goes");
+        world.b().cross(moves, BUBBLE_C);
+        world.b().remove(goes);
         world.b().tick();
         var undecided = world.log.pendingFrom(B).stream().filter(s -> s != older).findFirst().orElseThrow();
         var oldRun = world.b().outbox.run();
         world.decide(older);
         world.deliverAll();
         assertTrue(world.a().maps.ownership().isClosed(B, oldRun));
-        assertStopped(world.b(), "moves", "goes", "idle");
+        assertStopped(world.b(), moves, goes, idle);
 
         world.b().tick();
         var opening = world.log.pendingFrom(B).getLast();
@@ -644,21 +652,21 @@ class OwnershipScenarioTest {
         world.b().tick();
         assertEquals(2, world.log.pendingFrom(B).size(), "a closed run's batch is not submitted again");
         world.log.lose(undecided);
-        assertStopped(world.b(), "moves", "goes", "idle");
+        assertStopped(world.b(), moves, goes, idle);
 
         world.decide(opening);
         world.deliverAll();
-        assertEquals(List.of(world.b()), world.runners("idle"), "it runs again");
-        assertEquals(RunRule.Verdict.UNDECIDED, world.b().verdict("moves"), "held for the new run");
-        assertEquals(RunRule.Verdict.UNDECIDED, world.b().verdict("goes"), "held for the new run");
+        assertEquals(List.of(world.b()), world.runners(idle), "it runs again");
+        assertEquals(RunRule.Verdict.UNDECIDED, world.b().verdict(moves), "held for the new run");
+        assertEquals(RunRule.Verdict.UNDECIDED, world.b().verdict(goes), "held for the new run");
         var again = world.b().tick().newBatch();
-        assertEquals("moves", again.moves().getFirst().entityId());
-        assertEquals("goes", again.removals().getFirst().entityId());
+        assertEquals(moves, again.moves().getFirst().entityId());
+        assertEquals(goes, again.removals().getFirst().entityId());
         assertTrue(world.b().outbox.undecided().stream().allMatch(x -> x.id().run() == opening.batch.id().run()));
         world.settle();
-        assertEquals(C, owner(world.a(), "moves"));
-        assertNull(owner(world.a(), "goes"));
-        assertEquals(List.of(world.c()), world.runners("moves"));
+        assertEquals(C, owner(world.a(), moves));
+        assertNull(owner(world.a(), goes));
+        assertEquals(List.of(world.c()), world.runners(moves));
         world.assertMapsEqual();
     }
 
@@ -666,10 +674,10 @@ class OwnershipScenarioTest {
     void oneOfTwoEntitiesWithTheSameIdentifierIsRunAndTheOtherReported() {
         for (boolean aFirst : new boolean[] { true, false }) {
             var world = World.open();
-            world.a().create(E, cell(1));
-            world.b().create(E, cell(2));
-            world.a().cross(E, BUBBLE_C);
-            world.b().cross(E, BUBBLE_C);
+            entity = world.a().create(cell(1));
+            world.b().createPastTheMinter(entity, cell(2));
+            world.a().cross(entity, BUBBLE_C);
+            world.b().cross(entity, BUBBLE_C);
             // Both exist and are not yet in a map: the one case in which two nodes run one identifier.
             world.a().tick();
             world.b().tick();
@@ -680,36 +688,36 @@ class OwnershipScenarioTest {
             world.deliverAll();
             world.settle();
             var loser = aFirst ? world.b() : world.a();
-            assertEquals(List.of(world.c()), world.runners(E));
-            assertTrue(loser.rejected.contains(E), () -> loser + " rejected " + loser.rejected);
-            assertEquals(RunRule.Verdict.REJECTED_IDENTIFIER, loser.verdict(E));
-            assertTrue(world.c().reports.stream().anyMatch(r -> r.startsWith("duplicate " + E)));
+            assertEquals(List.of(world.c()), world.runners(entity));
+            assertTrue(loser.rejected.contains(entity), () -> loser + " rejected " + loser.rejected);
+            assertEquals(RunRule.Verdict.REJECTED_IDENTIFIER, loser.verdict(entity));
+            assertTrue(world.c().reports.stream().anyMatch(r -> r.startsWith("duplicate " + entity)));
             world.assertMapsEqual();
         }
         // With a tombstone in place of the first entity.
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.b().create(E, cell(2));
-        world.a().cross(E, BUBBLE_C);
+        entity = world.a().create(cell(1));
+        world.b().createPastTheMinter(entity, cell(2));
+        world.a().cross(entity, BUBBLE_C);
         world.settle(world.b());
-        world.c().remove(E);
+        world.c().remove(entity);
         world.settle(world.b());
         assertTrue(world.a().maps.ownership().tombstones().isEmpty(), "dropped before B has seen it");
-        world.b().cross(E, BUBBLE_C);
+        world.b().cross(entity, BUBBLE_C);
         while (world.b().log.behind()) {
             world.deliver(world.b());
         }
-        assertEquals(RunRule.Verdict.REJECTED_IDENTIFIER, world.b().verdict(E));
+        assertEquals(RunRule.Verdict.REJECTED_IDENTIFIER, world.b().verdict(entity));
         world.settle();
-        assertTrue(world.runners(E).isEmpty(), "no entity is run under it, also after the tombstone is dropped");
-        assertTrue(world.b().rejected.contains(E));
+        assertTrue(world.runners(entity).isEmpty(), "no entity is run under it, also after the tombstone is dropped");
+        assertTrue(world.b().rejected.contains(entity));
         world.assertMapsEqual();
     }
 
     @Test
     void aNodeThatRestoresACheckpointWithItsOwnOpeningBatchStartsAndDoesNotSubmitItAgain() {
         var world = World.open();
-        world.moveToB(E);
+        entity = world.moveToB();
         world.b().crash();
         world.b().restart();
         world.b().tick();
@@ -724,14 +732,14 @@ class OwnershipScenarioTest {
         assertTrue(decision.submit().isEmpty(), () -> "submitted " + decision.submit());
         assertTrue(world.b().outbox.undecided().isEmpty());
         assertTrue(world.log.pendingFrom(B).isEmpty());
-        assertEquals(List.of(world.b()), world.runners(E));
+        assertEquals(List.of(world.b()), world.runners(entity));
     }
 
     @Test
     void aWithdrawalGoesToTheNodeThatNowHoldsTheSourcesBubble() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         var move = world.only(A);
         // A's own bubble is placed on C while the move is undecided, and then B leaves A's view.
@@ -754,16 +762,16 @@ class OwnershipScenarioTest {
         world.decide(move);
         world.deliverAll();
         world.settle();
-        assertEquals(C, owner(world.a(), E));
-        assertEquals(List.of(world.c()), world.runners(E));
+        assertEquals(C, owner(world.a(), entity));
+        assertEquals(List.of(world.c()), world.runners(entity));
         world.assertMapsEqual();
     }
 
     @Test
     void belowFourMembersAnUndecidedBatchIsStillSubmittedAgainAndWithdrawn() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         var move = world.only(A);
         world.log.members(List.of(A, B, C));
@@ -780,7 +788,7 @@ class OwnershipScenarioTest {
         assertEquals(A, withdrawal.batch.moves().getFirst().target());
         world.decide(withdrawal);
         world.deliverAll();
-        assertEquals(List.of(world.a()), world.runners(E));
+        assertEquals(List.of(world.a()), world.runners(entity));
     }
 
     /**
@@ -788,28 +796,29 @@ class OwnershipScenarioTest {
      * identifier while the tombstone is there, and rule 5 drops it once a batch of its creator has seen the removal
      * (lines 601-603): that accounts for the creator's version-0 moves. A second node that made the same identifier has a
      * version-0 move of its own and nothing waits for it, so one decided afterwards is applied and the entity runs,
+     * which takes a second node forcing an identifier past its minter,
      * although the "Test Plan" (lines 1795-1799) says that with the tombstone no entity is run under the identifier.
      */
     @Test
     void anAcceptedLimitADuplicatesQueuedMoveDecidedAfterTheTombstoneIsDroppedIsRun() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.b().create(E, cell(2));
-        world.a().cross(E, BUBBLE_C);
-        world.b().cross(E, BUBBLE_C);
+        entity = world.a().create(cell(1));
+        world.b().createPastTheMinter(entity, cell(2));
+        world.a().cross(entity, BUBBLE_C);
+        world.b().cross(entity, BUBBLE_C);
         world.b().tick();
         var queued = world.only(B);
         world.queued.add(queued);
         world.settle(world.b());
-        world.c().remove(E);
+        world.c().remove(entity);
         world.settle(world.b());
         assertTrue(world.a().maps.ownership().tombstones().isEmpty(), "dropped, and B's move is still queued");
 
         world.decide(queued);
         world.settle();
-        assertEquals(C, owner(world.a(), E));
-        assertEquals(B, world.a().maps.ownership().creator(E).orElseThrow());
-        assertEquals(List.of(world.c()), world.runners(E));
+        assertEquals(C, owner(world.a(), entity));
+        assertEquals(B, world.a().maps.ownership().creator(entity).orElseThrow());
+        assertEquals(List.of(world.c()), world.runners(entity));
         world.assertMapsEqual();
     }
 
@@ -835,86 +844,86 @@ class OwnershipScenarioTest {
         world.a().restart();
         world.settle();
 
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         var move = world.log.pendingFrom(A).stream().filter(s -> s != older).findFirst().orElseThrow();
         world.decide(move);
         world.decide(older);
         world.catchUp(world.b());
-        assertEquals(List.of(world.b()), world.runners(E));
-        world.b().remove(E);
+        assertEquals(List.of(world.b()), world.runners(entity));
+        world.b().remove(entity);
         decideNewBatch(world, world.b());
         world.catchUp(world.b());
 
         // A applies the move, the late opening and the removal before it ticks again.
         world.catchUp(world.a());
         world.settle();
-        assertNull(owner(world.a(), E), "it came back");
-        assertTrue(world.runners(E).isEmpty(), () -> "a removed entity is run by " + world.runners(E));
+        assertNull(owner(world.a(), entity), "it came back");
+        assertTrue(world.runners(entity).isEmpty(), () -> "a removed entity is run by " + world.runners(entity));
         world.assertMapsEqual();
     }
 
     @Test
     void aHeldMoveThatCannotBeProposedIsGivenUpAndTheEntityRunsAgain() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
-        world.a().create("idle", cell(1));
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
+        var idle = world.a().create(cell(1));
         world.a().tick();
         world.log.lose(world.only(A));
         world.closeRun(A);
         world.catchUp(world.a());
-        assertStopped(world.a(), E, "idle");
+        assertStopped(world.a(), entity, idle);
         openTheNewRun(world, world.a());
-        assertEquals(List.of(world.a()), world.runners("idle"));
-        assertTrue(world.runners(E).isEmpty(), "its move is held until the node ticks");
+        assertEquals(List.of(world.a()), world.runners(idle));
+        assertTrue(world.runners(entity).isEmpty(), "its move is held until the node ticks");
         world.a().view.remove(B);
         assertNull(world.a().tick().newBatch());
         assertTrue(world.a().outbox.heldMoves().isEmpty());
-        assertEquals(List.of(world.a()), world.runners(E));
+        assertEquals(List.of(world.a()), world.runners(entity));
 
         world.a().crossing.clear();
         world.a().view.add(B);
         assertNull(world.a().tick().newBatch(), "given up, not waiting");
-        assertEquals(List.of(world.a()), world.runners(E));
+        assertEquals(List.of(world.a()), world.runners(entity));
     }
 
     /** Asked while the node ran the entity, and not yet passed to the decision rule when the closing block came. */
     @Test
     void aRemovalNotTakenUpWhenTheRunClosesIsRefusedAndAskedAgain() {
         var world = World.open();
-        world.moveToB(E);
+        entity = world.moveToB();
         world.closeRun(B);
-        world.b().remove(E);
+        world.b().remove(entity);
         world.catchUp(world.b());
-        assertStopped(world.b(), E);
+        assertStopped(world.b(), entity);
         openTheNewRun(world, world.b());
         assertEquals(1, world.b().refusals.mayNotRun());
-        assertEquals(List.of(world.b()), world.runners(E), "refused, so B keeps it");
+        assertEquals(List.of(world.b()), world.runners(entity), "refused, so B keeps it");
         assertNull(world.b().tick().newBatch());
 
-        world.b().remove(E);
-        assertEquals(List.of(new Removal(E, 1)), world.b().tick().newBatch().removals());
+        world.b().remove(entity);
+        assertEquals(List.of(new Removal(entity, 1)), world.b().tick().newBatch().removals());
         world.settle();
-        assertNull(owner(world.a(), E));
+        assertNull(owner(world.a(), entity));
     }
 
     @Test
     void aRemovalAskedAfterTheClosingBlockAndBeforeTheFirstDecisionIsRefused() {
         var world = World.open();
-        world.moveToB(E);
+        entity = world.moveToB();
         world.closeRun(B);
         // The late opening has reached B, which has not decided since: it runs nothing from here on.
         world.catchUp(world.b());
-        assertTrue(world.runners(E).isEmpty());
-        world.b().remove(E);
+        assertTrue(world.runners(entity).isEmpty());
+        world.b().remove(entity);
         var decision = world.b().tick();
         assertEquals(1, decision.refusals().mayNotRun());
         assertTrue(decision.outbox().heldRemovals().isEmpty(),
                    () -> "held though nothing ran it: " + decision.outbox().heldRemovals());
         openTheNewRun(world, world.b());
-        assertEquals(List.of(world.b()), world.runners(E));
+        assertEquals(List.of(world.b()), world.runners(entity));
         assertNull(world.b().tick().newBatch());
     }
 
@@ -922,15 +931,15 @@ class OwnershipScenarioTest {
     @Test
     void aRemovalHeldAtTheLimitWhenTheRunClosesGoesIntoTheNewRun() {
         var world = World.open();
-        world.moveToB("goes");
+        var goes = world.moveToB();
         world.b().maxUndecided = 1;
-        world.b().create("x", cell(2));
-        world.b().cross("x", BUBBLE_A);
+        var x = world.b().create(cell(2));
+        world.b().cross(x, BUBBLE_A);
         world.b().tick();
         var first = world.only(B);
-        world.b().remove("goes");
+        world.b().remove(goes);
         assertNull(world.b().tick().newBatch());
-        assertEquals(List.of(new Removal("goes", 1)), world.b().outbox.heldRemovals());
+        assertEquals(List.of(new Removal(goes, 1)), world.b().outbox.heldRemovals());
 
         world.log.lose(first);
         world.closeRun(B);
@@ -938,22 +947,22 @@ class OwnershipScenarioTest {
         openTheNewRun(world, world.b());
         var batch = world.b().tick().newBatch();
         assertEquals(world.b().outbox.run(), batch.id().run());
-        assertEquals(List.of(new Removal("goes", 1)), batch.removals());
+        assertEquals(List.of(new Removal(goes, 1)), batch.removals());
         world.settle();
-        assertNull(owner(world.a(), "goes"));
+        assertNull(owner(world.a(), goes));
         assertEquals(0, world.b().refusals.overtaken());
     }
 
     @Test
     void aRemovalCutForSizeWhenTheRunClosesGoesIntoTheNewRun() {
         var world = World.open();
-        world.moveToB("r1");
-        world.moveToB("r2");
+        var r1 = world.moveToB();
+        var r2 = world.moveToB();
         world.b().maxBatchBytes = 1;
-        world.b().remove("r1");
-        world.b().remove("r2");
-        assertEquals(List.of(new Removal("r1", 1)), world.b().tick().newBatch().removals());
-        assertEquals(List.of(new Removal("r2", 1)), world.b().outbox.heldRemovals());
+        world.b().remove(r1);
+        world.b().remove(r2);
+        assertEquals(List.of(new Removal(r1, 1)), world.b().tick().newBatch().removals());
+        assertEquals(List.of(new Removal(r2, 1)), world.b().outbox.heldRemovals());
 
         world.log.lose(world.only(B));
         world.closeRun(B);
@@ -965,10 +974,10 @@ class OwnershipScenarioTest {
             again.addAll(batch.removals());
         }
         // The one that was held first, then the one of the dead batch.
-        assertEquals(List.of(new Removal("r2", 1), new Removal("r1", 1)), again);
+        assertEquals(List.of(new Removal(r2, 1), new Removal(r1, 1)), again);
         world.settle();
-        assertNull(owner(world.a(), "r1"));
-        assertNull(owner(world.a(), "r2"));
+        assertNull(owner(world.a(), r1));
+        assertNull(owner(world.a(), r2));
         assertEquals(0, world.b().refusals.overtaken());
     }
 
@@ -976,42 +985,43 @@ class OwnershipScenarioTest {
     @Test
     void aRemovalInAnUnappliedBatchWhenTheRunClosesIsProposedAgain() {
         var world = World.open();
-        world.moveToB(E);
-        world.b().remove(E);
+        entity = world.moveToB();
+        world.b().remove(entity);
         world.b().tick();
         world.log.lose(world.only(B));
         world.closeRun(B);
         world.catchUp(world.b());
-        assertStopped(world.b(), E);
+        assertStopped(world.b(), entity);
         openTheNewRun(world, world.b());
-        assertTrue(world.runners(E).isEmpty(), "its removal still waits");
-        assertEquals(List.of(new Removal(E, 1)), world.b().tick().newBatch().removals());
+        assertTrue(world.runners(entity).isEmpty(), "its removal still waits");
+        assertEquals(List.of(new Removal(entity, 1)), world.b().tick().newBatch().removals());
         assertEquals(0, world.b().refusals.mayNotRun());
         world.settle();
-        assertNull(owner(world.a(), E));
+        assertNull(owner(world.a(), entity));
     }
 
     @Test
     void aRemovalAskedOfAStoppedNodeIsRefused() {
         var world = World.open();
-        world.moveToB(E);
+        entity = world.moveToB();
         world.closeRun(B);
         world.catchUp(world.b());
         world.b().tick();
-        world.b().remove(E);
+        world.b().remove(entity);
         openTheNewRun(world, world.b());
         assertEquals(1, world.b().refusals.mayNotRun());
-        assertEquals(List.of(world.b()), world.runners(E));
+        assertEquals(List.of(world.b()), world.runners(entity));
         assertNull(world.b().tick().newBatch());
-        assertEquals(List.of(world.b()), world.runners(E));
+        assertEquals(List.of(world.b()), world.runners(entity));
     }
 
     @Test
     void whatAClosedRunHeldIsCutAtTheSizeLimitAndTheRestFollows() {
         var world = World.open();
+        var es = new ArrayList<String>();
         for (int i = 0; i < 6; i++) {
-            world.a().create("e" + i, cell(1));
-            world.a().cross("e" + i, BUBBLE_B);
+            es.add(world.a().create(cell(1)));
+            world.a().cross(es.get(i), BUBBLE_B);
         }
         world.a().tick();
         world.log.lose(world.only(A));
@@ -1026,7 +1036,7 @@ class OwnershipScenarioTest {
             batch.moves().forEach(m -> proposed.add(m.entityId()));
             batches++;
         }
-        assertEquals(List.of("e0", "e1", "e2", "e3", "e4", "e5"), proposed.stream().sorted().toList());
+        assertEquals(es.stream().sorted().toList(), proposed.stream().sorted().toList());
         assertTrue(batches > 1, "cut into " + batches);
     }
 
@@ -1034,20 +1044,20 @@ class OwnershipScenarioTest {
     void aHeldMoveIsNotProposedOnceTheEntityHasMovedOn() {
         for (boolean comesBack : new boolean[] { false, true }) {
             var world = World.open();
-            world.c().create(E, cell(3));
-            world.c().cross(E, BUBBLE_A);
+            entity = world.c().create(cell(3));
+            world.c().cross(entity, BUBBLE_A);
             world.settle();
-            world.a().cross(E, BUBBLE_B);
+            world.a().cross(entity, BUBBLE_B);
             world.a().tick();
             world.log.lose(world.only(A));
             world.closeRun(A);
             world.catchUp(world.c());
             // Somebody else moves the entity to C, and in one row back to A, before A has opened its new run.
             var run = world.c().maps.ownership().node(A).orElseThrow().run();
-            var state = world.c().maps.ownership().owned(E).orElseThrow().state();
-            appendMove(world, C, 101, new Move(E, 1, A, C, BUBBLE_C, state, SourceRun.of(run)));
+            var state = world.c().maps.ownership().owned(entity).orElseThrow().state();
+            appendMove(world, C, 101, new Move(entity, 1, A, C, BUBBLE_C, state, SourceRun.of(run)));
             if (comesBack) {
-                appendMove(world, P, 102, new Move(E, 2, C, A, BUBBLE_A, state, null));
+                appendMove(world, P, 102, new Move(entity, 2, C, A, BUBBLE_A, state, null));
             }
             world.catchUp(world.a());
             world.a().crossing.clear();
@@ -1055,7 +1065,7 @@ class OwnershipScenarioTest {
             var decision = world.a().tick();
             assertNull(decision.newBatch(), () -> "proposed again: " + decision.newBatch().moves());
             assertTrue(world.a().outbox.heldMoves().isEmpty());
-            assertEquals(comesBack ? A : C, owner(world.a(), E));
+            assertEquals(comesBack ? A : C, owner(world.a(), entity));
         }
     }
 
@@ -1070,27 +1080,27 @@ class OwnershipScenarioTest {
     @Test
     void aHeldMoveOfAnIdentifierTheNodeHasRejectedSinceIsGivenUp() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         world.log.lose(world.only(A));
         world.closeRun(A);
         // Meanwhile C makes the same identifier, moves it, and it is removed and forgotten. A sees none of it yet.
-        world.c().create(E, cell(3));
-        world.c().cross(E, BUBBLE_B);
+        world.c().createPastTheMinter(entity, cell(3));
+        world.c().cross(entity, BUBBLE_B);
         world.settle(world.a());
-        world.b().remove(E);
+        world.b().remove(entity);
         world.settle(world.a());
         assertTrue(world.b().maps.ownership().tombstones().isEmpty());
 
         world.catchUp(world.a());
-        assertTrue(world.a().rejected.contains(E));
+        assertTrue(world.a().rejected.contains(entity));
         openTheNewRun(world, world.a());
         var decision = world.a().tick();
         assertNull(decision.newBatch(), () -> "proposed again: " + decision.newBatch().moves());
         world.settle();
-        assertNull(owner(world.a(), E));
-        assertTrue(world.runners(E).isEmpty());
+        assertNull(owner(world.a(), entity));
+        assertTrue(world.runners(entity).isEmpty());
     }
 
     /** Appends a placement change, as a reassignment from {@code from} to {@code to} would, and lets everyone apply. */
@@ -1107,19 +1117,19 @@ class OwnershipScenarioTest {
     }
 
     /** A moves E to B, B removes it, and {@code stuck} batches of A's stay undecided below all that follows. */
-    private static List<ScriptedLog.Submission> aRemovalBehindStuckBatches(World world, int stuck) {
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+    private List<ScriptedLog.Submission> aRemovalBehindStuckBatches(World world, int stuck) {
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.settle();
         for (int i = 0; i < stuck; i++) {
-            world.a().create("stuck" + i, cell(1));
-            world.a().cross("stuck" + i, BUBBLE_B);
+            var below = world.a().create(cell(1));
+            world.a().cross(below, BUBBLE_B);
             world.a().tick();
             world.queued.add(world.log.pendingFrom(A).getLast());
         }
         var held = world.log.pendingFrom(A);
         assertEquals(stuck, held.size());
-        world.b().remove(E);
+        world.b().remove(entity);
         decideNewBatch(world, world.b());
         world.deliverAll();
         return held;
@@ -1142,11 +1152,11 @@ class OwnershipScenarioTest {
         }
         assertEquals(1, empties);
         assertEquals(1, world.a().maps.ownership().node(A).orElseThrow().above().size());
-        assertTrue(world.a().maps.ownership().tombstone(E).isPresent());
+        assertTrue(world.a().maps.ownership().tombstone(entity).isPresent());
 
         world.decide(stuck);
         world.settle();
-        world.nodes.values().forEach(n -> assertTrue(n.maps.ownership().tombstone(E).isEmpty(), n + " kept it"));
+        world.nodes.values().forEach(n -> assertTrue(n.maps.ownership().tombstone(entity).isEmpty(), n + " kept it"));
     }
 
     @Test
@@ -1163,7 +1173,7 @@ class OwnershipScenarioTest {
         assertNull(again.newBatch());
         assertEquals(stuck.stream().map(s -> s.batch.id()).toList(), again.submit().stream().map(Batch::id).toList());
         world.settle();
-        world.nodes.values().forEach(n -> assertTrue(n.maps.ownership().tombstone(E).isEmpty(), n + " kept it"));
+        world.nodes.values().forEach(n -> assertTrue(n.maps.ownership().tombstone(entity).isEmpty(), n + " kept it"));
         assertTrue(world.a().outbox.undecided().isEmpty());
     }
 
@@ -1172,30 +1182,30 @@ class OwnershipScenarioTest {
         var world = World.open();
         var state = new EntityState(new Point3d(1, 1, 1), null, EntityType.PREY, 0.1f, 1L, null,
                                     EntityState.ContentKind.STRING, "cargo");
-        world.a().create(E, cell(1), state);
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1), state);
+        world.a().cross(entity, BUBBLE_B);
         world.settle();
-        assertEquals(state, world.b().store.get(E).state());
-        world.b().cross(E, BUBBLE_C);
+        assertEquals(state, world.b().store.get(entity).state());
+        world.b().cross(entity, BUBBLE_C);
         world.settle();
-        assertEquals(List.of(world.c()), world.runners(E));
-        assertEquals(state, world.c().store.get(E).state());
-        assertEquals(state, world.p().maps.ownership().owned(E).orElseThrow().state());
+        assertEquals(List.of(world.c()), world.runners(entity));
+        assertEquals(state, world.c().store.get(entity).state());
+        assertEquals(state, world.p().maps.ownership().owned(entity).orElseThrow().state());
     }
 
     /**
      * Two operator commands that overlap (lost nodes still running, D10): B's bubbles go to C, C's own go to A. C walks
-     * E, which the first brought it on B's bubble, into its own bubble before it hears of the second. The map names a
-     * bubble of C's for E and C holds it in one placed on A, so C proposes a move to itself.
+     * entity, which the first brought it on B's bubble, into its own bubble before it hears of the second. The map
+     * names a bubble of C's for E and C holds it in one placed on A, so C proposes a move to itself.
      */
     @Test
     void twoOverlappingReassignmentsThatSplitANodesBubblesLeaveNothingFrozen() {
         var world = twoCommands(true);
         assertEquals(C, world.p().maps.placement().get(BUBBLE_B).orElseThrow().node());
         assertEquals(A, world.p().maps.placement().get(BUBBLE_C).orElseThrow().node());
-        assertEquals(C, owner(world.p(), E));
-        assertEquals(List.of(world.c()), world.runners(E));
-        assertEquals(cell(2), world.c().store.get(E).cell());
+        assertEquals(C, owner(world.p(), entity));
+        assertEquals(List.of(world.c()), world.runners(entity));
+        assertEquals(cell(2), world.c().store.get(entity).cell());
         assertNothingFrozen(world);
     }
 
@@ -1207,15 +1217,15 @@ class OwnershipScenarioTest {
         assertNothingFrozen(world);
     }
 
-    private static World twoCommands(boolean bsBubblesFirst) {
+    private World twoCommands(boolean bsBubblesFirst) {
         var world = World.open();
         // E and F changed nodes, to B and to C; G and H never moved and are on B and C.
-        world.moveToB(E);
-        world.a().create("f", cell(1));
-        world.a().cross("f", BUBBLE_C);
+        entity = world.moveToB();
+        f = world.a().create(cell(1));
+        world.a().cross(f, BUBBLE_C);
         world.settle();
-        world.b().create("g", cell(2));
-        world.c().create("h", cell(3));
+        g = world.b().create(cell(2));
+        h = world.c().create(cell(3));
         // The lost nodes still run while their entities are taken: I1 allows that (D10).
         world.cutOff.add(B);
         world.cutOff.add(C);
@@ -1229,7 +1239,7 @@ class OwnershipScenarioTest {
         world.decide(bsBubblesFirst ? csToA : bsToC);
         if (bsBubblesFirst) {
             world.deliver(world.c());
-            world.c().hold(E, cell(3));
+            world.c().hold(entity, cell(3));
         }
         world.settle();
         assertNull(world.c().reassignment);
@@ -1240,7 +1250,7 @@ class OwnershipScenarioTest {
     }
 
     /** I3: every batch is applied or belongs to a closed run, and no entity stays frozen; each is run once. */
-    private static void assertNothingFrozen(World world) {
+    private void assertNothingFrozen(World world) {
         assertTrue(world.log.pending().isEmpty(), () -> "pending " + world.log.pending());
         for (var node : world.nodes.values()) {
             assertTrue(node.outbox.undecided().isEmpty(), () -> node + " has " + node.outbox.undecided());
@@ -1248,7 +1258,7 @@ class OwnershipScenarioTest {
                 assertEquals(RunRule.Verdict.RUN, node.verdict(id), () -> id + " on " + node);
             }
         }
-        for (var id : List.of(E, "f", "g", "h")) {
+        for (var id : List.of(entity, f, g, h)) {
             assertEquals(1, world.runners(id).size(), () -> id + " runs on " + world.runners(id));
         }
     }
@@ -1258,19 +1268,19 @@ class OwnershipScenarioTest {
     void anEntityHeldInABubblePlacedElsewhereIsProposedIntoTheBubbleTheMapNames() {
         var world = World.open();
         place(world, BUBBLE_C, C, B, 201);
-        world.moveToB(E);
-        world.b().hold(E, cell(3));
+        entity = world.moveToB();
+        world.b().hold(entity, cell(3));
         place(world, BUBBLE_C, B, A, 202);
-        assertEquals(RunRule.Verdict.PLACED_ELSEWHERE, world.b().verdict(E));
+        assertEquals(RunRule.Verdict.PLACED_ELSEWHERE, world.b().verdict(entity));
 
         var batch = world.b().tick().newBatch();
         assertNotNull(batch, "B proposes nothing");
         var move = batch.moves().getFirst();
         assertEquals(List.of(B, B, BUBBLE_B), List.of(move.source(), move.target(), move.targetBubble()));
         world.settle();
-        assertEquals(List.of(world.b()), world.runners(E));
-        assertEquals(cell(2), world.b().store.get(E).cell());
-        assertEquals(2, world.b().maps.ownership().owned(E).orElseThrow().version());
+        assertEquals(List.of(world.b()), world.runners(entity));
+        assertEquals(cell(2), world.b().store.get(entity).cell());
+        assertEquals(2, world.b().maps.ownership().owned(entity).orElseThrow().version());
     }
 
     /** A move to the node itself goes to no other node, so it is proposed with three members. */
@@ -1278,28 +1288,28 @@ class OwnershipScenarioTest {
     void aMoveToItselfNeedsNoFourMembers() {
         var world = World.open();
         place(world, BUBBLE_C, C, B, 201);
-        world.moveToB(E);
-        world.b().hold(E, cell(3));
+        entity = world.moveToB();
+        world.b().hold(entity, cell(3));
         place(world, BUBBLE_C, B, A, 202);
         world.b().view.remove(P);
         world.log.members(List.of(A, B, C));
-        assertEquals(RunRule.Verdict.PLACED_ELSEWHERE, world.b().verdict(E));
+        assertEquals(RunRule.Verdict.PLACED_ELSEWHERE, world.b().verdict(entity));
 
         var batch = world.b().tick().newBatch();
         assertNotNull(batch, "B proposes nothing");
         assertEquals(B, batch.moves().getFirst().target());
         assertEquals(0, world.b().refusals.fewerThanFour());
         world.settle();
-        assertEquals(List.of(world.b()), world.runners(E));
+        assertEquals(List.of(world.b()), world.runners(entity));
     }
 
     /** The harness: what a node does not run for a change of placement it has not caught up with is no violation. */
     @Test
     void theInvariantsAllowANodeThatHasNotSeenItsBubbleComeBack() {
         var world = World.open();
-        world.c().create(E, cell(3));
+        entity = world.c().create(cell(3));
         place(world, BUBBLE_C, C, B, 201);
-        assertEquals(RunRule.Verdict.PLACED_ELSEWHERE, world.c().verdict(E));
+        assertEquals(RunRule.Verdict.PLACED_ELSEWHERE, world.c().verdict(entity));
         world.catchUp(world.p());
         var maps = world.p().maps;
         var back = new PlacementEntry(BUBBLE_C, cell(3), C,
@@ -1319,16 +1329,16 @@ class OwnershipScenarioTest {
     @Test
     void theInvariantsForgetAnIdentifierWhoseTombstoneIsDropped() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_C);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_C);
         world.settle();
-        world.c().remove(E);
+        world.c().remove(entity);
         world.settle();
         assertTrue(world.a().maps.ownership().tombstones().isEmpty());
-        world.a().create(E, cell(1));
-        world.b().create(E, cell(2));
+        world.a().createPastTheMinter(entity, cell(1));
+        world.b().createPastTheMinter(entity, cell(2));
         world.check();
-        assertEquals(List.of(world.a(), world.b()), world.runners(E));
+        assertEquals(List.of(world.a(), world.b()), world.runners(entity));
     }
 
     /** CHOAM numbers every block: a new world's genesis and first checkpoint hold no batch. */
@@ -1348,11 +1358,11 @@ class OwnershipScenarioTest {
     @Test
     void aBlockWithTwoBatchesOfWhichOneIsNotReportedIsCaughtAtTheNextDecision() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.a().tick();
-        world.b().create("f", cell(2));
-        world.b().cross("f", BUBBLE_A);
+        var f = world.b().create(cell(2));
+        world.b().cross(f, BUBBLE_A);
         world.b().tick();
         var mine = world.only(A);
         var theirs = world.only(B);
@@ -1366,7 +1376,7 @@ class OwnershipScenarioTest {
     @Test
     void aNodeThatRestoresACheckpointGoesOnThroughTheCheckpointsOwnBlock() {
         var world = World.open();
-        world.moveToB(E);
+        entity = world.moveToB();
         var checkpoint = world.a().maps.checkpoint();
         var height = world.a().log.height();
         world.b().crash();
@@ -1377,7 +1387,7 @@ class OwnershipScenarioTest {
         world.b().tick();
         world.settle();
         assertNull(world.b().failure);
-        assertEquals(List.of(world.b()), world.runners(E));
+        assertEquals(List.of(world.b()), world.runners(entity));
         world.assertMapsEqual();
     }
 
@@ -1393,21 +1403,21 @@ class OwnershipScenarioTest {
     @Test
     void aRemovedEntityStaysRemovedWhenItsCreatorLearnsOfTheBlocksFromACheckpoint() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         world.decide(world.only(A));
         world.closeRun(A);
         world.catchUp(world.b());
-        world.b().remove(E);
+        world.b().remove(entity);
         decideNewBatch(world, world.b());
         world.catchUp(world.b());
 
         // A takes B's maps in place of the three blocks, and drops from its store what they took away.
         world.a().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
         world.settle();
-        assertNull(owner(world.a(), E), "it came back");
-        assertTrue(world.runners(E).isEmpty());
+        assertNull(owner(world.a(), entity), "it came back");
+        assertTrue(world.runners(entity).isEmpty());
     }
 
     /**
@@ -1418,52 +1428,52 @@ class OwnershipScenarioTest {
     @Test
     void aLaggingCreatorStillFindsTheTombstoneInACheckpointHoweverManyBatchesItHasSent() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         world.decide(world.only(A));
         world.catchUp(world.b());
-        world.b().remove(E);
+        world.b().remove(entity);
         decideNewBatch(world, world.b());
         world.catchUp(world.b());
-        for (var other : List.of("f", "g", "h")) {
-            world.a().create(other, cell(3));
+        for (int i = 0; i < 3; i++) {
+            var other = world.a().create(cell(3));
             world.a().cross(other, BUBBLE_B);
             decideNewBatch(world, world.a());
             world.catchUp(world.b());
-            assertTrue(world.b().maps.ownership().tombstone(E).isPresent(), () -> "forgotten after " + other);
+            assertTrue(world.b().maps.ownership().tombstone(entity).isPresent(), () -> "forgotten after " + other);
         }
 
         world.a().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
-        assertTrue(world.a().maps.ownership().tombstone(E).isPresent());
+        assertTrue(world.a().maps.ownership().tombstone(entity).isPresent());
         world.settle();
         // The batch that releases it is one filled after the checkpoint, when A holds the entity no more.
-        assertTrue(world.a().maps.ownership().creator(E).isEmpty(), "the tombstone is still there");
-        assertFalse(world.a().store.containsKey(E));
+        assertTrue(world.a().maps.ownership().creator(entity).isEmpty(), "the tombstone is still there");
+        assertFalse(world.a().store.containsKey(entity));
         for (int i = 0; i < 3; i++) {
             world.settle();
-            assertTrue(world.runners(E).isEmpty(), "it came back");
+            assertTrue(world.runners(entity).isEmpty(), "it came back");
         }
     }
 
     @Test
     void anEntityThatLeftAndCameBackUnderACheckpointIsBuiltFromTheMapsSnapshot() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         world.decide(world.only(A));
         world.catchUp(world.b());
         // B runs it on and sends it back. A, which has applied neither move, still holds it as it left.
-        world.b().store.put(E, new TestNode.Resident(cell(2), TestNode.state(99)));
-        world.b().cross(E, BUBBLE_A);
+        world.b().store.put(entity, new TestNode.Resident(cell(2), TestNode.state(99)));
+        world.b().cross(entity, BUBBLE_A);
         decideNewBatch(world, world.b());
         world.catchUp(world.b());
 
         world.a().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
-        assertEquals(TestNode.state(99), world.a().store.get(E).state());
+        assertEquals(TestNode.state(99), world.a().store.get(entity).state());
         world.settle();
-        assertEquals(List.of(world.a()), world.runners(E));
+        assertEquals(List.of(world.a()), world.runners(entity));
     }
 
     /**
@@ -1473,12 +1483,12 @@ class OwnershipScenarioTest {
     @Test
     void anIdentifierMadeAgainUnderACheckpointIsBuiltFromTheMapsSnapshot() {
         var world = World.open();
-        world.c().create(E, cell(3));
-        world.c().cross(E, BUBBLE_A);
+        entity = world.c().create(cell(3));
+        world.c().cross(entity, BUBBLE_A);
         world.settle();
-        assertEquals(List.of(world.a()), world.runners(E));
+        assertEquals(List.of(world.a()), world.runners(entity));
         // A removes it, and applies nothing more.
-        world.a().remove(E);
+        world.a().remove(entity);
         decideNewBatch(world, world.a());
         world.catchUp(world.b());
         world.catchUp(world.c());
@@ -1486,17 +1496,17 @@ class OwnershipScenarioTest {
         decideNewBatch(world, world.c());
         world.catchUp(world.b());
         world.catchUp(world.c());
-        assertTrue(world.c().maps.ownership().creator(E).isEmpty(), "the tombstone is still there");
-        world.c().create(E, cell(3), TestNode.state(99));
-        world.c().cross(E, BUBBLE_A);
+        assertTrue(world.c().maps.ownership().creator(entity).isEmpty(), "the tombstone is still there");
+        world.c().createPastTheMinter(entity, cell(3), TestNode.state(99));
+        world.c().cross(entity, BUBBLE_A);
         decideNewBatch(world, world.c());
         world.catchUp(world.b());
-        assertEquals(world.a().maps.ownership().version(E), world.b().maps.ownership().version(E));
+        assertEquals(world.a().maps.ownership().version(entity), world.b().maps.ownership().version(entity));
 
         world.a().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
-        assertEquals(TestNode.state(99), world.a().store.get(E).state());
+        assertEquals(TestNode.state(99), world.a().store.get(entity).state());
         world.settle();
-        assertEquals(List.of(world.a()), world.runners(E));
+        assertEquals(List.of(world.a()), world.runners(entity));
     }
 
     /*
@@ -1506,12 +1516,12 @@ class OwnershipScenarioTest {
      * bubble and the creator of the first.
      */
 
-    private static World cMadeItAndARunsIt() {
+    private World cMadeItAndARunsIt() {
         var world = World.open();
-        world.c().create(E, cell(3));
-        world.c().cross(E, BUBBLE_A);
+        entity = world.c().create(cell(3));
+        world.c().cross(entity, BUBBLE_A);
         world.settle();
-        assertEquals(List.of(world.a()), world.runners(E));
+        assertEquals(List.of(world.a()), world.runners(entity));
         return world;
     }
 
@@ -1525,23 +1535,23 @@ class OwnershipScenarioTest {
     }
 
     /** C releases the tombstone, makes E again with {@code state} and moves it to A, which applies none of it. */
-    private static void makeAgainAndMoveToA(World world, EntityState state) {
+    private void makeAgainAndMoveToA(World world, EntityState state) {
         decideNewBatch(world, world.c());
         world.catchUp(world.b());
         world.catchUp(world.c());
-        assertTrue(world.c().maps.ownership().creator(E).isEmpty(), "the tombstone is still there");
-        world.c().create(E, cell(3), state);
-        world.c().cross(E, BUBBLE_A);
+        assertTrue(world.c().maps.ownership().creator(entity).isEmpty(), "the tombstone is still there");
+        world.c().createPastTheMinter(entity, cell(3), state);
+        world.c().cross(entity, BUBBLE_A);
         decideNewBatch(world, world.c());
         world.catchUp(world.b());
-        assertEquals(A, owner(world.b(), E));
-        assertEquals(1, world.b().maps.ownership().version(E));
+        assertEquals(A, owner(world.b(), entity));
+        assertEquals(1, world.b().maps.ownership().version(entity));
     }
 
-    private static void assertTheNextLifeStandsOnA(World world, EntityState state) {
-        assertEquals(A, owner(world.a(), E), "the first life's item acted on the second");
-        assertEquals(List.of(world.a()), world.runners(E));
-        assertEquals(state, world.a().store.get(E).state());
+    private void assertTheNextLifeStandsOnA(World world, EntityState state) {
+        assertEquals(A, owner(world.a(), entity), "the first life's item acted on the second");
+        assertEquals(List.of(world.a()), world.runners(entity));
+        assertEquals(state, world.a().store.get(entity).state());
         assertEquals(1, world.a().refusals.overtaken(), "the first life's item is given up and counted, once");
         world.assertMapsEqual();
     }
@@ -1549,7 +1559,7 @@ class OwnershipScenarioTest {
     @Test
     void aRemovalOfAClosedRunDoesNotRemoveTheIdentifiersNextLifeAfterARestore() {
         var world = cMadeItAndARunsIt();
-        world.a().remove(E);
+        world.a().remove(entity);
         decideThenClose(world);
         makeAgainAndMoveToA(world, TestNode.state(99));
 
@@ -1561,10 +1571,10 @@ class OwnershipScenarioTest {
     @Test
     void aMoveOfAClosedRunDoesNotMoveTheIdentifiersNextLifeAfterARestore() {
         var world = cMadeItAndARunsIt();
-        world.a().cross(E, BUBBLE_B);
+        world.a().cross(entity, BUBBLE_B);
         decideThenClose(world);
         world.b().tick();
-        world.b().remove(E);
+        world.b().remove(entity);
         decideNewBatch(world, world.b());
         world.catchUp(world.b());
         world.catchUp(world.c());
@@ -1583,39 +1593,40 @@ class OwnershipScenarioTest {
 
     /**
      * Without a restore: A applies every block, but none between the ones that end the first life and the one that
-     * brings the second. An operator gives A's bubbles and entities to B, B removes E, C releases the tombstone, B's
-     * bubbles go to A, and C makes E again, with the same state, and moves it to A: the two lives leave the same entry.
+     * brings the second. An operator gives A's bubbles and entities to B, B removes entity, C releases the tombstone,
+     * B's bubbles go to A, and C makes E again, with the same state, and moves it to A: the two lives leave the same
+     * entry.
      */
-    private static void endTheLifeAndBringTheNextBack(World world) {
-        endTheLifeAndBringTheNextBack(world, TestNode.state(E.hashCode() & 0xff));
+    private void endTheLifeAndBringTheNextBack(World world) {
+        endTheLifeAndBringTheNextBack(world, TestNode.state(entity.hashCode() & 0xff));
     }
 
     /** The same, with the second life made with {@code state}. */
-    private static void endTheLifeAndBringTheNextBack(World world, EntityState state) {
+    private void endTheLifeAndBringTheNextBack(World world, EntityState state) {
         world.settle(world.a());
         reassignWithoutA(world, world.b(), A, B);
-        assertEquals(B, owner(world.b(), E));
-        world.b().remove(E);
+        assertEquals(B, owner(world.b(), entity));
+        world.b().remove(entity);
         world.settle(world.a());
-        assertTrue(world.b().maps.ownership().creator(E).isEmpty(), "the tombstone is still there");
+        assertTrue(world.b().maps.ownership().creator(entity).isEmpty(), "the tombstone is still there");
         reassignWithoutA(world, world.c(), B, A);
-        world.c().create(E, cell(3), state);
-        world.c().cross(E, BUBBLE_A);
+        world.c().createPastTheMinter(entity, cell(3), state);
+        world.c().cross(entity, BUBBLE_A);
         world.settle(world.a());
-        assertEquals(A, owner(world.b(), E));
-        assertEquals(1, world.b().maps.ownership().version(E));
+        assertEquals(A, owner(world.b(), entity));
+        assertEquals(1, world.b().maps.ownership().version(entity));
     }
 
     @Test
     void aRemovalOfAClosedRunDoesNotRemoveALaterLifeThatComesBackToTheNode() {
         var world = cMadeItAndARunsIt();
-        var first = world.a().maps.ownership().owned(E).orElseThrow();
-        world.a().remove(E);
+        var first = world.a().maps.ownership().owned(entity).orElseThrow();
+        world.a().remove(entity);
         world.a().tick();
         world.log.lose(world.only(A));
         world.closeRun(A);
         endTheLifeAndBringTheNextBack(world);
-        assertEquals(first, world.b().maps.ownership().owned(E).orElseThrow(), "the entry does not tell the lives");
+        assertEquals(first, world.b().maps.ownership().owned(entity).orElseThrow(), "the entry does not tell the lives");
 
         world.catchUp(world.a());
         world.settle();
@@ -1625,8 +1636,8 @@ class OwnershipScenarioTest {
     @Test
     void aMoveOfAClosedRunDoesNotMoveALaterLifeThatComesBackToTheNode() {
         var world = cMadeItAndARunsIt();
-        var first = world.a().maps.ownership().owned(E).orElseThrow();
-        world.a().cross(E, BUBBLE_C);
+        var first = world.a().maps.ownership().owned(entity).orElseThrow();
+        world.a().cross(entity, BUBBLE_C);
         world.a().tick();
         world.log.lose(world.only(A));
         world.closeRun(A);
@@ -1641,16 +1652,16 @@ class OwnershipScenarioTest {
     @Test
     void aRemovalHeldAtTheLimitDoesNotRemoveALaterLifeThatComesBackToTheNode() {
         var world = cMadeItAndARunsIt();
-        var first = world.a().maps.ownership().owned(E).orElseThrow();
+        var first = world.a().maps.ownership().owned(entity).orElseThrow();
         world.a().maxUndecided = 1;
-        world.a().create("x", cell(1));
-        world.a().cross("x", BUBBLE_B);
+        var x = world.a().create(cell(1));
+        world.a().cross(x, BUBBLE_B);
         world.a().tick();
         var filler = world.only(A);
         world.queued.add(filler);
-        world.a().remove(E);
+        world.a().remove(entity);
         assertNull(world.a().tick().newBatch());
-        assertEquals(List.of(new Removal(E, 1)), world.a().outbox.heldRemovals());
+        assertEquals(List.of(new Removal(entity, 1)), world.a().outbox.heldRemovals());
         endTheLifeAndBringTheNextBack(world);
 
         world.catchUp(world.a());
@@ -1663,9 +1674,9 @@ class OwnershipScenarioTest {
     @Test
     void aMoveHeldAtTheLimitDoesNotMoveALaterLifeThatComesBackToTheNode() {
         var world = cMadeItAndARunsIt();
-        var first = world.a().maps.ownership().owned(E).orElseThrow();
+        var first = world.a().maps.ownership().owned(entity).orElseThrow();
         world.a().maxUndecided = 1;
-        world.a().cross(E, BUBBLE_C);
+        world.a().cross(entity, BUBBLE_C);
         world.a().tick();
         world.log.lose(world.only(A));
         world.closeRun(A);
@@ -1679,14 +1690,14 @@ class OwnershipScenarioTest {
         world.decide(opening);
         world.queued.remove(opening);
         world.catchUp(world.a());
-        world.a().create("x", cell(1));
-        world.a().cross("x", BUBBLE_B);
+        var x = world.a().create(cell(1));
+        world.a().cross(x, BUBBLE_B);
         world.a().maxUndecided = 0;                         // at the limit: the move is taken out and held
         assertNull(world.a().tick().newBatch());
-        assertEquals(List.of(E), world.a().outbox.heldMoves().stream().map(Move::entityId).toList());
+        assertEquals(List.of(entity), world.a().outbox.heldMoves().stream().map(Move::entityId).toList());
         world.a().crossing.clear();
         endTheLifeAndBringTheNextBack(world);
-        assertEquals(first, world.b().maps.ownership().owned(E).orElseThrow(), "the entry does not tell the lives");
+        assertEquals(first, world.b().maps.ownership().owned(entity).orElseThrow(), "the entry does not tell the lives");
 
         world.a().maxUndecided = 16;
         world.catchUp(world.a());
@@ -1695,7 +1706,71 @@ class OwnershipScenarioTest {
     }
 
     /**
-     * A stated limit, not wanted behaviour (RDR-025 does not cover it; {@link SubmitRule}). The batch with A's move is
+     * Why a plain counter is not used for a node's identifiers: the maps keep no highest identifier for a restarted
+     * node to go on from. An entity that never moved is in no map. Of one that moved and was removed, the tombstone is
+     * all that is left, and once it is dropped the maps, and so a checkpoint, hold nothing of the identifier. The maps
+     * do keep each node's closed runs, which could qualify a counter; RDR-025 D18 chooses random UUIDs.
+     */
+    @Test
+    void theMapsKeepNoTraceOfAnEntityThatNeverMovedOrWhoseTombstoneIsDropped() {
+        var world = World.open();
+        var stayed = world.a().create(cell(1));
+        entity = world.moveToB();
+        world.b().remove(entity);
+        decideNewBatch(world, world.b());
+        world.catchUp(world.a());
+        world.catchUp(world.b());
+        assertTrue(inCheckpoint(world.a(), entity), "the tombstone names it");
+
+        world.settle();
+        for (var node : world.nodes.values()) {
+            assertTrue(node.maps.ownership().creator(entity).isEmpty(), () -> node + " still has " + entity);
+            assertFalse(inCheckpoint(node, entity), () -> node + " writes it");
+            assertFalse(inCheckpoint(node, stayed), () -> node + " writes one that never moved");
+        }
+    }
+
+    private static boolean inCheckpoint(TestNode node, String entityId) {
+        return new String(node.maps.checkpoint(), StandardCharsets.ISO_8859_1).contains(entityId);
+    }
+
+    /**
+     * The schedule of {@link #limitAMoveOutlivedByItsWithdrawalTakesTheNextLifeToTheDepartedTarget} with the node's own
+     * creation path: C's next entity has an identifier that none had before, so the queued move of the first one finds
+     * no entry and takes nothing.
+     */
+    @Test
+    void aMoveOutlivedByItsWithdrawalFindsNoLaterEntityWhenTheCreatorMintsTheIdentifier() {
+        var world = cMadeItAndARunsIt();
+        var first = entity;
+        world.a().cross(first, BUBBLE_B);
+        world.a().tick();
+        var move = world.only(A);
+        world.queued.add(move);
+        world.a().view.remove(B);
+        world.a().view.add(World.digest("fifth"));
+        world.settle();
+        world.a().remove(first);
+        world.settle();
+        assertTrue(world.c().maps.ownership().creator(first).isEmpty(), "the tombstone is still there");
+
+        var later = world.c().create(cell(3), TestNode.state(99));
+        assertNotEquals(first, later);
+        world.c().cross(later, BUBBLE_A);
+        world.settle();
+        world.queued.remove(move);
+        world.decide(move);
+        world.settle();
+        assertNull(owner(world.a(), first), "the queued move brought the removed entity back");
+        assertEquals(A, owner(world.a(), later), "the queued move took the later entity");
+        assertEquals(TestNode.state(99), world.a().store.get(later).state());
+        assertEquals(List.of(world.a()), world.runners(later));
+        world.assertMapsEqual();
+    }
+
+    /**
+     * A stated limit for a caller that breaks the minting rule, not wanted behaviour ({@link SubmitRule}). C is made to
+     * repeat an identifier, which the node's own creation path never does. The batch with A's move is
      * still in flight when the identifier's next entity reaches A at the version it names, and the move's target has
      * left A's view. A makes no withdrawal for the later entity, so the batch, once decided, takes that entity to the
      * departed node with the earlier one's snapshot.
@@ -1703,8 +1778,8 @@ class OwnershipScenarioTest {
     @Test
     void limitAnEarlierLifesMoveInFlightTakesTheNextLifeToItsDepartedTargetUnwithdrawn() {
         var world = cMadeItAndARunsIt();
-        var first = world.a().maps.ownership().owned(E).orElseThrow();
-        world.a().cross(E, BUBBLE_C);
+        var first = world.a().maps.ownership().owned(entity).orElseThrow();
+        world.a().cross(entity, BUBBLE_C);
         world.a().tick();
         var move = world.only(A);
         world.queued.add(move);
@@ -1720,51 +1795,103 @@ class OwnershipScenarioTest {
         world.queued.remove(move);
         world.decide(move);
         world.settle();
-        var later = world.b().maps.ownership().owned(E).orElseThrow();
+        var later = world.b().maps.ownership().owned(entity).orElseThrow();
         assertEquals(C, later.owner(), "the limit: the later entity goes to the departed target");
         assertEquals(first.state(), later.state(), "the limit: with the earlier entity's snapshot, not its own");
-        assertEquals(List.of(world.c()), world.runners(E));
+        assertEquals(List.of(world.c()), world.runners(entity));
         assertEquals(0, world.a().refusals.overtaken(), "a batch that is decided is not counted");
         world.assertMapsEqual();
     }
 
     /**
-     * The same limit with no operator. A's move to B is still in a committee member's queue when B leaves A's view, and
-     * A's withdrawal is decided first. A removes the entity, C releases the tombstone, makes the identifier again and
-     * moves it to A, and the queued batch is decided: the later entity goes to B with the earlier one's snapshot, and no
-     * refusal is counted.
+     * The same limit with no operator, again only for an identifier forced past the minter. A's move to B is still in a
+     * committee member's queue when B leaves A's view, and A's withdrawal is decided first. A removes the entity, C
+     * releases the tombstone, makes the identifier again and moves it to A, and the queued batch is decided: the later
+     * entity goes to B with the earlier one's snapshot, and no refusal is counted.
      */
     @Test
     void limitAMoveOutlivedByItsWithdrawalTakesTheNextLifeToTheDepartedTarget() {
         var world = cMadeItAndARunsIt();
-        var first = world.a().maps.ownership().owned(E).orElseThrow();
-        world.a().cross(E, BUBBLE_B);
+        var first = world.a().maps.ownership().owned(entity).orElseThrow();
+        world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         var move = world.only(A);
         world.queued.add(move);
         world.a().view.remove(B);
         world.a().view.add(World.digest("fifth"));
         world.settle();
-        assertEquals(2, world.a().maps.ownership().version(E), "the withdrawal was not decided first");
-        assertEquals(List.of(world.a()), world.runners(E));
-        world.a().remove(E);
+        assertEquals(2, world.a().maps.ownership().version(entity), "the withdrawal was not decided first");
+        assertEquals(List.of(world.a()), world.runners(entity));
+        world.a().remove(entity);
         world.settle();
-        assertTrue(world.c().maps.ownership().creator(E).isEmpty(), "the tombstone is still there");
-        world.c().create(E, cell(3), TestNode.state(99));
-        world.c().cross(E, BUBBLE_A);
+        assertTrue(world.c().maps.ownership().creator(entity).isEmpty(), "the tombstone is still there");
+        world.c().createPastTheMinter(entity, cell(3), TestNode.state(99));
+        world.c().cross(entity, BUBBLE_A);
         world.settle();
-        assertEquals(A, owner(world.a(), E));
-        assertEquals(1, world.a().maps.ownership().version(E));
+        assertEquals(A, owner(world.a(), entity));
+        assertEquals(1, world.a().maps.ownership().version(entity));
         assertEquals(List.of(), world.a().tick().submit(), "a withdrawal for the later entity");
 
         world.queued.remove(move);
         world.decide(move);
         world.settle();
-        var later = world.b().maps.ownership().owned(E).orElseThrow();
+        var later = world.b().maps.ownership().owned(entity).orElseThrow();
         assertEquals(B, later.owner(), "the limit: the later entity goes to the departed target");
         assertEquals(first.state(), later.state(), "the limit: with the earlier entity's snapshot, not its own");
-        assertEquals(List.of(world.b()), world.runners(E));
+        assertEquals(List.of(world.b()), world.runners(entity));
         assertEquals(SubmitRule.Refusals.NONE, world.a().refusals);
+        world.assertMapsEqual();
+    }
+
+    /**
+     * The first case that {@link SubmitRule} leaves open, on the side of the withdrawal: reached only by an identifier
+     * used twice, here forced past the minter. C's move to A and C's withdrawal of it are both on their way, and the
+     * move is decided first, so the withdrawal has lost and stays undecided. A removes the entity, makes the identifier
+     * again and moves it to C, which gives it the version that the withdrawal names. The withdrawal, decided then,
+     * writes the earlier entity's snapshot over the later one, and no refusal is counted.
+     */
+    @Test
+    void limitAWithdrawalOutlivedByItsMoveTakesTheNextLifeBackToTheEarlierState() {
+        var world = World.open();
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_C);
+        world.settle();
+        var first = world.a().maps.ownership().owned(entity).orElseThrow();
+        world.c().cross(entity, BUBBLE_A);
+        world.c().tick();
+        var move = world.only(C);
+        world.queued.add(move);
+        world.c().view.remove(A);
+        world.c().view.add(World.digest("fifth"));
+        world.c().tick();
+        var withdrawal = world.log.pendingFrom(C).stream().filter(s -> s != move).findFirst().orElseThrow();
+        assertEquals(List.of(C), withdrawal.batch.moves().stream().map(Move::target).toList(), "no withdrawal");
+        world.queued.add(withdrawal);
+
+        world.queued.remove(move);
+        world.decide(move);
+        world.settle();
+        assertEquals(List.of(world.a()), world.runners(entity));
+        world.a().remove(entity);
+        world.settle();
+        assertTrue(world.a().maps.ownership().creator(entity).isEmpty(), "the tombstone is still there");
+        world.a().createPastTheMinter(entity, cell(1), TestNode.state(99));
+        world.a().cross(entity, BUBBLE_C);
+        world.settle();
+        assertEquals(C, owner(world.a(), entity));
+        assertEquals(1, world.a().maps.ownership().version(entity));
+        assertEquals(TestNode.state(99), world.c().store.get(entity).state());
+
+        world.queued.remove(withdrawal);
+        world.decide(withdrawal);
+        world.settle();
+        var later = world.a().maps.ownership().owned(entity).orElseThrow();
+        assertEquals(C, later.owner());
+        assertEquals(2, later.version(), "the limit: the withdrawal takes effect on the later entity");
+        assertEquals(first.state(), later.state(), "the limit: with the earlier entity's snapshot, not its own");
+        assertEquals(first.state(), world.c().store.get(entity).state(), "the limit: in the running entity too");
+        assertEquals(List.of(world.c()), world.runners(entity));
+        assertEquals(SubmitRule.Refusals.NONE, world.c().refusals);
         world.assertMapsEqual();
     }
 
@@ -1776,27 +1903,27 @@ class OwnershipScenarioTest {
     @Test
     void aFirstMoveOfAClosedRunIsNotProposedForAnEntityItsCreatorMadeAgain() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         decideThenClose(world);
         world.b().tick();
-        world.b().remove(E);
+        world.b().remove(entity);
         decideNewBatch(world, world.b());
         world.catchUp(world.b());
         world.catchUp(world.c());
 
         world.a().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
-        assertFalse(world.a().store.containsKey(E));
+        assertFalse(world.a().store.containsKey(entity));
         world.a().tick();
         world.decide(world.only(A));
         world.catchUp(world.a());
         world.catchUp(world.b());
-        assertTrue(world.a().maps.ownership().creator(E).isEmpty(), "the tombstone is still there");
-        world.a().create(E, cell(1), TestNode.state(99));
+        assertTrue(world.a().maps.ownership().creator(entity).isEmpty(), "the tombstone is still there");
+        world.a().createPastTheMinter(entity, cell(1), TestNode.state(99));
         world.settle();
-        assertNull(owner(world.a(), E), "the first life's move took the second to B");
-        assertEquals(List.of(world.a()), world.runners(E));
-        assertEquals(TestNode.state(99), world.a().store.get(E).state());
+        assertNull(owner(world.a(), entity), "the first life's move took the second to B");
+        assertEquals(List.of(world.a()), world.runners(entity));
+        assertEquals(TestNode.state(99), world.a().store.get(entity).state());
         assertEquals(1, world.a().refusals.overtaken());
     }
 
@@ -1804,44 +1931,44 @@ class OwnershipScenarioTest {
     @Test
     void whatAClosedRunHeldGoesIntoTheNewRunAfterARestoreThatLeavesItsEntriesAsTheyWere() {
         var world = World.open();
-        world.moveToB("goes");
-        world.moveToB("moves");
-        world.b().remove("goes");
-        world.b().cross("moves", BUBBLE_C);
+        var goes = world.moveToB();
+        var moves = world.moveToB();
+        world.b().remove(goes);
+        world.b().cross(moves, BUBBLE_C);
         world.b().tick();
         world.log.lose(world.only(B));
         world.closeRun(B);
         world.catchUp(world.a());
 
         world.b().restartFrom(world.a().maps.checkpoint(), world.a().log.height());
-        world.b().cross("moves", BUBBLE_C);
+        world.b().cross(moves, BUBBLE_C);
         openTheNewRun(world, world.b());
         world.b().crossing.clear();
         var batch = world.b().tick().newBatch();
-        assertEquals(List.of(new Removal("goes", 1)), batch.removals());
-        assertEquals(List.of("moves"), batch.moves().stream().map(Move::entityId).toList());
+        assertEquals(List.of(new Removal(goes, 1)), batch.removals());
+        assertEquals(List.of(moves), batch.moves().stream().map(Move::entityId).toList());
         world.settle();
-        assertNull(owner(world.a(), "goes"));
-        assertEquals(C, owner(world.a(), "moves"));
+        assertNull(owner(world.a(), goes));
+        assertEquals(C, owner(world.a(), moves));
         assertEquals(0, world.b().refusals.overtaken());
     }
 
     @Test
     void anEntityStillHeldAtTheSameVersionKeepsItsStateThroughARestore() {
         var world = World.open();
-        world.moveToB(E);
+        entity = world.moveToB();
         // B has run it on since it arrived: its store is newer than the map's snapshot.
-        world.b().store.put(E, new TestNode.Resident(cell(2), TestNode.state(7)));
+        world.b().store.put(entity, new TestNode.Resident(cell(2), TestNode.state(7)));
         world.b().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
-        assertEquals(TestNode.state(7), world.b().store.get(E).state());
-        assertEquals(List.of(world.b()), world.runners(E));
+        assertEquals(TestNode.state(7), world.b().store.get(entity).state());
+        assertEquals(List.of(world.b()), world.runners(entity));
     }
 
     @Test
     void aMoveThatABlockSkippedIsNotProposedAgainWhenTheRunClosesBeforeTheNextTick() {
         var world = World.open();
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         var move = world.only(A);
         // B's bubble goes to C before the move is decided, so the block records the batch and skips the move.
@@ -1853,6 +1980,6 @@ class OwnershipScenarioTest {
         openTheNewRun(world, world.a());
         var decision = world.a().tick();
         assertNull(decision.newBatch(), () -> "proposed again: " + decision.newBatch().moves());
-        assertEquals(List.of(world.a()), world.runners(E));
+        assertEquals(List.of(world.a()), world.runners(entity));
     }
 }
