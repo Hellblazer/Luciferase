@@ -918,6 +918,58 @@ class OwnershipScenarioTest {
         assertNull(world.b().tick().newBatch());
     }
 
+    /** Taken up while the run was open and held at the batch limit: the closure does not turn it into a refusal. */
+    @Test
+    void aRemovalHeldAtTheLimitWhenTheRunClosesGoesIntoTheNewRun() {
+        var world = World.open();
+        world.moveToB("goes");
+        world.b().maxUndecided = 1;
+        world.b().create("x", cell(2));
+        world.b().cross("x", BUBBLE_A);
+        world.b().tick();
+        var first = world.only(B);
+        world.b().remove("goes");
+        assertNull(world.b().tick().newBatch());
+        assertEquals(List.of(new Removal("goes", 1)), world.b().outbox.heldRemovals());
+
+        world.log.lose(first);
+        world.closeRun(B);
+        world.catchUp(world.b());
+        openTheNewRun(world, world.b());
+        var batch = world.b().tick().newBatch();
+        assertEquals(world.b().outbox.run(), batch.id().run());
+        assertEquals(List.of(new Removal("goes", 1)), batch.removals());
+        world.settle();
+        assertNull(owner(world.a(), "goes"));
+    }
+
+    @Test
+    void aRemovalCutForSizeWhenTheRunClosesGoesIntoTheNewRun() {
+        var world = World.open();
+        world.moveToB("r1");
+        world.moveToB("r2");
+        world.b().maxBatchBytes = 1;
+        world.b().remove("r1");
+        world.b().remove("r2");
+        assertEquals(List.of(new Removal("r1", 1)), world.b().tick().newBatch().removals());
+        assertEquals(List.of(new Removal("r2", 1)), world.b().outbox.heldRemovals());
+
+        world.log.lose(world.only(B));
+        world.closeRun(B);
+        world.catchUp(world.b());
+        openTheNewRun(world, world.b());
+        var again = new ArrayList<Removal>();
+        for (var batch = world.b().tick().newBatch(); batch != null; batch = world.b().tick().newBatch()) {
+            assertEquals(world.b().outbox.run(), batch.id().run());
+            again.addAll(batch.removals());
+        }
+        // The one that was held first, then the one of the dead batch.
+        assertEquals(List.of(new Removal("r2", 1), new Removal("r1", 1)), again);
+        world.settle();
+        assertNull(owner(world.a(), "r1"));
+        assertNull(owner(world.a(), "r2"));
+    }
+
     /** A removal the node took up while its run was open is not refused: its batch is dead, so it goes again. */
     @Test
     void aRemovalInAnUnappliedBatchWhenTheRunClosesIsProposedAgain() {
@@ -1390,6 +1442,37 @@ class OwnershipScenarioTest {
             world.settle();
             assertTrue(world.runners(E).isEmpty(), "it came back");
         }
+    }
+
+    @Test
+    void anEntityThatLeftAndCameBackUnderACheckpointIsBuiltFromTheMapsSnapshot() {
+        var world = World.open();
+        world.a().create(E, cell(1));
+        world.a().cross(E, BUBBLE_B);
+        world.a().tick();
+        world.decide(world.only(A));
+        world.catchUp(world.b());
+        // B runs it on and sends it back. A, which has applied neither move, still holds it as it left.
+        world.b().store.put(E, new TestNode.Resident(cell(2), TestNode.state(99)));
+        world.b().cross(E, BUBBLE_A);
+        decideNewBatch(world, world.b());
+        world.catchUp(world.b());
+
+        world.a().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
+        assertEquals(TestNode.state(99), world.a().store.get(E).state());
+        world.settle();
+        assertEquals(List.of(world.a()), world.runners(E));
+    }
+
+    @Test
+    void anEntityStillHeldAtTheSameVersionKeepsItsStateThroughARestore() {
+        var world = World.open();
+        world.moveToB(E);
+        // B has run it on since it arrived: its store is newer than the map's snapshot.
+        world.b().store.put(E, new TestNode.Resident(cell(2), TestNode.state(7)));
+        world.b().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
+        assertEquals(TestNode.state(7), world.b().store.get(E).state());
+        assertEquals(List.of(world.b()), world.runners(E));
     }
 
     @Test

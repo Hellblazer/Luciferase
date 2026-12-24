@@ -136,7 +136,13 @@ final class World {
 
     /** The four nodes, seeded and opened: every map holds four runs and three bubbles. */
     static World open() {
+        return open(true);
+    }
+
+    /** @param checking whether {@link #check} does anything: not in a replay of what has been checked */
+    static World open(boolean checking) {
         var world = unopened(1);
+        world.checking = checking;
         world.settle();
         world.nodes.values().forEach(n -> {
             assertTrue(n.outbox.isOpen(n.self, n.maps), () -> n + " is not open");

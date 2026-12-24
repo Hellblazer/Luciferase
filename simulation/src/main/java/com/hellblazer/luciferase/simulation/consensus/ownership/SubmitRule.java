@@ -36,10 +36,15 @@ import java.util.stream.Collectors;
  * <p>
  * CHOAM's thread applies while the node's tick decides on a copy (RDR-025, "The node's tick" and "Applying"), so the
  * outbox belongs to the thread that decides, and phase 3 has to hand the reports over to it under one lock with the
- * maps. CHOAM's thread holds the lock from the start of a block to its end, applies each batch and queues its report.
- * The tick holds it to copy the maps and take the queued reports, then passes them to the outbox, in order, and decides
- * on the copy without the lock. The copy's count then matches, and its height, which a new batch states as
- * {@code seen}, is that of a block that is wholly in it.
+ * maps. CHOAM's thread holds the lock while it applies a block's batches, and queues each report. The tick holds it to
+ * copy the maps and take what is queued, then passes that to the outbox, in order, and decides on the copy without the
+ * lock. The copy's count then matches, and its height, which a new batch states as {@code seen}, is that of a block
+ * that is wholly in it.
+ * <p>
+ * A restore of a checkpoint goes into the same queue, in its place among the reports: a report queued before a restore
+ * and passed after {@link Outbox#restored} is counted against maps that never applied its batch, and {@link #decide}
+ * throws from then on. The lock cannot rest on CHOAM calling {@code beginBlock} and {@code endBlock} in pairs: its
+ * {@code BlockDispatcher} calls {@code endBlock} for the genesis block without {@code beginBlock} (Delos v0.5.1).
  * <p>
  * A node whose run is not open, before its first opening is applied or after a late opening of an older run has closed
  * it, runs nothing ({@link RunRule}) and takes up no removal: each one asked of it is refused and counted in

@@ -109,11 +109,15 @@ final class TestNode implements OwnershipLog.Subscriber {
      */
     void restartFrom(byte[] checkpoint, long height) {
         alive = true;
+        var before = maps;
         maps = OwnershipMaps.restore(checkpoint, height);
         outbox = outbox.restored(maps.applications());
         log.restart(height);
         maps.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
-        store.keySet().removeIf(id -> !keeps(id));
+        // One given to this node at another version than it last applied has been away: build() takes the snapshot.
+        store.keySet()
+             .removeIf(id -> !keeps(id) || maps.ownership().owned(id).map(e -> e.owner().equals(self)).orElse(false)
+                                           && maps.ownership().version(id) != before.ownership().version(id));
         crossing.keySet().retainAll(store.keySet());
         for (var id : store.keySet()) {
             if (RunRule.identifierRepeats(id, created.contains(id), self, maps)) {
@@ -169,8 +173,10 @@ final class TestNode implements OwnershipLog.Subscriber {
         crossing.put(entityId, bubble);
     }
 
-    /** The entity leaves the world. One that never moved is deleted at once; a frozen one refuses. */
-    /** One that never moved and runs is deleted at once; any other is the decision rule's to take up or refuse. */
+    /**
+     * The entity leaves the world. One that never moved and runs is deleted at once; any other is the decision rule's
+     * to take up or refuse.
+     */
     void remove(String entityId) {
         boolean runs = running().contains(entityId);
         if (runs && maps.ownership().creator(entityId).isEmpty()) {
