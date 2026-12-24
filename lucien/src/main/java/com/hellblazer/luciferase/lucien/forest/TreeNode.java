@@ -433,7 +433,7 @@ public class TreeNode<Key extends SpatialKey<Key>, ID extends EntityID, Content>
         return subdivided.compareAndSet(false, true);
     }
 
-    /** Take back {@link #tryMarkSubdivided} when the split it guarded did not finish. */
+    /** Take back {@link #tryMarkSubdivided}: the split it guarded did not finish, or the last child has gone. */
     void clearSubdivided() {
         subdivided.set(false);
     }

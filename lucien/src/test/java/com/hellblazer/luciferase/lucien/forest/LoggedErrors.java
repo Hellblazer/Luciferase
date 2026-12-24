@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package com.hellblazer.luciferase.lucien.forest;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
+
+import java.util.List;
+
+/** The errors {@link AdaptiveForest} logs between construction and {@link #close}. */
+final class LoggedErrors implements AutoCloseable {
+
+    private final Logger                      logger   = (Logger) LoggerFactory.getLogger(AdaptiveForest.class);
+    private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+
+    LoggedErrors() {
+        appender.start();
+        logger.addAppender(appender);
+    }
+
+    List<String> messages() {
+        return List.copyOf(appender.list)
+                   .stream()
+                   .filter(event -> event.getLevel() == Level.ERROR)
+                   .map(ILoggingEvent::getFormattedMessage)
+                   .toList();
+    }
+
+    @Override
+    public void close() {
+        logger.detachAppender(appender);
+        appender.stop();
+    }
+}

@@ -75,7 +75,13 @@ var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(
 forest.setClock(clock);
 ```
 
-The three-argument constructor assigns a random forest ID. The four-argument form takes the forest ID as a `String`.
+The three-argument constructor assigns a random forest ID. The four-argument form takes the forest ID as a `String`,
+and a five-argument form also takes the seed of the `K_MEANS` strategy (default 42). A k-means split depends only on the
+entity positions and that seed.
+
+Two trees are merged only when their indexes are of the same kind (`Octree`, `Tetree`, `SFCArrayIndex`,
+`PyramidIndex`, or `Prism` with one world size and depth), and the merged tree gets an index of that kind. Any other
+pair is left alone and logged once. Two children of one split are replaced on their parent by the merged tree.
 
 Runtime controls: `setAdaptationEnabled(boolean)`, `checkAndAdapt()`, `whenAdaptationQuiescent()`,
 `getSubdivisionCount()`, `getMergeCount()`, `getAdaptationStatistics()`, `getLeaves()`, `getTreesAtLevel(int)`,
