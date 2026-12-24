@@ -34,7 +34,8 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(60)
 class OwnershipExhaustiveScheduleTest {
 
-    private static final String E = "e";
+    /** The one entity of a schedule, as minted: every replay of a world gives it the same identifier. */
+    private String entity;
 
     private enum Kind {
         DECIDE, DELIVER_A, DELIVER_B, CRASH_A, CRASH_B
@@ -47,17 +48,17 @@ class OwnershipExhaustiveScheduleTest {
     }
 
     /** Both batches and a repeat of each pending, nothing applied yet. */
-    private static World start(boolean movedBefore, boolean checking) {
+    private World start(boolean movedBefore, boolean checking) {
         var world = World.open(checking);
         if (movedBefore) {
-            world.c().create(E, cell(3));
-            world.c().cross(E, BUBBLE_A);
+            entity = world.c().create(cell(3));
+            world.c().cross(entity, BUBBLE_A);
             world.settle();
         } else {
-            world.a().create(E, cell(1));
+            entity = world.a().create(cell(1));
         }
         var a = world.a();
-        a.cross(E, BUBBLE_B);
+        a.cross(entity, BUBBLE_B);
         a.tick();
         var move = world.only(A);
         a.view.remove(B);
@@ -72,7 +73,7 @@ class OwnershipExhaustiveScheduleTest {
         return world;
     }
 
-    private static List<Step> steps(World world, boolean crashed) {
+    private List<Step> steps(World world, boolean crashed) {
         var steps = new ArrayList<Step>();
         var ids = new LinkedHashSet<BatchId>();
         world.log.pending().forEach(s -> ids.add(s.batch.id()));
@@ -90,7 +91,7 @@ class OwnershipExhaustiveScheduleTest {
         return steps;
     }
 
-    private static void take(World world, Step step) {
+    private void take(World world, Step step) {
         switch (step.kind) {
             case DECIDE -> world.decide(world.log.pending()
                                                  .stream()
@@ -111,7 +112,7 @@ class OwnershipExhaustiveScheduleTest {
     }
 
     /** Everything that decides how the schedule can go on, and what its end must look like. */
-    private static String key(World world, Kind crash) {
+    private String key(World world, Kind crash) {
         var key = new StringBuilder().append(crash);
         for (long h = 1; h <= world.log.height(); h++) {
             key.append('|').append(world.log.block(h).id());
@@ -125,7 +126,7 @@ class OwnershipExhaustiveScheduleTest {
                .append(node.store)
                .append(node.built)
                .append(world.open(node))
-               .append(node.created)
+               .append(node.creations.snapshot().ids())
                .append(node.rejected)
                .append(node.crossing)
                .append(node.ended)
@@ -144,18 +145,18 @@ class OwnershipExhaustiveScheduleTest {
         var a = world.a();
         var b = world.b();
         assertEquals(a.maps, b.maps, "I5: A and B applied the same blocks");
-        var owner = owner(a, E);
+        var owner = owner(a, entity);
         outcomes.add(owner == null ? "gone" : world.name(owner));
         if (owner == null) {
             // Gone from the map: it never moved. Only the crash of its creator can leave it run by nobody.
             assertFalse(movedBefore, "an entity that was in the map is not lost");
             if (crash == Kind.CRASH_A) {
-                assertTrue(world.runners(E).isEmpty(), "never moved, lost with A");
+                assertTrue(world.runners(entity).isEmpty(), "never moved, lost with A");
             } else {
-                assertEquals(List.of(a), world.runners(E));
+                assertEquals(List.of(a), world.runners(entity));
             }
         } else {
-            assertEquals(List.of(world.node(owner)), world.runners(E), () -> "owned by " + world.name(owner));
+            assertEquals(List.of(world.node(owner)), world.runners(entity), () -> "owned by " + world.name(owner));
         }
     }
 
@@ -168,7 +169,7 @@ class OwnershipExhaustiveScheduleTest {
      * of a schedule when it first reached it, so the setup is checked on the empty schedule alone and otherwise only
      * what the last step did.
      */
-    private static <S> World replay(List<S> path, Function<Boolean, World> setup, BiConsumer<World, S> take) {
+    private <S> World replay(List<S> path, Function<Boolean, World> setup, BiConsumer<World, S> take) {
         var world = setup.apply(path.isEmpty());
         for (int i = 0; i < path.size(); i++) {
             world.checking = i == path.size() - 1;
@@ -181,7 +182,7 @@ class OwnershipExhaustiveScheduleTest {
     private long search(boolean movedBefore, List<Step> path, Kind crash) {
         assertTrue(path.size() < 60, () -> "a schedule does not end: " + path);
         var world = replay(path, checking -> start(movedBefore, checking),
-                           OwnershipExhaustiveScheduleTest::take);
+                           this::take);
         var key = key(world, crash);
         var known = memo.get(key);
         if (known != null) {
@@ -225,17 +226,17 @@ class OwnershipExhaustiveScheduleTest {
      * A's move of a new entity is pending, and with it the opening of an older run of A, which closes A's current run if
      * it is decided after that run's batch 0. B removes the entity as soon as it runs it.
      */
-    private static World lagging(boolean checking) {
+    private World lagging(boolean checking) {
         var world = World.open(checking);
-        world.a().create(E, cell(1));
-        world.a().cross(E, BUBBLE_B);
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_B);
         world.a().tick();
         world.a().log.submit(new Batch(Batch.FORMAT, new BatchId(A, 777, 0), false, List.of(), null, 0, List.of(),
                                        List.of(), 0));
         return world;
     }
 
-    private static void take(World world, LagStep step) {
+    private void take(World world, LagStep step) {
         var submission = step.batch == null ? null : world.log.pending()
                                                               .stream()
                                                               .filter(s -> s.batch.id().equals(step.batch))
@@ -249,8 +250,8 @@ class OwnershipExhaustiveScheduleTest {
             case TICK_A -> world.a().tick();
             case DELIVER_B -> {
                 world.deliver(world.b());
-                if (world.b().running().contains(E)) {
-                    world.b().remove(E);
+                if (world.b().running().contains(entity)) {
+                    world.b().remove(entity);
                 }
                 world.b().tick();
             }
@@ -262,7 +263,7 @@ class OwnershipExhaustiveScheduleTest {
         world.check();
     }
 
-    private static List<LagStep> lagSteps(World world, boolean disturbed) {
+    private List<LagStep> lagSteps(World world, boolean disturbed) {
         var steps = new ArrayList<LagStep>();
         var ids = new LinkedHashSet<BatchId>();
         world.log.pending().forEach(s -> ids.add(s.batch.id()));
@@ -284,15 +285,15 @@ class OwnershipExhaustiveScheduleTest {
     }
 
     /** Whether the log, as far as it goes, has removed the entity; fails if a later block gives it an entry again. */
-    private static boolean removedForGood(World world) {
+    private boolean removedForGood(World world) {
         var maps = new OwnershipMaps();
         boolean removed = false;
         for (long h = 1; h <= world.log.height(); h++) {
             var result = maps.apply(world.log.block(h), h);
-            removed |= result.removed().stream().anyMatch(r -> r.entityId().equals(E));
+            removed |= result.removed().stream().anyMatch(r -> r.entityId().equals(entity));
             if (removed) {
                 long height = h;
-                assertTrue(maps.ownership().owned(E).isEmpty(), () -> "block " + height + " brought " + E + " back");
+                assertTrue(maps.ownership().owned(entity).isEmpty(), () -> "block " + height + " brought " + entity + " back");
             }
         }
         return removed;
@@ -303,7 +304,7 @@ class OwnershipExhaustiveScheduleTest {
     /** @return how many schedules continue from the state, or -1 if the last step left the state as it was */
     private long searchLagging(List<LagStep> path, boolean disturbed, String before) {
         assertTrue(path.size() < 60, () -> "a schedule does not end: " + path);
-        var world = replay(path, OwnershipExhaustiveScheduleTest::lagging, OwnershipExhaustiveScheduleTest::take);
+        var world = replay(path, this::lagging, this::take);
         var removed = removedForGood(world);
         var key = key(world, null) + disturbed;
         if (key.equals(before)) {
@@ -324,9 +325,9 @@ class OwnershipExhaustiveScheduleTest {
             assertTrue(world.log.pending().isEmpty() && !world.a().log.behind() && !world.b().log.behind());
             if (removed) {
                 removedEnds++;
-                assertTrue(world.runners(E).isEmpty(), () -> "removed, and run by " + world.runners(E) + ": " + path);
+                assertTrue(world.runners(entity).isEmpty(), () -> "removed, and run by " + world.runners(entity) + ": " + path);
             } else {
-                assertEquals(1, world.runners(E).size(), () -> world.runners(E) + " after " + path);
+                assertEquals(1, world.runners(entity).size(), () -> world.runners(entity) + " after " + path);
             }
             ends++;
             schedules = 1;
@@ -354,24 +355,25 @@ class OwnershipExhaustiveScheduleTest {
     private record GapStep(Gap kind, BatchId batch) {
     }
 
-    private static final String REMOVED = "removed";
-    private static final String MOVED   = "moved";
-    private static final String CROSSER = "crosser";
-    private static final String IDLE    = "idle";
+    /** The four of the closing schedules, as minted. */
+    private String removed;
+    private String moved;
+    private String crosser;
+    private String idle;
 
     /**
      * A runs an entity that changed nodes and three that it made. The move of one to B is submitted, and the opening of
      * an older run of A is pending. The schedule then removes the first and lets another cross to C, at any point.
      */
-    private static World closing(boolean checking) {
+    private World closing(boolean checking) {
         var world = World.open(checking);
-        world.c().create(REMOVED, cell(3));
-        world.c().cross(REMOVED, BUBBLE_A);
+        removed = world.c().create(cell(3));
+        world.c().cross(removed, BUBBLE_A);
         world.settle();
-        world.a().create(MOVED, cell(1));
-        world.a().create(CROSSER, cell(1));
-        world.a().create(IDLE, cell(1));
-        world.a().cross(MOVED, BUBBLE_B);
+        moved = world.a().create(cell(1));
+        crosser = world.a().create(cell(1));
+        idle = world.a().create(cell(1));
+        world.a().cross(moved, BUBBLE_B);
         world.a().tick();
         world.a().log.submit(new Batch(Batch.FORMAT, new BatchId(A, 777, 0), false, List.of(), null, 0, List.of(),
                                        List.of(), 0));
@@ -379,7 +381,7 @@ class OwnershipExhaustiveScheduleTest {
     }
 
     /** B and C are not what this search is about: they apply every block and send what they have to at once. */
-    private static void others(World world) {
+    private void others(World world) {
         for (boolean busy = true; busy; ) {
             busy = false;
             for (var node : List.of(world.b(), world.c())) {
@@ -393,7 +395,7 @@ class OwnershipExhaustiveScheduleTest {
         }
     }
 
-    private static void take(World world, GapStep step) {
+    private void take(World world, GapStep step) {
         switch (step.kind) {
             case DECIDE -> world.decide(world.log.pending()
                                                  .stream()
@@ -402,14 +404,14 @@ class OwnershipExhaustiveScheduleTest {
                                                  .orElseThrow());
             case DELIVER_A -> world.deliver(world.a());
             case TICK_A -> world.a().tick();
-            case REMOVE -> world.a().remove(REMOVED);
-            case CROSS -> world.a().cross(CROSSER, BUBBLE_C);
+            case REMOVE -> world.a().remove(removed);
+            case CROSS -> world.a().cross(crosser, BUBBLE_C);
         }
         others(world);
         world.check();
     }
 
-    private static List<GapStep> gapSteps(World world, List<GapStep> path) {
+    private List<GapStep> gapSteps(World world, List<GapStep> path) {
         var steps = new ArrayList<GapStep>();
         var ids = new LinkedHashSet<BatchId>();
         world.log.pending().forEach(s -> ids.add(s.batch.id()));
@@ -419,20 +421,20 @@ class OwnershipExhaustiveScheduleTest {
         }
         steps.add(new GapStep(Gap.TICK_A, null));
         // The removal is also asked of A while it is stopped, which the tick that finds it so refuses.
-        if (!asked(path, Gap.REMOVE) && world.a().store.containsKey(REMOVED)) {
+        if (!asked(path, Gap.REMOVE) && world.a().store.containsKey(removed)) {
             steps.add(new GapStep(Gap.REMOVE, null));
         }
-        if (!asked(path, Gap.CROSS) && world.a().running().contains(CROSSER)) {
+        if (!asked(path, Gap.CROSS) && world.a().running().contains(crosser)) {
             steps.add(new GapStep(Gap.CROSS, null));
         }
         return steps;
     }
 
-    private static boolean asked(List<GapStep> path, Gap kind) {
+    private boolean asked(List<GapStep> path, Gap kind) {
         return path.stream().anyMatch(s -> s.kind == kind);
     }
 
-    private static String gapKey(World world, List<GapStep> path, boolean refusal) {
+    private String gapKey(World world, List<GapStep> path, boolean refusal) {
         return key(world, null) + world.a().askedRemovals + refusal + world.a().refusals.mayNotRun()
                + asked(path, Gap.REMOVE) + asked(path, Gap.CROSS);
     }
@@ -448,14 +450,14 @@ class OwnershipExhaustiveScheduleTest {
                    && a.outbox.heldRemovals().isEmpty(), () -> a.outbox + " after " + path);
         a.store.keySet()
                .forEach(id -> assertEquals(RunRule.Verdict.RUN, a.verdict(id), () -> id + " after " + path));
-        assertEquals(List.of(world.b()), world.runners(MOVED), () -> "moved, after " + path);
+        assertEquals(List.of(world.b()), world.runners(moved), () -> "moved, after " + path);
         // A refused removal leaves A with the entity: the caller asks again.
         assertEquals(refusal ? 1 : 0, a.refusals.mayNotRun(), () -> "removals refused, after " + path);
-        boolean removed = asked(path, Gap.REMOVE) && !refusal;
-        assertEquals(removed ? List.of() : List.of(a), world.runners(REMOVED), () -> "removed, after " + path);
-        assertEquals(asked(path, Gap.CROSS) ? List.of(world.c()) : List.of(a), world.runners(CROSSER),
+        boolean gone = asked(path, Gap.REMOVE) && !refusal;
+        assertEquals(gone ? List.of() : List.of(a), world.runners(removed), () -> "removed, after " + path);
+        assertEquals(asked(path, Gap.CROSS) ? List.of(world.c()) : List.of(a), world.runners(crosser),
                      () -> "crossed, after " + path);
-        assertEquals(List.of(a), world.runners(IDLE), () -> "idle, after " + path);
+        assertEquals(List.of(a), world.runners(idle), () -> "idle, after " + path);
     }
 
     /** How many schedules continue from a state, and in how many of them A refused the removal. */
@@ -470,8 +472,8 @@ class OwnershipExhaustiveScheduleTest {
         // Whether the tick that was handed the removal found A's run not open. World.open says so from the log and A's
         // own submissions: it asks nothing of the maps, the outbox or the decision rule.
         boolean[] refusedByTheRule = new boolean[1];
-        var world = replay(path, OwnershipExhaustiveScheduleTest::closing, (w, step) -> {
-            if (step.kind == Gap.TICK_A && w.a().removing.contains(REMOVED)) {
+        var world = replay(path, this::closing, (w, step) -> {
+            if (step.kind == Gap.TICK_A && w.a().removing.contains(removed)) {
                 refusedByTheRule[0] = !w.open(w.a());
             }
             take(w, step);
@@ -492,7 +494,7 @@ class OwnershipExhaustiveScheduleTest {
             // World.check has said, as I6, that A runs nothing here. Record what was on its way.
             stoppedStates++;
             stoppedWith.add((asked(path, Gap.REMOVE) ? "removal " : "") + (asked(path, Gap.CROSS) ? "crossing " : "")
-                            + (world.a().maps.ownership().owned(MOVED).isPresent() ? "move-applied" : "move-waiting"));
+                            + (world.a().maps.ownership().owned(moved).isPresent() ? "move-applied" : "move-waiting"));
         }
         long schedules = 0;
         long refused = 0;

@@ -31,7 +31,9 @@ final class TestNode implements OwnershipLog.Subscriber {
     OwnershipMaps                  maps     = new OwnershipMaps();
     Outbox                         outbox;
     final TreeMap<String, Resident> store   = new TreeMap<>();
-    final Set<String>              created  = new TreeSet<>();
+    /** The minter of this incarnation, and the entities it created: a restarted node has new ones. */
+    private Minter                 minter;
+    CreatedEntities                creations;
     final Set<String>              rejected = new TreeSet<>();
     final List<String>             reports  = new ArrayList<>();
     final Set<BatchId>             ended    = new LinkedHashSet<>();
@@ -84,7 +86,32 @@ final class TestNode implements OwnershipLog.Subscriber {
         this.log = world.log.port(self);
         this.outbox = Outbox.start(world.freshRun());
         this.nextRun = world.freshRun();
+        startCreating();
         log.subscribe(this);
+    }
+
+    private void startCreating() {
+        minter = new Minter();
+        creations = new CreatedEntities(minter);
+    }
+
+    /**
+     * The node's minter: one of the world's, new after a restart as a node's is. It is also the back door for a test of
+     * what happens to a caller that breaks the minting rule: an identifier it is told to repeat.
+     */
+    private final class Minter implements EntityIdMinter {
+        private final EntityIdMinter own = world.minter();
+        private       String         repeat;
+
+        @Override
+        public String mint() {
+            if (repeat == null) {
+                return own.mint();
+            }
+            var id = repeat;
+            repeat = null;
+            return id;
+        }
     }
 
     /** The process stops: everything in memory is gone. */
@@ -92,7 +119,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         alive = false;
         maps = new OwnershipMaps();
         store.clear();
-        created.clear();
+        startCreating();
         rejected.clear();
         ended.clear();
         crossing.clear();
@@ -138,8 +165,9 @@ final class TestNode implements OwnershipLog.Subscriber {
                                  && !now.equals(before.ownership().owned(id));
         });
         crossing.keySet().retainAll(store.keySet());
+        List.copyOf(creations.snapshot().ids()).forEach(this::forgetRemoved);
         for (var id : store.keySet()) {
-            if (RunRule.identifierRepeats(id, created.contains(id), self, maps)) {
+            if (RunRule.identifierRepeats(id, creations.contains(id), self, maps)) {
                 rejected.add(id);
             }
         }
@@ -147,12 +175,19 @@ final class TestNode implements OwnershipLog.Subscriber {
         build();
     }
 
+    /** An entity of this node's that has been removed, by whichever node held it: it need not be remembered. */
+    private void forgetRemoved(String entityId) {
+        if (maps.ownership().tombstone(entityId).map(t -> t.creator().equals(self)).orElse(false)) {
+            creations.forget(entityId, maps, outbox);
+        }
+    }
+
     private boolean keeps(String entityId) {
         var owner = maps.ownership().owned(entityId).map(OwnershipMap.Owned::owner);
         if (owner.isPresent() && owner.get().equals(self)) {
             return true;
         }
-        return created.contains(entityId) && maps.ownership()
+        return creations.contains(entityId) && maps.ownership()
                                                  .creator(entityId)
                                                  .map(c -> !c.equals(self))
                                                  .orElse(true);
@@ -169,17 +204,44 @@ final class TestNode implements OwnershipLog.Subscriber {
                                null);
     }
 
-    void create(String entityId, TetreeKey<?> cell) {
-        create(entityId, cell, state(entityId.hashCode() & 0xff));
+    /** A new entity, under the identifier this node mints for it. */
+    String create(TetreeKey<?> cell) {
+        return created(creations.create(maps), cell, null);
     }
 
-    void create(String entityId, TetreeKey<?> cell, EntityState state) {
-        if (maps.ownership().creator(entityId).isPresent()) {
-            throw new IllegalStateException("the identifier is in the map: " + entityId);
+    String create(TetreeKey<?> cell, EntityState state) {
+        return created(creations.create(maps), cell, state);
+    }
+
+    /**
+     * A node that breaks the minting rule: an entity under an identifier of the test's choice, which another node, or
+     * this one earlier, may have used. It takes the seeded minter, which only this package can give
+     * {@link CreatedEntities}; if the node still counts the identifier as created here, the store is written again.
+     */
+    void createPastTheMinter(String entityId, TetreeKey<?> cell) {
+        createPastTheMinter(entityId, cell, null);
+    }
+
+    void createPastTheMinter(String entityId, TetreeKey<?> cell, EntityState state) {
+        if (creations.contains(entityId)) {
+            if (maps.ownership().creator(entityId).isPresent()) {
+                throw new IllegalStateException("the map holds " + entityId);
+            }
+            created(entityId, cell, state);
+            return;
         }
-        created.add(entityId);
+        minter.repeat = entityId;
+        try {
+            created(creations.create(maps), cell, state);
+        } finally {
+            minter.repeat = null;
+        }
+    }
+
+    private String created(String entityId, TetreeKey<?> cell, EntityState state) {
         world.created(entityId, self);
-        store.put(entityId, new Resident(cell, state));
+        store.put(entityId, new Resident(cell, state == null ? state(entityId.hashCode() & 0xff) : state));
+        return entityId;
     }
 
     /** The node holds the entity in {@code cell} now: it walked there between two of the node's own bubbles. */
@@ -200,7 +262,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         boolean runs = running().contains(entityId);
         if (runs && maps.ownership().creator(entityId).isEmpty()) {
             store.remove(entityId);
-            created.remove(entityId);
+            creations.forget(entityId, maps, outbox);
             return;
         }
         if (runs) {
@@ -220,7 +282,7 @@ final class TestNode implements OwnershipLog.Subscriber {
 
     RunRule.Verdict verdict(String entityId) {
         var resident = store.get(entityId);
-        return resident == null ? null : RunRule.mayRun(entityId, created.contains(entityId), resident.cell(),
+        return resident == null ? null : RunRule.mayRun(entityId, creations.contains(entityId), resident.cell(),
                                                         nodeView());
     }
 
@@ -272,7 +334,8 @@ final class TestNode implements OwnershipLog.Subscriber {
         // As the tick does (RDR-025, "The node's tick"): it decides on a copy of the maps.
         var copied = new RunRule.NodeView(true, self, maps.copy(), outbox, rejected);
         var decision = SubmitRule.decide(new SubmitRule.Inputs(
-        copied, created, cells, padding, seed == null ? List.of() : seed, nextRun, null, world.tick, crossings,
+        copied, creations.snapshot(), cells, padding, seed == null ? List.of() : seed, nextRun, null, world.tick,
+        crossings,
         List.copyOf(removing), frozen, step == null ? List.of() : step.entries(),
         step == null ? List.of() : step.moves(), Set.copyOf(ended), view, log.members(),
         maxUndecided, maxBatchBytes));
@@ -423,11 +486,12 @@ final class TestNode implements OwnershipLog.Subscriber {
             }
         }
         for (var id : written) {
-            if (RunRule.identifierRepeats(id, created.contains(id), self, maps)) {
+            if (RunRule.identifierRepeats(id, creations.contains(id), self, maps)) {
                 rejected.add(id);
                 reports.add("duplicate " + id + " here and at " + maps.ownership().creator(id).orElseThrow());
             }
         }
+        result.removed().forEach(removed -> forgetRemoved(removed.entityId()));
         result.duplicates().forEach(d -> reports.add("duplicate " + d.entityId() + " of " + d.claimant()));
         result.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
         build();
