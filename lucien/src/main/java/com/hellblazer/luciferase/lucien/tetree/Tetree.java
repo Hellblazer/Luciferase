@@ -1762,6 +1762,11 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
         // Find all tetrahedra at the given level that intersect with the bounds
         Set<TetreeKey<? extends TetreeKey<?>>> intersectingTets = findIntersectingTetrahedra(bounds, level);
+        if (intersectingTets.isEmpty()) {
+            // A box with no cell at all, one wholly below zero: the entity is filed where its position is
+            super.insertWithSpanning(entityId, bounds, level);
+            return;
+        }
 
         // Add entity to all intersecting tetrahedra
         for (TetreeKey<? extends TetreeKey<?>> tetIndex : intersectingTets) {
@@ -1786,9 +1791,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         var cellSize = Constants.lengthAtLevel(level);
         
         // Calculate the range of cube cells that might contain intersecting tetrahedra
-        var minX = (int) Math.floor(bounds.getMinX() / cellSize) * cellSize;
-        var minY = (int) Math.floor(bounds.getMinY() / cellSize) * cellSize;
-        var minZ = (int) Math.floor(bounds.getMinZ() / cellSize) * cellSize;
+        // There are no cells below zero: a box that reaches there is filed in the cells of it that exist
+        var minX = Math.max(0, (int) Math.floor(bounds.getMinX() / cellSize) * cellSize);
+        var minY = Math.max(0, (int) Math.floor(bounds.getMinY() / cellSize) * cellSize);
+        var minZ = Math.max(0, (int) Math.floor(bounds.getMinZ() / cellSize) * cellSize);
         
         var maxX = (int) Math.floor(bounds.getMaxX() / cellSize) * cellSize;
         var maxY = (int) Math.floor(bounds.getMaxY() / cellSize) * cellSize;

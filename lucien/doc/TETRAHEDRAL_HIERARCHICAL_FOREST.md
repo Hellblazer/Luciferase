@@ -122,20 +122,20 @@ The parent is restored, not replaced: it has the same tree ID, index, settings a
 
 ### Removal and `DynamicForestManager`
 
-`removeTree` returns false, and logs why, for a tree that is split: its children would have no parent to merge into. To remove a split tree, remove its children first; when the last has gone it is a leaf again and can be removed. A child can be removed, and its set is then incomplete.
+`removeTree` returns false, and logs why, for a tree that is split: its children would have no parent to merge into. To remove a split tree, remove its children first; when the last has gone it is a leaf again and can be removed. `DynamicForestManager.removeTree` moves what a child holds; this `removeTree` discards it. A child can be removed, and its set is then incomplete.
 
 `DynamicForestManager` neither merges nor splits a split tree or a child of one, whatever its strategies pick, does not move another tree's entities into either, and `removeEmptyTrees()` leaves both. So only the forest's set merge above puts a set together, and only the forest's split subdivides a child.
 
 ### Trees that are not children of a split
 
-Trees added by the caller, a `DynamicForestManager`'s included, can merge two at a time, and this is the only pairwise merge the forest makes. A `DynamicForestManager` run on the forest merges other trees by its own strategy and applies none of these checks. `AdaptiveForest.planMerge` decides what the new tree covers:
+Trees added by the caller, a `DynamicForestManager`'s included, can merge two at a time, and this is the only pairwise merge the forest makes. `AdaptiveForest.planMerge` decides what the new tree covers:
 
 - The two hold no more than `maxEntitiesPerTree / 2` entities between them, the cap a set has.
 - A tree with `TetrahedralBounds` is not merged this way. The box around tetrahedra holds space of other tetrahedra: all six tets of a cube have the cube as their box.
 - The merged tree takes the box around the two. They are not merged if that box holds space of a third tree that neither of the two covers, as the box around two diagonal octants does.
 - The box becomes the merged tree's `CubicBounds` only if both trees had `CubicBounds`.
 
-The two indexes must also be of one kind and agree on their settings, or the pair is left alone and logged once (see [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md)).
+The two indexes must also be of one kind and agree on their settings, or the pair is left alone and logged once (see [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md)). A `DynamicForestManager` run on the forest merges other trees by its own strategy and applies none of these checks.
 
 ## Concurrency
 

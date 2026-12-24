@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Spatial;
+import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -152,6 +153,25 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
                       from.getTreeId(), e);
         }
         entityReleased(from.getTreeId(), entityId);
+    }
+
+    /**
+     * After an insert that threw: whether it finished its write all the same, as it does when only a change listener
+     * failed, so that the entity is in a node. A record left in no node is taken out again.
+     */
+    static <K extends SpatialKey<K>, I extends EntityID, C> boolean keptAfterFailedInsert(SpatialIndex<K, I, C> index,
+                                                                                          I entityId) {
+        if (!index.getEntityLocations(entityId).isEmpty()) {
+            return true;
+        }
+        if (index.containsEntity(entityId)) {
+            try {
+                index.removeEntity(entityId);
+            } catch (RuntimeException | Error e) {
+                log.warn("A listener failed while the record of entity {} was taken out again", entityId, e);
+            }
+        }
+        return false;
     }
 
     /** Where {@link #release} reports what it could not do. */

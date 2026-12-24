@@ -396,13 +396,17 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             
             // Insert into the selected tree
             var spatialIndex = treeNode.getSpatialIndex();
-            var heldBefore = spatialIndex.containsEntity(entityId);
+            // An insert would keep the content the index holds under this ID and move that entity
+            if (spatialIndex.containsEntity(entityId)) {
+                log.warn("Entity {} is not inserted: tree {} already holds that ID", entityId, treeId);
+                return null;
+            }
             var inserted = false;
             try {
                 spatialIndex.insert(entityId, position, (byte)0, content, bounds);
                 inserted = true;
             } finally {
-                if (inserted || !heldBefore && spatialIndex.containsEntity(entityId)) {
+                if (inserted || Forest.keptAfterFailedInsert(spatialIndex, entityId)) {
                     // Track the location
                     entityLocations.put(entityId, new TreeLocation(treeId, position));
                     // Update tree bounds, with point bounds for an entity without any
@@ -557,7 +561,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             newIndex.insert(entityId, newPosition, (byte)0, content, bounds);
             inserted = true;
         } finally {
-            if (inserted || newIndex.containsEntity(entityId)) {
+            if (inserted || Forest.keptAfterFailedInsert(newIndex, entityId)) {
                 entityLocations.put(entityId, new TreeLocation(to.getTreeId(), newPosition));
                 try {
                     // The shape moves only once the entity has: the old tree shares it until then
@@ -720,23 +724,51 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     }
     
     /**
-     * Clear all entities from all trees.
+     * Clear all entities from all trees, those written straight into a tree's index included. A change listener that
+     * fails does not stop this: every tree is cleared, and then the failure is thrown, an {@code Error} before an
+     * exception, the others suppressed under it.
      */
     public void clear() {
         lock.writeLock().lock();
         try {
-            // Clear all trees
+            Throwable failure = null;
             for (var tree : forest.getAllTrees()) {
-                // Clear not available - would need to remove all entities individually
+                var index = tree.getSpatialIndex();
+                var held = new ArrayList<>(index.getEntitiesWithPositions().keySet());
+                try {
+                    index.clear();
+                } catch (RuntimeException | Error e) {
+                    failure = gather(failure, e);
+                }
+                held.forEach(entityId -> forest.entityReleased(tree.getTreeId(), entityId));
             }
             
             // Clear location tracking
             entityLocations.clear();
             
+            if (failure instanceof Error error) {
+                throw error;
+            }
+            if (failure != null) {
+                throw (RuntimeException) failure;
+            }
             log.info("Cleared all entities from forest");
         } finally {
             lock.writeLock().unlock();
         }
+    }
+
+    /** The failure to throw of the two, the other suppressed under it: an {@code Error}, else the earlier one. */
+    private static Throwable gather(Throwable first, Throwable next) {
+        if (first == null || first == next) {
+            return next;
+        }
+        if (next instanceof Error && !(first instanceof Error)) {
+            next.addSuppressed(first);
+            return next;
+        }
+        first.addSuppressed(next);
+        return first;
     }
     
     /**

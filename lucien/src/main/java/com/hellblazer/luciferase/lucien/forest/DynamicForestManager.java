@@ -60,8 +60,8 @@ import java.util.stream.Collectors;
  *       {@link AdaptiveForest}, this manager does not merge a split tree or a child of one, as a source or as the
  *       target, does not split either, whatever the strategies pick, and does not move another tree's entities into
  *       either. It does not remove a split tree while it has children. {@link #removeTree} still removes a child the
- *       caller names, and moves its entities to a tree outside every split set; the set it belonged to is then
- *       incomplete and is not merged back</li>
+ *       caller names, moving its entities to a tree outside every split set; if the child holds entities and there is
+ *       no such tree, it is kept and the method returns false. A removed child's set is not merged back</li>
  *   <li>Entity migration during split, merge and removal: every entity the source tree's index holds is moved, with its
  *       content, position, bounds, level and collision shape, and no tree is removed while it still holds one. That
  *       holds only while nothing else writes to the tree: the operations lock no tree against other writers</li>
@@ -515,7 +515,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * set is then incomplete, and is not merged back.
      * <p>
      * A split tree or a child of one does not receive entities: naming one as the target makes the method return false,
-     * whether or not there is anything to move, and none is chosen when no target is named.
+     * whether or not there is anything to move, and none is chosen when no target is named, so a tree that holds
+     * entities is kept, and the method returns false, when every other tree is in a split set.
      *
      * @param treeId            the ID of the tree to remove
      * @param targetTreeId      optional target tree for entity migration

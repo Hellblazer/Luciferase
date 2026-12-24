@@ -3,6 +3,7 @@ package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.lucien.collision.SphereShape;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -98,7 +99,127 @@ class ForestEntityManagerMigrationTest {
         }
     }
 
+    /** "All entities from all trees": the ones written straight into an index too. */
+    @Test
+    void clearEmptiesEveryTreeAndUncountsWhatItHeld() {
+        var config = AdaptiveForest.AdaptationConfig.builder()
+                                                    .enableAutoSubdivision(false)
+                                                    .enableAutoMerging(false)
+                                                    .build();
+        var adaptive = new AdaptiveForest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig(), config,
+                                                                           idGenerator, "clear");
+        try {
+            setUp(adaptive);
+            manager.insertInto(first, id, "a", AT, null);
+            adaptive.trackEntityInsertion(first, id, AT);
+            var direct = new LongEntityID(2);
+            forest.getTree(second).getSpatialIndex().insert(direct, FAR, (byte) 10, "direct");
+
+            manager.clear();
+
+            assertEquals(0, forest.getTree(first).getSpatialIndex().entityCount());
+            assertEquals(0, forest.getTree(second).getSpatialIndex().entityCount());
+            assertEquals(0, manager.getEntityCount());
+            assertEquals(0, adaptive.trackedEntityCount(first));
+        } finally {
+            adaptive.shutdown();
+        }
+    }
+
+    @Test
+    void aListenerThatFailsDoesNotStopClear() {
+        setUp(new Forest<>(ForestConfig.defaultConfig()));
+        manager.insertInto(first, id, "a", AT, null);
+        manager.insertInto(second, new LongEntityID(2), "b", FAR, null);
+        var failure = new AssertionError("listener");
+        for (var tree : forest.getAllTrees()) {
+            tree.getSpatialIndex().getEntityManager().addChangeListener(changed -> {
+                throw failure;
+            });
+        }
+
+        assertSame(failure, assertThrows(AssertionError.class, () -> manager.clear()));
+
+        assertEquals(0, forest.getTree(first).getSpatialIndex().entityCount());
+        assertEquals(0, forest.getTree(second).getSpatialIndex().entityCount());
+        assertEquals(0, manager.getEntityCount());
+    }
+
+    /** The box of an entity moved next to the origin reaches below zero, and the new tree spans. */
+    @Test
+    void aMigrationNextToTheOriginIsMadeAndTheEntityIsFoundThere() {
+        forest = new Forest<>(ForestConfig.defaultConfig());
+        setUpSpanning(new Octree<>(idGenerator, 10, (byte) 21, EntitySpanningPolicy.withSpanning()));
+        manager.insertInto(first, id, "a", AT, new EntityBounds(new Point3f(60, 60, 60), new Point3f(140, 140, 140)));
+        var near = new Point3f(5, 5, 5);
+        migrateTo = second;
+
+        assertTrue(manager.updatePosition(id, near));
+
+        var index = forest.getTree(second).getSpatialIndex();
+        assertFalse(index.getEntityLocations(id).isEmpty(), "in a node");
+        assertTrue(index.lookup(near, (byte) 0).contains(id));
+        assertFalse(forest.getTree(first).getSpatialIndex().containsEntity(id));
+        assertEquals(new Point3f(-35, -35, -35), index.getEntityBounds(id).getMin());
+    }
+
+    /** An Octree whose spanning insert fails, after the entity's record has been written. */
+    private final class UnfilingOctree extends Octree<LongEntityID, String> {
+        private boolean failing = true;
+
+        private UnfilingOctree() {
+            super(idGenerator, 10, (byte) 21, EntitySpanningPolicy.withSpanning());
+        }
+
+        @Override
+        protected void insertWithSpanning(LongEntityID entityId, EntityBounds bounds, byte level) {
+            if (failing) {
+                throw new IllegalStateException("forced " + entityId);
+            }
+            super.insertWithSpanning(entityId, bounds, level);
+        }
+    }
+
+    @Test
+    void aMigrationWhoseInsertFilesTheEntityInNoNodeKeepsTheSource() {
+        forest = new Forest<>(ForestConfig.defaultConfig());
+        setUpSpanning(new UnfilingOctree());
+        manager.insertInto(first, id, "a", AT, new EntityBounds(new Point3f(60, 60, 60), new Point3f(140, 140, 140)));
+        var shape = new SphereShape(new Point3f(AT), 40);
+        forest.getTree(first).getSpatialIndex().setCollisionShape(id, shape);
+        migrateTo = second;
+
+        assertThrows(IllegalStateException.class, () -> manager.updatePosition(id, FAR));
+
+        assertEquals("a", forest.getTree(first).getSpatialIndex().getEntity(id));
+        assertFalse(forest.getTree(first).getSpatialIndex().getEntityLocations(id).isEmpty());
+        assertFalse(forest.getTree(second).getSpatialIndex().containsEntity(id), "no record left");
+        assertEquals(first, manager.getEntityLocation(id).getTreeId());
+        assertEquals(AT, shape.getPosition(), "the shape has not moved");
+    }
+
+    @Test
+    void anInsertThatFilesTheEntityInNoNodeIsNotKept() {
+        forest = new Forest<>(ForestConfig.defaultConfig());
+        setUpSpanning(new UnfilingOctree());
+
+        assertThrows(IllegalStateException.class,
+                     () -> manager.insertInto(second, id, "a", AT, new EntityBounds(AT, 40)));
+
+        assertFalse(forest.getTree(second).getSpatialIndex().containsEntity(id), "no record left");
+        assertFalse(manager.containsEntity(id));
+    }
+
+    private void setUpSpanning(Octree<LongEntityID, String> target) {
+        create(forest, new Octree<>(idGenerator, 10, (byte) 21, EntitySpanningPolicy.withSpanning()), target);
+    }
+
     private void setUp(Forest<MortonKey, LongEntityID, String> created) {
+        create(created, new Octree<>(idGenerator), new Octree<>(idGenerator));
+    }
+
+    private void create(Forest<MortonKey, LongEntityID, String> created, Octree<LongEntityID, String> source,
+                        Octree<LongEntityID, String> target) {
         forest = created;
         manager = new ForestEntityManager<>(forest, idGenerator, new ForestEntityManager.RoundRobinStrategy<>() {
             @Override
@@ -107,8 +228,8 @@ class ForestEntityManagerMigrationTest {
                 return migrateTo;
             }
         });
-        first = forest.addTree(new Octree<>(idGenerator), metadata("a"));
-        second = forest.addTree(new Octree<>(idGenerator), metadata("b"));
+        first = forest.addTree(source, metadata("a"));
+        second = forest.addTree(target, metadata("b"));
     }
 
     private void assertReaches(String treeId, Point3f point) {

@@ -6,6 +6,9 @@
 package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.lucien.SpatialIndex;
+import com.hellblazer.luciferase.lucien.collision.SphereShape;
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -132,6 +135,91 @@ class ForestLoadBalancerMigrationTest {
 
         assertEquals("e0", f.source().getEntity(new LongEntityID(0)));
         assertEquals("another", f.target().getEntity(new LongEntityID(0)));
+    }
+
+    /** An Octree whose spanning insert fails, after the entity's record has been written. */
+    private static final class UnfilingOctree extends Octree<LongEntityID, String> {
+        private UnfilingOctree() {
+            super(new SequentialLongIDGenerator(), 10, (byte) 21, EntitySpanningPolicy.withSpanning());
+        }
+
+        @Override
+        protected void insertWithSpanning(LongEntityID entityId, EntityBounds bounds, byte level) {
+            throw new IllegalStateException("forced " + entityId);
+        }
+    }
+
+    @Test
+    void anEntityTheTargetFilesInNoNodeStaysInItsSource() {
+        var f = fixture(2);
+        var id = new LongEntityID(0);
+        f.source().getEntityManager().setEntityBounds(id, new EntityBounds(f.positions().get(id), 500));
+        var target = new UnfilingOctree();
+
+        migrateFirst(f, target);
+
+        assertEquals("e0", f.source().getEntity(id));
+        assertFalse(f.source().getEntityLocations(id).isEmpty());
+        assertFalse(target.containsEntity(id), "no record left");
+    }
+
+    @Test
+    void anEntityWhoseBoxReachesBelowZeroMovesIntoASpanningTree() {
+        var f = fixture(2);
+        var id = new LongEntityID(0);
+        var bounds = new EntityBounds(new Point3f(-35, -35, -35), new Point3f(3000, 3000, 3000));
+        f.source().getEntityManager().setEntityBounds(id, bounds);
+        var target = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 21,
+                                                      EntitySpanningPolicy.withSpanning());
+
+        migrateFirst(f, target);
+
+        assertFalse(target.getEntityLocations(id).isEmpty(), "in a node");
+        assertFalse(f.source().containsEntity(id));
+    }
+
+    @Test
+    void anEntityTakesItsCollisionShapeWithIt() {
+        var f = fixture(2);
+        var id = new LongEntityID(0);
+        var shape = new SphereShape(new Point3f(f.positions().get(id)), 3);
+        f.source().setCollisionShape(id, shape);
+        // Bounds given after the shape replace the shape's box, and go with the entity as they are
+        var bounds = new EntityBounds(f.positions().get(id), 7);
+        f.source().getEntityManager().setEntityBounds(id, bounds);
+
+        migrateFirst(f, f.target());
+
+        assertSame(shape, f.target().getCollisionShape(id));
+        assertEquals(bounds, f.target().getEntityBounds(id));
+    }
+
+    @Test
+    void aSourceListenerThatFailsDoesNotSkipTheGhostRebuild() {
+        for (Throwable failure : java.util.List.<Throwable>of(new IllegalStateException("listener"),
+                                                             new AssertionError("listener"))) {
+            var f = fixture(2);
+            var id = new LongEntityID(0);
+            f.source().getEntityManager().addChangeListener(changed -> {
+                if (failure instanceof Error error) {
+                    throw error;
+                }
+                throw (RuntimeException) failure;
+            });
+            var rebuilt = new AtomicInteger();
+            var plan = new ForestLoadBalancer.MigrationPlan<>(0, 1, java.util.Set.of(id), 0.5);
+
+            try {
+                f.balancer().executeMigration(plan, f.trees(), (e, pt) -> pt.set(f.positions().get(e)),
+                                              rebuilt::incrementAndGet);
+            } catch (AssertionError expected) {
+                assertSame(failure, expected);
+            }
+
+            assertTrue(f.target().containsEntity(id), "moved: " + failure);
+            assertFalse(f.source().containsEntity(id));
+            assertEquals(1, rebuilt.get(), "ghosts rebuilt after " + failure);
+        }
     }
 
     @Test

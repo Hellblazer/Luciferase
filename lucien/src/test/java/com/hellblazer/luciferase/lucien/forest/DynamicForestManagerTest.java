@@ -175,8 +175,8 @@ public class DynamicForestManagerTest {
                 (float)(rng.nextDouble() * 100),
                 (float)(rng.nextDouble() * 100)
             );
-            originalTree.getSpatialIndex().insert(id, pos, (byte)10, "Entity " + i);
-            entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos));
+            assertEquals(originalTreeId,
+                         entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos)));
         }
         
         // Update statistics
@@ -222,8 +222,7 @@ public class DynamicForestManagerTest {
             var id = new LongEntityID(i);
             var pos = new Point3f((float) (rng.nextDouble() * 100), (float) (rng.nextDouble() * 100),
                                   (float) (rng.nextDouble() * 100));
-            originalTree.getSpatialIndex().insert(id, pos, (byte) 10, "Entity " + i);
-            entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos));
+            assertNotNull(entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos)));
         }
         originalTree.refreshStatistics();
 

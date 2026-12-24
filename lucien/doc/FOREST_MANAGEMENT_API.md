@@ -55,11 +55,12 @@ Constructors:
   be set later with `setAssignmentStrategy`.
 
 `insert` takes the entity ID, the content, the position and the `EntityBounds`, and returns the ID of the tree that
-received the entity. A change listener on a tree's index that fails does not stop the index's write, so an `insert` or
+received the entity. It returns null, and changes nothing, for an ID the manager tracks or the tree already holds. A change listener on a tree's index that fails does not stop the index's write, so an `insert` or
 `updatePosition` that throws for that reason has stored or moved the entity, and the manager records it where it is
 held. A migration puts the entity into the new tree before it takes it out of the old one; a tree that does not take it
 leaves it where it was. It takes the collision shape along and moves shape and bounds by as much as the position. It
-throws `IllegalStateException`, and changes nothing, when the new tree already holds an entity with that ID. Lookups: `getEntityLocation`, `getEntityPosition`, `getEntityContent`, `getEntitiesInTree`,
+throws `IllegalStateException`, and changes nothing, when the new tree already holds an entity with that ID.
+`clear()` removes every entity from every tree, those written straight into a tree's index included. Lookups: `getEntityLocation`, `getEntityPosition`, `getEntityContent`, `getEntitiesInTree`,
 `getEntityDistribution`, `containsEntity`, `getAllEntityIds`, `getEntityCount`.
 
 ## Adaptive forest
@@ -127,13 +128,14 @@ of `densityThreshold` per unit of the parent's volume. A set that holds one enti
 merged, reported once. Listeners get one `TreesMerged` event that names the parent as
 `mergedId` and the whole set as `sourceIds`. A merge that fails leaves the children as they were and the parent split.
 
-Trees that are not children of a split can merge two at a time, and this is the only pairwise merge the forest makes. A `DynamicForestManager` run on the forest merges other trees by its own strategy and applies none of these checks. The two hold no
+Trees that are not children of a split can merge two at a time, and this is the only pairwise merge the forest makes. The two hold no
 more than `maxEntitiesPerTree / 2` entities between them, the cap a set has, so that a merged tree is not split again by
 the next few insertions. The new tree takes
 the box around the two, and keeps it as its `CubicBounds` when both trees had `CubicBounds`. The two are not merged when
 that box holds space of a third tree that neither covers, as for two diagonal octants, or when either has
 `TetrahedralBounds`. Merging runs in the periodic density analysis. See
-[TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md#merging).
+[TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md#merging). A `DynamicForestManager` run on the
+forest merges other trees by its own strategy and applies none of these checks.
 
 Runtime controls: `setAdaptationEnabled(boolean)`, `checkAndAdapt()`, `whenAdaptationQuiescent()`,
 `getSubdivisionCount()`, `getMergeCount()`, `getAdaptationStatistics()`, `getLeaves()`, `getTreesAtLevel(int)`,
@@ -210,11 +212,11 @@ On a forest that splits trees in place (`AdaptiveForest`), the manager leaves wh
 - `removeTree` returns false for a split tree, and for a named target that is a split tree or a child. It does not choose
   one as the target either.
 - `removeEmptyTrees()` leaves split trees and their children.
-- A caller can still remove a child by name; its entities go to a tree outside every split set. That set then never
-  merges back.
+- A caller can still remove a child by name; its entities go to a tree outside every split set, and if there is none, a
+  child that holds entities is kept. A removed child's set never merges back.
 
 To remove a split tree, remove its children first. When the last has gone the tree is a leaf again, and it can be
-removed. The forest's own merge (above) is what puts a set back into its parent, and it runs only while
+removed. `DynamicForestManager.removeTree` moves what a child holds; `Forest.removeTree` discards it. The forest's own merge (above) is what puts a set back into its parent, and it runs only while
 `enableAutoMerging` is on.
 
 `ForestLoadBalancer` finds trees to rebalance and plans moves between them.
@@ -225,7 +227,8 @@ removed. The forest's own merge (above) is what puts a set back into its parent,
 - Steps: `collectMetrics()`, then `identifyOverloadedTrees()` and `identifyUnderloadedTrees()`, then
   `createMigrationPlans()`, then `executeMigration(...)`.
 - `executeMigration` puts each entity into the target tree before it takes it out of its source, so one the target
-  refuses, or whose ID it holds already, stays in its source. It takes plain indexes and cannot see split trees.
+  refuses, or whose ID it holds already, stays in its source. An entity takes its level, bounds and collision shape with
+  it. It takes plain indexes and cannot see split trees.
 - Query load is recorded with `recordQuery`. `getMetrics()` returns per-tree `TreeLoadMetrics`.
 
 ## Connectivity

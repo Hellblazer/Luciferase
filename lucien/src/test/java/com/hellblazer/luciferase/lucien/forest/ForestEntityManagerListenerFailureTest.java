@@ -130,6 +130,22 @@ class ForestEntityManagerListenerFailureTest {
         assertHeldAndTrackedIn(first, AT);
     }
 
+    @Test
+    void anInsertOfAnIdTheIndexAlreadyHoldsChangesNothing() {
+        var index = forest.getTree(first).getSpatialIndex();
+        index.insert(id, AT, (byte) 10, "direct");
+        var locations = index.getEntityLocations(id);
+
+        assertNull(manager.insertInto(first, id, "mine", LATER, null));
+
+        assertEquals("direct", index.getEntity(id));
+        assertEquals(AT, index.getEntityPosition(id));
+        assertEquals(locations, index.getEntityLocations(id));
+        assertFalse(manager.containsEntity(id));
+        assertFalse(manager.remove(id), "not this manager's to remove");
+        assertEquals("direct", index.getEntity(id));
+    }
+
     /** An insert would keep the target's content, and the move would then drop the source: it is not made. */
     @Test
     void aMigrationToATreeThatHoldsTheIdAlreadyIsRefused() {
