@@ -187,4 +187,55 @@ class ForestEntityManagerListenerFailureTest {
         assertEquals(at, manager.getEntityPosition(id));
         assertEquals(at, forest.getTree(treeId).getSpatialIndex().getEntityPosition(id));
     }
+
+    /** A record whose tree no longer holds the entity is dropped; nothing without content is filed in its place. */
+    @Test
+    void aMoveOfAnEntityItsTreeNoLongerHoldsDropsTheRecord() {
+        manager.insertInto(first, id, "a", AT, null);
+        forest.getTree(first).getSpatialIndex().removeEntity(id);
+        migrateTo = second;
+
+        assertFalse(manager.updatePosition(id, AT));
+
+        assertFalse(forest.getTree(second).getSpatialIndex().containsEntity(id));
+        assertNull(manager.getEntityLocation(id));
+    }
+
+    /** One instance thrown by both trees: the second of them must not fail as suppressing itself. */
+    @Test
+    void aMigrationWhoseTreesThrowTheSameFailureThrowsIt() {
+        manager.insertInto(first, id, "a", AT, null);
+        failOn(first);
+        failOn(second);
+        migrateTo = second;
+
+        assertSame(failure, assertThrows(AssertionError.class, () -> manager.updatePosition(id, AT)));
+
+        assertHeldAndTrackedIn(second, AT);
+    }
+
+    /** Each clears the trees and then tells the other to forget: neither may do that holding its own lock. */
+    @Test
+    void twoManagersClearingAtOnceBothFinish() throws InterruptedException {
+        var other = new ForestEntityManager<>(forest, idGenerator, new ForestEntityManager.RoundRobinStrategy<>());
+        var start = new java.util.concurrent.CyclicBarrier(2);
+        var clearers = java.util.stream.Stream.of(manager, other).map(clearer -> new Thread(() -> {
+            try {
+                for (int i = 0; i < 500; i++) {
+                    start.await();
+                    clearer.clear();
+                }
+            } catch (InterruptedException | java.util.concurrent.BrokenBarrierException e) {
+                Thread.currentThread().interrupt();
+            }
+        })).toList();
+        clearers.forEach(thread -> thread.setDaemon(true));
+        clearers.forEach(Thread::start);
+        for (var thread : clearers) {
+            thread.join(java.time.Duration.ofSeconds(60).toMillis());
+        }
+
+        // Nothing is read from a manager unless both are done: a deadlocked one would hang the test here
+        assertTrue(clearers.stream().noneMatch(Thread::isAlive), "both finished");
+    }
 }
