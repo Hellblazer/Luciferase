@@ -29,17 +29,38 @@ import java.util.stream.Collectors;
  * <p>
  * A checkpoint delivers no effects, so after one has replaced its maps the caller brings its stores to what the maps
  * hold, before it decides again. It keeps an entity that they give to this node, and one that this node created and that
- * they have no record of or record another creator for (a repeated identifier); it drops the rest, and builds from the
- * maps' snapshots what they give it and it did not hold at that version. It has to be then: a creator that had not applied a removal still finds the tombstone in the checkpoint,
- * because rule 5 waits for a batch of the creator filled after the removal. Once such a batch is applied the maps no
- * longer tell the removed entity from one that never moved, and a store that still held it would run it again.
+ * they have no record of or record another creator for (a repeated identifier), and drops the rest. An entity that they
+ * give it is built from their snapshot unless the node already holds it and their entry is the one the maps held before
+ * the restore: the same creator, version, bubble and snapshot. The version alone does not tell: once a tombstone is
+ * dropped the identifier may be made again, and its version starts over. Two entities of one identifier that leave the
+ * same entry cannot be told apart. The outbox has no such check: a removal or move that it holds from a closed run is
+ * matched by identifier, version and owner alone, so after a restore it acts on a later entity of the identifier that has
+ * both. Each of these takes an identifier used twice, which a cluster's random identifiers make unexpected (RDR-025,
+ * "Entity identifiers").
+ * <p>
+ * This has to be done before the next decision: a creator that had not applied a removal still finds the tombstone in
+ * the checkpoint, because rule 5 waits for a batch of the creator filled after the removal. Once such a batch is applied
+ * the maps no longer tell the removed entity from one that never moved, and a store that still held it would run it
+ * again.
  * <p>
  * CHOAM's thread applies while the node's tick decides on a copy (RDR-025, "The node's tick" and "Applying"), so the
  * outbox belongs to the thread that decides, and phase 3 has to hand the reports over to it under one lock with the
- * maps. CHOAM's thread holds the lock from the start of a block to its end, applies each batch and queues its report.
- * The tick holds it to copy the maps and take the queued reports, then passes them to the outbox, in order, and decides
- * on the copy without the lock. The copy's count then matches, and its height, which a new batch states as
- * {@code seen}, is that of a block that is wholly in it.
+ * maps. CHOAM's thread takes the lock at a block's first batch, holds it through them all, queuing each report, and
+ * releases it at {@code endBlock} if it took it: {@code CHOAM.execute} does not say which batch of a block is the last.
+ * If processing the block throws, the lock stays held, and the node has to exit, as RDR-025 ("Failures") has a node that
+ * cannot apply a batch do. The tick holds the lock to copy the maps and take what is queued, then passes that to the
+ * outbox, in order, and decides on the copy without the lock. The copy's count then matches, and its height, which a new
+ * batch states as {@code seen}, is that of a block that is wholly in it.
+ * <p>
+ * A restore of a checkpoint goes into the same queue, in its place among the reports: a report queued before a restore
+ * and passed after {@link Outbox#restored} is counted against the new maps, which count only what they apply themselves,
+ * whether or not the checkpoint covers its batch, and {@link #decide} throws until another restore.
+ * <p>
+ * Two things in Delos v0.5.1 bear on this. {@code BlockDispatcher} does not call {@code beginBlock} and
+ * {@code endBlock} in pairs: the genesis block gets {@code endBlock} alone, and {@code processBlock} has no
+ * {@code try}/{@code finally}, so a block whose processing throws gets no {@code endBlock}. And {@code CHOAM.execute}
+ * catches whatever a transaction's execution throws and logs it without the cause, so a batch that cannot be applied has
+ * to be dealt with where it is applied.
  * <p>
  * A node whose run is not open, before its first opening is applied or after a late opening of an older run has closed
  * it, runs nothing ({@link RunRule}) and takes up no removal: each one asked of it is refused and counted in

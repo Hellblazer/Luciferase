@@ -479,6 +479,30 @@ class SubmitRuleTest {
         }
     }
 
+    /** A report queued before a restore and passed after it counts against the new maps, which did not apply it. */
+    @Test
+    void aReportPassedAfterTheRestoreItWasQueuedBeforeMakesDecisionsThrowUntilAnotherRestore() {
+        var world = World.open();
+        var a = world.a();
+        var queued = new BatchId(B, 909, 0);
+        var checkpoint = a.maps.checkpoint();
+        a.restartFrom(checkpoint, a.log.height());
+        a.tick();
+        a.outbox = a.outbox.report(queued, ApplyResult.Status.APPLIED);
+        assertThrows(IllegalStateException.class, a::tick);
+        // Later blocks count on both sides, so the difference stays.
+        world.b().create("f", cell(2));
+        world.b().cross("f", BUBBLE_A);
+        world.b().tick();
+        world.decide(world.only(B));
+        world.catchUp(a);
+        assertNull(a.failure);
+        assertThrows(IllegalStateException.class, a::tick);
+        // Another restore starts both counts again.
+        a.restartFrom(a.maps.checkpoint(), a.log.height());
+        a.tick();
+    }
+
     @Test
     void anInputThatIsMissingIsRefused() {
         var world = World.open();

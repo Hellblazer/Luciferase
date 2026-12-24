@@ -112,6 +112,9 @@ public final class Outbox {
      * from here on are counted from it. A checkpoint does not say which batches of a closed run took effect; what they
      * did is in the node's stores, which the node brings to what the restored maps hold ({@link SubmitRule}) and which
      * {@link SubmitRule} asks before it proposes anything again.
+     * <p>
+     * Every report of a batch applied before the restore is passed before this call. One passed after it is counted
+     * against the new maps, and {@link SubmitRule#decide} throws until another restore.
      */
     public Outbox restored(long applications) {
         return new Outbox(this, applications);
