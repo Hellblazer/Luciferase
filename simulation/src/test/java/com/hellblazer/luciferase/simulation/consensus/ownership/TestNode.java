@@ -47,11 +47,11 @@ final class TestNode implements OwnershipLog.Subscriber {
     // invariant checks read these, so that a wrong predicate in the code cannot also be the check's.
     /** Runs this node has submitted a batch 0 for. */
     final Set<Long>                openedRuns     = new TreeSet<>();
-    /** Whether it has applied a block holding the batch 0 of one of those runs (I6). */
-    boolean                        appliedOwnOpening;
     /** Every batch it has submitted, and the ones among all batches that took effect in its maps. */
     final List<Batch>              submitted      = new ArrayList<>();
     final Set<BatchId>             appliedIds     = new HashSet<>();
+    /** Batches whose application the node does not report to its outbox: a caller that breaks the contract. */
+    final Set<BatchId>             unreported     = new HashSet<>();
     /** Removals its behaviour asked for, with the version the entity had then. */
     final Map<String, Long>        askedRemovals  = new TreeMap<>();
     /** Ticks whose new batch left out, for size, a crossing that could have gone. */
@@ -89,7 +89,6 @@ final class TestNode implements OwnershipLog.Subscriber {
         built = false;
         refusals = SubmitRule.Refusals.NONE;
         openedRuns.clear();
-        appliedOwnOpening = false;
         submitted.clear();
         appliedIds.clear();
         askedRemovals.clear();
@@ -103,17 +102,37 @@ final class TestNode implements OwnershipLog.Subscriber {
         log.restart(0);
     }
 
-    /** The process starts again from a checkpoint taken at {@code height}. */
+    /**
+     * The node takes a checkpoint taken at {@code height} in place of the blocks it covers, after a restart or while it
+     * runs. No effects come with it, so the node brings its stores to what the maps hold, as
+     * {@link SubmitRule} asks of its caller.
+     */
     void restartFrom(byte[] checkpoint, long height) {
         alive = true;
         maps = OwnershipMaps.restore(checkpoint, height);
+        outbox = outbox.restored(maps.applications());
         log.restart(height);
-        // The checkpoint stands for the blocks up to its height, this node's own batch 0 perhaps among them.
-        for (long h = 1; h <= height; h++) {
-            noteOwnOpening(world.log.block(h));
-        }
         maps.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
+        store.keySet().removeIf(id -> !keeps(id));
+        crossing.keySet().retainAll(store.keySet());
+        for (var id : store.keySet()) {
+            if (RunRule.identifierRepeats(id, created.contains(id), self, maps)) {
+                rejected.add(id);
+            }
+        }
+        built = false;
         build();
+    }
+
+    private boolean keeps(String entityId) {
+        var owner = maps.ownership().owned(entityId).map(OwnershipMap.Owned::owner);
+        if (owner.isPresent() && owner.get().equals(self)) {
+            return true;
+        }
+        return created.contains(entityId) && maps.ownership()
+                                                 .creator(entityId)
+                                                 .map(c -> !c.equals(self))
+                                                 .orElse(true);
     }
 
     /** A new process that begins with another node's checkpoint, taken at {@code height}. */
@@ -151,16 +170,18 @@ final class TestNode implements OwnershipLog.Subscriber {
     }
 
     /** The entity leaves the world. One that never moved is deleted at once; a frozen one refuses. */
+    /** One that never moved and runs is deleted at once; any other is the decision rule's to take up or refuse. */
     void remove(String entityId) {
-        if (maps.ownership().creator(entityId).isPresent()) {
-            if (running().contains(entityId)) {
-                askedRemovals.put(entityId, maps.ownership().version(entityId));
-            }
-            removing.add(entityId);
-        } else if (running().contains(entityId)) {
+        boolean runs = running().contains(entityId);
+        if (runs && maps.ownership().creator(entityId).isEmpty()) {
             store.remove(entityId);
             created.remove(entityId);
+            return;
         }
+        if (runs) {
+            askedRemovals.put(entityId, maps.ownership().version(entityId));
+        }
+        removing.add(entityId);
     }
 
     RunRule.NodeView nodeView() {
@@ -215,11 +236,19 @@ final class TestNode implements OwnershipLog.Subscriber {
                                                                                                 .orElse(false))
                                .map(SubmitRule.Crossing::entityId)
                                .toList();
+        // As the tick does (RDR-025, "The node's tick"): it decides on a copy of the maps.
+        var copied = new RunRule.NodeView(true, self, maps.copy(), outbox, rejected);
         var decision = SubmitRule.decide(new SubmitRule.Inputs(
-        nodeView(), created, cells, padding, seed == null ? List.of() : seed, nextRun, null, world.tick, crossings,
+        copied, created, cells, padding, seed == null ? List.of() : seed, nextRun, null, world.tick, crossings,
         List.copyOf(removing), frozen, step == null ? List.of() : step.entries(),
         step == null ? List.of() : step.moves(), Set.copyOf(ended), view, log.members(),
         maxUndecided, maxBatchBytes));
+        if (!outbox.isOpen(self, maps)) {
+            // Refused, every one: none of them waits for the log. What was taken up before stays frozen.
+            removing.stream()
+                    .filter(id -> !outbox.freezes(id, maps.ownership().version(id), maps))
+                    .forEach(askedRemovals::remove);
+        }
         outbox = decision.outbox();
         if (outbox.run() == nextRun) {
             nextRun = world.freshRun();
@@ -227,7 +256,8 @@ final class TestNode implements OwnershipLog.Subscriber {
         refusals = new SubmitRule.Refusals(refusals.fewerThanFour() + decision.refusals().fewerThanFour(),
                                            refusals.targetAbsent() + decision.refusals().targetAbsent(),
                                            refusals.targetPadding() + decision.refusals().targetPadding(),
-                                           refusals.atLimit() + decision.refusals().atLimit());
+                                           refusals.atLimit() + decision.refusals().atLimit(),
+                                           refusals.mayNotRun() + decision.refusals().mayNotRun());
         if (decision.newBatch() != null && decision.refusals().equals(SubmitRule.Refusals.NONE)
             && !offered.isEmpty()) {
             var taken = decision.newBatch().moves().stream().map(Move::entityId).toList();
@@ -261,7 +291,7 @@ final class TestNode implements OwnershipLog.Subscriber {
 
     /** A node that has applied its first batch builds the entities the ownership map gives it, from their snapshots. */
     private void build() {
-        if (built || !outbox.firstBatchApplied(self, maps)) {
+        if (built || !outbox.isOpen(self, maps)) {
             return;
         }
         built = true;
@@ -280,11 +310,10 @@ final class TestNode implements OwnershipLog.Subscriber {
         applied.add(result);
         if (result.status() == ApplyResult.Status.APPLIED) {
             appliedIds.add(batch.id());
-            if (batch.id().node().equals(self)) {
-                outbox = outbox.applied(batch.id());
-            }
         }
-        noteOwnOpening(batch);
+        if (!unreported.contains(batch.id())) {
+            outbox = outbox.report(batch.id(), result.status());
+        }
         var written = new ArrayList<String>();
         for (var moved : result.moved()) {
             var id = moved.move().entityId();
@@ -313,12 +342,6 @@ final class TestNode implements OwnershipLog.Subscriber {
         result.duplicates().forEach(d -> reports.add("duplicate " + d.entityId() + " of " + d.claimant()));
         result.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
         build();
-    }
-
-    private void noteOwnOpening(Batch batch) {
-        if (batch.opens() && batch.id().node().equals(self) && openedRuns.contains(batch.id().run())) {
-            appliedOwnOpening = true;
-        }
     }
 
     @Override

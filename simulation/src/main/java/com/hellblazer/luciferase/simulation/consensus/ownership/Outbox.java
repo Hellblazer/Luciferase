@@ -25,30 +25,32 @@ public final class Outbox {
 
     private final long                       run;
     private final long                       nextSequence;
-    private final boolean                    started;
+    private final long                       reports;
     private final List<Batch>                undecided;
     private final List<Move>                 heldMoves;
     private final List<Removal>              heldRemovals;
-    private final Map<String, List<Waiting>> waiting = new HashMap<>();
+    private final Map<String, List<Waiting>> waiting;
 
     /**
      * @param run          the node's run, a random value chosen when it started (and again when a run is closed)
      * @param nextSequence the sequence of the next batch of that run; 0 before its batch 0 is made
-     * @param started      the node's first batch has been applied since it started
+     * @param reports      how many applied batches the node has told this outbox of, to be compared with
+     *                     {@link OwnershipMaps#applications}
      * @param undecided    batches that the node did not yet know as applied or closed when it last decided, in the
      *                     order they were made. A closed run's stay until the new run opens
      * @param heldMoves    moves of a closed run's batches that have not gone into a batch of the new run
-     * @param heldRemovals removals that are not in a batch yet: asked while the node's run was not current, held back
-     *                     at the limit, cut for size, or taken out of a closed run's batch
+     * @param heldRemovals removals that are not in a batch yet: held back at the limit, cut for size, or taken out of
+     *                     a closed run's batch
      */
-    public Outbox(long run, long nextSequence, boolean started, List<Batch> undecided, List<Move> heldMoves,
+    public Outbox(long run, long nextSequence, long reports, List<Batch> undecided, List<Move> heldMoves,
                   List<Removal> heldRemovals) {
         this.run = run;
         this.nextSequence = nextSequence;
-        this.started = started;
+        this.reports = reports;
         this.undecided = List.copyOf(undecided);
         this.heldMoves = List.copyOf(heldMoves);
         this.heldRemovals = List.copyOf(heldRemovals);
+        this.waiting = new HashMap<>();
         for (var batch : this.undecided) {
             batch.moves().forEach(m -> waits(m.entityId(), m.version(), batch.id()));
             batch.removals().forEach(r -> waits(r.entityId(), r.version(), batch.id()));
@@ -61,29 +63,58 @@ public final class Outbox {
         waiting.computeIfAbsent(entityId, id -> new ArrayList<>(1)).add(new Waiting(version, batch));
     }
 
+    /** The same batches and held items, their index shared, with another count of reports. */
+    private Outbox(Outbox from, long reports) {
+        this.run = from.run;
+        this.nextSequence = from.nextSequence;
+        this.reports = reports;
+        this.undecided = from.undecided;
+        this.heldMoves = from.heldMoves;
+        this.heldRemovals = from.heldRemovals;
+        this.waiting = from.waiting;
+    }
+
     /** The outbox of a node that has just started with the random run {@code run}. */
     public static Outbox start(long run) {
-        return new Outbox(run, 0, false, List.of(), List.of(), List.of());
+        return new Outbox(run, 0, 0, List.of(), List.of(), List.of());
     }
 
     /**
-     * Whether the node's first batch is applied: its run is current, or has been (a closed run was current). Once true
-     * it stays true, so a node whose run another opening closed goes on running what it still owns.
+     * Whether the node's run is open: the map records it as current. It is not before the batch that opens it is
+     * applied, and not after a late opening of an older run has closed it, until the batch that opens the new run is
+     * applied. A node whose run is not open runs nothing.
      */
-    public boolean firstBatchApplied(Digest self, OwnershipMaps maps) {
-        return started || maps.ownership().isCurrent(self, run) || maps.ownership().isClosed(self, run);
+    public boolean isOpen(Digest self, OwnershipMaps maps) {
+        return maps.ownership().isCurrent(self, run);
     }
 
     /**
-     * This outbox after a block applied one of the node's batches: the one whose {@link ApplyResult.Status} was
-     * {@link ApplyResult.Status#APPLIED}. The node says so as it applies the block. The map answers for its current run
-     * only, so a run that a later block closes would otherwise leave the batch among the undecided, to be proposed
-     * again: and an entity that has since been removed, and forgotten, would come back.
+     * This outbox after the node applied a batch to its maps: {@code id} is the batch and {@code status} what
+     * {@link OwnershipMaps#apply} answered for it. The node reports every batch it applies, its own or not and with or
+     * without effect, and has reported them all when it asks {@link SubmitRule} again. A block holds any number of
+     * batches, none included, so the reports are counted and no height is compared.
+     * <p>
+     * A batch of the node's that took effect leaves the undecided batches. The map answers for its current run only,
+     * so a run that a later block closes would otherwise leave the batch among the undecided, to be proposed again:
+     * and an entity that has since been removed, and forgotten, would come back.
      */
-    public Outbox applied(BatchId id) {
+    public Outbox report(BatchId id, ApplyResult.Status status) {
+        if (status != ApplyResult.Status.APPLIED || undecided.stream().noneMatch(b -> b.id().equals(id))) {
+            return new Outbox(this, reports + 1);
+        }
         var rest = undecided.stream().filter(b -> !b.id().equals(id)).toList();
-        return rest.size() == undecided.size() ? this : new Outbox(run, nextSequence, started, rest, heldMoves,
-                                                                   heldRemovals);
+        return new Outbox(run, nextSequence, reports + 1, rest, heldMoves, heldRemovals);
+    }
+
+    /**
+     * This outbox after the node's maps were replaced by a checkpoint's. {@code applications} is what
+     * {@link OwnershipMaps#applications} answers for the restored maps, before any batch is applied to them; the reports
+     * from here on are counted from it. A checkpoint does not say which batches of a closed run took effect; what they
+     * did is in the node's stores, which the node brings to what the restored maps hold ({@link SubmitRule}) and which
+     * {@link SubmitRule} asks before it proposes anything again.
+     */
+    public Outbox restored(long applications) {
+        return new Outbox(this, applications);
     }
 
     public long run() {
@@ -94,8 +125,8 @@ public final class Outbox {
         return nextSequence;
     }
 
-    public boolean started() {
-        return started;
+    public long reports() {
+        return reports;
     }
 
     public List<Batch> undecided() {
@@ -129,18 +160,18 @@ public final class Outbox {
     @Override
     public boolean equals(Object other) {
         return this == other || other instanceof Outbox o && run == o.run && nextSequence == o.nextSequence
-               && started == o.started && undecided.equals(o.undecided) && heldMoves.equals(o.heldMoves)
+               && reports == o.reports && undecided.equals(o.undecided) && heldMoves.equals(o.heldMoves)
                && heldRemovals.equals(o.heldRemovals);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(run, nextSequence, started, undecided, heldMoves, heldRemovals);
+        return Objects.hash(run, nextSequence, reports, undecided, heldMoves, heldRemovals);
     }
 
     @Override
     public String toString() {
-        return "Outbox[run=" + run + ", nextSequence=" + nextSequence + ", started=" + started + ", undecided="
+        return "Outbox[run=" + run + ", nextSequence=" + nextSequence + ", reports=" + reports + ", undecided="
                + undecided + ", heldMoves=" + heldMoves + ", heldRemovals=" + heldRemovals + "]";
     }
 }
