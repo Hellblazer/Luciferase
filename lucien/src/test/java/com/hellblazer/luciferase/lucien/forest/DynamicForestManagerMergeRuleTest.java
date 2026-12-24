@@ -25,14 +25,16 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * On an {@link AdaptiveForest} the merge strategy of a {@link DynamicForestManager} picks the candidates, and the
  * forest's own rules decide what may be merged. A group a caller passes to {@code mergeTrees} is allowed or refused as
- * a whole; a pass of {@code checkAndMergeTrees} merges as much of each group as the rules allow. Each test that takes
+ * a whole; a pass of {@code checkAndMergeTrees} merges a group the rules allow, and a part of one they refuse. Each test that takes
  * {@code automatic} runs a merge both ways. On a plain {@link Forest} no rule applies.
  */
 @Timeout(60)
@@ -318,6 +320,122 @@ class DynamicForestManagerMergeRuleTest {
 
         assertEquals(2, forest.getTreeCount());
         assertEquals(List.of(), warnings(), "not proposed, so not refused");
+    }
+
+    /** The box of any two of them holds space of the third, so only the three together are allowed. */
+    @Test
+    void aPassMergesAGroupThatIsAllowedOnlyWhole() {
+        var big = block("big", 0, 0, 0, 768, 4);
+        var near = block("near", 0, 0, 768, 256, 1);
+        var far = block("far", 0, 512, 768, 256, 1);
+
+        assertMerged(true, 6, big, near, far);
+    }
+
+    /** The middle tree takes neither side into itself while the busy tree is in the notch, but it has another partner. */
+    @Test
+    void aTargetThatTakesNothingIsOfferedAnotherPartner() {
+        var diagonal = cube("diagonal", 0, 0, 0, 2);
+        var middle = cube("middle", 512, 512, 0, 2);
+        var beside = cube("beside", 1024, 512, 0, 2);
+        var busy = cube("busy", 512, 0, 0, 8);
+        var offers = new ArrayList<Set<String>>();
+        manager.setMergeStrategy(trees -> {
+            var ids = trees.stream().map(TreeNode::getTreeId).collect(Collectors.toSet());
+            offers.add(ids);
+            if (!ids.contains(middle)) {
+                return List.of();
+            }
+            var partner = ids.contains(diagonal) ? diagonal : beside;
+            return ids.contains(partner) ? List.of(
+            new DynamicForestManager.MergeGroup(List.of(middle, partner), middle)) : List.of();
+        });
+        var left = contents().get(diagonal);
+
+        assertEquals(1, manager.checkAndMergeTrees());
+
+        assertNull(forest.getTree(beside));
+        assertEquals(4, forest.getTree(middle).getSpatialIndex().entityCount());
+        assertEquals(left, contents().get(diagonal));
+        assertEquals(List.of(Set.of(diagonal, middle, beside, busy), Set.of(diagonal, beside, busy),
+                             Set.of(middle, beside, busy)), offers);
+        assertEquals(1, warnings().size(), warnings().toString());
+    }
+
+    @Test
+    void theSourcesOfATargetThatTakesNothingAreOfferedWithoutIt() {
+        var tet = tetrahedron("tet", 4096);
+        var first = cube("first", 0, 0, 0, 2);
+        var second = cube("second", 512, 0, 0, 2);
+        manager.setMergeStrategy(trees -> {
+            var ids = trees.stream().map(TreeNode::getTreeId).collect(Collectors.toSet());
+            var group = ids.contains(tet) ? List.of(tet, first, second) : List.of(first, second);
+            return ids.containsAll(group) ? List.of(new DynamicForestManager.MergeGroup(group, group.get(0)))
+                                          : List.of();
+        });
+
+        assertEquals(1, manager.checkAndMergeTrees());
+
+        assertNull(forest.getTree(second));
+        assertEquals(4, forest.getTree(first).getSpatialIndex().entityCount());
+    }
+
+    /** Every offer is refused: three rounds withhold a target each, one more withholds the refused source, and no more. */
+    @Test
+    void aPassThatIsAlwaysRefusedEnds() {
+        var trees = List.of(cube("a", 0, 0, 0, 1), cube("b", 2048, 0, 0, 1), cube("c", 4096, 0, 0, 1),
+                            cube("d", 6144, 0, 0, 1));
+        var offers = new int[1];
+        manager.setMergeStrategy(offered -> {
+            offers[0]++;
+            var ids = offered.stream().map(TreeNode::getTreeId).sorted().toList();
+            return ids.size() < 2 ? List.of()
+                                  : List.of(new DynamicForestManager.MergeGroup(List.of(ids.getFirst(), ids.getLast()),
+                                                                        ids.getFirst()));
+        });
+
+        assertEquals(0, manager.checkAndMergeTrees());
+
+        assertEquals(trees.size(), offers[0]);
+        assertEquals(4, forest.getTreeCount());
+    }
+
+    @Test
+    void aLaterOfferReadsTheCountsAsTheRoundBeforeLeftThem() {
+        var target = cube("target", 0, 0, 0, 4);
+        var source = cube("source", 512, 0, 0, 4);
+        var alone = cube("alone", 4096, 0, 0, 1);
+        var apart = cube("apart", 8192, 0, 0, 1);
+        var counts = new ArrayList<Integer>();
+        manager.setMergeStrategy(trees -> {
+            trees.stream()
+                 .filter(tree -> tree.getTreeId().equals(target))
+                 .forEach(tree -> counts.add(tree.getEntityCount()));
+            return counts.size() > 1 ? List.of() : List.of(
+            new DynamicForestManager.MergeGroup(List.of(target, source), target),
+            new DynamicForestManager.MergeGroup(List.of(alone, apart), alone));
+        });
+
+        manager.checkAndMergeTrees();
+
+        assertEquals(List.of(4, 8), counts.subList(0, 2));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void aSourceNamedTwiceIsMergedOnce(boolean plain) {
+        if (plain) {
+            manager.shutdown();
+            ((AdaptiveForest<?, ?, ?>) forest).shutdown();
+            use(new Forest<>(ForestConfig.defaultConfig()));
+        }
+        var target = cube("target", 0, 0, 0, 1);
+        var source = cube("source", 512, 0, 0, 2);
+
+        assertTrue(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, source, source), target)));
+
+        assertNull(forest.getTree(source));
+        assertEquals(3, forest.getTree(target).getSpatialIndex().entityCount());
     }
 
     // ===== A forest that changes under a merge =====
@@ -606,6 +724,16 @@ class DynamicForestManagerMergeRuleTest {
                    .filter(event -> event.getLevel() == Level.WARN)
                    .map(ILoggingEvent::getFormattedMessage)
                    .toList();
+    }
+
+    /** As {@link #cube}, of any edge. */
+    private String block(String name, float x, float y, float z, float edge, int count) {
+        var bounds = new CubicBounds(new EntityBounds(new Point3f(x, y, z), new Point3f(x + edge, y + edge, z + edge)));
+        var id = add(new Octree<>(idGenerator), name, bounds);
+        for (var i = 0; i < count; i++) {
+            insert(id, idGenerator.generateID(), new Point3f(x + 20 + 40 * i, y + 30 + 30 * i, z + 40 + 20 * i));
+        }
+        return id;
     }
 
     /** A tree of the cube of edge 512 anchored at the point, holding {@code count} entities. */

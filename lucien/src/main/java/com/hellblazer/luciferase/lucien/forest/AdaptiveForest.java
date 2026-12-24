@@ -565,6 +565,21 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         trackEntityRemoval(treeId, entityId);
     }
 
+    /** A move within a tree changes where a counted entity is, not the count: one that is not counted stays so. */
+    @Override
+    void entityRepositioned(String treeId, ID entityId, Point3f position) {
+        var region = densityRegions.get(treeId);
+        if (region != null) {
+            region.entityPositions.computeIfPresent(entityId, (id, old) -> position);
+        }
+    }
+
+    /** Where density tracking has the entity in the tree, or null if it does not count it there. */
+    Point3f trackedPosition(String treeId, ID entityId) {
+        var region = densityRegions.get(treeId);
+        return region == null ? null : region.entityPositions.get(entityId);
+    }
+
     /** How many entities density tracking counts against the tree, or zero for a tree it does not know. */
     int trackedEntityCount(String treeId) {
         var region = densityRegions.get(treeId);

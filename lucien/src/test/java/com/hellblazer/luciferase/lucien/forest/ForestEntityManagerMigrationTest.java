@@ -99,6 +99,79 @@ class ForestEntityManagerMigrationTest {
         }
     }
 
+    @Test
+    void anInsertIntoASplitTreeByNameGoesToTheLeafBelowIt() {
+        var config = AdaptiveForest.AdaptationConfig.builder()
+                                                    .subdivisionStrategy(
+                                                    AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT)
+                                                    .maxEntitiesPerTree(4)
+                                                    .enableAutoMerging(false)
+                                                    .build();
+        var adaptive = new AdaptiveForest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig(), config,
+                                                                           idGenerator, "split-insert");
+        try {
+            forest = adaptive;
+            manager = new ForestEntityManager<>(forest, idGenerator);
+            var box = new EntityBounds(new Point3f(0, 0, 0), new Point3f(1024, 1024, 1024));
+            var root = forest.addTree(new Octree<>(idGenerator), TreeMetadata.builder()
+                                                                             .name("root")
+                                                                             .treeType(TreeMetadata.TreeType.OCTREE)
+                                                                             .property("initialBounds",
+                                                                                       new CubicBounds(box))
+                                                                             .build());
+            for (var i = 0; i < 8; i++) {
+                var at = new Point3f((i & 1) * 512 + 100, ((i >> 1) & 1) * 512 + 100, ((i >> 2) & 1) * 512 + 100);
+                var held = idGenerator.generateID();
+                assertEquals(root, manager.insertInto(root, held, "a", at, null));
+                adaptive.trackEntityInsertion(root, held, at);
+            }
+            adaptive.performDensityAnalysis();
+            ForestTestUtil.awaitAdaptation(adaptive);
+            assertTrue(forest.getTree(root).isSubdivided(), "the root splits");
+            var late = idGenerator.generateID();
+
+            var took = manager.insertInto(root, late, "late", new Point3f(50, 50, 50), null);
+
+            assertNotEquals(root, took);
+            assertEquals(root, forest.getTree(took).getParentTreeId());
+            assertEquals(took, manager.getEntityLocation(late).getTreeId());
+            assertTrue(forest.getTree(took).getSpatialIndex().containsEntity(late));
+            assertFalse(forest.getTree(root).getSpatialIndex().containsEntity(late));
+        } finally {
+            adaptive.shutdown();
+        }
+    }
+
+    /** A migration counts an entity, so a move within a tree has a tracked position to keep up to date. */
+    @Test
+    void aMoveWithinATreeRefreshesTheTrackedPosition() {
+        var config = AdaptiveForest.AdaptationConfig.builder()
+                                                    .enableAutoSubdivision(false)
+                                                    .enableAutoMerging(false)
+                                                    .build();
+        var adaptive = new AdaptiveForest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig(), config,
+                                                                           idGenerator, "tracked");
+        try {
+            setUp(adaptive);
+            manager.insertInto(first, id, "a", AT, null);
+            var uncounted = new LongEntityID(2);
+            manager.insertInto(second, uncounted, "b", AT, null);
+            migrateTo = second;
+            assertTrue(manager.updatePosition(id, FAR));
+            var moved = new Point3f(500, 500, 500);
+            migrateTo = null;
+
+            assertTrue(manager.updatePosition(id, moved));
+            assertTrue(manager.updatePosition(uncounted, moved));
+
+            assertEquals(moved, adaptive.trackedPosition(second, id));
+            assertNull(adaptive.trackedPosition(second, uncounted), "a move does not count an entity");
+            assertEquals(1, adaptive.trackedEntityCount(second));
+        } finally {
+            adaptive.shutdown();
+        }
+    }
+
     /** "All entities from all trees": the ones written straight into an index too. */
     @Test
     void clearEmptiesEveryTreeAndUncountsWhatItHeld() {

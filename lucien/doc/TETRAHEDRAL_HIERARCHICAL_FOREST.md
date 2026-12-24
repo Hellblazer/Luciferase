@@ -137,7 +137,7 @@ Trees added by the caller, a `DynamicForestManager`'s included, can merge two at
 
 The two indexes must also be of one kind and agree on their settings, or the pair is left alone and logged once (see [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md)). The two must also overlap or touch.
 
-A `DynamicForestManager` run on the forest picks candidates with its own strategy, and the forest holds them to the same conditions, taken over all the trees of a group. The rule about which box becomes `CubicBounds` does not apply, since the manager makes no new tree: the target keeps its own bounds. A caller's `mergeTrees` is allowed or refused as a whole; the automatic pass merges as much of each group as the conditions allow (see [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md)).
+A `DynamicForestManager` run on the forest picks candidates with its own strategy, and the forest holds them to the same conditions, taken over all the trees of a group. The rule about which box becomes `CubicBounds` does not apply, since the manager makes no new tree: the target keeps its own bounds. A caller's `mergeTrees` is allowed or refused as a whole; the automatic pass merges a whole group the conditions allow, and otherwise a part built up one tree at a time (see [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md)).
 
 ## Concurrency
 

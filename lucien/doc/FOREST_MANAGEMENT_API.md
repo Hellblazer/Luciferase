@@ -98,7 +98,7 @@ tree is being split or merged can be lost, can come back, or can have the update
 thread of the forest's own, and its periodic analysis runs there every ten seconds, so a caller that uses the forest
 from one thread is exposed too while automatic subdivision or merging is on.
 
-`ForestEntityManager.insert` and `updatePosition` never put an entity into a split tree, except while that tree is being split: they go to the leaf below it
+`ForestEntityManager.insert`, `insertInto` and `updatePosition` never put an entity into a split tree, except while that tree is being split: they go to the leaf below it
 whose bounds contain the position, or failing that the nearest. When a tree is removed, the manager forgets the entities
 it still had in it.
 
@@ -155,11 +155,14 @@ A group a caller passes to `mergeTrees` is allowed or refused as a whole. A refu
 does not take an entity or the forest changes the trees during the move; the method then returns false, what had moved
 stays in the target, and a source that was not emptied is kept (see the `mergeTrees` Javadoc).
 
-A pass of `checkAndMergeTrees` settles each group before anything in it moves: sources join the target one at a time,
-each only if the group so far with it keeps the rules, and only those are merged. The strategy is then offered again,
-in the same pass, the trees still in the forest without the targets that left a source out. The pass warns for a source
-left out when it first meets that refusal for that set of trees, when the reason changes, and when a pass in between did
-not meet it. The `UnderutilizedMergeStrategy` the manager builds for itself takes `maxEntitiesPerTree / 2` as its cap
+A pass of `checkAndMergeTrees` settles each group before anything in it moves. A group that keeps the rules is merged
+whole. Otherwise sources join the target one at a time, each only if the group so far with it keeps the rules, and only
+those are merged; not every part of a refused group is tried. When a source is left out, the strategy is offered again,
+in the same pass, the trees still in the forest without the targets that left one out. When a target could take none of
+its group, the strategy is then offered once more every tree except the sources so refused, so that the target can have
+another partner. The pass warns for a source left out when it first meets that refusal for that set of trees, when the
+reason changes, and when a pass in between did not meet it. The `UnderutilizedMergeStrategy` the manager builds for
+itself takes `maxEntitiesPerTree / 2` as its cap
 when that is the lower one; a strategy the caller sets keeps the cap it was given.
 
 The manager moves entities into the target, which keeps its own `TreeBounds`; only the forest's own pairwise merge

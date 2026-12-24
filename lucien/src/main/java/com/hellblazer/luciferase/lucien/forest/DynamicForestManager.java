@@ -64,7 +64,7 @@ import java.util.stream.Collectors;
  *       no such tree, it is kept and the method returns false. A removed child's set is not merged back</li>
  *   <li>On an {@link AdaptiveForest} the merge strategy picks the candidates and the forest's own merge rules decide
  *       what may be merged: a group a caller passes to {@link #mergeTrees} is allowed or refused as a whole, and a pass
- *       of {@link #checkAndMergeTrees} merges as much of each group as the rules allow. A plain {@link Forest} refuses
+ *       of {@link #checkAndMergeTrees} merges each group they allow, and a part of one they refuse. A plain {@link Forest} refuses
  *       nothing. {@link #removeTree}, which moves a tree's entities into another, is not held to these rules</li>
  *   <li>Entity migration during split, merge and removal: every entity the source tree's index holds is moved, with its
  *       content, position, bounds, level and collision shape, and no tree is removed while it still holds one. That
@@ -653,10 +653,16 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * Check for and execute tree merges based on the current strategy. The strategy is not offered a split tree or a
      * child of a split.
      *
-     * <p>What moves is decided for each group before anything in it moves. Sources join the target one at a time, each
-     * only if the forest allows the group so far together with it, until no other can; only those are merged. On a
-     * plain {@link Forest} that is the whole group. When a group leaves a source out, the strategy is asked again in
-     * the same pass, offered the trees still in the forest without the targets that left one out.
+     * <p>What moves is decided for each group before anything in it moves. A group the forest allows whole is merged
+     * whole. Otherwise sources join the target one at a time, each only if the forest allows the group so far together
+     * with it, until no other can, and only those are merged; not every part of a refused group is tried. On a plain
+     * {@link Forest} the whole group is allowed.
+     *
+     * <p>When a group leaves a source out, the strategy is asked again in the same pass, offered the trees still in the
+     * forest without the targets that left one out, for as long as that offers fewer trees than before. If a target
+     * could take none of its group, the strategy is then asked once more, offered every tree still in the forest except
+     * the sources such targets refused, so that the target can have another partner. A pass asks the strategy at most
+     * one time more than the number of trees it first offered. Tree statistics are refreshed before each offer.
      *
      * <p>A refusal is logged when a pass first meets it for a set of trees, and again if its reason changes, or if a
      * pass in between did not meet it.
@@ -664,42 +670,67 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * @return number of merge operations performed
      */
     public int checkAndMergeTrees() {
-        // A tree's entity count is a cached statistic. The trees a split just created still read 0 until it is
-        // refreshed, which makes every one of them underutilized, so the pass that split a tree merged its pieces
-        // straight back and the next pass split it again.
-        forest.refreshAllStatistics();
-        var offered = forest.getAllTrees().stream().filter(tree -> !inSplitSet(tree)).toList();
-        var mergeCount = 0;
+        var eligible = forest.getAllTrees().stream().filter(tree -> !inSplitSet(tree)).toList();
         var refused = new HashSet<Set<String>>();
+        var unwanted = new HashSet<String>();
+        var offered = eligible;
         var offeredAgain = false;
+        var mergeCount = 0;
         while (true) {
-            var ids = offered.stream().map(TreeNode::getTreeId).collect(Collectors.toSet());
             var turnedDown = new HashSet<String>();
-            for (var group : mergeStrategy.findMergeCandidates(offered)) {
-                if (offeredAgain && !ids.contains(group.getTargetTreeId())) {
-                    continue;
-                }
-                try {
-                    var allowed = allowedPartOf(group, refused, turnedDown);
-                    if (allowed != null && mergeTrees(allowed, refused)) {
-                        mergeCount++;
-                    }
-                } catch (Exception e) {
-                    log.error("Failed to merge trees into {}", group.getTargetTreeId(), e);
-                }
-            }
-            var next = offered.stream()
-                              .filter(tree -> !turnedDown.contains(tree.getTreeId())
-                                              && forest.getTree(tree.getTreeId()) == tree)
-                              .toList();
-            // Each further round offers fewer trees, so the pass ends
+            mergeCount += mergeRound(offered, offeredAgain, refused, turnedDown, unwanted);
+            var next = remaining(offered, turnedDown);
+            // Each of these rounds offers fewer trees than the one before, so they end
             if (turnedDown.isEmpty() || next.size() < 2 || next.size() >= offered.size()) {
                 break;
             }
             offered = next;
             offeredAgain = true;
         }
+        var others = remaining(eligible, unwanted);
+        if (!unwanted.isEmpty() && others.size() >= 2) {
+            mergeCount += mergeRound(others, true, refused, new HashSet<>(), new HashSet<>());
+        }
         reportedMergeRefusals.keySet().retainAll(refused);
+        return mergeCount;
+    }
+
+    /** The trees of these that are still in the forest and not named. */
+    private List<TreeNode<Key, ID, Content>> remaining(List<TreeNode<Key, ID, Content>> trees, Set<String> without) {
+        return trees.stream()
+                    .filter(tree -> !without.contains(tree.getTreeId()) && forest.getTree(tree.getTreeId()) == tree)
+                    .toList();
+    }
+
+    /**
+     * Offer these trees to the strategy and merge what the forest allows of each group it proposes.
+     *
+     * @param offeredAgain whether to pass over a group whose target is not among the offered trees
+     * @param turnedDown   receives the targets that left a source out
+     * @param unwanted     receives the sources of each target that could take none
+     * @return the number of groups merged
+     */
+    private int mergeRound(List<TreeNode<Key, ID, Content>> offered, boolean offeredAgain, Set<Set<String>> refused,
+                           Set<String> turnedDown, Set<String> unwanted) {
+        // A tree's entity count is a cached statistic. The trees a split just created still read 0 until it is
+        // refreshed, which makes every one of them underutilized, so the pass that split a tree merged its pieces
+        // straight back and the next pass split it again. A round of merges changes counts too.
+        forest.refreshAllStatistics();
+        var ids = offered.stream().map(TreeNode::getTreeId).collect(Collectors.toSet());
+        var mergeCount = 0;
+        for (var group : mergeStrategy.findMergeCandidates(offered)) {
+            if (offeredAgain && !ids.contains(group.getTargetTreeId())) {
+                continue;
+            }
+            try {
+                var allowed = allowedPartOf(group, refused, turnedDown, unwanted);
+                if (allowed != null && mergeTrees(allowed, refused)) {
+                    mergeCount++;
+                }
+            } catch (Exception e) {
+                log.error("Failed to merge trees into {}", group.getTargetTreeId(), e);
+            }
+        }
         return mergeCount;
     }
 
@@ -709,7 +740,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      *
      * @return the group itself if nothing is left out, null if no source can join the target
      */
-    private MergeGroup allowedPartOf(MergeGroup group, Set<Set<String>> refused, Set<String> turnedDown) {
+    private MergeGroup allowedPartOf(MergeGroup group, Set<Set<String>> refused, Set<String> turnedDown,
+                                     Set<String> unwanted) {
         var targetId = group.getTargetTreeId();
         var waiting = new LinkedHashSet<>(group.getTreeIds());
         waiting.remove(targetId);
@@ -718,6 +750,12 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         }
         var taken = new LinkedHashSet<String>();
         taken.add(targetId);
+        // The whole group may be allowed where no part of it is: the box of a part can hold space of the rest
+        var whole = new LinkedHashSet<>(taken);
+        whole.addAll(waiting);
+        if (refusal(whole) == null) {
+            return group;
+        }
         // One tree can make another reachable, so go round until none joins
         while (waiting.removeIf(id -> refusal(with(taken, id)) == null && taken.add(id))) {
             log.trace("{} trees may be merged into {}", taken.size() - 1, targetId);
@@ -733,7 +771,11 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             }
         }
         turnedDown.add(targetId);
-        return taken.size() == 1 ? null : new MergeGroup(new ArrayList<>(taken), targetId);
+        if (taken.size() == 1) {
+            unwanted.addAll(waiting);
+            return null;
+        }
+        return new MergeGroup(new ArrayList<>(taken), targetId);
     }
 
     private static Set<String> with(Set<String> trees, String another) {
@@ -875,12 +917,22 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      *
      * <p>An allowed group can still fail partway, and the method then returns false. A source tree is removed only when
      * it holds no entity any more: one that still holds an entity stays in the forest with it, and the entities already
-     * moved stay in the target. A tree of the group that goes from the forest before its turn is not moved. If the
-     * target goes while it is being filled, the entities not yet moved stay in their source; those already moved went
-     * with the target. If the forest splits a source while its entities are moving, the copies of those the source or
-     * its children hold are taken out of the target again, and those that had already left the source stay in the
-     * target. Nothing locks the forest against these, so a change that falls between a test and the move it guards is
-     * not caught. The statistics of a source tree count the entities that moved out of it.
+     * moved stay in the target. A tree of the group that goes from the forest before its turn is not moved. The
+     * statistics of a removed source tree count the entities that moved out of it.
+     *
+     * <p>Nothing locks the forest against the move, so a change the forest makes during it can leave an entity held
+     * twice. A lock of the forest's own is what would close these:
+     * <ul>
+     * <li>If the target goes while it is being filled, the entities not yet moved stay in their source, and those
+     * already moved went with the target. The entity being copied at that moment can end up held twice, in its source
+     * and wherever the forest took the target's entities.</li>
+     * <li>If the forest splits a source while its entities are moving, and the split has finished when the move ends,
+     * the copies of what the source or a tree below it holds are taken out of the target again; what had left the source
+     * before the split stays in the target. While the split is still running, copies can be left, and those entities are
+     * then held twice.</li>
+     * <li>If an {@link Error} escapes the move, no copy is taken back.</li>
+     * <li>A change that falls between a test and the move it guards is not caught.</li>
+     * </ul>
      *
      * @param mergeGroup the group of trees to merge
      * @return true if every source tree was emptied into the target and removed
@@ -894,6 +946,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         var targetId = mergeGroup.getTargetTreeId();
         var sourceIds = mergeGroup.getTreeIds().stream()
             .filter(id -> !id.equals(targetId))
+            .distinct()
             .collect(Collectors.toList());
         
         try {

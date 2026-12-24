@@ -207,6 +207,10 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     void entityReleased(String treeId, ID entityId) {
     }
 
+    /** Told of each entity an entity manager has moved to another position within its tree. */
+    void entityRepositioned(String treeId, ID entityId, Point3f position) {
+    }
+
     /**
      * The tree that takes an entity at {@code position} which is meant for {@code treeId}: that tree, unless it has been
      * split. A split tree holds no entities, so below it the child whose bounds contain the position takes it, and
