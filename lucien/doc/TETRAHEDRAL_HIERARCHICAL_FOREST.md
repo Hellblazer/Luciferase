@@ -23,10 +23,18 @@ Both implement `containsPoint(float x, float y, float z)`, `toAABB()` and `volum
 
 `subdivideTetrahedral` (AdaptiveForest.java) pattern-matches on the tree's `TreeBounds`:
 
-- `CubicBounds` goes to `subdivideCubicToTets`. The bounds are snapped to a grid cell whose level is one deeper than the cube's own level. Six children are created, one for each Tet type 0 to 5, all with the same anchor. Entities are assigned to the first child, in child order, whose `containsPoint` is true. An entity that no child contains goes to the child with the nearest centroid.
+- `CubicBounds` goes to `subdivideCubicToTets`. The cube must be a Tetree grid cell (below). Six children are created, one for each Tet type 0 to 5, all with the cube's anchor and the cube's own level, so they tile exactly the cube. Entities are assigned to the first child, in child order, whose `containsPoint` is true. An entity that no child contains goes to the child with the nearest centroid.
 - `TetrahedralBounds` goes to `subdivideTetToSubTets`. `BeySubdivision.subdivide(Tet)` returns eight child tetrahedra, and each becomes a child tree.
 
-Two fallbacks send the split to `subdivideOctant` instead. The first is a cubic region with a negative minimum coordinate, since the Tetree requires non-negative coordinates. The second is a cube size with no valid Tetree level.
+### The cube must be a grid cell
+
+A `TETRAHEDRAL` forest splits a `CubicBounds` only when it is a Tetree grid cell: a cube whose edge is a power of two from 1 to 2^20, anchored at non-negative multiples of that edge, inside the domain [0, 2^21]. The whole domain is the level 0 cell, which has a tetrahedron of type 0 only, so it is refused. Every other region is refused too; there is no fallback to another strategy.
+
+- `addTree` throws `IllegalArgumentException`, and adds nothing, when the tree's `initialBounds` are not a grid cell.
+- A tree with no bounds, or with bounds changed after it was added, is refused when it is to be split. `checkAndAdapt()` throws `IllegalStateException` after queuing the splits of the other trees. The check after an insertion and the periodic analysis log an error instead. The tree stays unsplit.
+- A tetrahedron at level 21 is left unsplit.
+
+To get tetrahedra over an arbitrary box, snap its bounds to a cell before adding the tree: take an edge that is a power of two, put the anchor on multiples of it, and double the edge until the cell covers the box.
 
 A tree is split at most once. `TreeNode.tryMarkSubdivided()` is a compare-and-set on an `AtomicBoolean`, and a split that loses the race returns without doing anything.
 
@@ -73,21 +81,22 @@ var adaptation = AdaptiveForest.AdaptationConfig.builder()
 
 var forest = new AdaptiveForest<>(ForestConfig.defaultConfig(), adaptation, idGenerator, "my-forest");
 
+// [0, 1024]^3 is a grid cell
+var cell = new CubicBounds(new EntityBounds(new Point3f(0, 0, 0), new Point3f(1024, 1024, 1024)));
+
 var treeId = forest.addTree(new Octree<>(idGenerator),
                             TreeMetadata.builder()
                                         .name("RootRegion")
                                         .treeType(TreeMetadata.TreeType.OCTREE)
+                                        .property("initialBounds", cell)
                                         .build());
-
-forest.getTree(treeId).setTreeBounds(new CubicBounds(
-    new EntityBounds(new Point3f(0, 0, 0), new Point3f(1000, 1000, 1000))));
 
 forest.addEventListener(new ForestToTumblerBridge());
 ```
 
 `ForestToTumblerBridge` also has a constructor that takes a `ToLongFunction<String>` weigher for tree IDs.
 
-Set the tree's bounds before the forest splits it. A split reads `treeBounds` to decide between the cubic and tetrahedral paths.
+Give the tree its bounds as `initialBounds`. A split reads `treeBounds` to decide between the cubic and tetrahedral paths.
 
 ## Concurrency
 
@@ -95,7 +104,7 @@ Split guards use `AtomicBoolean`. Fields that are read across threads are `volat
 
 ## Known limitations
 
-- Negative coordinates fall back to octant splits, as described above.
+- Only a grid cell can be split into tetrahedra, as described above. A merged tree takes the box around the trees it replaces, which is usually not a cell.
 - `DensityRegion.bounds` is a `final` field captured when the tree is added. If the bounds change after `addTree`, the density region keeps the old volume, which skews `considerSubdivision`. Set the bounds before calling `addTree`.
 - `TetrahedralForestE2ETest` covers the end-to-end path. This document does not record its current pass state.
 - Benchmarks: `SubdivisionPerformanceBenchmark` is in lucien/src/test/java/com/hellblazer/luciferase/lucien/forest/. Figures are not kept in this file; see `PERFORMANCE_METRICS_MASTER.md`.

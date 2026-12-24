@@ -122,7 +122,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(1000.0f, 1000.0f, 1000.0f)
+            new Point3f(2048.0f, 2048.0f, 2048.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("Root")
@@ -229,7 +229,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(2000.0f, 2000.0f, 2000.0f)
+            new Point3f(2048.0f, 2048.0f, 2048.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("CascadeRoot")
@@ -367,7 +367,7 @@ class TetrahedralForestE2ETest {
         var regionASpatialIndex = new Octree<>(idGenerator);
         var regionABounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(1000.0f, 1000.0f, 1000.0f)
+            new Point3f(1024.0f, 1024.0f, 1024.0f)
         );
         var regionAMetadata = TreeMetadata.builder()
             .name("RegionA")
@@ -388,8 +388,8 @@ class TetrahedralForestE2ETest {
         // 2. Create second tree (region B)
         var regionBSpatialIndex = new Octree<>(idGenerator);
         var regionBBounds = new EntityBounds(
-            new Point3f(2000.0f, 2000.0f, 2000.0f),
-            new Point3f(3000.0f, 3000.0f, 3000.0f)
+            new Point3f(2048.0f, 2048.0f, 2048.0f),
+            new Point3f(3072.0f, 3072.0f, 3072.0f)
         );
         var regionBMetadata = TreeMetadata.builder()
             .name("RegionB")
@@ -466,7 +466,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(1000.0f, 1000.0f, 1000.0f)
+            new Point3f(1024.0f, 1024.0f, 1024.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("QueryRoot")
@@ -548,7 +548,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(500.0f, 500.0f, 500.0f)
+            new Point3f(512.0f, 512.0f, 512.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("EntityRoot")
@@ -658,7 +658,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(400.0f, 400.0f, 400.0f)
+            new Point3f(512.0f, 512.0f, 512.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("GhostRoot")
@@ -737,7 +737,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(600.0f, 600.0f, 600.0f)
+            new Point3f(1024.0f, 1024.0f, 1024.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("DistRoot")
@@ -805,8 +805,8 @@ class TetrahedralForestE2ETest {
         // 9. Verify round-robin pattern: create second root, should get different server
         var spatialIndex2 = new Octree<>(idGenerator);
         var rootBounds2 = new EntityBounds(
-            new Point3f(1000.0f, 1000.0f, 1000.0f),
-            new Point3f(1600.0f, 1600.0f, 1600.0f)
+            new Point3f(1024.0f, 1024.0f, 1024.0f),
+            new Point3f(2048.0f, 2048.0f, 2048.0f)
         );
         var metadata2 = TreeMetadata.builder()
             .name("DistRoot2")
@@ -872,7 +872,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(800.0f, 800.0f, 800.0f)
+            new Point3f(1024.0f, 1024.0f, 1024.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("NoSubdivisionRoot")
@@ -951,7 +951,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(400.0f, 400.0f, 400.0f)
+            new Point3f(512.0f, 512.0f, 512.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("BeyGhostRoot")

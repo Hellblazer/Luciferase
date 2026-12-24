@@ -26,6 +26,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
+import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -445,22 +446,23 @@ public class AdaptiveForestTest {
             "Second TreeAdded must use advanced clock time 99000");
     }
 
-    /** A tree with no tree bounds cannot be cut into tetrahedra; it is cut into octants instead. */
+    /** A tree with no tree bounds cannot be cut into tetrahedra, and is not cut into anything else. */
     @Test
-    void tetrahedralSubdivisionOfATreeWithoutBoundsFallsBackToOctants() throws Exception {
-        assertSubdividedIntoOctants(null);
+    void tetrahedralSubdivisionOfATreeWithoutBoundsIsRefused() throws Exception {
+        assertSubdivisionRefused(null, "no cube bounds");
     }
 
-    /** Tetrahedra have no negative coordinates, so bounds that reach below zero are cut into octants. */
+    /** Tetrahedra have no negative coordinates. */
     @Test
-    void tetrahedralSubdivisionOfBoundsBelowZeroFallsBackToOctants() throws Exception {
-        assertSubdividedIntoOctants(new EntityBounds(new Point3f(-10, 0, 0), new Point3f(54, 64, 64)));
+    void tetrahedralSubdivisionOfBoundsBelowZeroIsRefused() throws Exception {
+        assertSubdivisionRefused(new EntityBounds(new Point3f(-64, 0, 0), new Point3f(0, 64, 64)), "negative anchor");
     }
 
-    /** No tetrahedral level has a cell wider than the root's, 2^21, so bounds wider than that have no level. */
+    /** No tetrahedral level has a cell wider than the root's, 2^21. */
     @Test
-    void tetrahedralSubdivisionOfBoundsWiderThanTheDomainFallsBackToOctants() throws Exception {
-        assertSubdividedIntoOctants(new EntityBounds(new Point3f(0, 0, 0), new Point3f(3_000_000, 64, 64)));
+    void tetrahedralSubdivisionOfBoundsWiderThanTheDomainIsRefused() throws Exception {
+        assertSubdivisionRefused(new EntityBounds(new Point3f(0, 0, 0), new Point3f(3_000_000, 3_000_000, 3_000_000)),
+                                 "outside the domain");
     }
 
     private static List<Integer> childEntityCounts(AdaptiveForest<MortonKey, LongEntityID, String> forest,
@@ -476,7 +478,7 @@ public class AdaptiveForestTest {
         return childEntityCounts(forest, treeId).stream().mapToInt(Integer::intValue).sum();
     }
 
-    private void assertSubdividedIntoOctants(EntityBounds bounds) throws Exception {
+    private void assertSubdivisionRefused(EntityBounds bounds, String reason) throws Exception {
         var config = AdaptiveForest.AdaptationConfig.builder()
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
             .build();
@@ -492,9 +494,12 @@ public class AdaptiveForestTest {
             var step = AdaptiveForest.class.getDeclaredMethod("considerSubdivision", String.class);
             step.setAccessible(true);
 
-            step.invoke(forest, parent);
+            var thrown = assertThrows(InvocationTargetException.class, () -> step.invoke(forest, parent));
 
-            assertEquals(9, forest.getTreeCount(), "the parent and its eight octants");
+            var refusal = assertInstanceOf(IllegalStateException.class, thrown.getCause());
+            assertTrue(refusal.getMessage().contains(reason), refusal.getMessage());
+            assertEquals(1, forest.getTreeCount(), "nothing was split");
+            assertFalse(forest.getTree(parent).isSubdivided());
         } finally {
             forest.shutdown();
         }

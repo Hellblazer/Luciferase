@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.geometry.MortonCurve;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -335,8 +336,21 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
              idGenerator);
     }
     
+    /**
+     * {@inheritDoc}
+     *
+     * @throws IllegalArgumentException if this forest splits with the TETRAHEDRAL strategy and the metadata's
+     *                                  {@code initialBounds} are a {@link CubicBounds} that is not a Tetree grid cell
+     *                                  (see {@link #checkAndAdapt}); the tree is not added
+     */
     @Override
     public String addTree(AbstractSpatialIndex<Key, ID, Content> spatialIndex, TreeMetadata metadata) {
+        if (metadata != null && metadata.getProperty("initialBounds", TreeBounds.class) instanceof CubicBounds cubic) {
+            var refusal = tetSplitRefusal(metadata.getName(), cubic);
+            if (refusal != null) {
+                throw new IllegalArgumentException(refusal);
+            }
+        }
         var treeId = addTreeInternal(spatialIndex, metadata);
 
         // Emit a root TreeAdded so listeners (e.g. ForestToTumblerBridge, shape-aware partitioners) see
@@ -435,11 +449,18 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             
             // Check if adaptation is needed
             if (operationCounter.incrementAndGet() % adaptationConfig.densityCheckInterval == 0) {
-                checkAdaptationTriggers();
+                // The insertion stands: a tree that cannot be split is reported, not thrown back at the caller
+                checkAdaptationTriggers().forEach(log::error);
             }
         }
     }
     
+    /** How many entities density tracking counts against the tree, or zero for a tree it does not know. */
+    int trackedEntityCount(String treeId) {
+        var region = densityRegions.get(treeId);
+        return region == null ? 0 : region.entityCount.get();
+    }
+
     /**
      * Track entity removal for density analysis
      */
@@ -487,6 +508,10 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             for (var entry : densityRegions.entrySet()) {
                 var treeId = entry.getKey();
                 var region = entry.getValue();
+                if (isSplit(treeId)) {
+                    // A node of the hierarchy, emptied by its split: neither crowded nor underused
+                    continue;
+                }
                 var density = region.getDensity();
                 var entityCount = region.entityCount.get();
                 
@@ -507,7 +532,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             
             // Process high density trees
             for (var treeId : highDensityTrees) {
-                considerSubdivision(treeId);
+                try {
+                    considerSubdivision(treeId);
+                } catch (RuntimeException e) {
+                    log.error("Adaptation failed in forest [{}]", forestId, e);
+                }
             }
             
             // Process low density trees for potential merging
@@ -533,9 +562,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
     
     /**
-     * Check if immediate adaptation is needed based on triggers
+     * Queue the subdivision of each tree over the threshold that can be split.
+     *
+     * @return why each of the others cannot be, empty if all can
      */
-    private void checkAdaptationTriggers() {
+    private List<String> checkAdaptationTriggers() {
         beginAdaptation();
         try {
             // Choose the trees before queueing any of them. A subdivision adds regions for its children while this
@@ -546,11 +577,53 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                                     .filter(region -> region.entityCount.get()
                                     > adaptationConfig.maxEntitiesPerTree * 1.5)
                                     .map(region -> region.treeId)
+                                    .filter(treeId -> !isSplit(treeId))
                                     .toList();
-            due.forEach(treeId -> submitAdaptation(() -> considerSubdivision(treeId)));
+            var refused = new ArrayList<String>();
+            for (var treeId : due) {
+                var tree = getTree(treeId);
+                if (tree == null) {
+                    continue;
+                }
+                var refusal = tetSplitRefusal(treeId, tree.getTreeBounds());
+                if (refusal == null) {
+                    submitAdaptation(() -> considerSubdivision(treeId));
+                } else {
+                    refused.add(refusal);
+                }
+            }
+            return refused;
         } finally {
             endAdaptation();
         }
+    }
+
+    private boolean isSplit(String treeId) {
+        var tree = getTree(treeId);
+        return tree != null && tree.isSubdivided();
+    }
+
+    /**
+     * Why the tree cannot be split into tetrahedra, or null if it can, or if this forest does not make tetrahedra.
+     * A tetrahedron splits into its Bey children. A cube splits into the six tetrahedra of types 0 to 5 at its own
+     * level, which exist only if the cube is a Tetree grid cell.
+     */
+    private String tetSplitRefusal(String tree, TreeBounds bounds) {
+        if (adaptationConfig.subdivisionStrategy != AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL
+        || bounds instanceof TetrahedralBounds) {
+            return null;
+        }
+        var prefix = "Tree " + tree + " cannot be split into tetrahedra: ";
+        if (!(bounds instanceof CubicBounds cubic)) {
+            return prefix + "it has no cube bounds. Add it with initialBounds set to a Tetree grid cell.";
+        }
+        var reason = cubic.whyNotGridCell();
+        if (reason == null) {
+            return null;
+        }
+        return prefix + "its bounds " + cubic.bounds().getMin() + " to " + cubic.bounds().getMax() + " " + reason
+        + ". Snap the bounds to a grid cell: an edge that is a power of two no larger than 2^20, and an anchor "
+        + "whose coordinates are non-negative multiples of the edge.";
     }
 
     private void submitAdaptation(Runnable adaptation) {
@@ -623,53 +696,68 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             return;
         }
 
-        // A split parent keeps its region and entity count, so later checks and analyses choose it again
-        if (treeNode.isSubdivided()) {
-            return;
-        }
-        
         var bounds = region.bounds;
         var volume = calculateVolume(bounds);
-        
+
         // Check if tree is too small to subdivide
         if (volume <= adaptationConfig.minTreeVolume * 8) {
             log.debug("Tree {} too small to subdivide (volume: {})", treeId, volume);
             return;
         }
-        
-        log.info("Subdividing tree {} with {} entities (density: {})", 
-                treeId, region.entityCount.get(), region.getDensity());
-        
-        // Determine subdivision strategy
-        var strategy = adaptationConfig.subdivisionStrategy;
-        if (strategy == AdaptationConfig.SubdivisionStrategy.ADAPTIVE) {
-            strategy = determineOptimalSubdivisionStrategy(region);
+
+        // A tetrahedron of the finest level has no children
+        if (adaptationConfig.subdivisionStrategy == AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL
+        && treeNode.getTreeBounds() instanceof TetrahedralBounds tetrahedron
+        && tetrahedron.tet().l() >= MortonCurve.MAX_REFINEMENT_LEVEL) {
+            return;
         }
-        
-        // Perform subdivision based on strategy
-        switch (strategy) {
-            case OCTANT:
-                subdivideOctant(treeNode, region);
-                break;
-            case BINARY_X:
-                subdivideBinary(treeNode, region, 0);
-                break;
-            case BINARY_Y:
-                subdivideBinary(treeNode, region, 1);
-                break;
-            case BINARY_Z:
-                subdivideBinary(treeNode, region, 2);
-                break;
-            case K_MEANS:
-                subdivideKMeans(treeNode, region);
-                break;
-            case TETRAHEDRAL:
-                subdivideTetrahedral(treeNode, region);
-                break;
-            default:
-                subdivideOctant(treeNode, region);
+
+        // Atomic guard: a tree is split once
+        if (!treeNode.tryMarkSubdivided()) {
+            return;
         }
-        
+
+        var split = false;
+        try {
+            log.info("Subdividing tree {} with {} entities (density: {})",
+                    treeId, region.entityCount.get(), region.getDensity());
+
+            // Determine subdivision strategy
+            var strategy = adaptationConfig.subdivisionStrategy;
+            if (strategy == AdaptationConfig.SubdivisionStrategy.ADAPTIVE) {
+                strategy = determineOptimalSubdivisionStrategy(region);
+            }
+
+            // Perform subdivision based on strategy
+            switch (strategy) {
+                case OCTANT:
+                    splitIntoOctants(treeNode, region);
+                    break;
+                case BINARY_X:
+                    subdivideBinary(treeNode, region, 0);
+                    break;
+                case BINARY_Y:
+                    subdivideBinary(treeNode, region, 1);
+                    break;
+                case BINARY_Z:
+                    subdivideBinary(treeNode, region, 2);
+                    break;
+                case K_MEANS:
+                    subdivideKMeans(treeNode, region);
+                    break;
+                case TETRAHEDRAL:
+                    subdivideTetrahedral(treeNode, region);
+                    break;
+                default:
+                    splitIntoOctants(treeNode, region);
+            }
+            split = true;
+        } finally {
+            if (!split) {
+                undoSplit(treeNode);
+            }
+        }
+
         subdivisionCount.incrementAndGet();
         
         // Trigger ghost updates for all affected trees after subdivision
@@ -746,9 +834,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      *
      * @param parent the parent tree node
      * @param children the list of child tree nodes
+     * @param region the parent's density region
      */
     private void establishHierarchy(TreeNode<Key, ID, Content> parent,
-                                     List<TreeNode<Key, ID, Content>> children) {
+                                     List<TreeNode<Key, ID, Content>> children,
+                                     DensityRegion<ID> region) {
         for (var child : children) {
             // Set parent link (atomic)
             child.setParentTreeId(parent.getTreeId());
@@ -769,14 +859,16 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             .map(TreeNode::getTreeId)
             .collect(Collectors.toList());
 
-        emitEvent(new ForestEvent.TreeSubdivided(
+        var subdivided = new ForestEvent.TreeSubdivided(
             clock().currentTimeMillis(),
             forestId,
             parent.getTreeId(),
             childIds,
             strategy,
             childShape
-        ));
+        );
+        handOver(parent, children, region);
+        emitEvent(subdivided);
 
         log.debug("Established hierarchy: parent {} has {} {} children at level {}",
                  parent.getTreeId(), children.size(), childShape, parent.getHierarchyLevel() + 1);
@@ -820,18 +912,38 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
 
     /**
-     * Subdivide tree into 8 octants
+     * Remove what an unfinished split made. The parent gave nothing up: it does so last, in {@link #handOver}.
      */
-    private void subdivideOctant(TreeNode<Key, ID, Content> parentTree, DensityRegion region) {
-        // Atomic guard: prevent double-subdivision race condition
-        if (!parentTree.tryMarkSubdivided()) {
-            return; // Another thread is already subdividing this tree
+    private void undoSplit(TreeNode<Key, ID, Content> parent) {
+        try {
+            for (var tree : getAllTrees()) {
+                if (tree.getMetadata("metadata") instanceof TreeMetadata metadata
+                && parent.getTreeId().equals(metadata.getProperty("parentId", String.class))) {
+                    parent.removeChildTreeId(tree.getTreeId());
+                    removeTree(tree.getTreeId());
+                }
+            }
+        } finally {
+            parent.clearSubdivided();
         }
-        splitIntoOctants(parentTree, region);
     }
 
     /**
-     * The octant split itself, for a caller that already holds the tree's subdivision mark.
+     * Take out of the parent the entities its children now hold. This is the last step of a split.
+     */
+    private void handOver(TreeNode<Key, ID, Content> parent, List<TreeNode<Key, ID, Content>> children,
+                          DensityRegion<ID> region) {
+        var parentIndex = parent.getSpatialIndex();
+        for (var entityId : region.entityPositions.keySet()) {
+            if (children.stream().anyMatch(child -> child.getSpatialIndex().containsEntity(entityId))) {
+                parentIndex.removeEntity(entityId);
+                trackEntityRemoval(parent.getTreeId(), entityId);
+            }
+        }
+    }
+
+    /**
+     * Subdivide tree into 8 octants
      */
     private void splitIntoOctants(TreeNode<Key, ID, Content> parentTree, DensityRegion region) {
         var bounds = region.bounds;
@@ -849,7 +961,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         redistributeEntities(parentTree, childTrees, region);
 
         // Establish hierarchy (Phase 2 - preserve parent)
-        establishHierarchy(parentTree, childTrees);
+        establishHierarchy(parentTree, childTrees, region);
     }
     
     /**
@@ -878,11 +990,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * Binary subdivision along a specific axis
      */
     private void subdivideBinary(TreeNode<Key, ID, Content> parentTree, DensityRegion region, int axis) {
-        // Atomic guard: prevent double-subdivision race condition
-        if (!parentTree.tryMarkSubdivided()) {
-            return; // Another thread is already subdividing this tree
-        }
-
         var bounds = region.bounds;
         var center = bounds.getCenter();
 
@@ -899,7 +1006,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         redistributeEntities(parentTree, childTrees, region);
 
         // Establish hierarchy (Phase 2 - preserve parent)
-        establishHierarchy(parentTree, childTrees);
+        establishHierarchy(parentTree, childTrees, region);
     }
     
     /**
@@ -937,39 +1044,29 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * K-means based subdivision
      */
     private void subdivideKMeans(TreeNode<Key, ID, Content> parentTree, DensityRegion region) {
-        var positions = new ArrayList<>(region.entityPositions.values());
+        var positions = new ArrayList<Point3f>(region.entityPositions.values());
         if (positions.size() < 8) {
             // Fall back to octant subdivision for small entity counts
-            subdivideOctant(parentTree, region);
+            splitIntoOctants(parentTree, region);
             return;
         }
+        
+        // Perform k-means clustering with k=8. A centre that attracts no point gets no child, so the children are
+        // numbered by the clusters that have points
+        var clusters = performKMeansClustering(positions, 8).stream().filter(c -> !c.isEmpty()).toList();
 
-        // Atomic guard: prevent double-subdivision race condition
-        if (!parentTree.tryMarkSubdivided()) {
-            return; // Another thread is already subdividing this tree
-        }
-        
-        // Perform k-means clustering with k=8
-        var clusters = performKMeansClustering(positions, 8);
-        
         // Create child trees based on clusters
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>();
-        
+
         for (int i = 0; i < clusters.size(); i++) {
-            @SuppressWarnings("unchecked")
-            var cluster = (List<Point3f>) clusters.get(i);
-            if (!cluster.isEmpty()) {
-                var clusterBounds = calculateClusterBounds(cluster);
-                var childTree = createChildTree(parentTree, clusterBounds, i);
-                childTrees.add(childTree);
-            }
+            childTrees.add(createChildTree(parentTree, calculateClusterBounds(clusters.get(i)), i));
         }
         
         // Redistribute entities based on clustering
         redistributeEntitiesByClusters(parentTree, childTrees, region, clusters);
 
         // Establish hierarchy (Phase 2 - preserve parent)
-        establishHierarchy(parentTree, childTrees);
+        establishHierarchy(parentTree, childTrees, region);
     }
 
     /**
@@ -986,31 +1083,24 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * @param region the density region
      */
     private void subdivideTetrahedral(TreeNode<Key, ID, Content> parentTree, DensityRegion region) {
-        // Atomic guard: prevent double-subdivision race condition
-        if (!parentTree.tryMarkSubdivided()) {
-            return; // Another thread is already subdividing this tree
-        }
-
         var bounds = parentTree.getTreeBounds();
+        var refusal = tetSplitRefusal(parentTree.getTreeId(), bounds);
+        if (refusal != null) {
+            throw new IllegalStateException(refusal);
+        }
 
         // Pattern matching dispatch on TreeBounds type
         switch(bounds) {
             case CubicBounds cubic -> subdivideCubicToTets(parentTree, region, cubic);
             case TetrahedralBounds tet -> subdivideTetToSubTets(parentTree, region, tet);
-            case null -> {
-                // Fallback for trees without TreeBounds (legacy or error state)
-                log.warn("TreeBounds null for tree {}, falling back to OCTANT",
-                         parentTree.getTreeId());
-                splitIntoOctants(parentTree, region);
-            }
         }
     }
 
     /**
-     * Case A: Subdivide cubic bounds into 6 S0-S5 characteristic tetrahedra.
+     * Case A: split a cube that is a Tetree grid cell into its six tetrahedra, types 0 to 5.
      *
-     * Creates 6 child trees, one for each S0-S5 type that tiles the parent cube.
-     * All 6 children share the same anchor point and level.
+     * All six children share the cube's anchor and are at the cube's own level, so they tile exactly the cube. The
+     * caller has refused every other cube ({@link #tetSplitRefusal}).
      *
      * @param parentTree the parent tree with cubic bounds
      * @param region the density region
@@ -1019,41 +1109,15 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     private void subdivideCubicToTets(TreeNode<Key, ID, Content> parentTree,
                                        DensityRegion region,
                                        CubicBounds cubicBounds) {
+        // The cube is a grid cell (checked by tetSplitRefusal): the six tets share its anchor and its level
         var aabb = cubicBounds.bounds();
+        var edge = (int) (aabb.getMaxX() - aabb.getMinX());
+        byte tetLevel = (byte) (MortonCurve.MAX_REFINEMENT_LEVEL - Integer.numberOfTrailingZeros(edge));
+        int anchorX = (int) aabb.getMinX();
+        int anchorY = (int) aabb.getMinY();
+        int anchorZ = (int) aabb.getMinZ();
 
-        // Pre-validate: coordinates must be non-negative for Tetree
-        if (aabb.getMinX() < 0 || aabb.getMinY() < 0 || aabb.getMinZ() < 0) {
-            log.warn("Negative coordinates in bounds for tree {}, falling back to OCTANT",
-                     parentTree.getTreeId());
-            splitIntoOctants(parentTree, region);
-            return;
-        }
-
-        // 1. Compute containing cube (max dimension for cubic shape)
-        float maxDim = Math.max(
-            aabb.getMaxX() - aabb.getMinX(),
-            Math.max(aabb.getMaxY() - aabb.getMinY(),
-                     aabb.getMaxZ() - aabb.getMinZ()));
-
-        // 2. Compute Tetree level from cube edge length
-        // The S0-S5 children are ONE LEVEL DEEPER than the containing cube
-        byte parentTetLevel = computeTetLevelFromCubeSize(maxDim);
-        if (parentTetLevel < 0 || parentTetLevel >= 21) {
-            log.warn("Invalid tetree level for edge length {}, falling back to OCTANT", maxDim);
-            splitIntoOctants(parentTree, region);
-            return;
-        }
-
-        // Children are at level + 1 (subdivision creates finer resolution)
-        byte tetLevel = (byte)(parentTetLevel + 1);
-        int cellSize = 1 << (21 - tetLevel);
-
-        // 3. Snap anchor to grid
-        int anchorX = ((int)(aabb.getMinX() / cellSize)) * cellSize;
-        int anchorY = ((int)(aabb.getMinY() / cellSize)) * cellSize;
-        int anchorZ = ((int)(aabb.getMinZ() / cellSize)) * cellSize;
-
-        // 4. Create 6 child trees (one per S0-S5 type)
+        // Create 6 child trees (one per type)
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>(6);
         var childBounds = new ArrayList<TetrahedralBounds>(6);
 
@@ -1065,11 +1129,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             childBounds.add(tetBounds);
         }
 
-        // 5. Redistribute entities using containsPoint, first-match-wins
+        // Redistribute entities using containsPoint, first-match-wins
         redistributeEntitiesTetrahedral(parentTree, childTrees, childBounds, region);
 
-        // 6. Establish hierarchy (Phase 2 - preserve parent)
-        establishHierarchy(parentTree, childTrees);
+        // Establish hierarchy (Phase 2 - preserve parent)
+        establishHierarchy(parentTree, childTrees, region);
     }
 
     /**
@@ -1105,7 +1169,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         redistributeEntitiesTetrahedral(parentTree, childTrees, childBounds, region);
 
         // 4. Establish hierarchy (Phase 2 - preserve parent)
-        establishHierarchy(parentTree, childTrees);
+        establishHierarchy(parentTree, childTrees, region);
     }
 
     /**
@@ -1257,44 +1321,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         // Get entity content from parent index
         var content = parentIndex.getEntity(entityId);
         if (content != null) {
-            // Remove from parent and add to child
-            parentIndex.removeEntity(entityId);
             childTree.getSpatialIndex().insert(entityId, position, (byte)0, content);
 
             // Update density tracking
             trackEntityInsertion(childTree.getTreeId(), entityId, position);
         }
-    }
-
-    /**
-     * Compute the appropriate tetree level for a given cube edge length.
-     *
-     * At level L, cellSize = 1 << (21 - L), so for a given edge length,
-     * we find the level where cellSize >= edge.
-     *
-     * @param cubeSize the edge length of the cube
-     * @return the tetree level, or -1 if out of range
-     */
-    private byte computeTetLevelFromCubeSize(float cubeSize) {
-        // Find the smallest level where cellSize >= cubeSize
-        // cellSize = 1 << (21 - level)
-        // So: 1 << (21 - level) >= cubeSize
-        //     21 - level >= log2(cubeSize)
-        //     level <= 21 - log2(cubeSize)
-
-        if (cubeSize <= 0 || cubeSize > (1 << 21)) {
-            return -1; // Out of range
-        }
-
-        // Find the level where cellSize is just large enough
-        for (byte level = 0; level <= 21; level++) {
-            int cellSize = 1 << (21 - level);
-            if (cellSize >= cubeSize) {
-                return level;
-            }
-        }
-
-        return -1; // Should not reach here
     }
 
     /**
@@ -1522,8 +1553,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 // Get entity content from parent
                 var content = parentIndex.getEntity(entityId);
                 if (content != null) {
-                    // Remove from parent and add to child
-                    parentIndex.removeEntity(entityId);
                     targetChild.getSpatialIndex().insert(entityId, position, (byte)0, content);
                     redistributed++;
                     
@@ -1565,7 +1594,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 var content = parentIndex.getEntity(entityId);
                 
                 if (content != null) {
-                    parentIndex.removeEntity(entityId);
                     targetChild.getSpatialIndex().insert(entityId, position, (byte)0, content);
                     trackEntityInsertion(targetChild.getTreeId(), entityId, position);
                 }
@@ -1634,11 +1662,12 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                      TreeMetadata.TreeType.OCTREE : TreeMetadata.TreeType.TETREE)
             .property("mergedFrom", Arrays.asList(tree1.getTreeId(), tree2.getTreeId()))
             .property("mergeTime", clock().currentTimeMillis())
+            // Without this the merged tree has the default cube, widened to the merged bounds only for queries
+            .property("initialBounds", new CubicBounds(mergedBounds))
             .build();
         
         var mergedId = addTreeInternal(mergedIndex, mergedMetadata);
         var mergedTree = getTree(mergedId);
-        mergedTree.expandGlobalBounds(mergedBounds);
         
         // Transfer entities from both trees
         transferEntities(tree1, mergedTree);
@@ -1742,10 +1771,21 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * {@link AdaptationConfig#getMaxEntitiesPerTree} now. The subdivisions run on the adaptation thread, so this
      * returns before they are done: wait on {@link #whenAdaptationQuiescent} to see the result. A child that one of
      * them creates is left for the next check, however many entities it holds.
+     * <p>
+     * With the TETRAHEDRAL strategy a cube is split into the six tetrahedra of types 0 to 5 at its own level, so it
+     * must be a Tetree grid cell: its edge a power of two no larger than 2^20, and each coordinate of its anchor a
+     * non-negative multiple of the edge. No other cube is split, by these or any other means. A caller that wants
+     * tetrahedra over an arbitrary box snaps its bounds to such a cell before adding the tree. Checks made by
+     * {@link #trackEntityInsertion} and the periodic analysis log a tree that cannot be split.
+     *
+     * @throws IllegalStateException with the TETRAHEDRAL strategy, if a tree over the threshold cannot be split; the
+     *                               message names each such tree and why. The others are queued all the same
      */
     public void checkAndAdapt() {
-        // Force immediate adaptation check
-        checkAdaptationTriggers();
+        var refused = checkAdaptationTriggers();
+        if (!refused.isEmpty()) {
+            throw new IllegalStateException(String.join("\n", refused));
+        }
     }
     
     /**

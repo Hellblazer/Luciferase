@@ -91,6 +91,10 @@ forest.checkAndAdapt();
 forest.whenAdaptationQuiescent().join();
 ```
 
+The `TETRAHEDRAL` strategy splits only a cube that is a Tetree grid cell. `addTree` throws for `initialBounds` that
+are not one, and `checkAndAdapt()` throws for a tree it finds it cannot split. See
+[TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md).
+
 `createForestGhostLayers()` builds ghost layers for the forest's trees. See [GHOST_API.md](GHOST_API.md).
 
 ## Hierarchical forest
