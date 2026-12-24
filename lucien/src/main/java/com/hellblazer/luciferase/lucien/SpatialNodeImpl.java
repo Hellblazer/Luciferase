@@ -38,8 +38,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<ID> {
 
     protected final int      maxEntitiesBeforeSplit;
-    protected final List<ID> entityIds;
+    protected final CopyOnWriteArrayList<ID> entityIds;
     protected       byte     childrenMask = 0;
+
+    // The entities this node holds because their bounds span its cell (see addSpanningEntity); null while it holds none
+    private java.util.Set<ID> spanning = null;
 
     // A split the index declined because every entity mapped to one child (see recordDeclinedSplit). Read and written
     // only under the index's write lock, like the rest of the node's structure.
@@ -89,8 +92,25 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
         if (entityId == null) {
             throw new IllegalArgumentException("Entity ID cannot be null");
         }
-        entityIds.add(entityId);
+        entityIds.addIfAbsent(entityId);
         return shouldSplit();
+    }
+
+    /**
+     * Add an entity that is held here because its bounds cover part of this node's cell. A split keeps it here: moving
+     * it to the child at its position would take it out of the other cells it covers.
+     */
+    public void addSpanningEntity(ID entityId) {
+        addEntity(entityId);
+        if (spanning == null) {
+            spanning = new java.util.HashSet<>(4);
+        }
+        spanning.add(entityId);
+    }
+
+    /** Whether the entity was added by {@link #addSpanningEntity}. */
+    public boolean isSpanning(ID entityId) {
+        return spanning != null && spanning.contains(entityId);
     }
 
     /**
@@ -114,6 +134,7 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     @Override
     public void clearEntities() {
         entityIds.clear();
+        spanning = null;
         clearDeclinedSplit();
     }
 
@@ -193,6 +214,9 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
             return false;
         }
         var removed = entityIds.remove(entityId);
+        if (removed && spanning != null) {
+            spanning.remove(entityId);
+        }
         // Removing an entity cannot make a declined split possible: the rest still share one child. But a node that
         // has shrunk to under half the declined count is a different node for the doubling rule, so start over.
         if (removed && splitDeclinedAtCount != 0 && entityIds.size() * 2 < splitDeclinedAtCount) {

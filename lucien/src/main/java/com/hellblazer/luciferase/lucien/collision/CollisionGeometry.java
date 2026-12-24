@@ -23,6 +23,7 @@ import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 
 import javax.vecmath.Point3f;
+import java.util.Collection;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
@@ -33,8 +34,8 @@ import java.util.stream.Stream;
  *
  * <p>Following the P3 per-cluster sub-interface refinement (RDR-008 §Decision item 1 P3 refinement), each feature
  * object depends only on the narrow surface it actually uses — for the collision cluster that surface is the two
- * subclass-overridden traversal hooks ({@link #findNodesIntersectingBounds} and {@link #addNeighboringNodes}), the
- * façade-resident range-query composed of the same two hooks, and the two cached entity accessors. The façade
+ * façade-resident range query and node lookup ({@link #spatialRangeQuery}, {@link #nodesMeeting}) and the two cached
+ * entity accessors. The façade
  * implements this through a private inner class so the underlying methods keep their original visibility.
  *
  * <p><b>Naming-discipline exception.</b> Sibling sub-interfaces {@code FrustumGeometry}, {@code CullGeometry}, and
@@ -68,6 +69,11 @@ extends com.hellblazer.luciferase.lucien.SpatialIndexGeometry<ID>,
      * the collision cluster consumes it for {@code findCollisionsInRegion} and several internal sweeps.
      */
     Stream<Map.Entry<Key, SpatialNodeImpl<ID>>> spatialRangeQuery(VolumeBounds bounds, boolean includeIntersecting);
+
+    /**
+     * The keys of the present nodes that meet the box, at every level the index holds. Empty nodes may be among them.
+     */
+    Collection<Key> nodesMeeting(VolumeBounds box);
 
     // ===== Cached accessors =====
 
