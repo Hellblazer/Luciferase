@@ -71,7 +71,7 @@ class OwnershipRandomScheduleTest {
         }
         for (int step = 1; step <= STEPS; step++) {
             var host = hosts.get(random.nextInt(3));
-            var opened = host.alive && host.outbox.firstBatchApplied(host.self, host.maps);
+            var opened = host.alive && host.outbox.isOpen(host.self, host.maps);
             var choice = random.nextInt(130);
             if (choice < 12) {
                 var running = List.copyOf(host.running());

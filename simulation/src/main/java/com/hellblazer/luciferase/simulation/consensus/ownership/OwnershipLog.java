@@ -35,7 +35,10 @@ public interface OwnershipLog {
     /** The node's end of the log. */
     interface Subscriber {
 
-        /** A batch of the block at {@code height}. Throwing means the node cannot apply it. */
+        /**
+         * A batch of the block at {@code height}. A block holds any number of batches, none included; they come one at
+         * a time, in the block's order. Throwing means the node cannot apply it.
+         */
         void decided(Batch batch, long height);
 
         /**

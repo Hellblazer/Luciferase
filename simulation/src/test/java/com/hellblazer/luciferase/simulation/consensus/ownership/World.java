@@ -33,6 +33,8 @@ final class World {
     final Map<Digest, String>      names = new HashMap<>();
     private final Random           runs;
     long                           tick;
+    /** Off while a search replays steps whose invariants it has already checked on the way to the same state. */
+    boolean                        checking = true;
     /** Batches that stay in a committee member's queue: {@link #settle} does not decide them. */
     final Set<ScriptedLog.Submission> queued = new HashSet<>();
     /** I1's stated exception (D10): a node an operator reassigned while it was cut off and still running. */
@@ -44,8 +46,17 @@ final class World {
     private final OwnershipMaps       whole    = new OwnershipMaps();
     private int                       replayed;
     private boolean                   unreadable;
-    /** Entities the log has ever moved, with the block that showed each first and the creator it showed. */
+    /**
+     * Entities the log has moved, with the block that showed each first and the creator it showed. Forgotten when the
+     * tombstone is dropped: the identifier may be made again, and nothing in the log shows that entity yet.
+     */
     private final Map<String, Shown>  shown    = new HashMap<>();
+    /** Every identifier a block has ever shown a move of. */
+    private final Set<String>         everMoved = new HashSet<>();
+    /** For each identifier the log has removed, the nodes that had made it by then and have not made it since. */
+    private final Map<String, Set<Digest>> ended = new HashMap<>();
+    /** For each node, the runs that an opening batch has made current, by the height of that batch. */
+    private final Map<Digest, TreeMap<Long, Long>> openings = new HashMap<>();
     /** Heights whose batch the log had already, or whose run was closed or not current: what I4 calls repeated or late. */
     private final Set<Long>           dead     = new HashSet<>();
     private final Set<BatchId>        inLog    = new HashSet<>();
@@ -128,7 +139,7 @@ final class World {
         var world = unopened(1);
         world.settle();
         world.nodes.values().forEach(n -> {
-            assertTrue(n.outbox.firstBatchApplied(n.self, n.maps), () -> n + " is not open");
+            assertTrue(n.outbox.isOpen(n.self, n.maps), () -> n + " is not open");
             assertTrue(n.maps.placement().isSeeded());
         });
         return world;
@@ -157,7 +168,9 @@ final class World {
     }
 
     void created(String entityId, Digest node) {
+        replay();
         creators.computeIfAbsent(entityId, id -> new HashSet<>()).add(node);
+        ended.getOrDefault(entityId, new HashSet<>()).remove(node);
     }
 
     /** Whether the node has made an entity under the identifier, in any of its incarnations. */
@@ -168,7 +181,18 @@ final class World {
     /** Whether a block has shown a move of the identifier. */
     boolean moved(String entityId) {
         replay();
-        return shown.containsKey(entityId);
+        return everMoved.contains(entityId);
+    }
+
+    /**
+     * Whether the node's run is open: the run that the log makes current for it, at the height the node has applied, is
+     * one this incarnation opened. From the identifiers in the log and the node's own submissions, not from its maps.
+     */
+    boolean open(TestNode node) {
+        replay();
+        var runs = openings.get(node.self);
+        var current = runs == null ? null : runs.floorEntry((long) node.log.height());
+        return current != null && node.openedRuns.contains(current.getValue());
     }
 
     /** Whether two nodes have made an entity under the identifier. */
@@ -180,16 +204,33 @@ final class World {
         while (!unreadable && replayed < log.height()) {
             long height = replayed + 1;
             try {
-                var batch = log.block(height);
-                noteWhetherDead(batch, height);
-                whole.apply(batch, height)
-                     .moved()
-                     .forEach(m -> shown.putIfAbsent(m.move().entityId(), new Shown(height, m.now().creator())));
+                var batches = log.batches(height);
+                int late = 0;
+                for (var batch : batches) {
+                    late += noteWhetherDead(batch, height) ? 1 : 0;
+                    replay(batch, height);
+                }
+                if (!batches.isEmpty() && late == batches.size()) {
+                    dead.add(height);
+                }
                 replayed++;
             } catch (UnknownBatchFormatException e) {
                 unreadable = true;
             }
         }
+    }
+
+    private void replay(Batch batch, long height) {
+        var buried = List.copyOf(whole.ownership().tombstones().keySet());
+        var result = whole.apply(batch, height);
+        result.moved().forEach(m -> {
+            everMoved.add(m.move().entityId());
+            shown.putIfAbsent(m.move().entityId(), new Shown(height, m.now().creator()));
+        });
+        result.removed()
+              .forEach(r -> ended.computeIfAbsent(r.entityId(), id -> new HashSet<>())
+                                 .addAll(creators.getOrDefault(r.entityId(), Set.of())));
+        buried.stream().filter(id -> !whole.ownership().tombstones().containsKey(id)).forEach(shown::remove);
     }
 
     /** The height of the first block with the batch, or 0 if the log does not hold it. */
@@ -205,22 +246,24 @@ final class World {
     }
 
     /** From the identifiers in the log alone, not from the maps: which run of a node is current at each block. */
-    private void noteWhetherDead(Batch batch, long height) {
+    private boolean noteWhetherDead(Batch batch, long height) {
         firstAt.putIfAbsent(batch.id(), height);
         var node = batch.id().node();
         var run = batch.id().run();
         var past = closed.computeIfAbsent(node, n -> new HashSet<>());
         if (!inLog.add(batch.id()) || past.contains(run)) {
-            dead.add(height);
+            return true;
         } else if (batch.opens()) {
+            openings.computeIfAbsent(node, n -> new TreeMap<>()).put(height, run);
             var previous = current.put(node, run);
             if (previous != null) {
                 past.add(previous);
             }
         } else if (!Long.valueOf(run).equals(current.get(node))) {
-            dead.add(height);
             inLog.remove(batch.id());
+            return true;
         }
+        return false;
     }
 
     /** Delivers every block the node has not seen. */
@@ -293,12 +336,17 @@ final class World {
     /**
      * The invariants of RDR-025's "Test Plan" that hold between any two steps. I1: at most one node runs an entity.
      * I2: an entity is run, or there is a listed reason why not. I5: a node that applied the whole log has the maps the
-     * log gives. I6: a node that has not applied its first batch runs nothing. I4 is checked in {@link #deliver}.
+     * log gives. I6: a node whose run is not open runs nothing: one that has not applied its first batch, and one whose
+     * run a late opening closed and that has not applied the batch 0 of its new run. I4 is checked in
+     * {@link #deliver}.
      * <p>
-     * Which batches a node has applied, whether its batch 0 is among them and what it has asked for come from the
-     * world's own record ({@link TestNode#appliedIds} and the fields beside it), not from the functions under test.
+     * Which batches a node has applied, whether its run is open and what it has asked for come from the world's own
+     * record ({@link #open}, {@link TestNode#appliedIds} and the fields beside it), not from the functions under test.
      */
     void check() {
+        if (!checking) {
+            return;
+        }
         replay();
         var runner = new HashMap<String, TestNode>();
         var run = new HashSet<String>();
@@ -307,10 +355,13 @@ final class World {
                 continue;
             }
             var running = node.running();
-            if (!node.appliedOwnOpening) {
-                assertTrue(running.isEmpty(), () -> "I6: " + node + " runs " + running + " before its first batch");
+            if (!open(node)) {
+                assertTrue(running.isEmpty(), () -> "I6: " + node + " runs " + running + " while its run is not open");
             }
             for (var id : running) {
+                // Unless the map makes it the owner: the entity it then runs is the other one, moved to it.
+                assertTrue(!node.rejected.contains(id) || node.self.equals(owner(node, id)),
+                           () -> node + " runs " + id + ", which it has rejected");
                 run.add(id);
                 var other = runner.put(id, node);
                 if (other == null || cutOff.contains(node.self) || cutOff.contains(other.self)) {
@@ -348,22 +399,24 @@ final class World {
         map.entities().forEach((id, entry) -> {
             var owner = node(entry.owner());
             if (run.contains(id) || owner == null || !owner.alive || owner.failure != null || owner.log.behind()
-                || !owner.appliedOwnOpening || map.isPadding(owner.self)) {
+                || !open(owner) || map.isPadding(owner.self)) {
                 return;
             }
-            assertTrue(waitsForTheLog(owner, id, entry.version()) || placedElsewhere(owner, id),
+            assertTrue(waitsForTheLog(owner, id, entry.version()) || placedElsewhere(whole, owner, id),
                        () -> "I2: " + id + " is owned by " + owner + ", which does not run it and has no listed reason");
         });
-        // Never in the map: run or frozen by its creator, or held there by a padding member.
+        // Never in the map: run or frozen by its creator, held there by a padding member, or waiting for its run to open.
+        // A node that has not caught up may know of a change of placement that the log has since undone.
         for (var node : nodes.values()) {
-            if (!node.alive || node.failure != null || map.isPadding(node.self)) {
+            if (!node.alive || node.failure != null || !open(node) || map.isPadding(node.self)) {
                 continue;
             }
             for (var id : node.created) {
-                if (shown.containsKey(id) || run.contains(id)) {
+                if (shown.containsKey(id) || ended.getOrDefault(id, Set.of()).contains(node.self) || run.contains(id)) {
                     continue;
                 }
-                assertTrue(waitsForTheLog(node, id, 0) || placedElsewhere(node, id),
+                assertTrue(waitsForTheLog(node, id, 0) || placedElsewhere(whole, node, id)
+                           || node.log.behind() && placedElsewhere(node.maps, node, id),
                            () -> "I2: " + id + " is in no map and " + node + ", its creator, does not run it");
             }
         }
@@ -379,10 +432,10 @@ final class World {
                            .anyMatch(r -> r.entityId().equals(entityId) && r.version() == version));
     }
 
-    /** Whether the node holds the entity in a bubble that the log places on another node, or on none. */
-    private boolean placedElsewhere(TestNode node, String entityId) {
+    /** Whether the node holds the entity in a bubble that {@code maps} places on another node, or on none. */
+    private static boolean placedElsewhere(OwnershipMaps maps, TestNode node, String entityId) {
         var resident = node.store.get(entityId);
-        return resident != null && whole.placement()
+        return resident != null && maps.placement()
                                         .entries()
                                         .stream()
                                         .noneMatch(e -> e.cell().equals(resident.cell()) && e.node().equals(node.self));

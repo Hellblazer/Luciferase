@@ -20,8 +20,32 @@ import java.util.stream.Collectors;
  * {@link Outbox}.
  * <p>
  * Two things are the caller's to do before it asks. It carries out what the blocks it has applied did to its stores, so
- * that {@link Inputs#cells} holds no entity that a block has taken away. And it has told its outbox, block by block,
- * which of its own batches took effect ({@link Outbox#applied}): of a closed run the map no longer says.
+ * that {@link Inputs#cells} holds no entity that a block has taken away. And it has reported to its outbox every batch
+ * applied to the maps it passes ({@link Outbox#report}), or the checkpoint that replaced them ({@link Outbox#restored}):
+ * of a closed run the map no longer says which batches took effect. {@link #decide} compares the number reported with
+ * the number the maps have applied, before it decides and again after, and throws {@link IllegalStateException} if they
+ * differ. The second comparison is for a caller that lets a block be applied to the maps it passed while the node
+ * decides; on a copy it cannot fail.
+ * <p>
+ * A checkpoint delivers no effects, so after one has replaced its maps the caller brings its stores to what the maps
+ * hold, before it decides again. It keeps an entity that they give to this node, and one that this node created and that
+ * they have no record of or record another creator for (a repeated identifier); it drops the rest, and builds from the
+ * maps' snapshots what they give it and it did not hold at that version. It has to be then: a creator that had not applied a removal still finds the tombstone in the checkpoint,
+ * because rule 5 waits for a batch of the creator filled after the removal. Once such a batch is applied the maps no
+ * longer tell the removed entity from one that never moved, and a store that still held it would run it again.
+ * <p>
+ * CHOAM's thread applies while the node's tick decides on a copy (RDR-025, "The node's tick" and "Applying"), so the
+ * outbox belongs to the thread that decides, and phase 3 has to hand the reports over to it under one lock with the
+ * maps. CHOAM's thread holds the lock from the start of a block to its end, applies each batch and queues its report.
+ * The tick holds it to copy the maps and take the queued reports, then passes them to the outbox, in order, and decides
+ * on the copy without the lock. The copy's count then matches, and its height, which a new batch states as
+ * {@code seen}, is that of a block that is wholly in it.
+ * <p>
+ * A node whose run is not open, before its first opening is applied or after a late opening of an older run has closed
+ * it, runs nothing ({@link RunRule}) and takes up no removal: each one asked of it is refused and counted in
+ * {@link Refusals#mayNotRun}, and none is held. A refused removal is not remembered. The caller keeps the entity and
+ * asks again once {@link RunRule} lets it run. A removal that the node had taken up before its run closed, in a batch
+ * the log has not applied or held for a later one, is not refused: it goes into a batch of the new run.
  */
 public final class SubmitRule {
 
@@ -52,7 +76,7 @@ public final class SubmitRule {
      * @param viewId               the current view, for logs; may be null
      * @param tick                 the current tick, for logs
      * @param crossings            the entities that are outside their cells now, on every tick while they are
-     * @param removals             this tick's removals, each asked once; one of an entity that may not run is refused
+     * @param removals             this tick's removals. One of an entity that may not run is refused and not remembered
      * @param frozenForPlacement   entities held that are placed elsewhere
      * @param reassignmentEntries  the placement changes of a reassignment this node was told to make
      * @param reassignmentMoves    and its moves
@@ -83,9 +107,14 @@ public final class SubmitRule {
         }
     }
 
-    /** Moves and removals that were not proposed, counted by why. */
-    public record Refusals(int fewerThanFour, int targetAbsent, int targetPadding, int atLimit) {
-        public static final Refusals NONE = new Refusals(0, 0, 0, 0);
+    /**
+     * Moves and removals that were not proposed, counted by why.
+     *
+     * @param mayNotRun removals asked of an entity that the node may not run: it is frozen, held by no bubble of the
+     *                  node, not the node's, or the node's run is not open
+     */
+    public record Refusals(int fewerThanFour, int targetAbsent, int targetPadding, int atLimit, int mayNotRun) {
+        public static final Refusals NONE = new Refusals(0, 0, 0, 0, 0);
     }
 
     /**
@@ -120,14 +149,16 @@ public final class SubmitRule {
         private final List<Move>    heldMoves    = new ArrayList<>();
         private final List<Removal> heldRemovals = new ArrayList<>();
 
-        private long    run;
-        private long    sequence;
-        private boolean started;
+        private final long applications;
+
+        private long run;
+        private long sequence;
 
         private int fewerThanFour;
         private int targetAbsent;
         private int targetPadding;
         private int atLimit;
+        private int mayNotRun;
 
         Turn(Inputs in) {
             this.in = in;
@@ -135,9 +166,14 @@ public final class SubmitRule {
             this.maps = in.node().maps();
             this.ownership = maps.ownership();
             var outbox = in.node().outbox();
+            applications = maps.applications();
+            if (outbox.reports() != applications) {
+                throw new IllegalStateException(
+                "the maps have applied " + applications + " batches and the outbox has had " + outbox.reports()
+                + " reports: every applied batch is reported before the node decides");
+            }
             run = outbox.run();
             sequence = outbox.nextSequence();
-            started = outbox.firstBatchApplied(self, maps);
             outbox.undecided().stream().filter(b -> !ownership.isApplied(b.id())).forEach(undecided::add);
             heldMoves.addAll(outbox.heldMoves());
             heldRemovals.addAll(outbox.heldRemovals());
@@ -156,12 +192,15 @@ public final class SubmitRule {
                 withdraw();
                 newBatch = fill();
             } else {
-                // Nothing new before the run is open: the log ignores it. A removal is asked for once, so it waits.
-                in.removals().forEach(id -> removal(id).ifPresent(heldRemovals::add));
+                // Nothing new before the run is open: the log ignores it, and a node that runs nothing removes nothing.
+                mayNotRun += in.removals().size();
+            }
+            if (maps.applications() != applications) {
+                throw new IllegalStateException("a batch was applied while the node was deciding");
             }
             return new Decision(List.copyOf(submit),
-                                new Outbox(run, sequence, started, undecided, heldMoves, heldRemovals), newBatch,
-                                new Refusals(fewerThanFour, targetAbsent, targetPadding, atLimit));
+                                new Outbox(run, sequence, applications, undecided, heldMoves, heldRemovals), newBatch,
+                                new Refusals(fewerThanFour, targetAbsent, targetPadding, atLimit, mayNotRun));
         }
 
         /** The same batch, with the same identifier, until the map records it as applied or its run as closed. */
@@ -236,6 +275,7 @@ public final class SubmitRule {
          */
         private Optional<Removal> removal(String entityId) {
             if (!runs(entityId)) {
+                mayNotRun++;
                 return Optional.empty();
             }
             return ownership.owned(entityId)
