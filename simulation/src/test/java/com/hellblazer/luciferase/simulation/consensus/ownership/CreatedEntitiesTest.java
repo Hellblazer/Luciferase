@@ -3,10 +3,13 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
+import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Modifier;
 import java.util.*;
+import java.util.stream.Collectors;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -14,20 +17,20 @@ import static org.junit.jupiter.api.Assertions.*;
 /** How a node of a cluster creates an entity (RDR-025, "Entity identifiers"): the identifier is the minter's. */
 class CreatedEntitiesTest {
 
+    private static final long NOW = 1_800_000_000_000L;
+
     private static EntityIdMinter seeded(long seed) {
-        var random = new Random(seed);
-        return new RandomEntityIdMinter(() -> new UUID(random.nextLong(), random.nextLong()));
+        return new RandomEntityIdMinter(new TestClock(NOW), new Random(seed));
     }
 
     @Test
     void aNewEntityHasTheMintersIdentifierAndCountsAsCreatedHere() {
-        var expected = new Random(7);
-        var uuid = new UUID(expected.nextLong(), expected.nextLong());
+        var expected = seeded(7).mint();
         var created = new CreatedEntities(seeded(7));
 
         var id = created.create(new OwnershipMaps());
 
-        assertEquals(uuid.toString(), id);
+        assertEquals(expected, id);
         assertTrue(created.contains(id));
         assertEquals(Set.of(id), created.snapshot().ids());
     }
@@ -49,14 +52,14 @@ class CreatedEntitiesTest {
     }
 
     /**
-     * A restarted node builds a new object. Nothing public takes a minter, a seed or an identifier, so no caller can
-     * make the new one give what the old one gave.
+     * A restarted node builds a new object. Nothing public takes a minter, a seed or an identifier, only a clock, so no
+     * caller can make the new one give what the old one gave.
      */
     @Test
     void nothingPublicCanMakeAnIdentifierAgainAfterARebuild() {
-        var constructors = CreatedEntities.class.getConstructors();
-        assertEquals(1, constructors.length, () -> Arrays.toString(constructors));
-        assertEquals(0, constructors[0].getParameterCount(), () -> Arrays.toString(constructors));
+        assertEquals(Set.of(List.of(), List.of(Clock.class)), Arrays.stream(CreatedEntities.class.getConstructors())
+                                                                    .map(c -> List.of(c.getParameterTypes()))
+                                                                    .collect(Collectors.toSet()));
         assertEquals(List.of(), Arrays.stream(CreatedEntities.class.getMethods())
                                       .filter(m -> Modifier.isStatic(m.getModifiers()))
                                       .toList(), "a public factory");
@@ -66,25 +69,84 @@ class CreatedEntitiesTest {
 
         var maps = new OwnershipMaps();
         var all = new HashSet<String>();
+        var clock = new TestClock(NOW);
         for (int life = 0; life < 100; life++) {
-            var id = new CreatedEntities().create(maps);
-            assertTrue(all.add(id), () -> "given twice: " + id);
-        }
-    }
-
-    /** A restarted node has a new minter and reads nothing back: the two share nothing and give different ones. */
-    @Test
-    void twoMintersOfTheDefaultKindNeverGiveOneIdentifier() {
-        var before = new RandomEntityIdMinter();
-        var after = new RandomEntityIdMinter();
-        var all = new HashSet<String>();
-        for (int i = 0; i < 1_000; i++) {
-            for (var minter : List.of(before, after)) {
-                var id = minter.mint();
-                assertEquals(id, UUID.fromString(id).toString());
+            for (var created : List.of(new CreatedEntities(), new CreatedEntities(clock))) {
+                var id = created.create(maps);
+                assertEquals(7, UUID.fromString(id).version());
                 assertTrue(all.add(id), () -> "given twice: " + id);
             }
         }
+    }
+
+    /** The layout of RFC 9562 section 5.7, with every random bit clear and then set. */
+    @Test
+    void anIdentifierIsAVersion7UuidOfTheClocksTimeAndTheRandomBits() {
+        var clock = new TestClock(0x0123_4567_89abL);
+
+        assertEquals("01234567-89ab-7000-8000-000000000000", new RandomEntityIdMinter(clock, bits(0L)).mint());
+        assertEquals("01234567-89ab-7fff-bfff-ffffffffffff", new RandomEntityIdMinter(clock, bits(-1L)).mint());
+    }
+
+    @Test
+    void theTimeFieldIsTheClocksTimeWhenTheIdentifierIsMinted() {
+        var clock = new TestClock(NOW);
+        var created = new CreatedEntities(clock);
+        var maps = new OwnershipMaps();
+
+        for (long time : new long[] { NOW, NOW + 1, NOW + 86_400_000 }) {
+            clock.setTime(time);
+            var uuid = UUID.fromString(created.create(maps));
+
+            assertEquals(7, uuid.version());
+            assertEquals(2, uuid.variant());
+            assertEquals(time, uuid.getMostSignificantBits() >>> 16);
+        }
+    }
+
+    /**
+     * Two nodes whose clocks agree and stand still, one of which then goes back: the 74 random bits alone keep their
+     * identifiers apart.
+     */
+    @Test
+    void twoMintersOnOneFrozenClockNeverGiveOneIdentifier() {
+        var clock = new TestClock(NOW);
+        var one = new RandomEntityIdMinter(clock);
+        var other = new RandomEntityIdMinter(clock);
+        var all = new HashSet<String>();
+        for (long time : new long[] { NOW, NOW - 1_000, NOW }) {
+            clock.setTime(time);
+            for (int i = 0; i < 10_000; i++) {
+                for (var minter : List.of(one, other)) {
+                    var id = minter.mint();
+                    assertTrue(all.add(id), () -> "given twice: " + id);
+                }
+            }
+        }
+    }
+
+    /** The maps order identifiers as strings; across milliseconds that is the order they were minted in. */
+    @Test
+    void identifiersOfLaterMillisecondsSortLater() {
+        var clock = new TestClock(NOW);
+        var minter = new RandomEntityIdMinter(clock);
+        var previous = minter.mint();
+        for (int i = 0; i < 1_000; i++) {
+            clock.advance(1);
+            var id = minter.mint();
+            var before = previous;
+            assertTrue(before.compareTo(id) < 0, () -> before + " was minted before " + id);
+            previous = id;
+        }
+    }
+
+    private static Random bits(long every) {
+        return new Random() {
+            @Override
+            public long nextLong() {
+                return every;
+            }
+        };
     }
 
     @Test

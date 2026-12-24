@@ -96,18 +96,17 @@ final class TestNode implements OwnershipLog.Subscriber {
     }
 
     /**
-     * The node's minter: random UUIDs from the world's seeded source, which a restart does not rewind. It is also the
-     * back door for a test of what happens to a caller that breaks the minting rule: an identifier it is told to
-     * repeat.
+     * The node's minter: one of the world's, new after a restart as a node's is. It is also the back door for a test of
+     * what happens to a caller that breaks the minting rule: an identifier it is told to repeat.
      */
     private final class Minter implements EntityIdMinter {
-        private final EntityIdMinter random = new RandomEntityIdMinter(world::freshUuid);
+        private final EntityIdMinter own = world.minter();
         private       String         repeat;
 
         @Override
         public String mint() {
             if (repeat == null) {
-                return random.mint();
+                return own.mint();
             }
             var id = repeat;
             repeat = null;

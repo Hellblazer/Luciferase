@@ -3,6 +3,8 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
+import com.hellblazer.luciferase.common.time.Clock;
+
 import java.util.Collections;
 import java.util.Objects;
 import java.util.Set;
@@ -13,8 +15,9 @@ import java.util.TreeSet;
  * create one (RDR-025, "Entity identifiers"). No node uses it yet: the node of a cluster with a log is phase 3.
  * <p>
  * No method takes an identifier for a new entity, and outside this package no minter can be chosen: the public
- * constructor mints random UUIDs. So through this class a caller cannot make an identifier again, not even by building
- * a new object, as a restarted node does.
+ * constructors mint random UUIDs of version 7, and the clock that one of them takes sets only their time field. So
+ * through this class a caller cannot make an identifier again, not even by building a new object, as a restarted node
+ * does.
  * <p>
  * {@link SubmitRule} takes a {@link #snapshot()}, which nothing else can make. Not thread-safe: the thread that decides
  * owns it.
@@ -43,9 +46,14 @@ public final class CreatedEntities {
     private final EntityIdMinter  minter;
     private final TreeSet<String> ids = new TreeSet<>();
 
-    /** Mints random UUIDs. */
+    /** Mints random UUIDs of version 7, with the time of the system clock. */
     public CreatedEntities() {
-        this(new RandomEntityIdMinter());
+        this(Clock.system());
+    }
+
+    /** @param clock gives the time field of the identifiers; that they differ does not rest on it */
+    public CreatedEntities(Clock clock) {
+        this(new RandomEntityIdMinter(clock));
     }
 
     /** For this package and its tests, which seed the minter. */

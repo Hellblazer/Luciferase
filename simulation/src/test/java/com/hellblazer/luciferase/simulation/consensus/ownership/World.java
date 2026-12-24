@@ -25,6 +25,9 @@ final class World {
     static final Digest C = digest("C");
     static final Digest P = digest("P");
 
+    /** The wall-clock time, in milliseconds, of tick 0. */
+    private static final long EPOCH = 1_800_000_000_000L;
+
     static final UUID BUBBLE_A = new UUID(0, 1);
     static final UUID BUBBLE_B = new UUID(0, 2);
     static final UUID BUBBLE_C = new UUID(0, 3);
@@ -33,7 +36,7 @@ final class World {
     final Map<Digest, TestNode>    nodes = new LinkedHashMap<>();
     final Map<Digest, String>      names = new HashMap<>();
     private final Random           runs;
-    /** Where every node's minter draws from: apart from {@link #runs}, so that runs do not move with creations. */
+    /** What every node's minter draws from: apart from {@link #runs}, so that runs do not move with creations. */
     private final Random           identifiers;
     /** Every identifier that a minter has given, over all nodes and incarnations. */
     final Set<String>              minted = new HashSet<>();
@@ -130,11 +133,17 @@ final class World {
         return runs.nextLong();
     }
 
-    /** The next UUID of the minters; one they have given twice fails the test. */
-    UUID freshUuid() {
-        var uuid = new UUID(identifiers.nextLong(), identifiers.nextLong());
-        assertTrue(minted.add(uuid.toString()), () -> "minted twice: " + uuid);
-        return uuid;
+    /**
+     * A minter for one incarnation of a node: the production one, on the world's ticks and the seeded source, which a
+     * restart does not rewind. An identifier that the world's minters have given twice fails the test.
+     */
+    EntityIdMinter minter() {
+        var production = new RandomEntityIdMinter(() -> EPOCH + tick, identifiers);
+        return () -> {
+            var id = production.mint();
+            assertTrue(minted.add(id), () -> "minted twice: " + id);
+            return id;
+        };
     }
 
     String name(Digest node) {
