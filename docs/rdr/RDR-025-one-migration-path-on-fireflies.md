@@ -481,7 +481,8 @@ with no answer from the receiver.
   with its in-line gossip retry. Method: Spike with five or more members (E2).
   Removal by Fireflies does not bring the times back; in no run did they return
   before CHOAM had reconfigured to a committee without the dead member (E2
-  under "Established in phase 1").
+  under "Established in phase 1"). Phase 3 waits for the Delos release under
+  "Prerequisites", and A3 is measured again on it (owner, 2026-12-24).
 - [ ] **A4**: A restarted node can rejoin and gets the whole decided state.
   Status: Fails on Delos 0.5.1 (A4 under "Established in phase 1"). Method:
   Spike with a checkpoint and an identity read from disk (phase 1). Phase 3
@@ -1102,7 +1103,10 @@ a batch that it cannot apply is not that member, because it exits again on the
 same batch (inferred, not run); its entities wait for another one. On Delos
 0.5.1 no member is admitted to a view that has fallen to three (E3), so in a
 cluster of four this wait does not end. A cluster therefore runs with five or
-more members.
+more members. A test that only needs a transfer may start four, the least a log
+allows; a runnable example starts five, because examples are copied into
+deployments. Five members tolerates the loss of one. Losing two leaves three,
+which admits nobody (E3); this follows from E3 and was not run.
 
 #### The operator's entry point
 
@@ -1337,9 +1341,12 @@ process of the multi-process integration tests, send `EntityDepartureEvent`. In
 `examples/benchmarks/SimpleMigrationNodeTest`. Phase 3 moves them off it before
 R11 goes:
 
-- `TwoNodeExample` and both `SimpleMigrationNode` show or measure transfers.
-  Each is started as four members, two of them padding.
-- `MigrationTestNode` is started as four members (see phase 3).
+- `TwoNodeExample` and the `SimpleMigrationNode` in `src/main` are runnable
+  examples that show or measure transfers. Each is started as five members,
+  three of them padding. The `SimpleMigrationNode` in `src/test`, which a
+  benchmark in the test tree starts, is a test node and is started as four
+  members, two of them padding.
+- `MigrationTestNode`, a test node, is started as four members (see phase 3).
 - `NodeProcess` holds no simulation and sends one event. Its test starts the two
   processes without a log, no longer shows a transfer, and checks that they
   reach each other over gRPC.
@@ -1497,12 +1504,13 @@ at the target, and both nodes run the entity for a moment.
   does either. The owner directed both repaired in Delos; the work is in
   progress and unreleased (the session's report, 2026-12-23).
 - **Risk**: phase 1 finds behaviour that this design cannot live with.
-  **Mitigation**: phase 3 waits for E1 to E6 and A4, and nothing is removed
-  before.
+  **Mitigation**: phase 3 waits for E1 to E6 and A4, and for A3 measured again
+  (see "Prerequisites"), and nothing is removed before.
 - **Risk**: a dying member stalls all transfers for seconds at the moment when
-  the cluster is under stress. **Mitigation**: none here beyond the report.
-  Phase 1 traced the seconds to Ethereal's gossip retry (E2), whose fix is on
-  Delos PR 125, not released.
+  the cluster is under stress. **Mitigation**: phase 3 waits for the Delos
+  release under "Prerequisites", and A3 is measured again on it. Phase 1 traced
+  the seconds to Ethereal's gossip retry (E2), whose fix is on Delos PR 125,
+  not released.
 - **Risk**: an executor that differs between nodes splits the map silently.
   **Mitigation**: the rules read no outside state; the map writes a digest that
   tests compare; the executor catches its own exceptions, and the node then
@@ -1544,7 +1552,8 @@ Every phase lands in classes that exist, apart from the new pieces named under
 "Existing Infrastructure Audit", `ownership.proto` and the cluster of phase 1 in
 the test tree. All removals happen in phase 3. Phases 0 to 3 do not need the
 wiring in `NodeBootstrap`. Phases 1 and 2 do not depend on each other. Phase 3
-needs both, and the owner's reading of phase 1's results.
+needs both, the owner's reading of phase 1's results, and the Delos release
+under "Prerequisites".
 
 ### Prerequisites
 
@@ -1552,6 +1561,10 @@ needs both, and the owner's reading of phase 1's results.
 - [x] The owner has approved R1 to R9 and R11 and held R10 (D11).
 - [ ] Before phase 3: A1 and A4 hold, and E1 to E6 are answered and reported to
   the owner, with R10 for his decision.
+- [ ] Before phase 3: a Delos release that contains Delos PRs 124, 125 and 119
+  and the restart fix (a cluster that stopped completely resumes its log, D5),
+  and A3 measured again on it and holding (owner, 2026-12-24; see "Assumption
+  Verification").
 - [x] PR 444 is merged. The first draft recommended that, and D4 does not
   change the reasoning: it repaired the state machine, which stays.
 
@@ -1606,7 +1619,7 @@ contradicts the design, the RDR is revised first. That is the case if A4 fails:
 a node that rejoins without the whole decided state cannot be restarted safely,
 and the path is not built until Delos is repaired or the restart is designed
 again. For the two failures of a joining node that A4 names, it waits for a
-Delos release.
+Delos release. For A3 it waits for the release under "Prerequisites".
 
 ### Phase 2: The ownership map
 
@@ -1654,9 +1667,10 @@ batch by hand.
 Then the callers move. The multi-process integration tests
 (`simulation/src/integration-test`, 11 tests in five classes) start two or three
 processes. A transfer needs four members, so on the new path they start four, of
-which some may host no bubbles; with fewer they would exercise only the refusal.
-The workflow that runs these tests once a week fails if fewer than 11 execute
-(`.github/workflows/weekly-integration.yml:56`), and that number stays.
+which some may host no bubbles; with fewer they would exercise only the
+refusal. These are tests, which may start four; the runnable examples start
+five. The workflow that runs these tests once a week fails if fewer than 11
+execute (`.github/workflows/weekly-integration.yml:56`), and that number stays.
 
 Those processes need a bootstrap, and it is a deliverable of this phase. The
 phase 1 cluster does not serve: it is one JVM. The bootstrap is a class in main
@@ -1724,6 +1738,9 @@ phase 3 builds.
 | `com.hellblazer.delos:ethereal` | 0.5.1 | AGPL-3.0 | Its `Config` is part of CHOAM's parameters |
 | `org.liquibase:liquibase-core` | 4.8.0 | Apache-2.0 | Creates the tables of `UniKERLDirect` from Delos's change log; Delos's `stereotomy` has it in test scope only. It needs `snakeyaml` 2.0 (Apache-2.0) at run time |
 | `com.hellblazer.delos:tron`, `com.h2database:h2-mvstore` 2.2.224 | Through `choam` | AGPL-3.0; H2: MPL 2.0 or EPL 1.0 | State machines; block store |
+
+The Delos versions above are those of phase 1. Phase 3 takes the release under
+"Prerequisites".
 
 ## Test Plan
 
@@ -1921,14 +1938,18 @@ the choices under "Choices for the owner at acceptance". "Established in phase
 - **D7. The pause at a crossing.** "stand still for now, add drift if it looks
   bad. thoght that was what dead reckoning was for". The entity stands still in
   every phase of this plan. "Drift, if the pause looks bad" says what the
-  dead-reckoning code in the repository could do and what is missing.
+  dead-reckoning code in the repository could do and what is missing. On
+  2026-12-24, with A3 found not to hold, he said "yes" to "require Delos 124,
+  125 and 119 in the release phase 3 waits for, and re-measure the assumption
+  on it?".
 - **D8. How CHOAM behaves.** "leave those for phase 1's harness to establish".
   The six questions are the exit criteria E1 to E6 of phase 1. A4 is one more.
 - **D9. Small clusters.** "no transfers below four, padding as a deployment
   option". No entity is transferred between nodes with fewer than four CHOAM
   members. Members that host no bubbles may fill a cluster up to four. From
   2026-12-24 a cluster runs with five or more: "run at five or more, Fireflies
-  change as its own work".
+  change as its own work". On 2026-12-24 he also said "yes" to "tests may start
+  four members, examples start five?".
 - **D10. A lost node's entities.** "operator only for now, automatic with bubble
   placement". Only an operator reassigns them. Automatic reassignment, with a
   rule that makes a node cut off from the log stop by itself, is decided
@@ -2040,7 +2061,7 @@ with `Session.submit(Message, Duration)`. hellmini is a lab Mac.
   the median was 9126 ms with the retry and 412 ms with a test hook that turned
   it off, with a 95th percentile of 1729 ms. The fix is on Delos PR 125, a
   draft that depends on Delos PR 124; neither is released. Phase 3 waits for a
-  Delos release in any case (A4).
+  release that contains both (see "Prerequisites").
 
   Result, removal: when a committee member of a cluster of five or seven
   stopped, decision times did not return to normal when Fireflies removed it.
@@ -2295,11 +2316,14 @@ A1 is settled in phase 0, A3 and A4 in phase 1, before the path is built. Phase
 1 found that A3 does not hold on Delos 0.5.1, with its in-line gossip retry,
 and that A4 fails on Delos 0.5.1. If A1 or A4 fails, phase 3 does not start and
 the RDR is revised; for a node that cannot rejoin, A4 says what phase 3 then
-waits for. A3's failure has no stated consequence and is open for the owner's
-decision: accept the pause, set the epoch length, or require Delos PR 125, with
-124 and 119, in the release that phase 3 waits for. For A2 phase 1 supplies the
-length of the pause, and phase 3 the picture. A5 limits the claims and is not
-tested.
+waits for. For A3 the owner decided on 2026-12-24 that phase 3 waits for a
+Delos release that contains Delos PRs 124, 125 and 119, and the restart fix
+that he had already put in that release, and that A3 is measured again on that
+release before phase 3 starts. A3 holds if, after Fireflies removes the dead
+member, decision times return to E1's figures, or if they do not rise to about
+ten seconds at all. If they do neither, the RDR is revised. For A2 phase 1
+supplies the length of the pause, and phase 3 the picture. A5 limits the claims
+and is not tested.
 
 #### API Verification
 
@@ -2312,6 +2336,9 @@ tested.
 | `FileKeyStore`, `UniKERLDirect`, `Stereotomy.controlOf(Identifier)` | Delos stereotomy 0.5.1 | Source search; run from disk in phase 1 (A4) |
 | `ViewChange.diadem()` | Delos memberships 0.5.1 | Source search |
 | `View.register(String, Consumer)` | Delos fireflies 0.5.1 | Source search; first-view behaviour open (A1) |
+
+The Delos rows were checked on 0.5.1. Phase 3 takes a later release (see
+"Prerequisites").
 
 ### Scope Verification
 
@@ -2376,3 +2403,4 @@ be cut: D7 puts drift outside every phase.
 - 2026-12-23: Accepted by the owner ("accept RDR-025, phase 3 waits for the Delos release"). That sentence also rules the A4 gate: if phase 1 finds either joiner failure on the Delos version in use, phase 3 waits for a Delos release that repairs it. Round 3 residuals dispositioned by `675c921d`, `50c6e33d`, `8cb2d837` and `4704bd41`; fix checks `Luciferase_rdr/025-fix-check-29b09516ee81` and `Luciferase_rdr/025-fix-check-0b6cdffa9f9f`.
 - 2026-12-24: Amended after acceptance to match phase 2 as reviewed (PR 454, `Luciferase-ut59r`) and the owner's four decisions of 2026-12-23 ("go with your recommendations on the four phase 2 decisions"): the snapshot's content, its kind and the 4096-byte limit; the empty batch for a waiting tombstone; the accepted limit for a repeated identifier after its tombstone is dropped; a move to itself for an entity held in a bubble placed elsewhere. Also stated, with the owner's decisions of 2026-12-24: a live node whose run is closed stops running its entities until its new run is open, and proposes its unapplied moves and removals again ("alternative is correct", "propose them again, as the RDR said"; built by PR 463); a node whose run is not open refuses every removal (owner, 2026-12-24: "refuse"); a removal asked for at the undecided limit is held and its entity stays frozen (accepted as built); a reassignment leaves out an entity whose bubble returns to the lost node after the first batch (accepted as built); the run rule goes by the bubble that holds the entity (accepted as built).
 - 2026-12-24: Amended to match PR 463 (`Luciferase-ut59r`, merged `8d30c2dc`) and phase 1's measurements. From PR 463 and its confirmation: a node whose run is not open refuses every removal (owner, 2026-12-24: "refuse"); the run rule, I2, I6, the tick, applying, checkpoint restore and "Failures" say what was reviewed. From phase 1: results for E1 to E6 and A4; A3 does not hold; A4 fails on Delos 0.5.1; the cause of the slow decisions with a stopped member, fixed on Delos PR 125 and not released; the licences under "New Dependencies"; and clusters of at least five members (owner, 2026-12-24: "run at five or more, Fireflies change as its own work").
+- 2026-12-24: Two decisions of the owner after phase 1 (`Luciferase-ut59r`). Phase 3 waits for a Delos release with Delos PRs 124, 125 and 119 and the restart fix, and A3 is measured again on it ("yes" to "require Delos 124, 125 and 119 in the release phase 3 waits for, and re-measure the assumption on it?"). Tests may start four members and runnable examples start five ("yes" to "tests may start four members, examples start five?"). Also stated, as a limit and not a decision: five members tolerates the loss of one.
