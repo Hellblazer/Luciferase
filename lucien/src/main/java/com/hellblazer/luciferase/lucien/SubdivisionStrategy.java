@@ -33,7 +33,8 @@ import java.util.Set;
  * @param <Content> The type of content stored
  * @author hal.hildebrand
  */
-public abstract class SubdivisionStrategy<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
+public abstract class SubdivisionStrategy<Key extends SpatialKey<Key>, ID extends EntityID, Content>
+implements Cloneable {
 
     // Configuration parameters
     protected double  spanningThreshold   = 0.5;  // Entity size relative to node size
@@ -51,6 +52,30 @@ public abstract class SubdivisionStrategy<Key extends SpatialKey<Key>, ID extend
      * Determine the subdivision strategy for a given context
      */
     public abstract SubdivisionResult determineStrategy(SubdivisionContext<Key, ID> context);
+
+    /**
+     * Whether {@code other} divides nodes as this strategy does: it is this one, or one of the same class with the same
+     * settings. A subclass with settings of its own overrides this to compare them too.
+     */
+    public boolean hasSameSettings(SubdivisionStrategy<?, ?, ?> other) {
+        return other == this || other != null && other.getClass() == getClass()
+        && Double.compare(spanningThreshold, other.spanningThreshold) == 0
+        && Double.compare(loadFactor, other.loadFactor) == 0 && minEntitiesForSplit == other.minEntitiesForSplit
+        && adaptiveMode == other.adaptiveMode;
+    }
+
+    /**
+     * A strategy of this class with these settings, changed independently of this one. A subclass that keeps mutable
+     * objects of its own overrides this to copy them too.
+     */
+    @SuppressWarnings("unchecked")
+    public SubdivisionStrategy<Key, ID, Content> copy() {
+        try {
+            return (SubdivisionStrategy<Key, ID, Content>) clone();
+        } catch (CloneNotSupportedException e) {
+            throw new AssertionError(e);
+        }
+    }
 
     public double getLoadFactor() {
         return loadFactor;

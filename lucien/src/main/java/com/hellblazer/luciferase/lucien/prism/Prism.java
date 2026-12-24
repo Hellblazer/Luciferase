@@ -103,6 +103,13 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
         this.subdivisionStrategy = strategy;
     }
     
+    /**
+     * @return the size of the world cube this index covers
+     */
+    public float getWorldSize() {
+        return worldSize;
+    }
+
     @Override
     protected PrismKey calculateSpatialIndex(Point3f position, byte level) {
         float x = position.x;

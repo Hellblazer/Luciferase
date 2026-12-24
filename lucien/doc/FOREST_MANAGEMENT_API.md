@@ -58,7 +58,7 @@ received the entity. Lookups: `getEntityLocation`, `getEntityPosition`, `getEnti
 
 ## Adaptive forest
 
-`AdaptiveForest` subdivides a tree when it grows past a threshold, and merges trees that become small. It decides from per-tree density counts that are updated only by `trackEntityInsertion`, `trackEntityRemoval` and `trackEntityMovement`. Nothing in the main code calls those for entities added through a `ForestEntityManager`, so a caller that wants adaptation has to call them itself. The thresholds are
+`AdaptiveForest` subdivides a tree when it grows past a threshold, and merges trees that become small (below). It decides from per-tree density counts that are updated only by `trackEntityInsertion`, `trackEntityRemoval` and `trackEntityMovement`. Nothing in the main code calls those for entities added through a `ForestEntityManager`, so a caller that wants adaptation has to call them itself. The thresholds are
 set on an `AdaptiveForest.AdaptationConfig`, which has a `builder()`:
 
 ```java
@@ -75,10 +75,76 @@ var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(
 forest.setClock(clock);
 ```
 
-The three-argument constructor assigns a random forest ID. The four-argument form takes the forest ID as a `String`.
+The three-argument constructor assigns a random forest ID. The four-argument form takes the forest ID as a `String`,
+and a five-argument form also takes the seed of the `K_MEANS` strategy (default 42). A k-means split depends only on the
+entity positions and that seed.
 
-Runtime controls: `setAdaptationEnabled(boolean)`, `checkAndAdapt()`, `getSubdivisionCount()`, `getMergeCount()`,
-`getAdaptationStatistics()`, `getLeaves()`, `getTreesAtLevel(int)`, `shutdown()`.
+A split or a merge moves every entity the source index holds, whether or not it was tracked, with its content, position,
+bounds, level and collision shape; `ForestEntityManager` follows the move. A move that DSOC has deferred is applied
+first. Velocity history (dynamics) is not carried.
+
+Nothing locks the forest during a split or a merge. An entity added to, removed from or updated in a tree while that
+tree is being split or merged can be lost, can come back, or can have the update undone. The splits and merges run on a
+thread of the forest's own, and its periodic analysis runs there every ten seconds, so a caller that uses the forest
+from one thread is exposed too while automatic subdivision or merging is on.
+
+`ForestEntityManager.insert` and `updatePosition` never put an entity into a split tree, except while that tree is being split: they go to the leaf below it
+whose bounds contain the position, or failing that the nearest. When a tree is removed, the manager forgets the entities
+it still had in it.
+
+A child tree, or the new tree of a pairwise merge, gets an index of the source's kind (`Octree`, `Tetree`, `SFCArrayIndex`, `PyramidIndex` or
+`Prism`; the tetrahedra of a cube are `Tetree`s) with these settings of the source:
+
+- node capacity, maximum depth and spanning policy
+- the subdivision strategy (a copy; not carried to the `Tetree`s of another kind of index, whose keys differ)
+- bulk operation, locking, parallel operation and tree builder configurations (copies)
+- the balancing strategy (the same object, since it has no copy) and whether balancing is automatic
+- ghost type and ghost creation algorithm
+- the DSOC configuration and buffer size, when DSOC is on
+- the clock (a clock set on the forest takes precedence)
+
+What an index holds or is wired to stays with the source: ghost elements, the distributed ghost manager and element
+owners (bound to a channel, a tree ID and keys of the source), change listeners, a bulk load in progress, and the
+camera, frames and statistics of DSOC.
+
+A tree whose index is not one of those classes itself, a subclass included, is not split, by any strategy:
+`checkAndAdapt()` throws, and the background checks log it once. Two trees are merged pairwise only when their indexes
+are of one
+kind, agree on the settings above other than the clock (and, for `Prism`, on world size) and hold no entity ID in
+common; any other pair is left alone and logged once. A balancing strategy of a class outside this project agrees only
+with one that `equals` it.
+
+The children of a split merge only as a complete set, back into the tree they were split from, which keeps its ID,
+index, bounds and settings and is a leaf again. The set merges when every child the split made is still there and is a
+leaf, and the entities it holds, N, are under `minEntitiesPerTree`, at most `maxEntitiesPerTree / 2`, and under a tenth
+of `densityThreshold` per unit of the parent's volume. A set that holds one entity ID in two of its children is not
+merged, reported once. Listeners get one `TreesMerged` event that names the parent as
+`mergedId` and the whole set as `sourceIds`. A merge that fails leaves the children as they were and the parent split.
+
+Trees that are not children of a split can merge two at a time, and this is the only pairwise merge. The new tree takes
+the box around the two, and keeps it as its `CubicBounds` when both trees had `CubicBounds`. The two are not merged when
+that box holds space of a third tree that neither covers, as for two diagonal octants, or when either has
+`TetrahedralBounds`. Merging runs in the periodic density analysis. See
+[TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md#merging).
+
+Runtime controls: `setAdaptationEnabled(boolean)`, `checkAndAdapt()`, `whenAdaptationQuiescent()`,
+`getSubdivisionCount()`, `getMergeCount()`, `getAdaptationStatistics()`, `getLeaves()`, `getTreesAtLevel(int)`,
+`shutdown()`.
+
+Adaptation runs on a thread of the forest's own, so `checkAndAdapt()` returns before the trees are split. One call
+splits the trees that are over `1.5 * maxEntitiesPerTree` when it is made, and none of the children it creates; a
+crowded child is split by the next call. `whenAdaptationQuiescent()` returns a `CompletableFuture` that completes when
+no adaptation is queued or running, and the tree structure is safe to read then:
+
+```java
+forest.checkAndAdapt();
+forest.whenAdaptationQuiescent().join();
+```
+
+The `TETRAHEDRAL` strategy splits only a cube that is a Tetree grid cell. `addTree` throws for `initialBounds` that
+are not one, so `DynamicForestManager.addTree` throws for such bounds too, and `checkAndAdapt()` throws for a tree it
+finds it cannot split. See
+[TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md).
 
 `createForestGhostLayers()` builds ghost layers for the forest's trees. See [GHOST_API.md](GHOST_API.md).
 

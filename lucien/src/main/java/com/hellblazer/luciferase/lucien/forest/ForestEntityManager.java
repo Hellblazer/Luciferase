@@ -48,8 +48,9 @@ import java.util.stream.Collectors;
  *   <li>Cross-tree entity queries</li>
  * </ul>
  *
- * <p>Thread Safety: This class is thread-safe for concurrent access. All operations
- * are protected by appropriate locking mechanisms.
+ * <p>Thread Safety: the manager's own operations are safe to call from several threads: they hold its lock. That lock
+ * does not stop an {@link AdaptiveForest} from splitting or merging the trees. An entity added, removed or updated
+ * while its tree is being split or merged can be lost, can come back, or can have the update undone.
  *
  * @param <Key>     The spatial key type (e.g., MortonKey, TetreeKey)
  * @param <ID>      The entity ID type
@@ -288,9 +289,36 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         this.entityLocations = new ConcurrentHashMap<>();
         this.lock = new ReentrantReadWriteLock();
         
+        forest.addEntityMoveListener(this::relocate);
+        forest.addTreeRemovalListener(this::forget);
+
         log.info("Created ForestEntityManager with {} strategy", assignmentStrategy.getClass().getSimpleName());
     }
+
+    /** The forest moved an entity: a split or a merge took it from the tree this manager had it in. */
+    private void relocate(ID entityId, String fromTreeId, String toTreeId) {
+        lock.writeLock().lock();
+        try {
+            entityLocations.computeIfPresent(entityId, (id, location) -> location.getTreeId().equals(fromTreeId)
+            ? new TreeLocation(toTreeId, location.getPosition()) : location);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
     
+    /**
+     * A tree has been removed, and what it held went with it: an entity this manager still has in it is gone, and its
+     * ID is free to insert again. A split or a merge moves its entities out before it removes a tree.
+     */
+    private void forget(String treeId) {
+        lock.writeLock().lock();
+        try {
+            entityLocations.values().removeIf(location -> location.getTreeId().equals(treeId));
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
     /**
      * Set a new tree assignment strategy.
      *
@@ -307,7 +335,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     }
     
     /**
-     * Insert a new entity into the forest.
+     * Insert a new entity into the forest, in the tree the assignment strategy chooses. If that tree has been split, the
+     * entity goes into the leaf below it for its position.
      *
      * @param entityId the entity ID
      * @param content  the entity content
@@ -331,7 +360,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 return null;
             }
             
-            return insertInto(treeId, entityId, content, position, bounds);
+            return insertInto(forest.leafFor(treeId, position), entityId, content, position, bounds);
         } finally {
             lock.writeLock().unlock();
         }
@@ -450,6 +479,10 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             
             // Check if migration is needed
             var newTreeId = assignmentStrategy.shouldMigrate(entityId, currentTreeId, newPosition, forest);
+            if (newTreeId != null) {
+                // A split tree holds no entities: go to the leaf below it
+                newTreeId = forest.leafFor(newTreeId, newPosition);
+            }
             
             if (newTreeId != null && !newTreeId.equals(currentTreeId)) {
                 // Migrate to new tree

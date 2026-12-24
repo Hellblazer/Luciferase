@@ -71,6 +71,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     // Told of every counted change, so that whatever caches entity data can drop it whichever way the change came
     private final List<Consumer<ID>> changeListeners = new CopyOnWriteArrayList<>();
 
+    // Holds a change listener's failure back while this thread's write to the index completes
+    private final ThreadLocal<Hold> holds = ThreadLocal.withInitial(Hold::new);
+
     // Entities whose position is in none of the cells that hold them: a spanning entity is stored by its bounds. A
     // search of the cells around a point does not reach them, so it has to look at them one by one.
     private final Set<ID> awayFromNodes = ConcurrentHashMap.newKeySet();
@@ -164,16 +167,71 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     /**
      * Call {@code listener} after every change to an entity, its position, bounds, collision shape or locations, with
      * the id of the entity, or {@code null} when all of them were cleared. It is called on the writing thread and must
-     * not write to this manager.
+     * not write to this manager. A listener that throws during an insert, update, removal, batch store, bulk-load
+     * finalisation, rebalance or tree build does not stop that write: the failure reaches the caller once the write is
+     * complete, and the listeners after it are told as usual. During {@code clear()}, during the index's
+     * {@code subdivide(Key)}, and during a write made directly through this manager, it propagates at once.
      */
     public void addChangeListener(Consumer<ID> listener) {
         changeListeners.add(Objects.requireNonNull(listener, "listener cannot be null"));
     }
 
+    /**
+     * Hold back what change listeners throw on this thread until the returned hold is closed, which then throws the
+     * first failure, with the later ones suppressed in it. For a write that changes the entities and the nodes of an
+     * index in several steps, each of which tells the listeners: a failure between two of them would leave the nodes
+     * holding ids the entities do not record, or the other way round. Holds nest; the outermost one throws.
+     */
+    public ListenerFailureHold holdListenerFailures() {
+        var hold = holds.get();
+        hold.depth++;
+        return hold;
+    }
+
     private void changed(ID entityId) {
         modifications.incrementAndGet();
         for (var listener : changeListeners) {
-            listener.accept(entityId);
+            try {
+                listener.accept(entityId);
+            } catch (RuntimeException | Error e) {
+                var hold = holds.get();
+                if (hold.depth == 0) {
+                    throw e;
+                }
+                hold.add(e);
+            }
+        }
+    }
+
+    /** See {@link #holdListenerFailures()}; to be closed by the thread that opened it. */
+    public interface ListenerFailureHold extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    private static final class Hold implements ListenerFailureHold {
+        private int       depth;
+        private Throwable failure;
+
+        private void add(Throwable thrown) {
+            if (failure == null) {
+                failure = thrown;
+            } else if (failure != thrown) {
+                failure.addSuppressed(thrown);
+            }
+        }
+
+        @Override
+        public void close() {
+            if (--depth > 0 || failure == null) {
+                return;
+            }
+            var thrown = failure;
+            failure = null;
+            if (thrown instanceof Error error) {
+                throw error;
+            }
+            throw (RuntimeException) thrown;
         }
     }
 

@@ -92,6 +92,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     private final FrustumGeometry<Key, ID, Content>      callback;
     private final FrustumCullProvider<Key, ID, Content>  cullProvider;
     private final DSOCConfiguration                      config;
+    private final int                                    bufferWidth;
+    private final int                                    bufferHeight;
 
     private final FrameManager                              frameManager;
     private final VisibilityStateManager<ID>                visibilityManager;
@@ -177,6 +179,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         this.callback = callback;
         this.cullProvider = cullProvider;
         this.config = config;
+        this.bufferWidth = bufferWidth;
+        this.bufferHeight = bufferHeight;
         if (config.isEnabled()) {
             this.frameManager = new FrameManager(clock);
             this.visibilityManager = new VisibilityStateManager<>(config);
@@ -192,6 +196,21 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             this.visibilityManager = null;
             this.occlusionCuller = null;
         }
+    }
+
+    /** The configuration this controller was built with. */
+    public DSOCConfiguration getConfig() {
+        return config;
+    }
+
+    /** The Z-buffer width this controller was asked for. */
+    public int getBufferWidth() {
+        return bufferWidth;
+    }
+
+    /** The Z-buffer height this controller was asked for. */
+    public int getBufferHeight() {
+        return bufferHeight;
     }
 
     /** Whether DSOC is enabled by configuration and has not been auto-disabled. */

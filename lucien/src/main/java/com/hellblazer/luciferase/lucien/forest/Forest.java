@@ -29,6 +29,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import java.util.function.Consumer;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -68,6 +69,74 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * between addTree/removeTree's two non-atomic mutation steps (Luciferase-7wzml.99).
      */
     private final ConcurrentHashMap<String, TreeNode<Key, ID, Content>> treeMap;
+
+    /** Told when the forest itself moves an entity to another of its trees. */
+    private final List<EntityMoveListener<ID>> entityMoveListeners =
+    new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final List<Consumer<String>>       treeRemovalListeners =
+    new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** Hears of an entity the forest has moved from one of its trees to another, by a split or a merge. */
+    @FunctionalInterface
+    interface EntityMoveListener<ID> {
+        void moved(ID entityId, String fromTreeId, String toTreeId);
+    }
+
+    void addEntityMoveListener(EntityMoveListener<ID> listener) {
+        entityMoveListeners.add(listener);
+    }
+
+    void entityMoved(ID entityId, String fromTreeId, String toTreeId) {
+        entityMoveListeners.forEach(listener -> listener.moved(entityId, fromTreeId, toTreeId));
+    }
+
+    /** Hear of each tree removed from the forest, with whatever it still held. */
+    void addTreeRemovalListener(Consumer<String> listener) {
+        treeRemovalListeners.add(listener);
+    }
+
+    /**
+     * The tree that takes an entity at {@code position} which is meant for {@code treeId}: that tree, unless it has been
+     * split. A split tree holds no entities, so below it the child whose bounds contain the position takes it, and
+     * failing that the nearest child.
+     */
+    String leafFor(String treeId, Point3f position) {
+        var tree = treeMap.get(treeId);
+        while (tree != null && tree.isSubdivided()) {
+            TreeNode<Key, ID, Content> best = null;
+            var nearest = Float.MAX_VALUE;
+            for (var childId : tree.getChildTreeIds()) {
+                var child = treeMap.get(childId);
+                if (child == null) {
+                    continue;
+                }
+                var bounds = child.getTreeBounds();
+                if (bounds != null && bounds.containsPoint(position.x, position.y, position.z)) {
+                    best = child;
+                    break;
+                }
+                var box = bounds != null ? bounds.toAABB() : child.getGlobalBounds();
+                var distance = box == null ? Float.MAX_VALUE : distanceSquared(box, position);
+                if (best == null || distance < nearest) {
+                    best = child;
+                    nearest = distance;
+                }
+            }
+            if (best == null) {
+                break; // being split: the children are not linked yet
+            }
+            tree = best;
+        }
+        return tree == null ? treeId : tree.getTreeId();
+    }
+
+    /** Zero for a point the bounds contain. */
+    static float distanceSquared(EntityBounds bounds, Point3f point) {
+        var x = Math.max(0, Math.max(bounds.getMinX() - point.x, point.x - bounds.getMaxX()));
+        var y = Math.max(0, Math.max(bounds.getMinY() - point.y, point.y - bounds.getMaxY()));
+        var z = Math.max(0, Math.max(bounds.getMinZ() - point.z, point.z - bounds.getMaxZ()));
+        return x * x + y * y + z * z;
+    }
     
     /** Tree ID generator */
     private final AtomicInteger treeIdGenerator;
@@ -227,6 +296,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
             }
             
             updateTotalEntityCount();
+            treeRemovalListeners.forEach(listener -> listener.accept(treeId));
             log.info("Removed tree {} from forest", treeId);
             return true;
         }

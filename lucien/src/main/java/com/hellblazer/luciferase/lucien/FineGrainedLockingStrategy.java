@@ -58,6 +58,11 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
     private final ThreadLocal<java.util.Set<Long>>               heldLocks = ThreadLocal.withInitial(
     java.util.HashSet::new);
 
+    /** The configuration this strategy was built with. */
+    LockingConfig getConfig() {
+        return config;
+    }
+
     public FineGrainedLockingStrategy(AbstractSpatialIndex<?, ID, Content> spatialIndex,
                                       LockingConfig config) {
         this(spatialIndex, config, Clock.system());
@@ -476,12 +481,21 @@ public class FineGrainedLockingStrategy<ID extends EntityID, Content> {
     /**
      * Locking configuration and policies
      */
-    public static class LockingConfig {
+    public static class LockingConfig implements Cloneable {
         private long        lockTimeoutMs           = 5000;
         private int         maxRetries              = 3;
         private boolean     useOptimisticReads      = true;
         private boolean     enableDeadlockDetection = true;
         private LockingMode mode                    = LockingMode.ADAPTIVE;
+
+        /** A configuration with these settings, changed independently of this one. */
+        public LockingConfig copy() {
+            try {
+                return (LockingConfig) clone();
+            } catch (CloneNotSupportedException e) {
+                throw new AssertionError(e);
+            }
+        }
 
         // Getters
         public long getLockTimeoutMs() {

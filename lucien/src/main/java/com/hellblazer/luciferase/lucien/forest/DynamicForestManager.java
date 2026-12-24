@@ -455,10 +455,29 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      *
      * @param treeType the type of tree to add
      * @param name     optional name for the tree
-     * @param bounds   optional initial bounds
+     * @param bounds   optional initial bounds, which the tree is added with as its {@link CubicBounds}
      * @return the ID of the newly added tree
+     * @throws IllegalArgumentException if the forest is an {@link AdaptiveForest} with the TETRAHEDRAL strategy and the
+     *                                  bounds are not a Tetree grid cell; the tree is not added
      */
     public String addTree(TreeMetadata.TreeType treeType, String name, EntityBounds bounds) {
+        return addTree(treeType, name, bounds, bounds == null ? null : new CubicBounds(bounds));
+    }
+
+    /**
+     * The bounds to add a piece of a split tree with: its box, or none if the forest could not make tetrahedra of that
+     * box and so would refuse the tree. The box an entity reaches need not be a Tetree grid cell.
+     */
+    private CubicBounds pieceBounds(String name, EntityBounds bounds) {
+        if (bounds == null) {
+            return null;
+        }
+        var cubic = new CubicBounds(bounds);
+        return forest instanceof AdaptiveForest<?, ?, ?> adaptive && adaptive.tetSplitRefusal(name, cubic) != null ? null
+                                                                                                             : cubic;
+    }
+
+    private String addTree(TreeMetadata.TreeType treeType, String name, EntityBounds bounds, CubicBounds treeBounds) {
         var tree = createTree(treeType);
         
         var metadata = TreeMetadata.builder()
@@ -466,7 +485,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             .treeType(treeType)
             .clock(clock)
             .property("dynamic", true)
-            .property("initialBounds", bounds)
+            .property("initialBounds", treeBounds)
             .build();
         
         var treeId = forest.addTree(tree, metadata);
@@ -651,7 +670,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                     treeType = ((TreeMetadata) metadata).getTreeType();
                 }
                 
-                var newTreeId = addTree(treeType, split.getName(), split.getBounds());
+                var newTreeId = addTree(treeType, split.getName(), split.getBounds(),
+                                        pieceBounds(split.getName(), split.getBounds()));
                 newTreeIds.add(newTreeId);
                 
                 // Set up neighbor relationships
