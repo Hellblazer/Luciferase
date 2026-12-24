@@ -3054,14 +3054,6 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * Hook for subclasses to handle entity spanning. RDR-008 P6: the surrounding spanning-dispatch logic
-     * (insertWithAdaptiveSpanning/AdvancedSpanning/BalancedSpanning/MemoryEfficientSpanning/PerformanceOptimizedSpanning)
-     * moved into {@code EntityLifecycleManager}; this protected method is kept as the subclass extension point —
-     * all five concrete spatial indices (Octree, Tetree, Prism, PyramidIndex, SFCArrayIndex) override it. The default
-     * implementation falls back to a single-node insertion via the entity manager's current position; the feature
-     * object reaches it through {@code EntityLifecycleGeometryImpl.insertWithSpanning} → virtual dispatch.
-     */
-    /**
      * Whether a box that reaches past the domain has more than {@link Constants#MAX_SPANNING_CELLS} cells of it to span
      * at {@code level}, with {@code cellsPerCube} cells to the cube. A box wholly inside the domain is not limited.
      */
@@ -3080,8 +3072,9 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * File a box that {@link #exceedsSpanningCap} refuses to span in the node of the entity's position alone, unless it
-     * is in a node already, as PyramidIndex does with a box past its cap.
+     * File a box that {@link #exceedsSpanningCap} refuses to span in the node of the entity's position alone, as
+     * PyramidIndex does with a box past its cap. One already in a node is left there; the insert or update that asked
+     * then adds the cell of its position.
      */
     protected void insertUnspanned(ID entityId, EntityBounds bounds, byte level) {
         log.warn("Entity {} is not spanned: its box {} to {} reaches past the domain and has more than {} cells of it "
@@ -3092,6 +3085,14 @@ implements SpatialIndex<Key, ID, Content>,
         }
     }
 
+    /**
+     * Hook for subclasses to handle entity spanning. RDR-008 P6: the surrounding spanning-dispatch logic
+     * (insertWithAdaptiveSpanning/AdvancedSpanning/BalancedSpanning/MemoryEfficientSpanning/PerformanceOptimizedSpanning)
+     * moved into {@code EntityLifecycleManager}; this protected method is kept as the subclass extension point —
+     * all five concrete spatial indices (Octree, Tetree, Prism, PyramidIndex, SFCArrayIndex) override it. The default
+     * implementation falls back to a single-node insertion via the entity manager's current position; the feature
+     * object reaches it through {@code EntityLifecycleGeometryImpl.insertWithSpanning} → virtual dispatch.
+     */
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
         // Default: single node insertion. Subclasses can override for spanning
         var position = entityManager.getEntityPosition(entityId);

@@ -165,10 +165,12 @@ Factory methods: `adaptive()`, `memoryOptimized()`, `performanceOptimized()`, `w
 ### Positions and the edges of the domain
 
 The domain is `[0, 2^21)` on each axis for `Octree`, `SFCArrayIndex` and `Tetree`, and `[0, worldSize)` for `Prism`.
-The position given to `insert`, `insertBatch` or `updateEntity` must be inside it. One that is not throws
-`IllegalArgumentException` before anything is written: an insert leaves no record, an update leaves the entity where it
-was, and `insertBatch` stores nothing. `PyramidIndex` refuses no position; it files one outside the domain under a
-single reserved cell.
+The position given to `insert`, `insertBatch`, `updateEntity` or `buildTreeStackBased` must be inside it. One that is
+not, NaN and the infinities included, throws `IllegalArgumentException` before anything is written: an insert leaves no
+record, an update leaves the entity where it was, and `insertBatch` and `buildTreeStackBased` change nothing.
+`ParallelBulkOperations.insertBatchParallel` reports every input of such a batch as failed and stores none; `Tetree`'s
+`insertBatchParallel` throws and stores none. `PyramidIndex` refuses no position: it files one outside the domain under
+a single reserved cell.
 
 Bounds may reach past either edge, or lie wholly outside the domain:
 
@@ -192,11 +194,22 @@ its box).
 `updateEntity` translates the bounds with the position and files the entity again under the spanning policy, at the
 level given, as `insert` would.
 
+An entity with bounds is also stored in the cell of its position where the cells chosen by its box do not include it
+(a box that does not hold the position, the centre-only filing above, a box over the cap below), so `lookup` at its
+position finds it. It then counts that cell in `getEntitySpanCount`.
+
 At level 0 a `Tetree` has one cell, the type 0 root tetrahedron.
 
-A box that reaches past the domain and has more than `Constants.MAX_SPANNING_CELLS` (1,000,000, the limit
-`PyramidIndex` puts on its own spanning) cells of it at the level asked for is not spanned: the entity is filed in one
-node, and a warning is logged. A box wholly inside the domain has no such limit.
+In `Octree`, `SFCArrayIndex` and `Tetree`, a box that reaches past the domain and has more than
+`Constants.MAX_SPANNING_CELLS` (1,000,000) cells of it at the level asked for is not spanned: the entity is filed at its
+position (and at its box's centre where the memory-efficient path filed it there), and a warning is logged. `Tetree`
+counts six tetrahedra to a cube. A box wholly inside the domain has no such limit in these three. `PyramidIndex` applies
+its own limit of the same size to every box, and counts cubes.
+
+The queries that read an entity's bounds still find one over the cap away from its cell: `entitiesInRegion`, collision
+and ray queries, and `frustumCullVisible(frustum, cameraPosition)`. Two do not. `bounding(volume)` answers with cells,
+and returns those that meet the volume; `frustumCullVisible(frustum)` tests each entity's position and not its box. Both
+do that for every entity held in one node.
 
 A position written through `getEntityManager()` (`updateEntityPosition`, `createOrUpdateEntity`) is refused like one
 given to `insert`.
@@ -204,11 +217,20 @@ given to `insert`.
 #### Forest moves and the level an entity is filed at
 
 `lookup` descends from the root through split nodes, so an entity filed below the first unsplit node is not found by a
-lookup at a coarser level. `ForestEntityManager.updatePosition` therefore files the entity no deeper than the tree is
-split around the new position. The copies a split, merge or removal makes, and `ForestLoadBalancer`'s migration, do
-the same for an entity its source reaches from its root; one the source did not reach (inserted at a fixed level with
-nothing split above it) keeps its level. A spanning entity spans the cells of the level it ends at, which is one node
-where the tree is not split.
+lookup at a coarser level. `ForestEntityManager.updatePosition` therefore files the entity as `insertFromRoot` does: an
+entity of one node goes down through every split node around the new position, whatever level it was held at before,
+into the cell a node subdivision picks. The copies a split, merge or removal makes, and `ForestLoadBalancer`'s
+migration, do the same for an entity its source reaches from its root; one the source did not reach (inserted at a fixed
+level with nothing split above it) keeps its level.
+
+A spanning entity spans the cells of the level the forest first saw it spanning at, or of the level the tree is split to
+around its position where that is coarser; in a tree not split at all it is held in the root node. The forest keeps the
+level, and a later move, split or merge that finds the tree split deeper spans it again. A subdivision of nodes inside
+one index does not: the entity stays where it is held, which lookups still reach. `ForestLoadBalancer` keeps its own
+record of these levels, apart from the forest's. Bounds are needed for any of this.
+
+Where the walk from the root and the key of a position name different cells (a point on a face two tetrahedra share),
+`lookup` returns the entities at exactly that position from the nodes on the walk as well.
 
 ```java
 int span = index.getEntitySpanCount(buildingId);

@@ -665,7 +665,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         updateEntity(entityId, newPosition, level, true, false);
     }
 
-    /** Update, filing the entity no deeper than the tree is split around its new position. */
+    /** Update, filing the entity in the cell the walk from the root leads to at its new position. */
     public void updateEntityFromRoot(ID entityId, Point3f newPosition, byte deepest) {
         updateEntity(entityId, newPosition, deepest, true, true);
     }

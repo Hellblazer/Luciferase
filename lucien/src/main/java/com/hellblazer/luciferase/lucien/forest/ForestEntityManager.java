@@ -482,10 +482,12 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     }
     
     /**
-     * Update an entity's position, potentially migrating it to a different tree. Either way the entity is filed no
-     * deeper than the coarsest level it was held at, and no deeper than the tree it ends in is split around the new
-     * position, so that a lookup from the root finds it. A spanning entity spans the cells of that level, and becomes
-     * an entity of one node where the tree is not split there. A migration puts the entity into the
+     * Update an entity's position, potentially migrating it to a different tree. Either way the entity is filed where
+     * an insert from the root leads, so that a lookup from the root finds it: an entity of one node goes down through
+     * every split node, whatever level it was held at before. A spanning entity spans the cells of the level the forest
+     * first saw it spanning at, or of the level the tree is split to around the new position where that is coarser; in a
+     * tree not split at all it is held in the root node. A later move, split or merge that finds the tree split deeper
+     * spans it again. A migration puts the entity into the
      * new tree before it takes it out of the old one, so a tree that does not take it leaves it where it was, and the
      * method throws. It takes the collision shape along and moves shape and bounds by as much as the position, as an
      * update within a tree does. When a change listener of either index fails, the index finishes its write: the method
@@ -792,6 +794,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     .filter(entityId -> !index.containsEntity(entityId))
                     .forEach(entityId -> forest.entityReleased(tree.getTreeId(), entityId));
                 forget(tree.getTreeId());
+                held.stream().filter(entityId -> !index.containsEntity(entityId)).forEach(forest::forgetSpan);
                 emptied.add(tree.getTreeId());
             }
         } finally {

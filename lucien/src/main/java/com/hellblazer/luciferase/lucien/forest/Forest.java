@@ -101,10 +101,10 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
     /**
      * Copy an entity into a tree as it is held in {@code source}: content, position, bounds, level and collision shape.
-     * An entity the source reaches from its root is filed so that the root of the target reaches it too: no deeper than
-     * the target is split, when it spans. One the source holds below an unsplit or missing node was not reached there,
-     * and is copied at the level it is held. The source keeps it, so that a split or a merge that fails has lost
-     * nothing.
+     * An entity the source reaches from its root is filed so that the root of the target reaches it too, as
+     * {@link AbstractSpatialIndex#insertFromRoot} files it. One the source holds below an unsplit or missing node was not
+     * reached there, and is copied at the level it is held. The source keeps it, so that a split or a merge that fails
+     * has lost nothing.
      */
     void copyEntity(AbstractSpatialIndex<Key, ID, Content> source, ID entityId, Point3f position,
                             TreeNode<Key, ID, Content> target) {
