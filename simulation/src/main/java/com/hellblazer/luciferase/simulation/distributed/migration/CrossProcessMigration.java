@@ -58,8 +58,9 @@ import java.util.function.LongSupplier;
  * Each store operation (the remove, the add, the restore and the checks that follow a throw) runs under the mutation
  * lock of the source and destination bubbles, in ascending bubble-id order, the lock a grid migration, a split or a
  * merge of the same entity takes ({@link MutationLocks}); so one of them and a commit of this class cannot both take
- * the entity on. Only bubbles in this process have such a lock. The per-entity migration lock is only ever tried
- * ({@code tryLock}), never waited for, so it cannot take part in a lock cycle with the bubble locks.
+ * the entity on. Only bubbles in this process have such a lock. A migration waits a bounded time for its per-entity lock
+ * ({@code maxLockRetries} x {@code lockRetryIntervalNs}), holding no bubble lock while it waits; {@code tryHold} only
+ * tries it.
  * <p>
  * Protocol flow:
  * <pre>
