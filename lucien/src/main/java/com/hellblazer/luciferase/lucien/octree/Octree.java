@@ -547,6 +547,11 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
         // Find all nodes that the entity's bounds intersect
         var intersectingNodes = findIntersectingNodes(bounds, level);
+        if (intersectingNodes.isEmpty()) {
+            // A box with no cell at all, one wholly below zero: the entity is filed where its position is
+            super.insertWithSpanning(entityId, bounds, level);
+            return;
+        }
 
         // Add entity to all intersecting nodes
         for (var mortonCode : intersectingNodes) {
@@ -695,9 +700,10 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         var cellSize = Constants.lengthAtLevel(level);
 
         // Calculate the range of grid cells that might intersect
-        var minX = (int) Math.floor(bounds.getMinX() / cellSize);
-        var minY = (int) Math.floor(bounds.getMinY() / cellSize);
-        var minZ = (int) Math.floor(bounds.getMinZ() / cellSize);
+        // There are no cells below zero: a box that reaches there is filed in the cells of it that exist
+        var minX = Math.max(0, (int) Math.floor(bounds.getMinX() / cellSize));
+        var minY = Math.max(0, (int) Math.floor(bounds.getMinY() / cellSize));
+        var minZ = Math.max(0, (int) Math.floor(bounds.getMinZ() / cellSize));
 
         var maxX = (int) Math.floor(bounds.getMaxX() / cellSize);
         var maxY = (int) Math.floor(bounds.getMaxY() / cellSize);

@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Spatial;
+import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -90,9 +91,104 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         entityMoveListeners.forEach(listener -> listener.moved(entityId, fromTreeId, toTreeId));
     }
 
-    /** Hear of each tree removed from the forest, with whatever it still held. */
+    /** Hear of each tree removed from the forest, with whatever it still held, and of each tree emptied. */
     void addTreeRemovalListener(Consumer<String> listener) {
         treeRemovalListeners.add(listener);
+    }
+
+    /**
+     * Copy an entity into a tree as it is held in {@code source}: content, position, bounds, level and collision shape.
+     * The source keeps it, so that a split or a merge that fails has lost nothing.
+     */
+    void copyEntity(AbstractSpatialIndex<Key, ID, Content> source, ID entityId, Point3f position,
+                            TreeNode<Key, ID, Content> target) {
+        var index = target.getSpatialIndex();
+        var content = source.getEntity(entityId);
+        var bounds = source.getEntityBounds(entityId);
+        // The coarsest level it is stored at, or the root for an entity in no node
+        var stored = source.getEntityLocations(entityId).stream().mapToInt(key -> key.getLevel()).min().orElse(0);
+        var level = (byte) Math.min(stored, index.getMaxDepth());
+
+        if (source.getEntitySpanCount(entityId) > 1) {
+            index.insert(entityId, position, level, content, bounds);
+        } else {
+            // One node in the source, so one node here: bounds given to insert could spread it over several
+            index.insert(entityId, position, level, content);
+            if (bounds != null) {
+                index.getEntityManager().setEntityBounds(entityId, bounds);
+            }
+        }
+        var shape = source.getCollisionShape(entityId);
+        if (shape != null) {
+            index.setCollisionShape(entityId, shape);
+            // Setting a shape gives the entity the shape's box, and the source may have been given other bounds since
+            if (bounds != null) {
+                index.getEntityManager().setEntityBounds(entityId, bounds);
+            }
+        }
+
+        // Forest queries choose trees by their bounds, so these have to reach what the tree holds
+        if (bounds != null) {
+            target.expandGlobalBounds(bounds);
+        } else if (target.getGlobalBounds() == null || distanceSquared(target.getGlobalBounds(), position) > 0) {
+            target.expandGlobalBounds(new EntityBounds(position, position));
+        }
+        entityCopied(target.getTreeId(), entityId, position);
+    }
+
+    /**
+     * Take out of its old tree an entity that has been copied into another. The copy stands whatever happens here: by
+     * now it may be the only one, so a failure is logged and not passed on to undo the split or the merge.
+     */
+    void release(TreeNode<Key, ID, Content> from, ID entityId, String toTreeId) {
+        try {
+            entityMoved(entityId, from.getTreeId(), toTreeId);
+        } catch (Throwable e) {
+            moveLog().error("Entity {} is now in tree {}, but a listener to the move failed", entityId, toTreeId, e);
+        }
+        try {
+            from.getSpatialIndex().removeEntity(entityId);
+        } catch (Throwable e) {
+            moveLog().error("Entity {} is now in tree {}, but removing it from tree {} failed", entityId, toTreeId,
+                      from.getTreeId(), e);
+        }
+        entityReleased(from.getTreeId(), entityId);
+    }
+
+    /**
+     * A tree of the forest has been emptied: every entity manager of the forest forgets what it no longer holds. Not to
+     * be called while a manager's lock is held, since each listener takes its own.
+     */
+    void treeEmptied(String treeId) {
+        treeRemovalListeners.forEach(listener -> listener.accept(treeId));
+    }
+
+    /**
+     * Take out whatever an insert that threw had written. The caller holds the index's listener failures around the
+     * insert, so one that threw did not finish its write, however much of it is filed: a spanning write can fail once
+     * the entity is in some of its nodes.
+     */
+    static <K extends SpatialKey<K>, I extends EntityID, C> void takeBack(SpatialIndex<K, I, C> index, I entityId) {
+        if (index.containsEntity(entityId)) {
+            try {
+                index.removeEntity(entityId);
+            } catch (RuntimeException | Error e) {
+                log.warn("Entity {} could not be taken out of the tree that did not take it", entityId, e);
+            }
+        }
+    }
+
+    /** Where {@link #release} reports what it could not do. */
+    Logger moveLog() {
+        return log;
+    }
+
+    /** Told of each entity a move has put into a tree: {@link #copyEntity}, or an entity manager's migration. */
+    void entityCopied(String treeId, ID entityId, Point3f position) {
+    }
+
+    /** Told of each entity taken out of a tree: by {@link #release}, by taking a copy back, or by an entity manager. */
+    void entityReleased(String treeId, ID entityId) {
     }
 
     /**
@@ -277,12 +373,22 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
     
     /**
-     * Remove a tree from the forest.
+     * Remove a tree from the forest, with whatever it holds.
+     * <p>
+     * A tree that has been split is not removed while it has children: they would have no parent to merge back into.
+     * The call logs why and returns false. Removing a child is allowed; the set it belonged to is then incomplete, and
+     * an {@link AdaptiveForest} does not merge it back.
      *
      * @param treeId the ID of the tree to remove
-     * @return true if the tree was removed, false if not found
+     * @return true if the tree was removed, false if not found or if it is split
      */
     public boolean removeTree(String treeId) {
+        var current = treeMap.get(treeId);
+        if (current != null && current.isSubdivided()) {
+            log.warn("Tree {} is not removed: it is split, and its {} children belong to it", treeId,
+                     current.getChildTreeIds().size());
+            return false;
+        }
         var treeNode = treeMap.remove(treeId);
         if (treeNode != null) {
             // treeMap.remove is the single atomic retraction; no dual-structure step needed.
