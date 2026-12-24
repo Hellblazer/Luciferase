@@ -410,9 +410,10 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                     var position = new Point3f();
                     entityPositionProvider.accept(entityId, position);
 
-                    // Preserve the entity's refinement level across the migration (Luciferase-fhc9): re-insert
-                    // at the source level rather than a hardcoded 0, which would coarsen every migrated entity.
-                    var level = entityLevel(sourceTree, entityId);
+                    // Preserve the entity's refinement level across the migration (Luciferase-fhc9): a hardcoded 0
+                    // would coarsen every migrated entity. An entity the source reaches from its root goes no deeper
+                    // than the target is split, so that the target's root reaches it too
+                    var level = migrationLevel(sourceTree, entityId, position, targetTree);
                     // Carry the entity's bounds so a spanning entity stays spanning in the target (otherwise the
                     // 4-arg insert silently re-creates it as a point entity, shrinking its footprint).
                     var bounds = sourceTree.getEntityBounds(entityId);
@@ -482,6 +483,16 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
         if (bounds != null && target instanceof AbstractSpatialIndex<Key, ID, Content> index) {
             index.getEntityManager().setEntityBounds(entityId, bounds);
         }
+    }
+
+    /** {@link Forest#copyLevel} for trees that have a root to reach an entity from, else the level it is held at. */
+    private byte migrationLevel(SpatialIndex<Key, ID, Content> source, ID entityId, Point3f position,
+                                SpatialIndex<Key, ID, Content> target) {
+        if (source instanceof AbstractSpatialIndex<Key, ID, Content> from
+        && target instanceof AbstractSpatialIndex<Key, ID, Content> to) {
+            return Forest.copyLevel(from, entityId, position, to);
+        }
+        return entityLevel(source, entityId);
     }
 
     /**

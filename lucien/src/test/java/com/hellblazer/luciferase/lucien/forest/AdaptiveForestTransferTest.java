@@ -151,7 +151,12 @@ class AdaptiveForestTransferTest {
     void aMergeThatCannotCopyAnEntityKeepsBothTrees() {
         create(SubdivisionStrategy.OCTANT, 10_000, 100);
         var left = root("left", 0, 512);
-        var right = root("right", 512, 1024);
+        // A tree that holds what the merged index refuses
+        var right = add("right", 512, 1024, new Octree<LongEntityID, String>(idGenerator) {
+            @Override
+            protected void validateEntityPosition(Point3f position) {
+            }
+        });
         for (int i = 0; i < 4; i++) {
             direct(left, new Point3f(100 + i, 100, 100), null, false);
             direct(right, new Point3f(600 + i, 600, 600), null, false);

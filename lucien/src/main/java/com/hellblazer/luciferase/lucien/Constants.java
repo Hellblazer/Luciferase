@@ -126,6 +126,11 @@ public class Constants {
     }
 
     /**
+     * Most cells a box that reaches past the domain is spanned over: the limit PyramidIndex puts on its own spanning.
+     */
+    public static final int MAX_SPANNING_CELLS = 1_000_000;
+
+    /**
      * The position given if it has a cell, that is if it is in {@code [0, 2^21)} on each axis; otherwise the nearest
      * one that does. Unlike {@link #nearestInDomain} this answers the very object given for a position inside.
      */

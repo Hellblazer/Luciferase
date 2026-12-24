@@ -80,6 +80,8 @@ public interface EntityLifecycleGeometry<Key extends SpatialKey<Key>, ID extends
     void validateEntityPosition(Point3f position);
 
     /** The point with a cell nearest to the one given, and the very object given when that has a cell itself. */
+    byte levelFromRoot(Point3f position, byte deepest);
+
     Point3f nearestPositionWithCell(Point3f position);
 
     // ===== Subclass-overrideable subdivision / node-tracking hooks =====

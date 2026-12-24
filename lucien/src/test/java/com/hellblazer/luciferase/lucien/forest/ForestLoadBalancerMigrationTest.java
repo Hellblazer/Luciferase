@@ -78,6 +78,29 @@ class ForestLoadBalancerMigrationTest {
         }
     }
 
+    @Test
+    void anEntityTheSourceReachesFromItsRootIsReachedInTheTarget() {
+        var gen = new SequentialLongIDGenerator();
+        var source = new Octree<LongEntityID, String>(gen, 4, (byte) 21);
+        var target = new Octree<LongEntityID, String>(gen);
+        source.insert(new LongEntityID(0), new Point3f(100, 100, 100), (byte) 0, "e0");
+        for (int i = 1; i <= 12; i++) {
+            source.insert(new LongEntityID(i), new Point3f(100 + (1 << (8 + i)), 100, 100), (byte) 0, "e" + i);
+        }
+        var probe = new LongEntityID(0);
+        var at = new Point3f(100, 100, 100);
+        assertTrue(source.getEntityLocations(probe).iterator().next().getLevel() > 2, "fixture: the probe is deep");
+        var trees = new HashMap<Integer, SpatialIndex<MortonKey, LongEntityID, String>>();
+        trees.put(0, source);
+        trees.put(1, target);
+        var plan = new ForestLoadBalancer.MigrationPlan<>(0, 1, java.util.Set.of(probe), 0.5);
+
+        new ForestLoadBalancer<MortonKey, LongEntityID, String>().executeMigration(plan, trees,
+                                                                                  (id, pt) -> pt.set(at));
+
+        assertTrue(target.lookup(at, (byte) 0).contains(probe), "lookup from the root");
+    }
+
     /** An Octree that refuses inserts. */
     private static final class RefusingOctree extends Octree<LongEntityID, String> {
         private RefusingOctree() {

@@ -104,4 +104,46 @@ class SpanningHighEdgeTest {
         assertEquals(new Point3f(5, 5, Constants.MAX_COORD),
                      Constants.nearestPositionWithCell(new Point3f(5, 5, EDGE)), "the high edge alone");
     }
+
+    /** A flat box of {@code cells} by {@code cells} cells of level 21, reaching past the high edge of x. */
+    private static EntityBounds slabPastTheEdge(int cells) {
+        return new EntityBounds(new Point3f(EDGE - cells, 100, 100),
+                                new Point3f(EDGE + 10, 100 + cells - 0.5f, 100.5f));
+    }
+
+    /** Just past the cap; a cube holds six tetrahedra. */
+    private static int pastTheCap(DomainIndexKind kind) {
+        return kind == DomainIndexKind.TETREE ? 500 : 1001;
+    }
+
+    @ParameterizedTest
+    @EnumSource(names = { "OCTREE", "SFC", "TETREE" })
+    void aBoxPastTheEdgeWithMoreCellsThanTheCapIsFiledAtThePositionAlone(DomainIndexKind kind) {
+        var index = kind.create(EntitySpanningPolicy.withSpanning());
+        var position = new Point3f(EDGE - 5, 105, 100);
+
+        index.insert(ID, position, (byte) 21, "a", slabPastTheEdge(pastTheCap(kind)));
+
+        assertEquals(1, index.getEntitySpanCount(ID));
+        assertTrue(index.lookup(position, (byte) 21).contains(ID));
+    }
+
+    /** The memory-efficient strategy files the box's centre before it spans. */
+    @ParameterizedTest
+    @EnumSource(names = { "OCTREE", "SFC", "TETREE" })
+    void theCapAddsNoSecondNodeToAnEntityAlreadyFiled(DomainIndexKind kind) {
+        var index = kind.create(EntitySpanningPolicy.memoryOptimized());
+
+        index.insert(ID, new Point3f(EDGE - 5, 105, 100), (byte) 21, "a", slabPastTheEdge(pastTheCap(kind)));
+
+        assertEquals(1, index.getEntitySpanCount(ID));
+    }
+
+    @Test
+    void theCapIsOnBoxesThatReachPastTheDomainOnly() {
+        assertFalse(AbstractSpatialIndex.exceedsSpanningCap(cube(10, EDGE - 10), (byte) 21, 1), "inside");
+        assertTrue(AbstractSpatialIndex.exceedsSpanningCap(cube(10, EDGE + 10), (byte) 21, 1), "past the high edge");
+        assertTrue(AbstractSpatialIndex.exceedsSpanningCap(cube(-1e30f, 1e30f), (byte) 21, 6), "no overflow");
+        assertFalse(AbstractSpatialIndex.exceedsSpanningCap(cube(-1e30f, 1e30f), (byte) 2, 6), "few cells");
+    }
 }

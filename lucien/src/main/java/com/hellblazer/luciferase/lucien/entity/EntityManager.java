@@ -96,6 +96,18 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         this.entityDynamics = new ConcurrentHashMap<>();
     }
 
+    /** Refuses a position that the index this manager belongs to cannot hold; none for a manager on its own. */
+    private volatile Consumer<Point3f> positionValidator = position -> { };
+
+    /**
+     * Have the direct writes of a position ({@link #createOrUpdateEntity} and {@link #updateEntityPosition}) refuse,
+     * with what {@code validator} throws and before anything is written, a position the index cannot hold. A node
+     * subdivision reads the position of every entity of the node, and would fail on such a one.
+     */
+    public void setPositionValidator(Consumer<Point3f> validator) {
+        this.positionValidator = Objects.requireNonNull(validator, "validator cannot be null");
+    }
+
     // ===== Entity Creation and Storage =====
 
     /**
@@ -283,6 +295,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      */
     private Entity<Key, Content> writeEntity(ID entityId, Content content, Point3f position, EntityBounds bounds,
                                              boolean filed) {
+        if (!filed && position != null) {
+            positionValidator.accept(position);
+        }
         if (bounds != null) {
             anyBounds = true;
         }
@@ -576,6 +591,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         }
         // As in writeEntity: the record and the position change together, so that a direct write and an index move
         // cannot come between each other's two steps
+        if (away) {
+            positionValidator.accept(newPosition);
+        }
         synchronized (entity) {
             if (away) {
                 recordAway(entityId);

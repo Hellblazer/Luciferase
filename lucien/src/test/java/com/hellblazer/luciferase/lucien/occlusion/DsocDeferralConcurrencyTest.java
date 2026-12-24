@@ -336,7 +336,7 @@ class DsocDeferralConcurrencyTest {
         assertEquals(held, t.index.getEntityManager().getEntityPosition(t.e), kind + ": not moved by a refusal");
         assertEquals(1, t.controller.deferredMoveCount(), kind + ": still pending");
 
-        t.index.getEntityManager().updateEntityPosition(t.e, outside);
+        t.index.getEntityManager().updateEntityPosition(t.e, held);
         var result = ids(t.controller.frustumCullVisibleWithDSOC(t.scene.frustum, t.scene.eye));
         assertFalse(result.contains(t.e), kind + ": not tested at the stale destination");
         assertEquals(0, t.controller.deferredMoveCount(), kind + ": the stale pending move was dropped");

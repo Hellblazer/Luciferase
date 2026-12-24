@@ -159,4 +159,23 @@ class DomainEdgeInsertTest {
         assertEquals(new Point3f(EDGE, 5, 5), index.getEntityPosition(ID));
         assertEquals(1, index.getEntitySpanCount(ID));
     }
+
+    /** A position written straight to the entity manager is read by the next subdivision of its node. */
+    @ParameterizedTest
+    @EnumSource(names = { "OCTREE", "SFC", "TETREE", "PRISM" })
+    void aDirectWriteOutsideTheDomainIsRefused(DomainIndexKind kind) {
+        var index = kind.create(EntitySpanningPolicy.withSpanning());
+        var at = kind == DomainIndexKind.PRISM ? new Point3f(0.1f, 0.1f, 0.1f) : new Point3f(100, 100, 100);
+        index.insert(ID, at, (byte) 10, "a");
+        var manager = index.getEntityManager();
+
+        for (var bad : outside(kind)) {
+            assertThrows(IllegalArgumentException.class, () -> manager.updateEntityPosition(ID, bad), "" + bad);
+            assertThrows(IllegalArgumentException.class,
+                         () -> manager.createOrUpdateEntity(ID, "b", bad, null), "" + bad);
+        }
+
+        assertEquals(at, index.getEntityPosition(ID));
+        assertEquals("a", index.getEntity(ID));
+    }
 }

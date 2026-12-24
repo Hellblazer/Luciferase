@@ -108,7 +108,21 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
 
     /**
+     * The level to file a copy of an entity at in {@code target}. An entity that {@code source} reaches from its root is
+     * filed no deeper than {@code target} is split around it, so that the root of the target reaches it too. One that
+     * source holds below an unsplit or missing node was not reached there, and is copied at {@link #heldLevel}.
+     */
+    static <K extends SpatialKey<K>, I extends EntityID, C> byte copyLevel(AbstractSpatialIndex<K, I, C> source,
+                                                                          I entityId, Point3f position,
+                                                                          AbstractSpatialIndex<K, I, C> target) {
+        var stored = (byte) source.getEntityLocations(entityId).stream().mapToInt(key -> key.getLevel()).min().orElse(0);
+        var held = heldLevel(source, entityId, target);
+        return source.levelFromRoot(position, stored) < stored ? held : target.levelFromRoot(position, held);
+    }
+
+    /**
      * Copy an entity into a tree as it is held in {@code source}: content, position, bounds, level and collision shape.
+     * The level is {@link #copyLevel}: coarser than in the source where the target is not split as deep.
      * The source keeps it, so that a split or a merge that fails has lost nothing.
      */
     void copyEntity(AbstractSpatialIndex<Key, ID, Content> source, ID entityId, Point3f position,
@@ -116,7 +130,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         var index = target.getSpatialIndex();
         var content = source.getEntity(entityId);
         var bounds = source.getEntityBounds(entityId);
-        var level = heldLevel(source, entityId, index);
+        var level = copyLevel(source, entityId, position, index);
 
         if (source.getEntitySpanCount(entityId) > 1) {
             index.insert(entityId, position, level, content, bounds);

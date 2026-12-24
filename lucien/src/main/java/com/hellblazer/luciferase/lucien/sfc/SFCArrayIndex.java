@@ -518,6 +518,11 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
 
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
+        if (exceedsSpanningCap(bounds, level, 1)) {
+            insertUnspanned(entityId, bounds, level);
+            return;
+        }
+
         var intersectingNodes = findIntersectingNodesForEntity(bounds, level);
         if (intersectingNodes.isEmpty()) {
             // A box with no cell at all, one wholly below zero: the entity is filed where its position is

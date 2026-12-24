@@ -550,6 +550,11 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
+        if (exceedsSpanningCap(bounds, level, 1)) {
+            insertUnspanned(entityId, bounds, level);
+            return;
+        }
+
         // Find all nodes that the entity's bounds intersect
         var intersectingNodes = findIntersectingNodes(bounds, level);
         if (intersectingNodes.isEmpty()) {

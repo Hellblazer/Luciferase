@@ -660,7 +660,12 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * Increments {@link SpatialIndexCore#spatialVersion()} under the write lock.
      */
     public void updateEntity(ID entityId, Point3f newPosition, byte level) {
-        updateEntity(entityId, newPosition, level, true);
+        updateEntity(entityId, newPosition, level, true, false);
+    }
+
+    /** Update, filing the entity no deeper than the tree is split around its new position. */
+    public void updateEntityFromRoot(ID entityId, Point3f newPosition, byte deepest) {
+        updateEntity(entityId, newPosition, deepest, true, true);
     }
 
     /**
@@ -670,10 +675,10 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * deferral. Not deferrable again.
      */
     public void applyDeferredUpdate(ID entityId, Point3f newPosition, byte level) {
-        updateEntity(entityId, newPosition, level, false);
+        updateEntity(entityId, newPosition, level, false, false);
     }
 
-    private void updateEntity(ID entityId, Point3f newPosition, byte level, boolean fresh) {
+    private void updateEntity(ID entityId, Point3f newPosition, byte level, boolean fresh, boolean fromRoot) {
         core.lock().writeLock().lock();
         try {
             try (var held = core.entityManager().holdListenerFailures()) {
@@ -682,7 +687,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 // RDR-008 P1: DSOC may defer this move behind a still-valid temporal bounding volume. Read the
                 // controller via the host at each call so a concurrent enableDSOC publication is observed.
                 var dsoc = host.dsocController();
-                if (fresh && dsoc != null && dsoc.tryDeferUpdate(entityId, newPosition, level)) {
+                if (fresh && dsoc != null && dsoc.tryDeferUpdate(entityId, newPosition, fromRoot ? (byte) 0 : level)) {
                     return; // Skip normal update
                 }
 
@@ -738,8 +743,13 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 }
                 core.entityManager().clearEntityLocations(entityId);
 
-                // Re-insert at the new position, spanning as an insert does
-                place(entityId, key, newPosition, core.entityManager().getEntityBounds(entityId), level);
+                // Re-insert at the new position, spanning as an insert does. The level from the root is read here, with
+                // the entity out of the tree: taking it out may have removed the split nodes above it
+                var filed = fromRoot ? callback.levelFromRoot(newPosition, level) : level;
+                if (filed != level) {
+                    key = callback.calculateSpatialIndex(newPosition, filed);
+                }
+                place(entityId, key, newPosition, core.entityManager().getEntityBounds(entityId), filed);
 
                 core.spatialVersion().incrementAndGet();
 

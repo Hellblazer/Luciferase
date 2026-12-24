@@ -533,7 +533,8 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     /**
      * Batch insertion that computes the TM keys on the common pool first, which leaves them in the key cache for the
-     * insertion that follows. The entities are then stored as {@link #insertBatchWithPrecomputation} stores them.
+     * insertion that follows. The entities are then stored as {@link #insertBatchWithPrecomputation} stores them, so a
+     * refused entity can leave some of the others inserted.
      *
      * @param entities List of EntityData to insert
      * @return List of inserted entity IDs, in the order given
@@ -545,7 +546,7 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     /**
      * Advanced parallel batch insertion with configurable parallelism threshold. Only uses parallel processing for
-     * batches larger than the threshold to avoid overhead.
+     * batches larger than the threshold to avoid overhead. A refused entity can leave some of the others inserted.
      *
      * @param entities          List of EntityData to insert
      * @param parallelThreshold Minimum batch size to enable parallel processing
@@ -561,7 +562,7 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     /**
      * Insert the entities under one hold of the write lock, one by one in the order given, so that the index built is
-     * the one that {@link #insert} builds.
+     * the one that {@link #insert} builds. Not all-or-nothing: a refused entity leaves those before it inserted.
      *
      * @param entities List of EntityData containing ID, position, level, and content
      * @return List of inserted entity IDs, in the order given
@@ -585,7 +586,7 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     /**
      * Locality-aware batch insertion that groups nearby entities for better cache performance. This implementation
      * groups entities by spatial proximity and processes each group to maximize cache hits for parent chain
-     * computations.
+     * computations. A refused entity leaves those inserted before it, in the order of the groups, in the index.
      *
      * @param entities List of EntityData to insert
      * @return List of inserted entity IDs
@@ -1765,6 +1766,11 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
+        if (exceedsSpanningCap(bounds, level, 6)) {
+            insertUnspanned(entityId, bounds, level);
+            return;
+        }
+
         // Find all tetrahedra at the given level that intersect with the bounds
         Set<TetreeKey<? extends TetreeKey<?>>> intersectingTets = findIntersectingTetrahedra(bounds, level);
         if (intersectingTets.isEmpty()) {

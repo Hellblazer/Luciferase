@@ -194,6 +194,22 @@ level given, as `insert` would.
 
 At level 0 a `Tetree` has one cell, the type 0 root tetrahedron.
 
+A box that reaches past the domain and has more than `Constants.MAX_SPANNING_CELLS` (1,000,000, the limit
+`PyramidIndex` puts on its own spanning) cells of it at the level asked for is not spanned: the entity is filed in one
+node, and a warning is logged. A box wholly inside the domain has no such limit.
+
+A position written through `getEntityManager()` (`updateEntityPosition`, `createOrUpdateEntity`) is refused like one
+given to `insert`.
+
+#### Forest moves and the level an entity is filed at
+
+`lookup` descends from the root through split nodes, so an entity filed below the first unsplit node is not found by a
+lookup at a coarser level. `ForestEntityManager.updatePosition` therefore files the entity no deeper than the tree is
+split around the new position. The copies a split, merge or removal makes, and `ForestLoadBalancer`'s migration, do
+the same for an entity its source reaches from its root; one the source did not reach (inserted at a fixed level with
+nothing split above it) keeps its level. A spanning entity spans the cells of the level it ends at, which is one node
+where the tree is not split.
+
 ```java
 int span = index.getEntitySpanCount(buildingId);
 if (span > 10) {
