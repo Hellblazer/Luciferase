@@ -1,0 +1,333 @@
+/*
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.luciferase.simulation.consensus.ownership;
+
+import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
+
+import javax.vecmath.Point3d;
+import javax.vecmath.Vector3f;
+import java.util.*;
+
+/**
+ * As much of a node as the two decision functions need: the maps, the outbox, and a store that holds entities in the
+ * cells of bubbles. It asks {@link RunRule} what it runs and {@link SubmitRule} what it submits, and carries out the
+ * effects of the blocks it applies. It is not the node of phase 3: the test says which entity crosses or is removed.
+ */
+final class TestNode implements OwnershipLog.Subscriber {
+
+    /** An entity in this node's store. */
+    record Resident(TetreeKey<?> cell, EntityState state) {
+    }
+
+    final Digest              self;
+    final ScriptedLog.Port    log;
+    private final World       world;
+    final boolean             padding;
+    List<PlacementEntry>      seed;
+
+    OwnershipMaps                  maps     = new OwnershipMaps();
+    Outbox                         outbox;
+    final TreeMap<String, Resident> store   = new TreeMap<>();
+    final Set<String>              created  = new TreeSet<>();
+    final Set<String>              rejected = new TreeSet<>();
+    final List<String>             reports  = new ArrayList<>();
+    final Set<BatchId>             ended    = new LinkedHashSet<>();
+    final Map<String, UUID>        crossing = new TreeMap<>();
+    final List<String>             removing = new ArrayList<>();
+    final List<ApplyResult>        applied  = new ArrayList<>();
+    SubmitRule.Refusals            refusals = SubmitRule.Refusals.NONE;
+    Reassignment                   reassignment;
+    Reassignment.Progress          progress;
+    Set<Digest>                    view     = new TreeSet<>(OwnershipMap.NODE_ORDER);
+    ApplyFailure                   failure;
+    // What the world records about this node since it started, apart from anything the code under test keeps. The
+    // invariant checks read these, so that a wrong predicate in the code cannot also be the check's.
+    /** Runs this node has submitted a batch 0 for. */
+    final Set<Long>                openedRuns     = new TreeSet<>();
+    /** Whether it has applied a block holding the batch 0 of one of those runs (I6). */
+    boolean                        appliedOwnOpening;
+    /** Every batch it has submitted, and the ones among all batches that took effect in its maps. */
+    final List<Batch>              submitted      = new ArrayList<>();
+    final Set<BatchId>             appliedIds     = new HashSet<>();
+    /** Removals its behaviour asked for, with the version the entity had then. */
+    final Map<String, Long>        askedRemovals  = new TreeMap<>();
+    /** Ticks whose new batch left out, for size, a crossing that could have gone. */
+    int                            cuts;
+    /** Moves proposed for entities that were frozen for placement. */
+    int                            placementProposals;
+    /** The identifier this node takes if it has to open another run; drawn once, so that ticks draw nothing. */
+    private long                   nextRun;
+    boolean                        alive    = true;
+    boolean                        built;
+    int                            maxUndecided  = 16;
+    int                            maxBatchBytes = 256 * 1024;
+
+    TestNode(World world, Digest self, boolean padding) {
+        this.world = world;
+        this.self = self;
+        this.padding = padding;
+        this.log = world.log.port(self);
+        this.outbox = Outbox.start(world.freshRun());
+        this.nextRun = world.freshRun();
+        log.subscribe(this);
+    }
+
+    /** The process stops: everything in memory is gone. */
+    void crash() {
+        alive = false;
+        maps = new OwnershipMaps();
+        store.clear();
+        created.clear();
+        rejected.clear();
+        ended.clear();
+        crossing.clear();
+        removing.clear();
+        reassignment = null;
+        built = false;
+        refusals = SubmitRule.Refusals.NONE;
+        openedRuns.clear();
+        appliedOwnOpening = false;
+        submitted.clear();
+        appliedIds.clear();
+        askedRemovals.clear();
+    }
+
+    /** The process starts again with an empty map, at the start of the log. */
+    void restart() {
+        alive = true;
+        outbox = Outbox.start(world.freshRun());
+        seed = null;
+        log.restart(0);
+    }
+
+    /** The process starts again from a checkpoint taken at {@code height}. */
+    void restartFrom(byte[] checkpoint, long height) {
+        alive = true;
+        maps = OwnershipMaps.restore(checkpoint, height);
+        log.restart(height);
+        // The checkpoint stands for the blocks up to its height, this node's own batch 0 perhaps among them.
+        for (long h = 1; h <= height; h++) {
+            noteOwnOpening(world.log.block(h));
+        }
+        maps.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
+        build();
+    }
+
+    /** A new process that begins with another node's checkpoint, taken at {@code height}. */
+    void restartFromCheckpoint(byte[] checkpoint, long height) {
+        restart();
+        restartFrom(checkpoint, height);
+    }
+
+    static EntityState state(double x) {
+        return new EntityState(new Point3d(x, 0.5, 0.5), new Vector3f(1, 0, 0), EntityType.PREY, 0.1f, 1L, null, null,
+                               null);
+    }
+
+    void create(String entityId, TetreeKey<?> cell) {
+        create(entityId, cell, state(entityId.hashCode() & 0xff));
+    }
+
+    void create(String entityId, TetreeKey<?> cell, EntityState state) {
+        if (maps.ownership().creator(entityId).isPresent()) {
+            throw new IllegalStateException("the identifier is in the map: " + entityId);
+        }
+        created.add(entityId);
+        world.created(entityId, self);
+        store.put(entityId, new Resident(cell, state));
+    }
+
+    /** The node holds the entity in {@code cell} now: it walked there between two of the node's own bubbles. */
+    void hold(String entityId, TetreeKey<?> cell) {
+        store.put(entityId, new Resident(cell, store.get(entityId).state()));
+    }
+
+    /** The entity has left its cell for {@code bubble}; said again every tick until it is gone. */
+    void cross(String entityId, UUID bubble) {
+        crossing.put(entityId, bubble);
+    }
+
+    /** The entity leaves the world. One that never moved is deleted at once; a frozen one refuses. */
+    void remove(String entityId) {
+        if (maps.ownership().creator(entityId).isPresent()) {
+            if (running().contains(entityId)) {
+                askedRemovals.put(entityId, maps.ownership().version(entityId));
+            }
+            removing.add(entityId);
+        } else if (running().contains(entityId)) {
+            store.remove(entityId);
+            created.remove(entityId);
+        }
+    }
+
+    RunRule.NodeView nodeView() {
+        return new RunRule.NodeView(true, self, maps, outbox, rejected);
+    }
+
+    RunRule.Verdict verdict(String entityId) {
+        var resident = store.get(entityId);
+        return resident == null ? null : RunRule.mayRun(entityId, created.contains(entityId), resident.cell(),
+                                                        nodeView());
+    }
+
+    /** The entities this node runs now. */
+    Set<String> running() {
+        var running = new TreeSet<String>();
+        if (alive && failure == null) {
+            store.keySet().stream().filter(id -> verdict(id) == RunRule.Verdict.RUN).forEach(running::add);
+        }
+        return running;
+    }
+
+    /** One tick: build what the maps give the node, decide, submit. */
+    SubmitRule.Decision tick() {
+        if (!alive || failure != null) {
+            return null;
+        }
+        build();
+        var frozen = new ArrayList<SubmitRule.Frozen>();
+        var cells = new TreeMap<String, TetreeKey<?>>();
+        store.forEach((id, resident) -> {
+            cells.put(id, resident.cell());
+            if (verdict(id) == RunRule.Verdict.PLACED_ELSEWHERE) {
+                frozen.add(new SubmitRule.Frozen(id, resident.state()));
+            }
+        });
+        var crossings = new ArrayList<SubmitRule.Crossing>();
+        crossing.forEach((id, bubble) -> {
+            if (store.containsKey(id)) {
+                crossings.add(new SubmitRule.Crossing(id, bubble, store.get(id).state()));
+            }
+        });
+        Reassignment.Step step = null;
+        if (reassignment != null) {
+            step = reassignment.next(self, maps, outbox);
+            progress = step.progress();
+        }
+        var offered = crossings.stream()
+                               .filter(c -> verdict(c.entityId()) == RunRule.Verdict.RUN && maps.placement()
+                                                                                                .get(c.targetBubble())
+                                                                                                .map(e -> !e.node()
+                                                                                                           .equals(self))
+                                                                                                .orElse(false))
+                               .map(SubmitRule.Crossing::entityId)
+                               .toList();
+        var decision = SubmitRule.decide(new SubmitRule.Inputs(
+        nodeView(), created, cells, padding, seed == null ? List.of() : seed, nextRun, null, world.tick, crossings,
+        List.copyOf(removing), frozen, step == null ? List.of() : step.entries(),
+        step == null ? List.of() : step.moves(), Set.copyOf(ended), view, log.members(),
+        maxUndecided, maxBatchBytes));
+        outbox = decision.outbox();
+        if (outbox.run() == nextRun) {
+            nextRun = world.freshRun();
+        }
+        refusals = new SubmitRule.Refusals(refusals.fewerThanFour() + decision.refusals().fewerThanFour(),
+                                           refusals.targetAbsent() + decision.refusals().targetAbsent(),
+                                           refusals.targetPadding() + decision.refusals().targetPadding(),
+                                           refusals.atLimit() + decision.refusals().atLimit());
+        if (decision.newBatch() != null && decision.refusals().equals(SubmitRule.Refusals.NONE)
+            && !offered.isEmpty()) {
+            var taken = decision.newBatch().moves().stream().map(Move::entityId).toList();
+            if (offered.stream().anyMatch(id -> !taken.contains(id) && !removing.contains(id))) {
+                cuts++;
+            }
+        }
+        if (decision.newBatch() != null) {
+            var placed = frozen.stream().map(SubmitRule.Frozen::entityId).toList();
+            placementProposals += (int) decision.newBatch().moves().stream()
+                                                .filter(m -> m.source().equals(self) && placed.contains(m.entityId()))
+                                                .count();
+        }
+        removing.clear();
+        ended.clear();
+        if (step != null) {
+            reassignment = switch (step.progress()) {
+                case CONTINUE, WAITING -> step.reassignment().filled(decision.newBatch());
+                case DONE, LOST_NODE_RETURNED, ENTRY_SKIPPED -> null;
+            };
+        }
+        for (var batch : decision.submit()) {
+            if (batch.opens()) {
+                openedRuns.add(batch.id().run());
+            }
+            submitted.add(batch);
+            log.submit(batch).whenComplete((v, e) -> ended.add(batch.id()));
+        }
+        return decision;
+    }
+
+    /** A node that has applied its first batch builds the entities the ownership map gives it, from their snapshots. */
+    private void build() {
+        if (built || !outbox.firstBatchApplied(self, maps)) {
+            return;
+        }
+        built = true;
+        maps.ownership().entities().forEach((id, entry) -> {
+            if (entry.owner().equals(self)) {
+                maps.placement()
+                    .get(entry.bubble())
+                    .ifPresent(p -> store.putIfAbsent(id, new Resident(p.cell(), entry.state())));
+            }
+        });
+    }
+
+    @Override
+    public void decided(Batch batch, long height) {
+        var result = maps.apply(batch, height);
+        applied.add(result);
+        if (result.status() == ApplyResult.Status.APPLIED) {
+            appliedIds.add(batch.id());
+            if (batch.id().node().equals(self)) {
+                outbox = outbox.applied(batch.id());
+            }
+        }
+        noteOwnOpening(batch);
+        var written = new ArrayList<String>();
+        for (var moved : result.moved()) {
+            var id = moved.move().entityId();
+            written.add(id);
+            if (moved.now().owner().equals(self)) {
+                var cell = maps.placement().get(moved.now().bubble()).orElseThrow().cell();
+                store.put(id, new Resident(cell, moved.now().state()));
+                crossing.remove(id);
+            } else if (moved.move().source().equals(self)) {
+                store.remove(id);
+                crossing.remove(id);
+            }
+        }
+        for (var removed : result.removed()) {
+            written.add(removed.entityId());
+            if (removed.owner().equals(self)) {
+                store.remove(removed.entityId());
+            }
+        }
+        for (var id : written) {
+            if (RunRule.identifierRepeats(id, created.contains(id), self, maps)) {
+                rejected.add(id);
+                reports.add("duplicate " + id + " here and at " + maps.ownership().creator(id).orElseThrow());
+            }
+        }
+        result.duplicates().forEach(d -> reports.add("duplicate " + d.entityId() + " of " + d.claimant()));
+        result.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
+        build();
+    }
+
+    private void noteOwnOpening(Batch batch) {
+        if (batch.opens() && batch.id().node().equals(self) && openedRuns.contains(batch.id().run())) {
+            appliedOwnOpening = true;
+        }
+    }
+
+    @Override
+    public void failed(ApplyFailure cause) {
+        failure = cause;
+    }
+
+    @Override
+    public String toString() {
+        return world.name(self);
+    }
+}
