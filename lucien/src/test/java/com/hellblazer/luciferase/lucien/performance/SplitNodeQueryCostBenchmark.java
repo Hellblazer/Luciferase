@@ -35,18 +35,18 @@ import java.util.function.ToIntFunction;
  *
  * <pre>
  * git worktree add /tmp/before 8f3bbe179e62197dc7f6d0f55031507a4233e78a
- * cp lucien/src/test/java/com/hellblazer/luciferase/lucien/performance/SplitNodeQueryCostHarness.java \
+ * cp lucien/src/test/java/com/hellblazer/luciferase/lucien/performance/SplitNodeQueryCostBenchmark.java \
  *    /tmp/before/lucien/src/test/java/com/hellblazer/luciferase/lucien/performance/
  * cd /tmp/before
- * ./mvnw test -pl common,lucien -Pperformance -Dtest=SplitNodeQueryCostHarness \
+ * ./mvnw test -pl common,lucien -Pperformance -Dtest=SplitNodeQueryCostBenchmark \
  *        -Dsurefire.failIfNoSpecifiedTests=false
  * </pre>
  *
  * and the last command again in this tree. The rows start with {@code split-node-cost}; the lucien build sends test
- * output to {@code lucien/target/surefire-reports/*SplitNodeQueryCostHarness-output.txt}.
+ * output to {@code lucien/target/surefire-reports/*SplitNodeQueryCostBenchmark-output.txt}.
  */
 @Tag("performance")
-class SplitNodeQueryCostHarness {
+class SplitNodeQueryCostBenchmark {
 
     private static final byte LEVEL   = 14;
     private static final int  QUERIES = 200;

@@ -7,7 +7,7 @@
 Bulk operations insert many entities in one call. They are available on every `AbstractSpatialIndex` subclass (`Octree`,
 `Tetree`, `SFCArrayIndex`, `Prism`, `PyramidIndex`). This document lists the methods, the configuration object, and the
 presets as they are in the code at HEAD. It does not give timings: the performance tests that print them are
-`SpatialIndexCreationPerformanceTest` (bulk against incremental insertion) and `SplitNodeQueryCostHarness` (insert and
+`SpatialIndexCreationPerformanceTest` (bulk against incremental insertion) and `SplitNodeQueryCostBenchmark` (insert and
 query times on one index), under `mvn test -pl lucien -Pperformance`.
 
 ## Methods
