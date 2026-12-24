@@ -320,8 +320,11 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
                 // Create or update entity
                 core.entityManager().fileEntity(entityId, content, position, bounds);
-                if (entityId.equals(arriving)) {
-                    core.entityManager().setSpanLevel(entityId, arrivingLevel);
+                // An insert forgets the level an entity under this ID was spanned at before; one that arrives spanned
+                // brings its own
+                var arrived = entityId.equals(arriving);
+                core.entityManager().setSpanLevel(entityId, arrived ? arrivingLevel : (byte) -1);
+                if (arrived) {
                     arriving = null;
                 }
 

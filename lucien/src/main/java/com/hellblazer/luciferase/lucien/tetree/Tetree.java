@@ -1854,6 +1854,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             log.debug("  z range: {} to {}", minZ, maxZ);
         }
         
+        if (maxX < minX || maxY < minY || maxZ < minZ) {
+            return result;
+        }
+
         // Check each cube that might contain intersecting tetrahedra
         for (int i = minX; i <= maxX; i++) {
             for (int j = minY; j <= maxY; j++) {

@@ -21,9 +21,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -133,6 +135,119 @@ class SpanningCapTest {
         assertTrue(tree.lookup(AT, level).contains(id),
                    "lookup at its position, level " + level + ", held " + tree.getEntityLocations(id));
         assertTrue(tree.kNearestNeighbors(AT, 1, Float.MAX_VALUE).contains(id), "nearest neighbours");
+        assertFoundByTheOtherQueries(tree, kind, id);
+    }
+
+    /** The queries by box that the region, the plane and the lookup above leave out. */
+    private static void assertFoundByTheOtherQueries(AbstractSpatialIndex<?, LongEntityID, String> tree, Kind kind,
+                                                     LongEntityID id) {
+        var at = kind.inCorner();
+        var box = kind.box();
+        var crossing = Plane3D.parallelToYZ(at.x);
+        assertTrue(tree.findCollisions(OTHER).stream().anyMatch(pair -> pair.involves(id)), "findCollisions");
+        assertTrue(tree.findAllCollisions().stream().anyMatch(pair -> pair.involves(id) && pair.involves(OTHER)),
+                   "findAllCollisions");
+        assertTrue(tree.planeIntersectWithinDistance(crossing, 1)
+                       .stream()
+                       .anyMatch(met -> id.equals(met.entityId())), "planeIntersectWithinDistance");
+        assertTrue(tree.planeIntersectPositiveSide(Plane3D.parallelToYZ(box.getMinX() - 1_000))
+                       .stream()
+                       .anyMatch(met -> id.equals(met.entityId())), "planeIntersectPositiveSide");
+        assertTrue(tree.planeIntersectNegativeSide(Plane3D.parallelToYZ(box.getMaxX() + 1_000))
+                       .stream()
+                       .anyMatch(met -> id.equals(met.entityId())), "planeIntersectNegativeSide");
+        // Upwards from below the box, so that the box is nearer than the other entity inside it
+        var ray = new Ray3D(new Point3f(at.x, at.y, box.getMinZ() - 100), new Vector3f(0, 0, 1));
+        assertTrue(tree.rayIntersectAll(ray).stream().anyMatch(hit -> id.equals(hit.entityId())), "rayIntersectAll");
+        assertTrue(tree.rayIntersectFirst(ray).map(hit -> id.equals(hit.entityId())).orElse(false),
+                   "rayIntersectFirst");
+        assertTrue(tree.rayIntersectWithin(ray, 1_000).stream().anyMatch(hit -> id.equals(hit.entityId())),
+                   "rayIntersectWithin");
+        var camera = new Point3f(at.x, at.y, at.z + 500);
+        var frustum = Frustum3D.createOrthographic(camera, at, new Vector3f(0, 1, 0), at.x - 5, at.x + 5, at.y - 5,
+                                                   at.y + 5, 1, 1_000);
+        assertTrue(tree.frustumCullVisible(frustum, camera).stream().anyMatch(seen -> id.equals(seen.entityId())),
+                   "frustumCullVisible with a camera");
+        assertTrue(tree.frustumCullIntersecting(frustum, camera).stream().anyMatch(seen -> id.equals(seen.entityId())),
+                   "frustumCullIntersecting");
+    }
+
+    private static PyramidIndex<LongEntityID, String> pyramid() {
+        return new PyramidIndex<>(new SequentialLongIDGenerator(), 4, (byte) 21, EntitySpanningPolicy.withSpanning());
+    }
+
+    /** The count of cube cells of the whole domain at the finest level is 2^63, more than a long holds. */
+    @Test
+    void aPyramidCountsTheWholeDomainBeforeItEnumeratesACell() {
+        var index = pyramid();
+        var reads = new AtomicInteger();
+        var far = (float) Constants.MAX_COORD;
+        var box = new EntityBounds(new Point3f(0, 0, 0), new Point3f(far, far, far)) {
+            @Override
+            public float getMaxX() {
+                reads.incrementAndGet();
+                return super.getMaxX();
+            }
+        };
+
+        index.insert(ID, AT, (byte) 21, "a", box);
+
+        assertOneNode(index, ID);
+        // A descent reads the box once for every cell it visits
+        assertTrue(reads.get() < 100, () -> "cells were enumerated: the box was read " + reads.get() + " times");
+    }
+
+    /** A corner past 2^31 overflows an int counted in whole cells. */
+    @Test
+    void aPyramidBoxReachingPastTheIntRangeIsFoundByItsBox() {
+        var index = pyramid();
+        var box = new EntityBounds(new Point3f(AT.x - 500, AT.y - 500, AT.z - 500), new Point3f(3e9f, 3e9f, 3e9f));
+
+        index.insert(ID, AT, (byte) 11, "a", box);
+
+        assertOneNode(index, ID);
+        var at = new Point3f(2_000_000, 2_000_000, 2_000_000);
+        assertFoundAway(index, at);
+        assertTrue(index.planeIntersectAll(Plane3D.parallelToYZ(at.x))
+                        .stream()
+                        .anyMatch(met -> ID.equals(met.entityId())), "planeIntersectAll");
+    }
+
+    @Test
+    void aPyramidSpansABoxUnderTheCapThatReachesPastTheIntRange() {
+        var index = pyramid();
+        var box = new EntityBounds(new Point3f(AT.x - 500, AT.y - 500, AT.z - 500),
+                                   new Point3f(3e9f, AT.y + 500, AT.z + 500));
+
+        index.insert(ID, AT, (byte) 11, "a", box);
+
+        assertTrue(index.getEntitySpanCount(ID) > 1, "spanned over " + index.getEntitySpanCount(ID));
+        assertFoundAway(index, new Point3f(2_000_000, AT.y, AT.z));
+    }
+
+    /**
+     * By region and collision at a point of the box away from the entity's position. A spanned box of a pyramid index
+     * has no cells in the part of the cube its two roots leave out, so a plane there misses it, past the domain or not.
+     */
+    private static void assertFoundAway(AbstractSpatialIndex<?, LongEntityID, String> tree, Point3f at) {
+        var cube = new Spatial.Cube(at.x - 2, at.y - 2, at.z - 2, 5);
+        assertTrue(tree.entitiesInRegion(cube).contains(ID), "entitiesInRegion");
+        tree.insert(OTHER, at, (byte) 21, "other");
+        assertTrue(tree.findCollisionsInRegion(cube).stream().anyMatch(pair -> pair.involves(ID)),
+                   "findCollisionsInRegion");
+    }
+
+    /** No cell is met, so nothing is over the cap; the loops over the two other axes must not run for that. */
+    @ParameterizedTest
+    @EnumSource
+    void aBoxThatMeetsNoCellOfOneAxisIsFiledAtItsPosition(Kind kind) {
+        var index = kind.index();
+        var box = new EntityBounds(new Point3f(0, 0, 3e6f), new Point3f(Constants.MAX_COORD, Constants.MAX_COORD,
+                                                                         3e6f + 10));
+
+        index.insert(ID, AT, (byte) 21, "a", box);
+
+        assertOneNode(index, ID);
     }
 
     @ParameterizedTest
@@ -208,12 +323,12 @@ class SpanningCapTest {
     private static <K extends SpatialKey<K>> void unreachedCopy(Kind kind) {
         AbstractSpatialIndex<K, LongEntityID, String> source = kind.index();
         AbstractSpatialIndex<K, LongEntityID, String> target = kind.index();
-        source.insert(ID, AT, (byte) 8, "a", kind.box());
+        // Held coarser than it is recorded as spanned, which no walk from a root bounds
+        source.insertAsHeld(ID, AT, (byte) 8, LEVEL, "a", kind.box());
         assertFalse(source.isReachedFromRoot(ID), "fixture: nothing is split above it");
+        assertEquals(LEVEL, source.getEntityManager().getSpanLevel(ID), "fixture: recorded");
         var cells = source.getEntityLocations(ID);
         assertTrue(cells.size() > 1, "fixture: spanned");
-        // Held coarser than it is recorded as spanned, which no walk from a root bounds
-        source.getEntityManager().setSpanLevel(ID, LEVEL);
 
         balance(source, target);
 

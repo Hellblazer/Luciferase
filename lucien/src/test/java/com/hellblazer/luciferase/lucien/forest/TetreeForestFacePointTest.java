@@ -4,6 +4,7 @@ package com.hellblazer.luciferase.lucien.forest;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
+import com.hellblazer.luciferase.lucien.TreeLevels;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
@@ -289,7 +290,7 @@ class TetreeForestFacePointTest {
             for (int i = 0; i < COUNT; i++) {
                 var id = new LongEntityID(BOUNDED + i);
                 var p = points.get(i);
-                tree.insert(id, p, tree.levelFromRoot(p, (byte) 21), "b", boxed.around(p));
+                tree.insert(id, p, TreeLevels.levelFromRoot(tree, p, (byte) 21), "b", boxed.around(p));
                 assertReachedFromRoot(tree, id, p, missed);
             }
         }
@@ -323,7 +324,7 @@ class TetreeForestFacePointTest {
                 }
                 var across = p.x > 1 << 20 ? 5 : 2_000_000;
                 tree.insert(new LongEntityID(next), new Point3f(across, across, across), (byte) 0, "across");
-                var level = tree.levelFromRoot(p, (byte) 21);
+                var level = TreeLevels.levelFromRoot(tree, p, (byte) 21);
                 assertTrue(level >= 7, "fixture: split deep enough to be over the cap, not " + level);
                 var id = new LongEntityID(BOUNDED);
 
@@ -413,7 +414,7 @@ class TetreeForestFacePointTest {
                 var id = new LongEntityID(BOUNDED + i);
                 var p = from.get(i);
                 entities.insert(id, "b", p, boxed.around(p));
-                first.updateEntity(id, p, ((AbstractSpatialIndex<?, ?, ?>) first).levelFromRoot(p, (byte) 21));
+                first.updateEntity(id, p, TreeLevels.levelFromRoot((AbstractSpatialIndex<?, ?, ?>) first, p, (byte) 21));
             }
             migrating = true;
 

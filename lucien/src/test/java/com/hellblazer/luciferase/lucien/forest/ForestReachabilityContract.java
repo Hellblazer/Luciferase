@@ -5,6 +5,7 @@ import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
+import com.hellblazer.luciferase.lucien.TreeLevels;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
@@ -287,8 +288,8 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
         var tree = at(tree("only"));
         cluster(tree);
 
-        assertEquals(0, tree.levelFromRoot(new Point3f(-5, -5, -5), (byte) 10));
-        assertTrue(tree.levelFromRoot(new Point3f(100, 100, 100), (byte) 3) == 3, "stops at the depth asked for");
+        assertEquals(0, TreeLevels.levelFromRoot(tree, new Point3f(-5, -5, -5), (byte) 10));
+        assertTrue(TreeLevels.levelFromRoot(tree, new Point3f(100, 100, 100), (byte) 3) == 3, "stops at the depth asked for");
     }
 
     private static final LongEntityID WIDE = new LongEntityID(99);
@@ -420,7 +421,7 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
         }
         var across = at.x > 1 << 20 ? 5 : 2_000_000;
         tree.insert(new LongEntityID(next), new Point3f(across, across, across), (byte) 0, "across");
-        var depth = tree.levelFromRoot(at, (byte) 21);
+        var depth = TreeLevels.levelFromRoot(tree, at, (byte) 21);
         assertTrue(depth >= Math.min(9, tree.getMaxDepth()), "fixture: split deep, not " + depth);
     }
 
@@ -448,8 +449,8 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
         splitAround(tree, FAR);
         var position = new Point3f(101, 101, 101);
         var spannedAt = (byte) 11;
-        var walked = tree.levelFromRoot(position, spannedAt);
-        assertTrue(walked + 1 < tree.levelFromRoot(FAR, spannedAt), "fixture: split further at the far corner");
+        var walked = TreeLevels.levelFromRoot(tree, position, spannedAt);
+        assertTrue(walked + 1 < TreeLevels.levelFromRoot(tree, FAR, spannedAt), "fixture: split further at the far corner");
 
         tree.insertFromRoot(WIDE, position, spannedAt, "wide", wideBox());
 

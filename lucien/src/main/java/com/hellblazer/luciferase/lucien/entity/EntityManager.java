@@ -559,8 +559,8 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         return entity != null ? entity.getSpanLevel() : -1;
     }
 
-    /** Record the level the entity was spanned at; -1 for one that is not spanned. */
-    public void setSpanLevel(ID entityId, byte level) {
+    /** Record the level the entity was spanned at; -1 for one the spanning policy did not take up. */
+    void setSpanLevel(ID entityId, byte level) {
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.setSpanLevel(level);

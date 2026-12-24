@@ -734,6 +734,10 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         var maxY = Constants.lastCell(bounds.getMaxY(), cellSize);
         var maxZ = Constants.lastCell(bounds.getMaxZ(), cellSize);
 
+        if (maxX < minX || maxY < minY || maxZ < minZ) {
+            return result;
+        }
+
         // Check each potential cell
         for (var x = minX; x <= maxX; x++) {
             for (var y = minY; y <= maxY; y++) {

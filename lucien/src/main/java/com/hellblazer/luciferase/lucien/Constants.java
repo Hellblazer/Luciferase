@@ -130,7 +130,9 @@ public class Constants {
      * before it enumerates any, whether the box lies inside the domain or reaches past it. A box with more than this at
      * the level to be used is not spanned: it is held in one node and found by the queries that go by boxes. A split
      * does not span an entity into children at a level where its box has more than this; it stays in the nodes it is
-     * in. A {@code Tetree} counts six cells to a cube.
+     * in. A {@code Tetree} counts six cells to a cube. {@code PyramidIndex} counts cubes and has several elements to
+     * one: a box with this many cubes or fewer but more elements is refused only once about this many elements have been
+     * enumerated.
      */
     public static final int MAX_SPANNING_CELLS = 1_000_000;
 

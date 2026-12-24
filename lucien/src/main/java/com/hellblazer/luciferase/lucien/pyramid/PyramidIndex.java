@@ -407,28 +407,18 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
             return;
         }
         int cellSize = Constants.lengthAtLevel(level);
-        int max = Constants.MAX_COORD;
-        // Clamp the bounds to the domain and snap to the cube grid at this level.
-        int minX = Math.max(0, (int) Math.floor(bounds.getMinX() / cellSize) * cellSize);
-        int minY = Math.max(0, (int) Math.floor(bounds.getMinY() / cellSize) * cellSize);
-        int minZ = Math.max(0, (int) Math.floor(bounds.getMinZ() / cellSize) * cellSize);
-        int maxX = Math.min(max, (int) Math.floor(bounds.getMaxX() / cellSize) * cellSize);
-        int maxY = Math.min(max, (int) Math.floor(bounds.getMaxY() / cellSize) * cellSize);
-        int maxZ = Math.min(max, (int) Math.floor(bounds.getMaxZ() / cellSize) * cellSize);
-
-        // Inverted/empty range after clamping ⇒ the bounds lie entirely outside the domain in some axis.
-        // Fall back to single-node insertion so the entity is still registered (a negative cell count
-        // would otherwise slip past the cap guard and leave the entity in zero spatial nodes — invisible).
-        if (maxX < minX || maxY < minY || maxZ < minZ) {
-            super.insertWithSpanning(entityId, bounds, level);
+        // The cube grid first, counted as the other indexes count it, so that the count cannot wrap and nothing is
+        // enumerated for a box over the cap
+        if (exceedsSpanningCap(bounds, level, 1)) {
+            insertUnspanned(entityId, bounds, level);
             return;
         }
-
-        long cellsX = (long) (maxX - minX) / cellSize + 1;
-        long cellsY = (long) (maxY - minY) / cellSize + 1;
-        long cellsZ = (long) (maxZ - minZ) / cellSize + 1;
-        if (cellsX * cellsY * cellsZ > Constants.MAX_SPANNING_CELLS) {
-            insertUnspanned(entityId, bounds, level);
+        // No cube of the domain in some axis: the box lies outside it. Fall back to single-node insertion so the
+        // entity is still registered.
+        if (Constants.lastCell(bounds.getMaxX(), cellSize) < Constants.firstCell(bounds.getMinX(), cellSize)
+        || Constants.lastCell(bounds.getMaxY(), cellSize) < Constants.firstCell(bounds.getMinY(), cellSize)
+        || Constants.lastCell(bounds.getMaxZ(), cellSize) < Constants.firstCell(bounds.getMinZ(), cellSize)) {
+            super.insertWithSpanning(entityId, bounds, level);
             return;
         }
 

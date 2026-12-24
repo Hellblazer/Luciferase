@@ -671,6 +671,10 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
         var maxY = Constants.lastCell(bounds.getMaxY(), cellSize);
         var maxZ = Constants.lastCell(bounds.getMaxZ(), cellSize);
 
+        if (maxX < minX || maxY < minY || maxZ < minZ) {
+            return result;
+        }
+
         for (var x = minX; x <= maxX; x++) {
             for (var y = minY; y <= maxY; y++) {
                 for (var z = minZ; z <= maxZ; z++) {

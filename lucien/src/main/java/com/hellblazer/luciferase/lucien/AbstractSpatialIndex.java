@@ -704,6 +704,7 @@ implements SpatialIndex<Key, ID, Content>,
                 entityManager.removeEntityLocation(entityId, key);
             }
         }
+        spanIntoChildren(key, level, node);
     }
 
     /** Split every node whose subdivision was deferred and that is still over capacity. */
@@ -1757,7 +1758,7 @@ implements SpatialIndex<Key, ID, Content>,
      * down that is not split, and no deeper than {@code deepest}. An index with no node hierarchy answers 0, as does a
      * position outside the domain of the index.
      */
-    public byte levelFromRoot(Point3f position, byte deepest) {
+    byte levelFromRoot(Point3f position, byte deepest) {
         if (nearestPositionWithCell(position) != position) {
             return 0;
         }
@@ -1862,6 +1863,10 @@ implements SpatialIndex<Key, ID, Content>,
      * Insert at {@code level} an entity held at that level elsewhere. One that was spanned, given its box, stays spanned
      * here, whatever the spanning policy would make of the box: over the cells of {@code level}, recorded as spanned at
      * {@code spannedAt}.
+     *
+     * With {@code level} deeper than {@code spannedAt}, the spanning policy decides at {@code level}: if it spans the
+     * box, {@code level} is recorded instead; if not, the entity is held in one node and {@code spannedAt} stays
+     * recorded.
      *
      * @param spanned the box of an entity that was spanned, or null for one that was not
      */

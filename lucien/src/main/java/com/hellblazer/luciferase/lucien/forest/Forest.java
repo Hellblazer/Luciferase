@@ -64,8 +64,6 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     
     private static final Logger log = LoggerFactory.getLogger(Forest.class);
 
-    /** The level each spanning entity of the forest was inserted at. */
-    
     /**
      * Single source of truth for all trees: concurrent map keyed by tree ID.
      * Eliminates the dual-structure (CopyOnWriteArrayList + ConcurrentHashMap) that
