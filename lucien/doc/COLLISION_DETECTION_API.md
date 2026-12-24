@@ -97,18 +97,26 @@ index.setCollisionShape(entityId, new MeshShape(position, meshData));
 
 - Broad phase: `findAllCollisions()` is one sweep along the x axis over every entity a node holds, whatever nodes and
   levels hold them. It takes each entity's bounds, or its position when it has none, and passes on the pairs that are
-  close enough on all three axes to collide. `findCollisions(ID)` looks instead at the entities in the nodes that meet
-  the entity's bounds or surround its position, at every level, and at all entities with bounds.
-- Early rejection: when both entities have cached bounds, `CollisionEngine.checkCollision` rejects the pair if the AABBs do not intersect.
-- Narrow phase: the shape test runs for the remaining pairs.
+  no more than `REACH` (0.1001) apart on each of the three axes. `findCollisions(ID)` applies the same test to the
+  entities in the nodes that meet the entity's bounds or position widened by `REACH`, at every level, to all entities
+  with bounds, and to entities a direct write has moved away from their nodes.
+- Early rejection: `checkCollision` rejects two entities with bounds whose AABBs do not intersect, and two without
+  bounds that are more than 0.1 apart. A pair of one of each goes straight to the narrow phase.
+- Narrow phase: the shape test runs only when both entities have a collision shape. Otherwise two entities with bounds
+  are tested box against box. An entity with bounds and one without collide when the position is inside the box, or,
+  for a box of no size, within 0.1 of it. Two entities without bounds collide when their positions are 0.1 or less
+  apart.
+
+`checkCollision` and the point check (`checkPointCollision`) both use 0.1. In `collision/CollisionEngine.java` each
+holds it in a local variable, `threshold`; no named constant holds 0.1. `REACH`, in the same file, is the slightly
+larger figure that the sweep and the search use.
 
 A pair lists the smaller ID as `entityId1`. When no shape test applies, `contactNormal` runs from `entityId1` to
-`entityId2`, with one exception. In a pair of one entity with bounds and one without, `findCollisions(ID)` and
+`entityId2`, except in some pairs of one entity with bounds and one without. `findCollisions(ID)` and
 `checkCollision` follow the order you ask in: when the first ID you give is the entity without bounds, the normal runs
-from `entityId2` to `entityId1`. `findAllCollisions()` takes the entity with bounds first, so its normals have no
-exception.
-
-The code does not give a single fixed point-collision threshold in this path.
+from `entityId2` to `entityId1`. `findCollisionsInRegion` takes the two in the order it meets them in the nodes, so its
+normal for such a pair can run either way. `findAllCollisions()` takes the entity with bounds first, so its normals
+run from `entityId1` to `entityId2`.
 
 ## CollisionSystem
 
