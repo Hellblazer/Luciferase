@@ -7,6 +7,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
+import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -22,6 +23,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -106,6 +109,121 @@ class E1DecisionTimeTest {
             assertTrue(summary.stream().anyMatch(line -> !line.contains("decided 0 of")), "nothing was decided");
             summary.forEach(log::info);
             Files.write(out.resolve("e1-summary.txt"), summary);
+        }
+    }
+
+    /**
+     * What becomes of the submissions E1 does not count as decided: what the client was told, whether the transaction was
+     * applied after all, whether any was applied twice, and whether submitting it again gets it applied. The harness
+     * submits with {@code Session.submit(Message, Duration)}, which signs one transaction and never makes a second.
+     */
+    @Test
+    void whatBecomesOfTheUndecided(@TempDir Path dir) throws Exception {
+        var out = Path.of("target", "choam-measurements");
+        Files.createDirectories(out);
+        var lines = new ArrayList<String>();
+        for (var members : new int[] { 4, 7 }) {
+            for (var transport : List.of("in-process", "grpc")) {
+                for (var name : List.of("g2 b2", "g5 b5")) {
+                    for (int run = 1; run <= runs; run++) {
+                        var line = undecided(dir.resolve("%d-%s-%s-%d".formatted(members, transport,
+                                                                                 name.replace(' ', '_'), run)),
+                                             members, transport.equals("grpc"), settings().get(name));
+                        lines.add("E1-LOSS %d members | %s | %s | run %d | %s".formatted(members, transport, name, run,
+                                                                                      line));
+                        log.info(lines.getLast());
+                        Files.write(out.resolve("e1-undecided.txt"), lines);
+                    }
+                }
+            }
+        }
+        assertTrue(!lines.isEmpty(), "nothing was measured");
+    }
+
+    private String undecided(Path dir, int members, boolean grpc, ChoamSettings settings)
+    throws IOException, InterruptedException {
+        Files.createDirectories(dir);
+        var builder = ChoamCluster.builder(dir).members(members).settings(settings);
+        if (grpc) {
+            builder.routers(new LoopbackGrpcRouters());
+        }
+        try (var cluster = builder.build()) {
+            cluster.startViews();
+            cluster.startChoam();
+            cluster.requireActive(Duration.ofSeconds(60));
+            try (var load = new LoadDriver(cluster, cluster::running, interval, PAYLOAD, 0)) {
+                Thread.sleep(2_000);
+                var from = System.nanoTime();
+                Thread.sleep(window.toMillis());
+                var to = System.nanoTime();
+                load.stop();
+                var deadline = to + Duration.ofSeconds(20).toNanos();
+                // every client timeout is 60 s: wait for an answer to each submission, then a little longer
+                Utils.waitForCondition(70_000, 100, load::answered);
+                var ids = load.submissions()
+                              .entrySet()
+                              .stream()
+                              .filter(e -> e.getValue() >= from && e.getValue() < to)
+                              .map(Map.Entry::getKey)
+                              .toList();
+                cluster.awaitApplied(cluster.nodes(), ids, Duration.ofSeconds(10));
+                var applications = cluster.nodes().getFirst().ledger().applications();
+                var late = new TreeMap<String, Integer>();
+                var never = new TreeMap<String, Integer>();
+                var lost = new ArrayList<Long>();
+                var twice = 0;
+                var twiceAnswers = new TreeMap<String, Integer>();
+                var inTime = 0;
+                var failedButApplied = new TreeMap<String, Integer>();
+                for (var id : ids) {
+                    var places = applications.get(id);
+                    if (places == null) {
+                        lost.add(id);
+                        never.merge(load.answer(id), 1, Integer::sum);
+                        continue;
+                    }
+                    if (places.size() > 1) {
+                        twice++;
+                        twiceAnswers.merge(load.answer(id), 1, Integer::sum);
+                    }
+                    var byAll = cluster.nodes()
+                                       .stream()
+                                       .map(n -> n.ledger().appliedNanos(id))
+                                       .allMatch(at -> at != null && at <= deadline);
+                    if (byAll) {
+                        inTime++;
+                    } else {
+                        late.merge(load.answer(id), 1, Integer::sum);
+                    }
+                    if (!load.answer(id).equals("success")) {
+                        failedButApplied.merge(load.answer(id), 1, Integer::sum);
+                    }
+                }
+                // the retry: the same identifier again, through the same node, which is a new transaction
+                var retries = lost.stream()
+                                  .map(id -> cluster.nodes()
+                                                    .get(load.submittedThrough(id))
+                                                    .submit(id, PAYLOAD, Duration.ofSeconds(60)))
+                                  .toList();
+                cluster.awaitApplied(cluster.nodes(), lost, Duration.ofSeconds(20));
+                var after = cluster.nodes().getFirst().ledger().applications();
+                var retried = lost.stream().filter(after::containsKey).count();
+                var retryAnswers = new TreeMap<String, Integer>();
+                retries.forEach(f -> retryAnswers.merge(f.state() + (f.isCompletedExceptionally() && !f.isCancelled()
+                                                                     ? " " + f.exceptionNow() : ""), 1, Integer::sum));
+                return ("submitted=%d applied by all within 20 s=%d applied later=%d %s never applied=%d %s applied "
+                + "twice=%d %s told of a failure yet applied=%s; retried %d, applied %d %s").formatted(ids.size(), inTime,
+                                                                                                 late.values()
+                                                                                                     .stream()
+                                                                                                     .mapToInt(
+                                                                                                     i -> i)
+                                                                                                     .sum(), late,
+                                                                                                 lost.size(), never,
+                                                                                                 twice, twiceAnswers,
+                                                                                                 failedButApplied,
+                                                                                                 lost.size(), retried,
+                                                                                                 retryAnswers);
+            }
         }
     }
 

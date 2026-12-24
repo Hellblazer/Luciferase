@@ -93,17 +93,31 @@ final class LoadDriver implements AutoCloseable {
     Map<String, Integer> answers(Collection<Long> ids) {
         var answers = new TreeMap<String, Integer>();
         for (var id : ids) {
-            var future = futures.get(id);
-            var answer = switch (future.state()) {
-                case SUCCESS -> "success";
-                case FAILED -> "%s (%s)".formatted(future.exceptionNow().getClass().getSimpleName(),
-                                                   future.exceptionNow().getMessage());
-                case CANCELLED -> "cancelled";
-                case RUNNING -> "no answer yet";
-            };
-            answers.merge("node " + through.get(id) + " " + answer, 1, Integer::sum);
+            answers.merge("node " + through.get(id) + " " + answer(id), 1, Integer::sum);
         }
         return answers;
+    }
+
+    /** What the client has been told about this submission. */
+    String answer(long id) {
+        var future = futures.get(id);
+        return switch (future.state()) {
+            case SUCCESS -> "success";
+            case FAILED -> "%s (%s)".formatted(future.exceptionNow().getClass().getSimpleName(),
+                                               future.exceptionNow().getMessage());
+            case CANCELLED -> "cancelled";
+            case RUNNING -> "no answer yet";
+        };
+    }
+
+    /** Whether the client has been told something about every submission. */
+    boolean answered() {
+        return futures.values().stream().allMatch(Future::isDone);
+    }
+
+    /** The index of the node this was submitted through. */
+    int submittedThrough(long id) {
+        return through.get(id);
     }
 
     /**
