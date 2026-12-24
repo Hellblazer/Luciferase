@@ -153,8 +153,12 @@ public class DeadReckoningEstimator {
      * Advance every pending correction by one frame. Call once per simulation tick.
      */
     public void advanceFrame() {
-        for (var id : tracks.keySet()) {
-            tracks.computeIfPresent(id, (key, track) -> advance(track));
+        // Most ghosts have nothing pending, and reading that costs far less than rewriting their entry. A correction
+        // that arrives while this runs is advanced on the next frame.
+        for (var entry : tracks.entrySet()) {
+            if (entry.getValue().correction() != null) {
+                tracks.computeIfPresent(entry.getKey(), (key, track) -> advance(track));
+            }
         }
     }
 

@@ -373,10 +373,10 @@ public class GhostLifecycleStateMachine {
      */
     public boolean isExpired(String entityId, long currentTime) {
         var state = states.get(entityId);
-        if (state == null) {
-            return false;
-        }
+        return state != null && isExpired(state, currentTime);
+    }
 
+    private boolean isExpired(GhostLifecycleState state, long currentTime) {
         long timeSinceUpdate = currentTime - state.lastUpdateAt;
 
         // Handle clock skew: if time went backward, ghost is not expired
@@ -407,9 +407,8 @@ public class GhostLifecycleStateMachine {
         var expired = new ArrayList<String>();
 
         for (var entry : states.entrySet()) {
-            var entityId = entry.getKey();
-            if (isExpired(entityId, currentTime)) {
-                expired.add(entityId);
+            if (isExpired(entry.getValue(), currentTime)) {
+                expired.add(entry.getKey());
             }
         }
 
