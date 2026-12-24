@@ -84,6 +84,8 @@ public class ESVOOpenCLValidatorTest {
         }
     }
 
+    @Tag("performance")
+    @Tag("wall-clock")
     @Test
     @DisplayName("OpenCL performance - throughput measurement")
     void testPerformance() {

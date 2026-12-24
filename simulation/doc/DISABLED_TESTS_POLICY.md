@@ -30,9 +30,18 @@ scripts/check-ci-coverage.sh --write-ci-gates
 
 It keeps the decision of each entry, drops entries whose tests no longer skip, and lists the entries that still need a decision. Add the decision (`"proposed: <why>"`) by hand and commit the file. Only the owner's agreement changes `proposed:` to `accepted:`.
 
+## GPU tests
+
+A GPU test skips on a GitHub-hosted runner and runs in one of these places (Luciferase-8znoq.71):
+
+- `.github/workflows/weekly-gpu.yml`, Saturdays 14:00 UTC and on manual dispatch, on hellmini (Apple GPU, OpenCL). The job sets `CI=false`, `RUN_GPU_TESTS=true` and `GPU_VENDOR=Apple`, which opens the gates without changing a test. The classes it runs, and how many tests of each must execute and how many skip, are in `.github/gpu-test-floors.json`; `scripts/gpu_test_floors.py` fails the job on a failing test or a count that differs. `scripts/check_ci_coverage.py` fails a change that adds a GPU-gated test class to `render` or `portal` without naming it in that file, under `classes` or, with the reason the job does not run it, under `not_run`. It reads the class's own source for the gates listed as check 17 in its docstring; a gate hidden in a helper of another file is not seen. The job leaves out the tests tagged `wall-clock` (bounds on elapsed time and frame rate, also tagged `performance`), which run under `-Pperformance` with `RUN_GPU_TESTS=true`.
+- `.github/workflows/weekly-performance.yml`, Sundays 12:00 UTC and on manual dispatch, on hellmini. It sets `RUN_GPU_TESTS=true` (owner, 2026-12-23), so the performance-tagged, GPU-gated tests of `render` run there, the `wall-clock` bounds among them. It leaves `CI=true` and sets no `GPU_VENDOR`.
+- The `mesa-software-test` job of `gpu-shader-validation.yml`, under Mesa software OpenGL: the OpenGL compute and ESVT shader tests, which need more than the OpenGL 4.1 of macOS.
+- Nowhere: the tests that need an NVIDIA, AMD or Intel GPU. qwent has an NVIDIA GPU but no runner label in this repository.
+
 ## Policy
 
-A test may be skipped in CI with `@DisabledIfEnvironmentVariable` when it needs something the runner cannot supply (a GPU, which a GitHub-hosted runner lacks: such a test is to run on a self-hosted GPU runner on a schedule, and its entry stays a proposal, owner decision of 2026-12-22; a display, child JVMs the weekly run covers, or child-JVM start-up and scheduling on a shared runner: the five multiprocess classes in `simulation/src/integration-test`, described at the end of this document) or when its failure comes from inherent non-determinism that is not a timing bound, such as random failure injection or packet loss. The `disabledReason` says which. Seed the generator first: a seeded `Random` or `FakeNetworkChannel.setSeed` makes the failure sequence reproducible and the test runs everywhere.
+A test may be skipped in CI with `@DisabledIfEnvironmentVariable` when it needs something the runner cannot supply (a GPU, which a GitHub-hosted runner lacks: such a test runs on a self-hosted GPU runner on a schedule, see GPU tests below, and its entry stays a proposal, owner decision of 2026-12-22; a display, child JVMs the weekly run covers, or child-JVM start-up and scheduling on a shared runner: the five multiprocess classes in `simulation/src/integration-test`, described at the end of this document) or when its failure comes from inherent non-determinism that is not a timing bound, such as random failure injection or packet loss. The `disabledReason` says which. Seed the generator first: a seeded `Random` or `FakeNetworkChannel.setSeed` makes the failure sequence reproducible and the test runs everywhere.
 
 An assertion on wall-clock time, throughput or a heap or other host-dependent resource figure, including a heap or GC figure, carries `@Tag("performance")`, which the default build and CI exclude and `-Pperformance` runs (Luciferase-8znoq.56, owner decision of 2026-12-17). It needs no CI skip. A test that also checks correctness is split in two: the correctness half stays in the default run and in CI, the timing half is tagged. A `@Timeout` that only guards against a hang is not a performance assertion; give it 60 s.
 
@@ -50,21 +59,16 @@ python3 -I -c "import json; d = json.load(open('.github/ci-gated-tests.json'))['
 
 or, for a rough text search that also finds imports and comments, with both spellings (a grep for `@Disabled` alone misses the fully qualified `@org.junit.jupiter.api.Disabled(`): `git grep -nE '@(org\.junit\.jupiter\.api\.)?Disabled\b' -- '*.java'`.
 
-On 2026-12-20 there were 22 sites in 15 files; the table below omits the three files enabled since (see the paragraph after it):
+On 2026-12-23 there are 4 sites in 4 files:
 
 | Module | File | Sites | Reason |
 | --- | --- | --- | --- |
 | lucien | `DSOCBenchmarkRunner.java` | 1 | Manual benchmark - run explicitly when needed |
 | lucien | `DSOCPerformanceBenchmark.java` | 1 | JMH benchmark - run manually |
-| render | `BatchKernelValidationTest.java` | 1 | ByteBuffer epsilon tolerance comparison needs refinement - skipping for now |
-| render | `DAGTraversalCorrectnessTest.java` | 2 | Tree depth calculation has issues with complex tree structures in test infrastructure |
-| render | `GPUAddressingModeTest.java` | 4 | (nested class `OnDevice`; the three tests outside it run in CI) GPU tests require OpenGL context and OpenCL hardware not available in CI; GPU tests require OpenCL hardware not available in CI |
-| render | `ESVOAlgorithmValidationTest.java` | 1 | Pending gpu-framework integration - OpenCL not functional on Apple Silicon |
-| render | `Phase5a5BenchmarkTest.java` | 2 | CameraMovementScene generates identical static frames — cache-hit/invalidation assertions require real camera movement; see CameraMovementScene.generateFrames() TODO |
-| simulation | `MultiBubbleSimulationGhostSyncTest.java` | 2 | Long-running memory test - enable manually for performance validation; Large-scale performance test - enable manually for stress testing |
-| simulation | `RegionStreamerValidationTest.java` | 1 | TODO: Investigate session state interaction between tests |
 | simulation | `SpatialNeighborIndexBaselineBenchmark.java` | 1 | JMH benchmark — run manually via main() or -Djunit.jupiter.conditions.deactivate=* |
 | simulation | `TetreeKNearestColdCacheBenchmark.java` | 1 | JMH benchmark — run manually via main() or -Djunit.jupiter.conditions.deactivate=* |
+
+No `@Disabled` site is left in `render`. The four in `GPUAddressingModeTest` were removed on 2026-12-23: the tests never initialized their renderer, and with that fixed they run on a device.
 
 `BeyRefinementValidationTest` and `TetGeometricSubdivisionTest` are enabled: their reasons were stale, since the Tet types were aligned with t8code dtet (`T8codeDtetOracleTest`), and the stale `testSubdivisionCoordinatesMethod` became `testSubdivisionCoordinatesMatchCoordinates` (`subdivisionCoordinates()` now delegates to `coordinates()`). The containment test runs for all six types at six levels and the round trip follows seeded descents to level 20. `ConcurrentAccessTest.multipleSeparateSessions` is enabled with a seeded `Random` and with failures, stack frames included, reported in the assertion messages; its original failure did not reproduce in 2000 repetitions of five sessions, nor in 270 fresh-JVM first-use races of five Tetrees, with and without CPU load. Reading the server found a different race, fixed with `deleteRacingWithTouchesLeavesNoSession`: a request that touched a session put it back after a racing DELETE had removed it. PR 388 enabled `BubbleMergerTest.testMergeDetectsDuplicates` (Luciferase-fy4fu; its reason, that `EntityAccountant` prevents registering one entity in two bubbles, had gone stale). PR 393 enabled `BubbleMoverTest.testMoveOfEmptyBubbleFailsAsNotYetImplemented` (now `testMoveOfEmptyBubbleFailsForWantOfBounds`), and deleted `ESVOCrossValidationTest` and `topology/MoveIntegrationTest` (owner decision 2026-12-20: relocation is not implemented and nothing plans it, so the six tests could not pass).
 

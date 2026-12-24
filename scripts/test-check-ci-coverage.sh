@@ -8,7 +8,7 @@ CHECK="$HERE/check-ci-coverage.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 pass=0; bad=0
-SMALL=(--min-modules 1 --min-modules-with-tests 1 --min-batches 1 --min-sim-tests 1 --min-pkg-files 1 --min-ci-gate-files 0 --min-selection-classes 0)
+SMALL=(--min-modules 1 --min-modules-with-tests 1 --min-batches 1 --min-sim-tests 1 --min-pkg-files 1 --min-ci-gate-files 0 --min-selection-classes 0 --min-gpu-classes 0)
 
 # edit FILE OLD NEW : literal replace, fails the run if OLD is absent.
 edit() {
@@ -968,6 +968,72 @@ new nosim;     rm -rf "$D/simulation/src"
 expect "no simulation tests is exit 2" 2 "$D" "sim tests"
 new nopkgfiles; rm -rf "$D/alpha/src" "$D/simulation/src"
 expect "no test files to package-check is exit 2" 2 "$D" "pkg files"
+# --- failure kind 17: a GPU-gated test class the weekly GPU job neither runs nor names (Luciferase-8znoq.71) ---
+# gpu_module DIR: a render module, in the -pl list, with one plain test.
+gpu_module() {
+  edit "$1/pom.xml" "<module>beta</module>" "<module>beta</module>
+  <module>render</module>"
+  edit "$1/.github/workflows/maven.yml" "surefire:test -pl alpha " "surefire:test -pl alpha,render "
+  mkdir -p "$1/render/src/test/java/p"
+  echo 'class PlainTest { @Test void a() {} }' > "$1/render/src/test/java/p/PlainTest.java"
+}
+# gpu_floors DIR CLASSES NOT_RUN: the floor file, each a JSON object
+gpu_floors() { printf '{"classes": %s, "not_run": %s}\n' "$2" "$3" > "$1/.github/gpu-test-floors.json"; }
+ONE='{"executed": 1, "skipped": 0}'
+ENV_GATE='@EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true") class GpuTest { @Test void a() {} }'
+# gpu_case NAME SOURCE: a tree whose render module holds GpuTest with that source
+gpu_case() { new "$1"; gpu_module "$D"; echo "$2" > "$D/render/src/test/java/p/GpuTest.java"; }
+
+gpu_case gpulisted "$ENV_GATE"; gpu_floors "$D" "{\"p.GpuTest\": $ONE}" '{}'; write_gates "$D"
+expect "a GPU-gated class in the floor file passes" 0 "$D" "GPU-gated classes=1 "
+gpu_case gpunotrun "$ENV_GATE"; gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{"p.GpuTest": "needs GL 4.3"}'; write_gates "$D"
+expect "a GPU-gated class in not_run passes" 0 "$D" "check-ci-coverage: OK"
+gpu_case gpuneither "$ENV_GATE"; gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+expect "a GPU-gated class in neither list fails" 1 "$D" "'p.GpuTest' is gated on a GPU .*RUN_GPU_TESTS"
+gpu_case gpunofile "$ENV_GATE"; write_gates "$D"
+expect "a GPU-gated class with no floor file fails" 1 "$D" "'p.GpuTest' is gated on a GPU"
+gpu_case gpuvendor 'class GpuTest { @Test void a() { if (!"Apple".equals(System.getenv("GPU_VENDOR"))) { log(); } } }'
+gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+expect "a read of GPU_VENDOR is a gate" 1 "$D" "'p.GpuTest' is gated on a GPU"
+gpu_case gpurunvendor 'class GpuTest { @Test @EnabledIfEnvironmentVariable(named = "RUN_GPU_VENDOR", matches = "AMD") void a() {} }'
+gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+expect "a RUN_GPU_VENDOR annotation is a gate" 1 "$D" "'p.GpuTest' is gated on a GPU"
+gpu_case gpuassume 'class GpuTest { @Test void a() { Assumptions.assumeTrue(available, "OpenCL not available"); } }'
+gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+expect "an assumption on an OpenCL device is a gate" 1 "$D" "'p.GpuTest' is gated on a GPU"
+gpu_case gpucondition '@EnabledIf("p.GpuTest#isGPUThere") class GpuTest { @Test void a() {} static boolean isGPUThere() { return false; } }'
+gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+expect "an @EnabledIf GPU probe is a gate" 1 "$D" "'p.GpuTest' is gated on a GPU"
+gpu_case gpuprobe 'class GpuTest { @Test void a() { if (CL10.clGetDeviceIDs(p, t, d, n) != 0) { log(); } } }'
+gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+expect "a test that queries the OpenCL devices itself is gated" 1 "$D" "'p.GpuTest' is gated on a GPU"
+gpu_case gpuannot 'class GpuTest { @Test @GPUTest void a() {} }'
+gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+expect "the repo's @GPUTest annotation is a gate" 1 "$D" "'p.GpuTest' is gated on a GPU .*GPUTest"
+gpu_case gpuannotq '@p.gpu.GPUTest(vendor = GPUVendor.NVIDIA) class GpuTest { @Test void a() {} }'
+gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+expect "a qualified class-level @GPUTest with arguments is a gate" 1 "$D" "'p.GpuTest' is gated on a GPU .*GPUTest"
+gpu_case gpuext '@ExtendWith(GPUTestExtension.class) class GpuTest { @Test void a() {} }'
+gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+expect "the extension behind @GPUTest is a gate" 1 "$D" "'p.GpuTest' is gated on a GPU .*GPUTestExtension"
+for base in OpenCLHeadlessTest GPUComputeHeadlessTest CICompatibleGPUTest GLComputeHeadlessTest; do
+  gpu_case "gpubase$base" "class GpuTest extends $base { @Test void a() {} }"
+  gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+  expect "extending the framework's $base is a gate" 1 "$D" "'p.GpuTest' is gated on a GPU .*$base"
+done
+gpu_case gpuother 'class GpuTest extends GLComputeTestSupport { @Test @GPUTestimony void a() {} }'
+gpu_floors "$D" "{\"p.PlainTest\": $ONE}" '{}'; write_gates "$D"
+expect "a longer annotation name and the repo's Mesa base class are no gate" 0 "$D" "GPU-gated classes=0 "
+gpu_case gputext '// needs RUN_GPU_TESTS and clGetDeviceIDs
+class GpuTest { @Test void a() { assertTrue(x, "OpenCL GPU_VENDOR isGPUAvailable"); } }'
+expect "the names in a comment or a message are no gate" 0 "$D" "GPU-gated classes=0 "
+gpu_case gpugone "$ENV_GATE"; gpu_floors "$D" "{\"p.GpuTest\": $ONE, \"p.GoneTest\": $ONE}" '{}'; write_gates "$D"
+expect "a listed class with no source file fails" 1 "$D" "'p.GoneTest' .*no source file"
+gpu_case gpugonenr "$ENV_GATE"; gpu_floors "$D" "{\"p.GpuTest\": $ONE}" '{"p.GoneTest": "gone"}'; write_gates "$D"
+expect "a not_run class with no source file fails" 1 "$D" "'p.GoneTest' .*no source file"
+gpu_case gpufloor "class GpuTest { @Test void a() {} }"
+expect "too few GPU-gated classes is exit 2" 2 "$D" "gpu classes" --min-gpu-classes 1
+
 new floors;    out="$(bash "$CHECK" --root "$D" --exclusions-json "$D/lists.json" 2>&1)"; got=$?
 if [ "$got" = 2 ] && printf '%s' "$out" | grep -q 'floor is'; then echo "ok - default floors reject a small tree"; pass=$((pass + 1)); else echo "not ok - default floors: exit $got"; echo "$out"; bad=$((bad + 1)); fi
 

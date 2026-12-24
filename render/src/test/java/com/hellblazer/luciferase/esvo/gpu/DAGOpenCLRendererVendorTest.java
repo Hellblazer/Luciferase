@@ -16,8 +16,6 @@
  */
 package com.hellblazer.luciferase.esvo.gpu;
 
-import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
-import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
 import org.junit.jupiter.api.DisplayName;
@@ -45,27 +43,10 @@ class DAGOpenCLRendererVendorTest {
     // ==================== Test DAG Creation ====================
 
     /**
-     * Create minimal test DAG for validation (8 nodes, depth 2)
+     * The DAG of a root with eight voxel children
      */
     private DAGOctreeData createMinimalTestDAG() {
-        var octree = new ESVOOctreeData(1024);
-
-        // Root node with 8 children
-        var root = new ESVONodeUnified();
-        root.setValid(true);
-        root.setChildMask(0xFF);
-        root.setChildPtr(1);
-        octree.setNode(0, root);
-
-        // 8 leaf children
-        for (int i = 0; i < 8; i++) {
-            var leaf = new ESVONodeUnified();
-            leaf.setValid(true);
-            leaf.setChildMask(0);
-            octree.setNode(1 + i, leaf);
-        }
-
-        return DAGBuilder.from(octree).build();
+        return DAGBuilder.from(EightVoxels.tree()).build();
     }
 
     // ==================== Tier 1: CI Compilation Tests (No GPU Required) ====================
@@ -293,16 +274,15 @@ class DAGOpenCLRendererVendorTest {
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
     @Test
     @DisplayName("Tier 2: Detected GPU execution validates vendor workarounds")
-    void testDetectedGPUExecutionWithWorkarounds() {
+    void testDetectedGPUExecutionWithWorkarounds() throws Exception {
         var detector = GPUVendorDetector.getInstance();
         assumeTrue(detector.getCapabilities().isValid(), "no GPU detected");
 
         var renderer = createRendererForVendor(detector.getVendor());
         var dag = createMinimalTestDAG();
 
-        assertDoesNotThrow(() -> {
-            renderer.uploadData(dag);
-        }, "Detected GPU execution with workarounds should succeed");
+        renderer.uploadData(dag);
+        EightVoxels.assertDrawn(renderer);
     }
 
     // ==================== Tier 3: Nightly Vendor-Specific Tests ====================

@@ -24,7 +24,6 @@ import com.hellblazer.luciferase.sparse.core.PointerAddressingMode;
 import javax.vecmath.Vector3f;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -137,7 +136,7 @@ class GPUAddressingModeTest {
     @DisabledIfEnvironmentVariable(
         named = "CI",
         matches = "true",
-        disabledReason = "GPU tests require OpenGL context and OpenCL hardware not available in CI"
+        disabledReason = "needs an OpenCL device, which the GitHub runners lack"
     )
     @EnabledIf("com.hellblazer.luciferase.esvo.traversal.GPUAddressingModeTest#isGPUAvailable")
     class OnDevice {
@@ -147,6 +146,7 @@ class GPUAddressingModeTest {
         @BeforeEach
         void setUp() {
             renderer = new ESVOOpenCLRenderer(256, 256);
+            renderer.initialize();
         }
 
         @AfterEach
@@ -161,7 +161,6 @@ class GPUAddressingModeTest {
          */
         @Test
         @DisplayName("GPU kernel compiles with RELATIVE addressing (SVO)")
-        @Disabled("GPU tests require OpenCL hardware not available in CI")
         void testGPUCompilationRelativeMode() {
             var svo = createTestSVO();
 
@@ -175,7 +174,6 @@ class GPUAddressingModeTest {
          */
         @Test
         @DisplayName("GPU kernel runs on SVO data")
-        @Disabled("GPU tests require OpenCL hardware not available in CI")
         void testGPUExecutionOnSVO() {
             var svo = createTestSVO();
 
@@ -187,6 +185,14 @@ class GPUAddressingModeTest {
 
             assertDoesNotThrow(() -> renderer.renderFrame(cameraPos, lookAt, 45.0f),
                 "GPU should render SVO data successfully");
+
+            var frame = renderer.getOutputImage();
+            int first = frame.getInt(frame.position());
+            boolean drawn = false;
+            for (int i = frame.position() + 4; i < frame.limit() && !drawn; i += 4) {
+                drawn = frame.getInt(i) != first;
+            }
+            assertTrue(drawn, "every pixel is the same: the two voxels of the tree were not drawn");
         }
 
         /**
@@ -194,7 +200,6 @@ class GPUAddressingModeTest {
          */
         @Test
         @DisplayName("GPU SVO rendering from multiple views")
-        @Disabled("GPU tests require OpenCL hardware not available in CI")
         void testGPUSVOMultipleViews() {
             var svo = createTestSVO();
             renderer.uploadData(svo);
@@ -217,7 +222,6 @@ class GPUAddressingModeTest {
          */
         @Test
         @DisplayName("Multiple renders from different camera positions")
-        @Disabled("GPU tests require OpenCL hardware not available in CI")
         void testMultipleRenders() {
             var svo = createTestSVO();
             renderer.uploadData(svo);

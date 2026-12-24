@@ -16,7 +16,6 @@
  */
 package com.hellblazer.luciferase.esvo.gpu;
 
-import com.hellblazer.luciferase.esvo.core.ESVONodeUnified;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.dag.DAGBuilder;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
@@ -144,7 +143,7 @@ class DynamicKernelSelectionTest {
      */
     @Test
     @DisplayName("Kernel arguments correctly set for both single-ray and batch kernels")
-    void testKernelArgumentSetup() {
+    void testKernelArgumentSetup() throws Exception {
         // Initialize renderer
         renderer.initialize();
 
@@ -163,8 +162,19 @@ class DynamicKernelSelectionTest {
         assertTrue(renderer.isBatchKernelAvailable(),
                   "Batch kernel should be available");
 
-        assertNotNull(testDAG, "Test DAG should be created");
-        assertTrue(testDAG.nodeCount() > 0, "Test DAG should have nodes");
+        EightVoxels.assertDrawn(renderer);
+
+        // the kernel choice is made from the coherence of the rays every few frames: pin the batch kernel for a frame
+        set("useBatchKernel", true);
+        set("currentRaysPerItem", 8);
+        set("coherenceSampleInterval", Integer.MAX_VALUE);
+        EightVoxels.assertDrawn(renderer);
+    }
+
+    private void set(String name, Object value) throws ReflectiveOperationException {
+        var field = DAGOpenCLRenderer.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(renderer, value);
     }
 
     /**
@@ -219,15 +229,15 @@ class DynamicKernelSelectionTest {
     void testReuploadThenDisposeDoesNotDoubleFree() {
         renderer.initialize();
         renderer.uploadData(testDAG);
-        // node + dummy-childPointers buffers tracked.
-        assertEquals(2, renderer.trackedRawHandleCountForTest(),
-                     "upload tracks the node + dummy-childPointers buffers");
+        // node, child-pointer and page-base buffers tracked.
+        assertEquals(3, renderer.trackedRawHandleCountForTest(),
+                     "upload tracks the node, child-pointer and page-base buffers");
 
         assertDoesNotThrow(() -> renderer.uploadData(testDAG), "re-upload must release+untrack the old buffers");
-        // Structural invariant: re-upload must untrack the OLD pair (count stays 2, not 4) — otherwise the
+        // Structural invariant: re-upload must untrack the OLD three (count stays 3, not 6) — otherwise the
         // stale freed handles remain tracked for dispose() to double-free.
-        assertEquals(2, renderer.trackedRawHandleCountForTest(),
-                     "re-upload must untrack old buffers (count stays 2, not 4) — else dispose double-frees");
+        assertEquals(3, renderer.trackedRawHandleCountForTest(),
+                     "re-upload must untrack old buffers (count stays 3, not 6) — else dispose double-frees");
 
         assertDoesNotThrow(() -> renderer.dispose(),
                           "dispose after re-upload must not double-free tracked buffers");
@@ -283,23 +293,7 @@ class DynamicKernelSelectionTest {
     // ==================== Helper Methods ====================
 
     private ESVOOctreeData buildTestOctree() {
-        var octree = new ESVOOctreeData(16);
-
-        var root = new ESVONodeUnified();
-        root.setValid(true);
-        root.setChildMask(0xFF);  // All 8 children present
-        root.setChildPtr(1);
-        octree.setNode(0, root);
-
-        // Add 8 leaf nodes
-        for (int i = 0; i < 8; i++) {
-            var leaf = new ESVONodeUnified();
-            leaf.setValid(true);
-            leaf.setChildMask(0);   // No children (leaf node)
-            octree.setNode(1 + i, leaf);
-        }
-
-        return octree;
+        return EightVoxels.tree();
     }
 
     private DAGOctreeData buildTestDAG(ESVOOctreeData octree) {

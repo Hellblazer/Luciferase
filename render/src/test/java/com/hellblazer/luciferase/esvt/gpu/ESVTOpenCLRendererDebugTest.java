@@ -71,7 +71,7 @@ public class ESVTOpenCLRendererDebugTest {
         int childMask = (childDescriptor >> 8) & 0xFF;
         int leafMask = childDescriptor & 0xFF;
         int tetType = (contourDescriptor >> 1) & 0x7;
-        boolean valid = (childDescriptor & 0x80000000) != 0;
+        boolean valid = childMask != 0 || leafMask != 0; // ESVT has no valid bit: bit 31 is of the child pointer
 
         System.out.println("Root node:");
         System.out.println("  Valid: " + valid);

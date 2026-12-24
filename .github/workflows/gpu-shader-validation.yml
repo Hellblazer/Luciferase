@@ -11,10 +11,18 @@ on:
       # GL compute renderers + their tests run under the Mesa software-GL job (Luciferase-ai9tw),
       # so Java changes to the GPU paths must trigger this workflow too — not just shader edits.
       - 'render/src/main/java/**/gpu/**'
-      # Data layers the GL tests drive (ESVOOctreeData.getFarPointers, ESVTData.farPointers, nodes).
+      # Data layers the GL tests drive (ESVOOctreeData.getFarPointers, ESVTData.farPointers, nodes), and
+      # the whole esvt tree with its test fixtures: the gating ESVTGPUIntegrationTest step compares the
+      # shader with the CPU reader (esvt/traversal) on builder trees (esvt/builder).
       - 'render/src/main/java/**/esvo/core/**'
-      - 'render/src/main/java/**/esvt/core/**'
+      - 'render/src/main/java/**/esvt/**'
+      - 'render/src/test/java/**/esvt/**'
       - 'render/src/test/java/**/gpu/**'
+      # The ESVT tests build their trees from lucien and common classes, and scripts/weekly_report_summary.py is the
+      # check that every one of them executed.
+      - 'lucien/src/main/**'
+      - 'common/src/main/**'
+      - 'scripts/weekly_report_summary.py'
       # A dependency change in render or the root pom can break the Mesa job (Luciferase-8znoq.66).
       - 'render/pom.xml'
       - 'pom.xml'
@@ -25,8 +33,14 @@ on:
       - 'render/src/main/resources/shaders/**'
       - 'render/src/main/java/**/gpu/**'
       - 'render/src/main/java/**/esvo/core/**'
-      - 'render/src/main/java/**/esvt/core/**'
+      - 'render/src/main/java/**/esvt/**'
+      - 'render/src/test/java/**/esvt/**'
       - 'render/src/test/java/**/gpu/**'
+      # The ESVT tests build their trees from lucien and common classes, and scripts/weekly_report_summary.py is the
+      # check that every one of them executed.
+      - 'lucien/src/main/**'
+      - 'common/src/main/**'
+      - 'scripts/weekly_report_summary.py'
       # A dependency change in render or the root pom can break the Mesa job (Luciferase-8znoq.66).
       - 'render/pom.xml'
       - 'pom.xml'
@@ -97,9 +111,11 @@ jobs:
             echo "$shader: $lines lines"
           done
 
-  # Optional: Test with Mesa software renderer
+  # Mesa software GL: the gl-software tests and the ESVT GPU tests. A failure of either fails the job.
   mesa-software-test:
     runs-on: ubuntu-latest
+    # Successful runs have taken under 6 minutes, with up to 4 of them waiting for the Maven cache.
+    timeout-minutes: 20
     permissions:
       contents: read
       # gh cache list, to wait for maven.yml's compile job to save its cache (below).
@@ -258,55 +274,45 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Run ESVT GPU rendering test with Mesa (best-effort)
+      # Gating (owner, 2026-12-23, replacing the "not gating" decision of Luciferase-8znoq.7): the job fails when a test of ESVTGPUIntegrationTest fails, and
+      # when fewer than all of them ran. It was continue-on-error until then, on the expectation that
+      # software-GL output varies. It did not: in the runs that executed the test from 2026-12-20 to
+      # 2026-12-23 the only failures were one real defect, and because the step could not fail the job,
+      # PR #416 merged with it. A Mesa upgrade on the runner image can still move pixels; treat that as
+      # a finding to fix in the test or the shader, not as a reason to stop gating.
+      - name: Run ESVT GPU rendering test with Mesa (GATING)
         id: esvt-gpu
-        # Non-gating on purpose: software-GL pixel output varies, so gating would flake.
-        # continue-on-error keeps the job green; the next step makes a failure visible.
-        continue-on-error: true
         run: |
           export DISPLAY=:99.0
           if ! pgrep -x Xvfb >/dev/null; then Xvfb :99 -screen 0 1024x768x24 & fi
           sleep 2
 
+          # A report left by an earlier step or a restored target/ must not satisfy the count below.
+          rm -f render/target/surefire-reports/TEST-*ESVTGPUIntegrationTest.xml
+
           # -am puts common and the other upstream modules in the reactor first; none of them has
           # a class named like -Dtest, and surefire fails such a module with "No tests matching
           # pattern" before it reaches render. That is why this step failed on every run before
           # 2026-12-20 and never ran the test (Luciferase-8znoq.54). failIfNoSpecifiedTests=false
-          # lets those modules pass; the next step requires that the test actually executed.
+          # lets those modules pass; the next step requires that the tests actually executed.
           RUN_GPU_TESTS=true ./mvnw test -pl render -am -Dtest=ESVTGPUIntegrationTest -Dsurefire.failIfNoSpecifiedTests=false -q
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Report ESVT GPU rendering test result
-        if: always()
+      # The non-vacuity half of the gate. Surefire reports BUILD SUCCESS when a test is skipped by an
+      # assumption (no GL 4.3 context) or an @EnabledIf condition, or when -Dtest matched nothing, so
+      # red when any test of the class was skipped, when fewer ran than MIN_EXECUTED_TESTS (the number
+      # of @Test methods in the class on 2026-12-23; raise it when tests are added, never lower it to
+      # make a run pass), and when there is no report. It also writes the per-class table into the job
+      # summary, so it runs after a failed test step too.
+      - name: Require that every ESVT GPU test executed
+        if: ${{ !cancelled() }}
         env:
-          ESVT_OUTCOME: ${{ steps.esvt-gpu.outcome }}
-        run: |
-          case "$ESVT_OUTCOME" in
-            success)
-              # A pass over nothing is not a pass: count what the report says executed.
-              tests=0; skipped=0
-              shopt -s nullglob
-              for f in render/target/surefire-reports/TEST-*ESVTGPUIntegrationTest.xml; do
-                t=$(grep -oP 'tests="\K[0-9]+' "$f" | head -1)
-                k=$(grep -oP 'skipped="\K[0-9]+' "$f" | head -1)
-                tests=$((tests + ${t:-0})); skipped=$((skipped + ${k:-0}))
-              done
-              executed=$((tests - skipped))
-              if [ "$executed" -ge 1 ]; then
-                echo "ESVTGPUIntegrationTest (best-effort, non-gating): PASSED ($executed executed, $skipped skipped)" >> "$GITHUB_STEP_SUMMARY"
-              else
-                echo "ESVTGPUIntegrationTest (best-effort, non-gating): the step succeeded but no test executed (tests=$tests skipped=$skipped). Nothing was learned about this test." >> "$GITHUB_STEP_SUMMARY"
-                echo "::warning::ESVTGPUIntegrationTest executed no test (tests=$tests skipped=$skipped)"
-              fi ;;
-            failure)
-              echo "ESVTGPUIntegrationTest (best-effort, non-gating): FAILED. Software-GL output varies; this does not fail the job." >> "$GITHUB_STEP_SUMMARY"
-              echo "::warning::ESVTGPUIntegrationTest failed (non-gating); see job summary" ;;
-            skipped)
-              echo "ESVTGPUIntegrationTest (best-effort, non-gating): SKIPPED, it did not run. An earlier step in this job failed (for example the Mesa install or the gl-software gate), so nothing was learned about this test." >> "$GITHUB_STEP_SUMMARY"
-              echo "::warning::ESVTGPUIntegrationTest skipped because an earlier step failed" ;;
-            cancelled)
-              echo "ESVTGPUIntegrationTest (best-effort, non-gating): CANCELLED before it finished." >> "$GITHUB_STEP_SUMMARY" ;;
-            *)
-              echo "ESVTGPUIntegrationTest (best-effort, non-gating): unknown step outcome '$ESVT_OUTCOME'." >> "$GITHUB_STEP_SUMMARY" ;;
-          esac
+          STEP_OUTCOME: ${{ steps.esvt-gpu.outcome }}
+          REPORT_TITLE: ESVT GPU tests under Mesa
+          REPORT_LABEL: esvt-gpu
+          REPORT_GLOB: render/target/surefire-reports/TEST-*ESVTGPUIntegrationTest.xml
+          MIN_EXECUTED_TESTS: '17'
+          MIN_REPORT_FILES: '1'
+          FAIL_ON_TEST_FAILURE: 'true'
+        run: python3 -I scripts/weekly_report_summary.py

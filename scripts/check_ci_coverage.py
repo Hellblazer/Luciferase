@@ -91,6 +91,15 @@ Exit 1 when
      property excludes a class that .github/ci-gated-tests.json does not list, a listed
      exception has an enabled test method the entry does not name, or an excluded tag runs in
      no profile (Luciferase-8znoq.70).
+ 17. a GPU-gated test class of render or portal is named neither in "classes" (the weekly
+     GPU job runs it) nor in "not_run" (with the reason it does not) of
+     .github/gpu-test-floors.json, or a class that file names has no source file
+     (Luciferase-8znoq.71). GPU-gated means, in the class's own source: a gate on
+     RUN_GPU_TESTS, GPU_VENDOR or RUN_GPU_VENDOR; @GPUTest or @ExtendWith of its
+     GPUTestExtension; a base class of gpu-test-framework that needs a device
+     (OpenCLHeadlessTest, GPUComputeHeadlessTest, CICompatibleGPUTest,
+     GLComputeHeadlessTest); a condition or assumption that names a GPU or OpenCL; or a query
+     of the OpenCL devices. A gate hidden in a helper of another file is not seen.
 Exit 2 when an input cannot be read or parsed (a truncated pom, a missing file) or a
 non-vacuity floor is not met (a check that examined too little must not pass).
 
@@ -193,7 +202,13 @@ FLOORS = {"modules": 8, "modules_with_tests": 7, "batches": 4, "sim_tests": 400,
           # 56 -> 53: three portal mesh test classes lost a gate they did not need and now run in default CI (26 tests).
           # 53 -> 52: VoxelRendererTest needs no started toolkit and runs in default CI (the owner, 2026-12-23:
           # "ungate VoxelRendererTest, merge and dispatch the same day").
-          "ci_gate_files": 52, "selection_classes": 1200}
+          "ci_gate_files": 52, "selection_classes": 1200,
+          # GPU-gated test classes of render and portal (check 17), 32 on 2026-12-23
+          "gpu_classes": 32}
+
+# The modules .github/workflows/weekly-gpu.yml runs, and what makes a test class of theirs need a GPU (check 17).
+GPU_MODULES = ("render", "portal")
+GPU_FLOOR_FILE = ".github/gpu-test-floors.json"
 
 # (path relative to the repository root, reason). Test classes of modules other than
 # simulation that neither the module's default surefire run nor -Pperformance can
@@ -1257,6 +1272,71 @@ def failsafe_plugins(pom_root):
             if any(text(a) == "maven-failsafe-plugin" for a in children(pl, "artifactId"))]
 
 
+# The gates a GPU test can carry that are not written in its source as a variable, a condition or a device query: the
+# repo's @GPUTest annotation and the extension behind it (esvo/gpu/test), and the base classes of gpu-test-framework
+# that skip or need a device. The framework defines no annotation (checked in 1.0.8). The repo's GLComputeTestSupport
+# is none: its RUN_GPU_TESTS annotation is not inherited, so its subclasses run in CI under Mesa.
+GPU_ANNOTATION = re.compile(r"@(?:[\w.]+\.)?GPUTest\b|\bGPUTestExtension\.class\b")
+GPU_BASE_CLASS = re.compile(r"\bextends\s+(?:[\w.]+\.)?"
+                            r"(OpenCLHeadlessTest|GPUComputeHeadlessTest|CICompatibleGPUTest|GLComputeHeadlessTest)\b")
+
+
+def gpu_gate(src, blank):
+    """What in a test source needs a GPU, or None: a gate on RUN_GPU_TESTS, GPU_VENDOR or RUN_GPU_VENDOR, @GPUTest or
+    its extension, a base class of the framework that needs a device, a condition or an assumption that names a GPU or
+    OpenCL, or a query of the OpenCL devices."""
+    annotated = GPU_ANNOTATION.search(blank)
+    if annotated:
+        return f"{annotated.group(0)}"
+    base = GPU_BASE_CLASS.search(blank)
+    if base:
+        return f"the base class {base.group(1)}"
+    named = re.search(r'(?:named\s*=\s*|getenv\s*\(\s*)"(RUN_GPU_TESTS|GPU_VENDOR|RUN_GPU_VENDOR)"', src)
+    if named:
+        return f"a gate on {named.group(1)}"
+    device = re.compile(r"(?i)opencl|gpu")
+    for m in re.finditer(r"@(?:[\w.]+\.)?(?:Enabled|Disabled)If\s*\(", blank):
+        if device.search(src[m.end():balanced_args(blank, m.end() - 1)[1]]):
+            return "an @EnabledIf or @DisabledIf on a GPU probe"
+    for m in ASSUME_CALL.finditer(blank):
+        if device.search(src[m.end():balanced_args(blank, m.end() - 1)[1]]):
+            return "an assumption on an OpenCL device"
+    probe = re.search(r"\b(clGetPlatformIDs|clGetDeviceIDs|isOpenCLAvailable|isGPUAvailable)\b", blank)
+    return f"a device query ({probe.group(1)})" if probe else None
+
+
+def gpu_census(root, classes, fail):
+    """Check 17: every GPU-gated test class of the GPU modules is in the floor file, under "classes" (the weekly GPU
+    job runs it) or "not_run" (with the reason it does not), and every class the file names has a source file.
+    -> the number of GPU-gated classes."""
+    listed = {}
+    floor_file = root / GPU_FLOOR_FILE
+    if floor_file.is_file():
+        try:
+            doc = json.loads(floor_file.read_text())
+            listed = {**doc.get("classes", {}), **doc.get("not_run", {})}
+        except (ValueError, AttributeError, TypeError) as e:
+            fail(f"{GPU_FLOOR_FILE} cannot be read: {e}")
+    gated = 0
+    for m, sub, rel, _ in classes:
+        if m not in GPU_MODULES or sub != "src/test/java":
+            continue
+        src = strip_java_comments((root / m / sub / rel).read_text(errors="replace"))
+        why = gpu_gate(src, blank_string_literals(src))
+        if not why:
+            continue
+        gated += 1
+        name = rel[:-len(".java")].replace("/", ".")
+        if name not in listed:
+            fail(f"test class '{name}' is gated on a GPU ({why}) and {GPU_FLOOR_FILE} names it neither in "
+                 '"classes" (the weekly GPU job runs it) nor in "not_run" (with the reason it does not)')
+    for name in sorted(listed):
+        if not any((root / m / "src/test/java" / (name.replace(".", "/") + ".java")).is_file() for m in GPU_MODULES):
+            fail(f"'{name}' is in {GPU_FLOOR_FILE} and has no source file under "
+                 f"{' or '.join(f'{m}/src/test/java' for m in GPU_MODULES)}")
+    return gated
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--root", default=".")
@@ -1745,11 +1825,13 @@ def main(argv):
     for m, tag in sorted(set(listed_groups) - excluded_tags):
         fail(f"UNRUN_GROUPS entry ({m}, {tag}) is stale (the module does not exclude the tag)")
 
+    gpu_examined = gpu_census(root, classes, fail)
+
     # non-vacuity floors
     for key, have in (("modules", len(modules)), ("modules_with_tests", len(with_tests)),
                       ("batches", len(batches)), ("sim_tests", len(test_files)),
                       ("pkg_files", pkg_examined), ("ci_gate_files", len(inv)),
-                      ("selection_classes", selection_examined)):
+                      ("selection_classes", selection_examined), ("gpu_classes", gpu_examined)):
         if have < floors[key]:
             errors.append(f"examined {have} {key.replace('_', ' ')}, floor is {floors[key]} "
                           f"(check parsing, or lower the floor in {Path(__file__).name} in a PR that says why)")
@@ -1766,6 +1848,7 @@ def main(argv):
           f"@EnabledIf={sum(v['enabled_if_env'] for v in inv.values())} @RequiresJavaFX={sum(v['requires_javafx'] for v in inv.values())} "
           f"hardware assumptions={sum(v['assumes'] for v in inv.values())} "
           f"conditions={sum(v['conditions'] for v in inv.values())} CI policy reads={policy['count']}; "
+          f"GPU-gated classes={gpu_examined} "
           f"unnamed @Test files found={unnamed_found}; skipped-in-CI entries checked={skipped_checked}; "
           f"test classes selection-checked={selection_examined} outside-default-run: "
           f"performance-tagged={outside_tagged} listed={outside_listed} ci-gated-by-property={outside_gated} unrun-tagged={unrun_tagged}; {' '.join(f'{tag} tests={n}' for tag, n in tagged_counts)}; member classes with tests={selection_counts['members']} abstract test types={selection_counts['abstract']}")

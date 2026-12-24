@@ -32,6 +32,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -50,6 +51,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * </ul>
  *
  * <p>Run with: {@code RUN_GPU_TESTS=true mvn test -Dtest=RealisticVoxelBenchmark}
+ *
+ * <p>The weekly GPU job runs the class as a check that the bunny renders, without the {@code wall-clock} frame rate
+ * bound; the weekly performance job runs the whole class, the bound included.
  *
  * @author hal.hildebrand
  */
@@ -182,6 +186,7 @@ public class RealisticVoxelBenchmark {
                 long start = System.nanoTime();
                 renderer.renderFrame(cameraPositions[i % cameraPositions.length], lookAt, 60.0f);
                 totalRenderTime += System.nanoTime() - start;
+                assertSomethingDrawn(renderer.getOutputImage(), 512, i);
             }
 
             double avgFrameTimeMs = totalRenderTime / (BENCHMARK_FRAMES * 1_000_000.0);
@@ -197,7 +202,20 @@ public class RealisticVoxelBenchmark {
         }
     }
 
-    private void benchmarkAtResolution(List<Point3i> voxels, String name, int resolution, int depth) {
+    @Test
+    @Tag("wall-clock")
+    @DisplayName("Stanford Bunny: at least one frame per second at each resolution")
+    void rendersTheBunnyAtOneFramePerSecondOrBetter() {
+        Assumptions.assumeTrue(openclAvailable, "OpenCL not available");
+
+        for (int resolution : RESOLUTIONS) {
+            double fps = benchmarkAtResolution(bunny64.voxels(), "Bunny 64³", resolution, 6);
+            assertTrue(fps >= 1.0, "Should achieve at least 1 FPS at " + resolution + ", got " + fps);
+        }
+    }
+
+    /** Render the orbit at a resolution, check that each timed frame has something in it, and return the frame rate. */
+    private double benchmarkAtResolution(List<Point3i> voxels, String name, int resolution, int depth) {
         var esvtData = buildESVTFromVoxels(voxels, depth);
 
         try (var renderer = new ESVTOpenCLRenderer(resolution, resolution)) {
@@ -212,12 +230,13 @@ public class RealisticVoxelBenchmark {
                 renderer.renderFrame(cameraPositions[i % cameraPositions.length], lookAt, 60.0f);
             }
 
-            // Benchmark
+            // Benchmark; the frame is looked at outside the timed span
             long totalRenderTime = 0;
             for (int i = 0; i < BENCHMARK_FRAMES; i++) {
                 long start = System.nanoTime();
                 renderer.renderFrame(cameraPositions[i % cameraPositions.length], lookAt, 60.0f);
                 totalRenderTime += System.nanoTime() - start;
+                assertSomethingDrawn(renderer.getOutputImage(), resolution, i);
             }
 
             double avgFrameTimeMs = totalRenderTime / (BENCHMARK_FRAMES * 1_000_000.0);
@@ -226,10 +245,17 @@ public class RealisticVoxelBenchmark {
 
             System.out.printf("  %s @ %dx%d: %.2f ms/frame, %.1f FPS, %,.0f rays/sec%n",
                              name, resolution, resolution, avgFrameTimeMs, fps, raysPerSec);
-
-            // Verify reasonable performance
-            assertTrue(fps >= 1.0, "Should achieve at least 1 FPS at " + resolution);
+            return fps;
         }
+    }
+
+    private static void assertSomethingDrawn(ByteBuffer frame, int resolution, int number) {
+        int first = frame.getInt(frame.position());
+        boolean drawn = false;
+        for (int i = frame.position() + 4; i < frame.limit() && !drawn; i += 4) {
+            drawn = frame.getInt(i) != first;
+        }
+        assertTrue(drawn, "every pixel of frame " + number + " at " + resolution + " is the same: nothing was drawn");
     }
 
     private void benchmarkOctreeConstruction(String name, List<Point3i> voxels, int depth) {
