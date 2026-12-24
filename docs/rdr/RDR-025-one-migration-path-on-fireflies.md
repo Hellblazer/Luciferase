@@ -1115,10 +1115,11 @@ the height of the node's own head (`CHOAM.java:431-434`, read at v0.5.1). Phase
 with the heights that other members report (A4).
 
 The log recovers less than a whole world. It gives back who owns each entity
-that ever changed nodes, and its state when it last changed. It does not give
-back what the entity did since, nor any entity that never moved. By D6 that
-does not violate D3, which speaks of transfers. Storing entities durably is
-future work in an RDR of its own, and nothing here prepares for it.
+that an applied move has put in the map, and its state at the last such move.
+It does not give back what the entity did since, nor any entity that no applied
+move has put in the map. By D6 that does not violate D3, which speaks of
+transfers. Storing entities durably is future work in an RDR of its own, and
+nothing here prepares for it.
 
 If all nodes stop, CHOAM 0.5.1 loses the log (D5). The whole world is then gone
 from memory as well, and a new log for a new world is consistent. Phase 3 waits
@@ -1587,8 +1588,8 @@ at the target, and both nodes run the entity for a moment.
   bubble, unless an operator reassigns those of a lost node to it, until the RDR
   on bubble placement.
 - After a restart, and in phase 3 after a full stop, a node gets back the
-  entities it had received, as they were when they arrived; an entity that
-  never changed nodes is lost.
+  entities it had received, as they were when they arrived; an entity that no
+  applied move has put in the map is lost.
 - Most of Path 1 goes in phase 3. Path 2 stays until the owner decides on R10.
 
 ### Risks and Mitigations
@@ -2025,8 +2026,8 @@ or a time.
 - **Scenario**: all nodes stop and start, on the scripted log and on real CHOAM
   of the release that phase 3 waits for. **Verify**: the log resumes; each
   entity in the maps is run once, by its owner, from the snapshot, once the
-  batch that opens the owner's new run is applied; entities that never moved
-  and removed entities do not return.
+  batch that opens the owner's new run is applied; removed entities, and
+  entities that no applied move has put in the map, do not return.
 - **Scenario**: a node restarts with a new identity. **Verify**: it hosts and
   runs nothing, and the bubbles and entities of the old identity are reported
   until an operator reassigns them.
@@ -2455,25 +2456,23 @@ and have the node wait for an operator.
 The question as put to him added that an entity that never moved returns as
 created. That is not so in this design: such an entity is in no map, the log
 holds nothing of it, and it does not come back (D6). This RDR adds no record of
-a creation. He has been asked again with that corrected, and had not answered
-when this was written.
+a creation. He was then asked "Does your yes to keeping the block store after a
+full stop still stand, now that an entity no applied move has recorded is known
+to be lost?" and he answered yes. His message, "yes, yes, keep", answered three
+listed questions in order, and this was the first.
 
 ## Open questions for the owner
 
-All three are unanswered. In them "I" is the session and "you" is the owner.
+Both are unanswered. In them "I" is the session and "you" is the owner.
 
-1. "I told you an entity that never moved returns as created after a full stop.
-It does not: every entity that has never changed nodes is lost. Does your 'yes'
-to keeping the block store still stand?" Recommended: yes (D6).
-
-2. "The phase 3 gate can be passed by a run that shows nothing. May it require
+1. "The phase 3 gate can be passed by a run that shows nothing. May it require
 that all 12 runs pass (5 and 7 members, unit timeouts 1 s and 5 s, three each),
 with the limit at three times the pre-stop p95 and never under 1 s, and that a
 run whose pre-stop p95 is already over 2 s is void and repeated?" Recommended:
 yes. The 2 seconds is a proposal and was not measured as a threshold. (p95 is
 the 95th percentile of the decision times.)
 
-3. "A node that stops cannot know whether the others are still running. Should
+2. "A node that stops cannot know whether the others are still running. Should
 the deployment tell each node at start whether it forms a new world, joins
 (empty block store) or resumes a stopped one (kept store)?" Recommended: yes,
 decided before phase 3 builds its bootstrap.
@@ -2646,5 +2645,6 @@ be cut: D7 puts drift outside every phase.
 - 2026-12-24: Amended for the gate of phase 3 on the removal runs; identifiers
   minted by the node as version 7 UUIDs (PR 468), superseding the generator of
   D18 and choice 6; the block store kept after a full stop; what a node's
-  outbox gives up once a map entry changes (PR 466); and three open questions
-  for the owner.
+  outbox gives up once a map entry changes (PR 466); the owner's yes to that
+  store once told that an entity no applied move has recorded is lost; and two
+  open questions for him.
