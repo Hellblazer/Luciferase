@@ -136,8 +136,9 @@ public class Constants {
      */
     public static Point3f nearestPositionWithCell(Point3f position) {
         float edge = 1 << getMaxRefinementLevel();
-        if (position.x < 0 || position.x >= edge || position.y < 0 || position.y >= edge || position.z < 0
-        || position.z >= edge) {
+        // Stated as what a position inside satisfies, so that NaN, which compares false with everything, is outside
+        if (!(position.x >= 0 && position.x < edge && position.y >= 0 && position.y < edge && position.z >= 0
+              && position.z < edge)) {
             return nearestInDomain(position.x, position.y, position.z);
         }
         return position;

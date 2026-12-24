@@ -187,8 +187,8 @@ implements SpatialIndex<Key, ID, Content>,
      */
     protected AbstractSpatialIndex(EntityIDGenerator<ID> idGenerator, int maxEntitiesPerNode, byte maxDepth,
                                    EntitySpanningPolicy spanningPolicy) {
-        this.entityManager = new EntityManager<>(idGenerator);
-        this.entityManager.setPositionValidator(this::validateEntityPosition);
+        this.entityManager = new EntityManager<>(idGenerator, new java.util.concurrent.ConcurrentHashMap<>(),
+                                                 this::validateEntityPosition);
         this.entityManager.setClock(indexClock);
         this.maxEntitiesPerNode = maxEntitiesPerNode;
         this.maxDepth = maxDepth;
@@ -322,6 +322,9 @@ implements SpatialIndex<Key, ID, Content>,
         if (positions.size() != contents.size()) {
             throw new IllegalArgumentException("Positions and contents must have the same size");
         }
+
+        // Every position first: a refusal part way through the build would follow the clear and leave a half built tree
+        positions.forEach(this::validateEntityPosition);
 
         lock.writeLock().lock();
         try (var held = entityManager.holdListenerFailures()) {

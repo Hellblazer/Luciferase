@@ -128,15 +128,33 @@ class SpanningHighEdgeTest {
         assertTrue(index.lookup(position, (byte) 21).contains(ID));
     }
 
-    /** The memory-efficient strategy files the box's centre before it spans. */
+    /** The memory-efficient strategy files the box's centre before it spans; the position is filed with it. */
     @ParameterizedTest
     @EnumSource(names = { "OCTREE", "SFC", "TETREE" })
-    void theCapAddsNoSecondNodeToAnEntityAlreadyFiled(DomainIndexKind kind) {
+    void anEntityOverTheCapAndAlreadyFiledAtItsCentreIsFoundAtItsPosition(DomainIndexKind kind) {
         var index = kind.create(EntitySpanningPolicy.memoryOptimized());
+        var position = new Point3f(EDGE - 5, 105, 100);
 
+        index.insert(ID, position, (byte) 21, "a", slabPastTheEdge(pastTheCap(kind)));
+
+        assertEquals(2, index.getEntitySpanCount(ID), "the centre and the position");
+        assertTrue(index.lookup(position, (byte) 21).contains(ID));
+    }
+
+    /** The queries that go by an entity's box find one over the cap far from the one cell that holds it. */
+    @ParameterizedTest
+    @EnumSource(names = { "OCTREE", "SFC", "TETREE" })
+    void aRegionQueryAndAFrustumCullFindABoxOverTheCap(DomainIndexKind kind) {
+        var index = kind.create(EntitySpanningPolicy.withSpanning());
         index.insert(ID, new Point3f(EDGE - 5, 105, 100), (byte) 21, "a", slabPastTheEdge(pastTheCap(kind)));
+        var x = EDGE - 400;
+        var camera = new Point3f(x, 300, 600);
+        var frustum = Frustum3D.createOrthographic(camera, new Point3f(x, 300, 100),
+                                                   new javax.vecmath.Vector3f(0, 1, 0), x - 5, x + 5, 295, 305, 1, 1000);
 
-        assertEquals(1, index.getEntitySpanCount(ID));
+        assertTrue(index.entitiesInRegion(new Spatial.Cube(x, 300, 98, 5)).contains(ID), "region");
+        assertTrue(index.frustumCullVisible(frustum, camera).stream().anyMatch(seen -> ID.equals(seen.entityId())),
+                   "frustum cull");
     }
 
     @Test

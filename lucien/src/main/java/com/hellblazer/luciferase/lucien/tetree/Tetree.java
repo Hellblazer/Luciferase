@@ -533,13 +533,17 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     /**
      * Batch insertion that computes the TM keys on the common pool first, which leaves them in the key cache for the
-     * insertion that follows. The entities are then stored as {@link #insertBatchWithPrecomputation} stores them, so a
-     * refused entity can leave some of the others inserted.
+     * insertion that follows. Every position is checked first: one outside the domain is refused with an
+     * {@link IllegalArgumentException} and nothing of the batch is stored. The entities are then stored as
+     * {@link #insertBatchWithPrecomputation} stores them, so anything else that refuses one can leave some of the others
+     * inserted.
      *
      * @param entities List of EntityData to insert
      * @return List of inserted entity IDs, in the order given
      */
     public List<ID> insertBatchParallel(List<EntityData<ID, Content>> entities) {
+        // Every position first: a refused one stores nothing of the batch
+        entities.forEach(data -> validateEntityPosition(data.position()));
         entities.parallelStream().forEach(data -> locate(data.position(), data.level()).tmIndex());
         return insertBatchWithPrecomputation(entities);
     }

@@ -78,34 +78,35 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     // search of the cells around a point does not reach them, so it has to look at them one by one.
     private final Set<ID> awayFromNodes = ConcurrentHashMap.newKeySet();
 
+    /** Refuses a position that the index this manager belongs to cannot hold; none for a manager on its own. */
+    private final Consumer<Point3f> positionValidator;
+
     /**
      * Create an entity manager with thread-safe storage
      */
     public EntityManager(EntityIDGenerator<ID> idGenerator) {
-        this.entities = new ConcurrentHashMap<>();
-        this.idGenerator = Objects.requireNonNull(idGenerator, "ID generator cannot be null");
-        this.entityDynamics = new ConcurrentHashMap<>();
+        this(idGenerator, new ConcurrentHashMap<>(), position -> { });
     }
 
     /**
      * Create an entity manager with custom storage implementation
      */
     public EntityManager(EntityIDGenerator<ID> idGenerator, Map<ID, Entity<Key, Content>> storageMap) {
+        this(idGenerator, storageMap, position -> { });
+    }
+
+    /**
+     * Create an entity manager for an index that cannot hold every position. {@code positionValidator} refuses such a
+     * position, with what it throws and before anything is written, from the direct writes of one
+     * ({@link #createOrUpdateEntity} and {@link #updateEntityPosition}): a node subdivision reads the position of every
+     * entity of the node, and would fail on it.
+     */
+    public EntityManager(EntityIDGenerator<ID> idGenerator, Map<ID, Entity<Key, Content>> storageMap,
+                         Consumer<Point3f> positionValidator) {
+        this.positionValidator = Objects.requireNonNull(positionValidator, "validator cannot be null");
         this.entities = Objects.requireNonNull(storageMap, "Storage map cannot be null");
         this.idGenerator = Objects.requireNonNull(idGenerator, "ID generator cannot be null");
         this.entityDynamics = new ConcurrentHashMap<>();
-    }
-
-    /** Refuses a position that the index this manager belongs to cannot hold; none for a manager on its own. */
-    private volatile Consumer<Point3f> positionValidator = position -> { };
-
-    /**
-     * Have the direct writes of a position ({@link #createOrUpdateEntity} and {@link #updateEntityPosition}) refuse,
-     * with what {@code validator} throws and before anything is written, a position the index cannot hold. A node
-     * subdivision reads the position of every entity of the node, and would fail on such a one.
-     */
-    public void setPositionValidator(Consumer<Point3f> validator) {
-        this.positionValidator = Objects.requireNonNull(validator, "validator cannot be null");
     }
 
     // ===== Entity Creation and Storage =====
