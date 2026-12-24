@@ -73,6 +73,10 @@ public class SubdivisionPerformanceBenchmark {
     private static final float FOREST_MIN = 0.0f;
     private static final float FOREST_MAX = 1000.0f;
 
+    // Subdivision wait configuration
+    private static final int MAX_SUBDIVISION_WAIT_MS = 5000;
+    private static final int SUBDIVISION_POLL_INTERVAL_MS = 50;
+
     // Performance validation (use -Dperformance.strict=true to enable)
     private static final boolean STRICT_MODE = Boolean.getBoolean("performance.strict");
     private static final double TARGET_SUBDIVISION_MS = 10.0;
@@ -88,6 +92,7 @@ public class SubdivisionPerformanceBenchmark {
         idGenerator = () -> new LongEntityID(idCounter.getAndIncrement());
         testPositions = new ArrayList<>();
     }
+
 
     /**
      * Benchmark per-operation subdivision time.
@@ -394,7 +399,7 @@ public class SubdivisionPerformanceBenchmark {
             long end = System.nanoTime();
 
             // Wait for async subdivision to complete
-            ForestTestUtil.awaitAdaptation(forest);
+            waitForSubdivision(root, 5000);
 
             totalTime += (end - start);
             forest.shutdown();
@@ -477,7 +482,7 @@ public class SubdivisionPerformanceBenchmark {
             forest.checkAndAdapt();
             long end = System.nanoTime();
 
-            ForestTestUtil.awaitAdaptation(forest);
+            waitForSubdivision(root, 5000);
 
             totalTime += (end - start);
             forest.shutdown();
@@ -579,7 +584,8 @@ public class SubdivisionPerformanceBenchmark {
         var forest = createTetrahedralForest();
         var root = populateForest(forest, entityCount);
 
-        ForestTestUtil.adapt(forest);
+        forest.checkAndAdapt();
+        waitForSubdivision(root, 5000);
 
         if (cascade && root.isSubdivided() && !root.getChildTreeIds().isEmpty()) {
             // Trigger second-level subdivision on first child
@@ -599,7 +605,8 @@ public class SubdivisionPerformanceBenchmark {
                 forest.trackEntityInsertion(firstChildId, entityId, position);
             }
 
-            ForestTestUtil.adapt(forest);
+            forest.checkAndAdapt();
+            waitForSubdivision(firstChild, 5000);
         }
 
         return forest;
@@ -609,7 +616,8 @@ public class SubdivisionPerformanceBenchmark {
         var forest = createOctantForest();
         var root = populateForest(forest, entityCount);
 
-        ForestTestUtil.adapt(forest);
+        forest.checkAndAdapt();
+        waitForSubdivision(root, 5000);
 
         return forest;
     }
@@ -618,7 +626,8 @@ public class SubdivisionPerformanceBenchmark {
         var forest = createTetrahedralForest();
         var root = populateForest(forest, 50);
 
-        ForestTestUtil.adapt(forest);
+        forest.checkAndAdapt();
+        waitForSubdivision(root, 5000);
 
         // Create additional levels
         for (int level = 1; level < depth; level++) {
@@ -639,7 +648,9 @@ public class SubdivisionPerformanceBenchmark {
                 }
             }
 
-            ForestTestUtil.adapt(forest);
+            forest.checkAndAdapt();
+            // Wait for subdivisions at this level to complete (polling-based, not sleep-based)
+            waitForLevelSubdivision(forest, level, MAX_SUBDIVISION_WAIT_MS);
         }
 
         return forest;
@@ -649,7 +660,8 @@ public class SubdivisionPerformanceBenchmark {
         var forest = createOctantForest();
         var root = populateForest(forest, 50);
 
-        ForestTestUtil.adapt(forest);
+        forest.checkAndAdapt();
+        waitForSubdivision(root, 5000);
 
         // Create additional levels
         for (int level = 1; level < depth; level++) {
@@ -670,9 +682,83 @@ public class SubdivisionPerformanceBenchmark {
                 }
             }
 
-            ForestTestUtil.adapt(forest);
+            forest.checkAndAdapt();
+            // Wait for subdivisions at this level to complete (polling-based, not sleep-based)
+            waitForLevelSubdivision(forest, level, MAX_SUBDIVISION_WAIT_MS);
         }
 
         return forest;
+    }
+
+    /**
+     * Wait for tree subdivision to complete with polling.
+     *
+     * @param tree tree to wait for
+     * @param maxWaitMs maximum wait time in milliseconds
+     * @throws IllegalStateException if subdivision doesn't complete within timeout (in strict mode)
+     */
+    private void waitForSubdivision(TreeNode<?, ?, ?> tree, int maxWaitMs) {
+        int waited = 0;
+        while (waited < maxWaitMs) {
+            try {
+                Thread.sleep(SUBDIVISION_POLL_INTERVAL_MS);
+                waited += SUBDIVISION_POLL_INTERVAL_MS;
+                if (tree.isSubdivided()) {
+                    return;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                System.err.println("WARNING: Subdivision wait interrupted after " + waited + "ms");
+                return;
+            }
+        }
+
+        // Subdivision did not complete within timeout
+        String warning = String.format(
+            "WARNING: Tree %s subdivision did not complete within %dms (waited %dms). " +
+            "This may invalidate benchmark results.",
+            tree.getTreeId(), maxWaitMs, waited
+        );
+        System.err.println(warning);
+
+        if (STRICT_MODE) {
+            throw new IllegalStateException(warning);
+        }
+    }
+
+    /**
+     * Wait for multiple trees at a given level to subdivide.
+     * Uses polling with timeout to avoid imprecise sleep-based waiting.
+     *
+     * @param forest forest containing trees
+     * @param level hierarchy level to check
+     * @param maxWaitMs maximum wait time in milliseconds
+     */
+    private void waitForLevelSubdivision(AdaptiveForest<MortonKey, LongEntityID, String> forest,
+                                          int level, int maxWaitMs) {
+        int waited = 0;
+        while (waited < maxWaitMs) {
+            var treesAtLevel = forest.getTreesAtLevel(level);
+            boolean allSubdivided = true;
+
+            for (var tree : treesAtLevel) {
+                if (!tree.isSubdivided() && tree.getSpatialIndex().entityCount() > 10) {
+                    allSubdivided = false;
+                    break;
+                }
+            }
+
+            if (allSubdivided) {
+                return;
+            }
+
+            try {
+                Thread.sleep(SUBDIVISION_POLL_INTERVAL_MS);
+                waited += SUBDIVISION_POLL_INTERVAL_MS;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 }
