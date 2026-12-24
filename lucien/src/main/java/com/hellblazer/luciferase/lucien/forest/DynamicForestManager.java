@@ -1041,20 +1041,24 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     /**
-     * Entities a split or merge could insert nowhere. A move copies an entity before it takes it out of its tree, so
-     * there are none: an entity that does not move stays where it was.
+     * Entities a split or merge lost.
      *
-     * @return an empty list
+     * @return an empty list, always
+     * @deprecated a move copies an entity before it removes it, so none is lost and this always returns an empty list
      */
+    @Deprecated
     public List<LostEntity<ID, Content>> getLostEntities() {
         return List.of();
     }
     
     /**
-     * An entity a split or merge lost. None is produced; see {@link #getLostEntities()}.
+     * An entity a split or merge lost.
      *
      * @param sourceTreeId the tree the entity was in before the operation
+     * @deprecated a move copies an entity before it removes it, so none is lost and {@link #getLostEntities()} always
+     *             returns an empty list
      */
+    @Deprecated
     public record LostEntity<ID, Content>(String sourceTreeId, ID entityId, Content content, Point3f position,
                                           EntityBounds bounds) {
     }

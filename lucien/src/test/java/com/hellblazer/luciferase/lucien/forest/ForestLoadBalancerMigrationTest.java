@@ -78,20 +78,14 @@ class ForestLoadBalancerMigrationTest {
         }
     }
 
-    /** An Octree that refuses inserts, or stores one and then fails as an index with a failing listener does. */
-    private static final class FailingOctree extends Octree<LongEntityID, String> {
-        private final boolean store;
-
-        private FailingOctree(boolean store) {
+    /** An Octree that refuses inserts. */
+    private static final class RefusingOctree extends Octree<LongEntityID, String> {
+        private RefusingOctree() {
             super(new SequentialLongIDGenerator());
-            this.store = store;
         }
 
         @Override
         public void insert(LongEntityID entityId, Point3f position, byte level, String content) {
-            if (store) {
-                super.insert(entityId, position, level, content);
-            }
             throw new IllegalStateException("forced " + entityId);
         }
     }
@@ -105,7 +99,7 @@ class ForestLoadBalancerMigrationTest {
     @Test
     void anEntityTheTargetRefusesStaysInItsSource() {
         var f = fixture(2);
-        var target = new FailingOctree(false);
+        var target = new RefusingOctree();
 
         migrateFirst(f, target);
 
@@ -114,16 +108,49 @@ class ForestLoadBalancerMigrationTest {
         assertEquals(0, target.entityCount());
     }
 
+    /** An index finishes an insert whose change listener fails, and then throws: that move is completed. */
     @Test
-    void anEntityTheTargetStoredBeforeItThrewIsInTheTargetAlone() {
+    void anEntityWhoseTargetListenerFailsIsInTheTargetAlone() {
         var f = fixture(2);
-        var target = new FailingOctree(true);
+        f.target().getEntityManager().addChangeListener(changed -> {
+            throw new IllegalStateException("listener");
+        });
+        var rebuilt = new AtomicInteger();
+        var plan = new ForestLoadBalancer.MigrationPlan<>(0, 1, java.util.Set.of(new LongEntityID(0)), 0.5);
+
+        f.balancer().executeMigration(plan, f.trees(), (id, pt) -> pt.set(f.positions().get(id)),
+                                      rebuilt::incrementAndGet);
+
+        assertEquals("e0", f.target().getEntity(new LongEntityID(0)));
+        assertFalse(f.source().containsEntity(new LongEntityID(0)));
+        assertEquals(1, f.source().entityCount());
+        assertEquals(1, rebuilt.get());
+    }
+
+    /**
+     * Memory-efficient spanning files a large entity at its centre and then spans it: a failure of the second step
+     * leaves it in one node, and the move has not been made.
+     */
+    @Test
+    void anEntityTheTargetFiledOnlyPartOfStaysInItsSource() {
+        var f = fixture(2);
+        var id = new LongEntityID(0);
+        f.source().getEntityManager().setEntityBounds(id, new EntityBounds(f.positions().get(id), 4000));
+        var reached = new AtomicInteger();
+        var target = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 21,
+                                                      EntitySpanningPolicy.memoryOptimized()) {
+            @Override
+            protected void insertWithSpanning(LongEntityID entityId, EntityBounds bounds, byte level) {
+                reached.set(getEntityLocations(entityId).size());
+                throw new IllegalStateException("forced " + entityId);
+            }
+        };
 
         migrateFirst(f, target);
 
-        assertEquals("e0", target.getEntity(new LongEntityID(0)));
-        assertFalse(f.source().containsEntity(new LongEntityID(0)));
-        assertEquals(1, f.source().entityCount());
+        assertEquals(1, reached.get(), "precondition: filed at the centre before the spanning write");
+        assertEquals("e0", f.source().getEntity(id));
+        assertFalse(target.containsEntity(id), "nothing left of it");
     }
 
     @Test
