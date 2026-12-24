@@ -10,8 +10,10 @@ import java.util.List;
  * Casts the same rays on the CPU reader and a {@link ParityDevice} and compares the answers.
  * <p>
  * Agreement is not accuracy: an error both readers make passes. {@code render/doc/ESVT_INSPECTION_SCHEMA.md} lists the
- * known ones with their figures: hits outside their leaf (under 4e-5 on the rays measured), and rays that only graze a
- * leaf, which may miss it. The brute-force comparison behind them is on trees without contours.
+ * known ones with their figures: hits outside their leaf (under 4e-5 outside the face planes on the depth-5 and depth-8
+ * scenes), and rays that only graze a leaf, which may miss it. The brute-force comparison behind them is on trees without
+ * contours. Distances from a leaf here are how far a point is outside its face planes; the distance to the leaf can be up
+ * to 4.6 times that, at a sharp vertex.
  */
 public final class RayParity {
 

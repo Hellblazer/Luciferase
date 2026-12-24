@@ -85,13 +85,14 @@ CPU reader (it then compared too little to say anything; `minHits` cannot be 0).
 ### Errors parity cannot see
 
 Parity says the two readers agree. It cannot see an error they share. The known ones (figures are the CPU reader's
-against brute force over the leaf tetrahedra of trees without contours):
+against brute force over the leaf tetrahedra of trees without contours). Distances from a leaf here are how far a point
+is outside its face planes; the distance to the leaf can be up to 4.6 times that, at a sharp vertex.
 
 - **A hit can be slightly outside its leaf.** The triangle test takes a point a little past an edge, so that a ray in a
   plane two cells share hits one of them. Of 18000 rays aimed at leaf vertices on trees of depth 5 and 8, 16 report a
-  point over 1e-6 outside every leaf, none over 4e-5. On 20000 rays at depth 13 to 21 (scene `depth`; a hit's `level`
-  is one more) no point is over half a leaf edge from a leaf. These are what those rays showed, not a limit of the
-  reader.
+  point over 1e-6 outside every leaf, none over 4e-5. On 5000 rays at each depth from 11 to 21 (scene `depth`; a hit's
+  `level` is one more) no point is outside every leaf by more than 0.05 of a leaf edge to depth 17, 0.1 at depth 18
+  and 19, 0.25 at depth 20 and 0.5 at depth 21. These are what those rays showed, not a limit of the reader.
 - **A ray that only grazes a leaf, at a vertex, along an edge or in a face, may or may not report it.** 357 of 6000
   grazing rays differ from brute force on the worst scene measured (depth 8).
 

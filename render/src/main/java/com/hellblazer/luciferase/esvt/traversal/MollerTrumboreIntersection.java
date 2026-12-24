@@ -295,7 +295,7 @@ public final class MollerTrumboreIntersection {
      * Whether {@code p} is inside the tetrahedron with no slack: in its box and with no barycentric coordinate below 0.
      * The box costs a few comparisons and turns away the origin of a ray from outside the model.
      */
-    private static boolean strictlyInside(Point3f p, Point3f v0, Point3f v1, Point3f v2, Point3f v3) {
+    static boolean strictlyInside(Point3f p, Point3f v0, Point3f v1, Point3f v2, Point3f v3) {
         return between(p.x, v0.x, v1.x, v2.x, v3.x) && between(p.y, v0.y, v1.y, v2.y, v3.y)
                && between(p.z, v0.z, v1.z, v2.z, v3.z) && leastBarycentric(p, v0, v1, v2, v3) >= 0.0f;
     }

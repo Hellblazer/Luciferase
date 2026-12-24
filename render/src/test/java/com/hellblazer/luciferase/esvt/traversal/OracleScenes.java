@@ -11,6 +11,7 @@ import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 
 /**
  * The three uncontoured scenes the reader is compared with {@link BruteForceOracle} on, the ray sets cast at them, and
@@ -59,6 +60,29 @@ final class OracleScenes {
             System.arraycopy(rays, 0, all, a * rays.length, rays.length);
         }
         return all;
+    }
+
+    /** Rays per scene aimed at leaf vertices. */
+    static final int VERTEX_RAYS = 6000;
+
+    /** Rays at leaf vertices from around the model, one in eight straight along an axis. */
+    static float[] vertexRays(BruteForceOracle oracle) {
+        var random = new Random(5);
+        var rays = new float[6 * VERTEX_RAYS];
+        for (int i = 0; i < VERTEX_RAYS; i++) {
+            var vertex = oracle.vertex(random.nextInt(oracle.leafCount()), random.nextInt(4));
+            var origin = new double[] { random.nextFloat() * 4 - 1.5, random.nextFloat() * 4 - 1.5,
+                                        random.nextFloat() * 4 - 1.5 };
+            // one in eight from straight along an axis of the vertex, through the edges that end there
+            if (i % 8 == 7) {
+                int axis = random.nextInt(3);
+                for (int a = 0; a < 3; a++) {
+                    origin[a] = a == axis ? -1 : vertex[a];
+                }
+            }
+            AxisRays.aim(rays, i, origin, new double[] { vertex[0], vertex[1], vertex[2] });
+        }
+        return rays;
     }
 
     static double cast(ESVTData data, float[] rays, int index) {

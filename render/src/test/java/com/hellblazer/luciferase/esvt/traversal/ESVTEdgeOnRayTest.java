@@ -104,12 +104,12 @@ class ESVTEdgeOnRayTest {
 
     /**
      * A ray in a grid plane can touch a leaf along a face or an edge without going into it, and whether the reader reports
-     * such a touch is decided by rounding, so either answer is taken. Every ray main answered as the oracle does and this
-     * reader does not is of that kind: the oracle's first contact is not 1e-6 deep in any leaf, and the reader passes no
-     * leaf that is.
+     * such a touch is decided by rounding, so either answer is taken. On every ray main answered as the oracle does and
+     * this reader does not, the contact main reported goes when the leaf's faces are moved in by 1e-6: a touch, or a run
+     * along a face or an edge. The reader passes no leaf that is entered that deep.
      */
     @Test
-    @DisplayName("grid-plane rays main had right and the reader does not are exact touches")
+    @DisplayName("grid-plane rays main had right and the reader does not are touches within 1e-6")
     void gridPlaneRaysThatChangedAreTouches() throws IOException {
         var mainWrong = OracleScenes.mainWrong();
         var failures = new ArrayList<String>();

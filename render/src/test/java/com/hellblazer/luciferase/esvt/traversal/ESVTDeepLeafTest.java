@@ -22,6 +22,10 @@ class ESVTDeepLeafTest {
 
     static final int LEAVES = 200;
 
+    /** How far inside a leaf's faces, in units of its edge, a ray must go for passing that leaf to be a fault. */
+    private static final double DEEP      = 0.05;
+    private static final int    DEEP_RAYS = 1300;
+
     private final ESVTTraversal traversal = new ESVTTraversal();
 
     private ESVTResult cast(ESVTData data, float[] rays, int index) {
@@ -124,19 +128,25 @@ class ESVTDeepLeafTest {
 
     /**
      * Against brute force at the deep levels: rays in the plane of a leaf face and just off it, at leaf vertices, and
-     * through a block of neighbouring leaves. No reported point is farther than half a leaf edge from a leaf, and no leaf
-     * entered a quarter of its edge deep is passed. With the slack of a far origin in the small cells, hundreds of hits
-     * at depth 21 are farther than that.
+     * through a block of neighbouring leaves. Both bounds are offsets from a leaf's face planes, in units of its edge; at
+     * a sharp vertex the leaf itself is up to 4.6 times as far. No reported point is outside every leaf by more than the
+     * bound of its depth, which is pinned near what the reader measured. No leaf is passed that the ray enters
+     * {@link #DEEP} deep: a Kuhn tetrahedron's inradius is 0.207 of its edge, so a leaf shrunk by that much is still
+     * there, and at each depth at least {@link #DEEP_RAYS} of the 5000 rays enter one. Rays in a face plane enter none,
+     * so this says nothing about them.
      */
     @Test
-    @DisplayName("at depth 13 to 21 no hit is reported over half an edge from a leaf and no leaf is passed")
+    @DisplayName("at depth 11 to 21 hits are by a leaf's face planes and no leaf entered 0.05 deep is passed")
     void deepHitsAreWhereTheLeavesAre() {
         var failures = new ArrayList<String>();
-        for (int depth : new int[] { 13, 16, 19, 21 }) {
+        for (int depth = 11; depth <= 21; depth++) {
+            double within = depth <= 17 ? 0.05 : depth <= 19 ? 0.1 : depth == 20 ? 0.25 : 0.5;
+            int entered = 0;
             var tree = ScatteredLeafTree.of(depth, LEAVES, 1000 * depth);
             var oracle = BruteForceOracle.of(tree.data());
             for (double angle : new double[] { 0, 0.01, 0.3 }) {
-                againstOracle("face " + angle, depth, tree.data(), oracle, EdgeOnRays.at(oracle, angle, 1000, 7), failures);
+                entered += againstOracle("face " + angle, depth, within, tree.data(), oracle,
+                                         EdgeOnRays.at(oracle, angle, 1000, 7), failures);
             }
             var random = new Random(3);
             var rays = new float[6 * 1000];
@@ -146,7 +156,7 @@ class ESVTDeepLeafTest {
                                             random.nextFloat() * 4 - 1.5 };
                 AxisRays.aim(rays, i, origin, new double[] { vertex[0], vertex[1], vertex[2] });
             }
-            againstOracle("vertex", depth, tree.data(), oracle, rays, failures);
+            entered += againstOracle("vertex", depth, within, tree.data(), oracle, rays, failures);
 
             int grid = 1 << depth;
             var voxels = new ArrayList<Point3i>();
@@ -170,30 +180,39 @@ class ESVTDeepLeafTest {
                                             one[2] + along * (other[2] - one[2]) };
                 AxisRays.aim(through, i, new double[] { 0.5 + 2 * x / n, 0.5 + 2 * y / n, 0.5 + 2 * z / n }, target);
             }
-            againstOracle("block", depth, data, block, through, failures);
+            entered += againstOracle("block", depth, within, data, block, through, failures);
+            if (entered < DEEP_RAYS) {
+                failures.add("depth " + depth + ": only " + entered + " rays enter a leaf deep enough to be passed");
+            }
         }
         assertTrue(failures.isEmpty(), String.join("; ", failures));
     }
 
-    private void againstOracle(String name, int depth, ESVTData data, BruteForceOracle oracle, float[] rays,
-                               ArrayList<String> failures) {
+    /** @return the rays that enter a leaf {@link #DEEP} deep */
+    private int againstOracle(String name, int depth, double within, ESVTData data, BruteForceOracle oracle,
+                              float[] rays, ArrayList<String> failures) {
         double edge = Math.scalb(1.0, -depth);
-        int away = 0, passed = 0;
+        int away = 0, passed = 0, entered = 0;
         for (int i = 0; i < rays.length / 6; i++) {
             var one = java.util.Arrays.copyOfRange(rays, 6 * i, 6 * i + 6);
             var result = cast(data, rays, i);
             double reader = result.hit ? result.t : Double.POSITIVE_INFINITY;
-            if (result.hit && !oracle.holds(one, reader, 0.5 * edge)) {
+            if (result.hit && !oracle.holds(one, reader, within * edge)) {
                 away++;
             }
-            if (reader > oracle.first(one, -0.25 * edge, -1) + 1e-6) {
-                passed++;
+            double first = oracle.first(one, -DEEP * edge, -1);
+            if (Double.isFinite(first)) {
+                entered++;
+                if (reader > first + 1e-6) {
+                    passed++;
+                }
             }
         }
         if (away + passed != 0) {
-            failures.add(name + " depth " + depth + ": " + away + " hits over half an edge from every leaf, " + passed
-                         + " leaves passed, of " + rays.length / 6);
+            failures.add(name + " depth " + depth + ": " + away + " hits over " + within + " edge outside every leaf, "
+                         + passed + " leaves passed, of " + rays.length / 6);
         }
+        return entered;
     }
 
     /**

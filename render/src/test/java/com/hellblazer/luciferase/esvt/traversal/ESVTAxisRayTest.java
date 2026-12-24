@@ -11,10 +11,10 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -24,7 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Rays whose direction has a zero component, and rays at leaf vertices, against {@link BruteForceOracle} on the ray as
  * given. The scenes are built without contours.
  * <p>
- * A ray may differ from the oracle only at a leaf's surface, and both sides of that are asserted:
+ * A ray may differ from the oracle only at a leaf's surface, and both sides of that are asserted. Distances from a leaf
+ * here are how far a point is outside its face planes; the distance to the leaf can be up to 4.6 times that, at a sharp
+ * vertex.
  * <ul>
  * <li><b>no hit is made up</b>: the point the reader reports is in a leaf grown by {@code LOOSE} on every face, and the
  * leaf it names has that point, on the face it names, to within {@code LOOSE};</li>
@@ -187,24 +189,49 @@ class ESVTAxisRayTest {
     @Test
     @DisplayName("rays at leaf vertices")
     void vertexAimedRays() {
-        check("vertex aimed", scene -> {
-            var random = new Random(5);
-            var rays = new float[6 * RAYS];
-            for (int i = 0; i < RAYS; i++) {
-                var vertex = scene.oracle().vertex(random.nextInt(scene.oracle().leafCount()), random.nextInt(4));
-                var origin = new double[] { random.nextFloat() * 4 - 1.5, random.nextFloat() * 4 - 1.5,
-                                            random.nextFloat() * 4 - 1.5 };
-                // one in eight from straight along an axis of the vertex, through the edges that end there
-                if (i % 8 == 7) {
-                    int axis = random.nextInt(3);
-                    for (int a = 0; a < 3; a++) {
-                        origin[a] = a == axis ? -1 : vertex[a];
+        check("vertex aimed", scene -> OracleScenes.vertexRays(scene.oracle()), VERTEX_MOST);
+    }
+
+    /**
+     * Some vertex-aimed rays that main answered as the oracle does are answered differently here. Without the second test
+     * of a tie (two faces at one distance) the three counts are 0, 1 and 6.
+     */
+    @Test
+    @DisplayName("vertex-aimed rays main had right and the reader does not: 4, 8 and 162 of 6000")
+    void vertexAimedRaysThatChanged() throws IOException {
+        // per scene: right on main and not here, and of those the reported points over REACH outside every leaf
+        var most = Map.of("spheres d5", new int[] { 4, 0 }, "scatter d5", new int[] { 8, 0 }, "scatter d8",
+                          new int[] { 162, 2 });
+        var mainWrong = OracleScenes.mainWrong();
+        var failures = new ArrayList<String>();
+        for (var scene : SCENES) {
+            var rays = OracleScenes.vertexRays(scene.oracle());
+            var wrongOnMain = mainWrong.get("vertex, " + scene.name());
+            int newly = 0, away = 0, unsupported = 0;
+            for (int i = 0; i < rays.length / 6; i++) {
+                var one = java.util.Arrays.copyOfRange(rays, 6 * i, 6 * i + 6);
+                double reader = OracleScenes.cast(scene.data(), one.clone(), 0);
+                if (wrongOnMain.get(i) || same(reader, scene.oracle().first(one, 0, -1))) {
+                    continue;
+                }
+                newly++;
+                if (Double.isFinite(reader) && !scene.oracle().holds(one, reader, REACH)) {
+                    away++;
+                    if (!scene.oracle().holds(one, reader, LOOSE)) {
+                        unsupported++;
                     }
                 }
-                AxisRays.aim(rays, i, origin, new double[] { vertex[0], vertex[1], vertex[2] });
             }
-            return rays;
-        }, VERTEX_MOST);
+            var line = scene.name() + ": " + rays.length / 6 + " rays, main wrong on " + wrongOnMain.cardinality()
+                       + ", right on main and not here " + newly + " (of them over 1e-6 outside every leaf " + away
+                       + ", over 4e-5 " + unsupported + ")";
+            log.info("VERTEX_CHANGED {}", line);
+            var bound = most.get(scene.name());
+            if (newly > bound[0] || away > bound[1] || unsupported != 0) {
+                failures.add(line);
+            }
+        }
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
     }
 
     /** The sign of a zero component says nothing about the line, so it must not say anything about the hit. */
