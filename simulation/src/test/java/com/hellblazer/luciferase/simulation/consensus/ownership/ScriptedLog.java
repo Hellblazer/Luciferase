@@ -205,8 +205,18 @@ final class ScriptedLog {
             return true;
         }
 
-        /** A node that restarts reads the log from the start, or from a checkpoint's height. */
+        /**
+         * A node that restarts reads the log from the start, or from a checkpoint's height. It never applies the blocks
+         * that a checkpoint covers, so the futures of its own submissions in them time out, as CHOAM's do.
+         */
         void restart(long from) {
+            for (int height = cursor + 1; height <= from; height++) {
+                for (var own : awaiting.getOrDefault(height, List.of())) {
+                    if (own.from.equals(self)) {
+                        own.future.completeExceptionally(new TimeoutException("covered by a checkpoint"));
+                    }
+                }
+            }
             cursor = (int) from;
             stopped = false;
         }

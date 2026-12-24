@@ -37,6 +37,8 @@ final class TestNode implements OwnershipLog.Subscriber {
     final Set<BatchId>             ended    = new LinkedHashSet<>();
     final Map<String, UUID>        crossing = new TreeMap<>();
     final List<String>             removing = new ArrayList<>();
+    /** For each removal asked for and not yet passed to the decision rule, the mark of the entity asked about. */
+    private final Map<String, Double> removingLife = new HashMap<>();
     final List<ApplyResult>        applied  = new ArrayList<>();
     SubmitRule.Refusals            refusals = SubmitRule.Refusals.NONE;
     Reassignment                   reassignment;
@@ -56,6 +58,8 @@ final class TestNode implements OwnershipLog.Subscriber {
     final Map<String, Long>        askedRemovals  = new TreeMap<>();
     /** Ticks whose new batch left out, for size, a crossing that could have gone. */
     int                            cuts;
+    /** {@link SubmitRule.Refusals#overtaken}, over all the node's incarnations. */
+    int                            overtaken;
     /** Moves proposed for entities that were frozen for placement. */
     int                            placementProposals;
     /** The identifier this node takes if it has to open another run; drawn once, so that ticks draw nothing. */
@@ -85,6 +89,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         ended.clear();
         crossing.clear();
         removing.clear();
+        removingLife.clear();
         reassignment = null;
         built = false;
         refusals = SubmitRule.Refusals.NONE;
@@ -111,7 +116,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         alive = true;
         var before = maps;
         maps = OwnershipMaps.restore(checkpoint, height);
-        outbox = outbox.restored(maps.applications());
+        outbox = outbox.restored(before, maps);
         log.restart(height);
         maps.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
         // One given to this node by an entry that is not the one it last applied has been away, or is another entity
@@ -191,6 +196,11 @@ final class TestNode implements OwnershipLog.Subscriber {
             askedRemovals.put(entityId, maps.ownership().version(entityId));
         }
         removing.add(entityId);
+        if (store.containsKey(entityId)) {
+            var mark = World.mark(store.get(entityId).state());
+            removingLife.put(entityId, mark);
+            world.asked(self, entityId, mark);
+        }
     }
 
     RunRule.NodeView nodeView() {
@@ -218,6 +228,9 @@ final class TestNode implements OwnershipLog.Subscriber {
             return null;
         }
         build();
+        // A behaviour asks in the tick that carries the request: one about an earlier life of the identifier is not passed.
+        removing.removeIf(id -> store.containsKey(id) && removingLife.containsKey(id)
+                                && removingLife.get(id) != World.mark(store.get(id).state()));
         var frozen = new ArrayList<SubmitRule.Frozen>();
         var cells = new TreeMap<String, TetreeKey<?>>();
         store.forEach((id, resident) -> {
@@ -266,7 +279,8 @@ final class TestNode implements OwnershipLog.Subscriber {
                                            refusals.targetAbsent() + decision.refusals().targetAbsent(),
                                            refusals.targetPadding() + decision.refusals().targetPadding(),
                                            refusals.atLimit() + decision.refusals().atLimit(),
-                                           refusals.mayNotRun() + decision.refusals().mayNotRun());
+                                           refusals.mayNotRun() + decision.refusals().mayNotRun(),
+                                           refusals.overtaken() + decision.refusals().overtaken());
         if (decision.newBatch() != null && decision.refusals().equals(SubmitRule.Refusals.NONE)
             && !offered.isEmpty()) {
             var taken = decision.newBatch().moves().stream().map(Move::entityId).toList();
@@ -280,7 +294,9 @@ final class TestNode implements OwnershipLog.Subscriber {
                                                 .filter(m -> m.source().equals(self) && placed.contains(m.entityId()))
                                                 .count();
         }
+        overtaken += decision.refusals().overtaken();
         removing.clear();
+        removingLife.clear();
         ended.clear();
         if (step != null) {
             reassignment = switch (step.progress()) {
@@ -321,7 +337,7 @@ final class TestNode implements OwnershipLog.Subscriber {
             appliedIds.add(batch.id());
         }
         if (!unreported.contains(batch.id())) {
-            outbox = outbox.report(batch.id(), result.status());
+            outbox = outbox.report(batch.id(), result);
         }
         var written = new ArrayList<String>();
         for (var moved : result.moved()) {
