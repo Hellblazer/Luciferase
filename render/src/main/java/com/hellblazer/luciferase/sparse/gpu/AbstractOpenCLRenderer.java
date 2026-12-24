@@ -371,6 +371,35 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
     }
 
     /**
+     * Run the kernel on rays the caller supplies instead of a camera's, one per pixel of the frame; no image is made.
+     *
+     * @param rays six floats a ray (origin, then unit direction, in data space), {@code frameWidth * frameHeight} rays
+     */
+    public void traceRays(float[] rays) {
+        if (!initialized || disposed || !hasDataUploaded()) {
+            throw new IllegalStateException("Renderer is not initialized with data");
+        }
+        if (rays.length != rayCount * 6) {
+            throw new IllegalArgumentException("expected " + rayCount + " rays of six floats, got " + rays.length
+                                               + " floats");
+        }
+        cpuRayBuffer.clear();
+        for (int i = 0; i < rayCount; i++) {
+            cpuRayBuffer.put(rays, i * 6, 6);
+            cpuRayBuffer.put(0.001f);  // tmin
+            cpuRayBuffer.put(1000.0f); // tmax
+        }
+        cpuRayBuffer.flip();
+        try {
+            uploadRays();
+            executeKernel();
+            readResults();
+        } catch (ComputeKernel.KernelExecutionException e) {
+            throw new RuntimeException("Kernel execution failed", e);
+        }
+    }
+
+    /**
      * Generate primary rays for all pixels.
      */
     protected void generateRays(Matrix4f viewMatrix, Matrix4f projMatrix,
