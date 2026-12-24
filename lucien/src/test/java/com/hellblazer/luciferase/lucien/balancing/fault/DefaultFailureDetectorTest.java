@@ -6,14 +6,18 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /**
  * Tests for Luciferase-7wzml.10 fixes:
@@ -280,6 +284,50 @@ class DefaultFailureDetectorTest {
             time.setTime(FAILURE_TIMEOUT_MS + 1);
 
             assertThat(failed.await(10, TimeUnit.SECONDS)).as("a check after the one that threw").isTrue();
+        }
+    }
+
+    /**
+     * A handler that throws keeps no other partition from being told, and is told again: its own partition's state at
+     * the next check, whatever that state then is.
+     */
+    @Test
+    void aFailedNotificationSkipsNoPartitionAndIsSentAgain() {
+        var time = new TestClock(0L);
+        var rejecting = new HashSet<UUID>();
+        var told = mock(FaultHandler.class);
+        doAnswer(invocation -> {
+            if (rejecting.add(invocation.getArgument(0))) {      // the first time for each partition
+                throw new IllegalStateException("injected");
+            }
+            return null;
+        }).when(told).reportPartitionFailed(any());
+        var config = new FailureDetectionConfig(Duration.ofMillis(100), Duration.ofMillis(SUSPECT_TIMEOUT_MS),
+                                                Duration.ofMillis(FAILURE_TIMEOUT_MS), 3_600_000);
+        try (var manual = new DefaultFailureDetector(config, told)) {   // the schedule never fires: checks are by hand
+            manual.setClock(time);
+            manual.start();
+            var recovers = UUID.randomUUID();
+            var staysDown = UUID.randomUUID();
+            manual.registerPartition(recovers);
+            manual.registerPartition(staysDown);
+            time.setTime(FAILURE_TIMEOUT_MS + 1);
+
+            var failure = assertThrows(RuntimeException.class, manual::checkHealth);
+
+            verify(told).reportPartitionFailed(recovers);
+            verify(told).reportPartitionFailed(staysDown);
+            assertThat(failure.getMessage()).contains("FAILED").containsAnyOf(recovers.toString(),
+                                                                             staysDown.toString());
+            assertThat(failure.getSuppressed()).hasSize(1);
+
+            manual.recordHeartbeat(recovers);
+            manual.checkHealth();
+            manual.checkHealth();
+
+            verify(told).markHealthy(recovers);
+            verify(told, times(1)).reportPartitionFailed(recovers);
+            verify(told, times(2)).reportPartitionFailed(staysDown);
         }
     }
 }

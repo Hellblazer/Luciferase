@@ -101,17 +101,61 @@ class PeriodicTaskTest {
     }
 
     @Test
-    void anotherFailureOrAnotherDetailIsLoggedAtOnce() {
-        thrown.set(new IllegalStateException("one"));
+    void aMessageThatChangesEveryRunIsStillOneFailure() {
+        var runs = new AtomicLong();
+        var counting = new PeriodicTask("The task", logger, now::get, () -> {
+            throw new IllegalStateException("run " + runs.incrementAndGet());
+        });
+
+        for (var run = 0; run < 100; run++) {
+            counting.run();
+        }
+        assertEquals(1, appender.list.size(), appender.list.toString());
+        assertEquals("run 1", appender.list.get(0).getThrowableProxy().getMessage());
+
+        now.addAndGet(PeriodicTask.REPORT_INTERVAL_MS);
+        counting.run();
+        assertEquals(1, lines(Level.ERROR).size(), appender.list.toString());
+        assertEquals(1, lines(Level.WARN).size(), appender.list.toString());
+        assertTrue(lines(Level.WARN).get(0).getFormattedMessage().contains("run 101"), appender.list.toString());
+    }
+
+    @Test
+    void anotherFailureGetsItsErrorButNotBeforeTheNextInterval() {
+        var closed = new IllegalStateException("one");
+        var elsewhere = new IllegalStateException("one");       // the same class, thrown from another line
+        thrown.set(closed);
         task.run();
-        thrown.set(new IOException("two"));
-        task.run();
+        for (var other : new Throwable[] { elsewhere, new IOException("two") }) {
+            thrown.set(other);
+            task.run();
+        }
         detail.set(": another commit");
         task.run();
-        task.run();
+        assertEquals(1, appender.list.size(), appender.list.toString());
 
-        assertEquals(3, lines(Level.ERROR).size(), appender.list.toString());
-        assertEquals(3, appender.list.size(), appender.list.toString());
+        now.addAndGet(PeriodicTask.REPORT_INTERVAL_MS);
+        task.run();
+        task.run();
+        assertEquals(2, lines(Level.ERROR).size(), appender.list.toString());
+        assertEquals("The task failed: another commit", lines(Level.ERROR).get(1).getFormattedMessage());
+
+        now.addAndGet(PeriodicTask.REPORT_INTERVAL_MS);
+        thrown.set(elsewhere);
+        task.run();
+        assertEquals(3, lines(Level.ERROR).size(), "another line is another failure");
+    }
+
+    @Test
+    void failingEveryOtherRunIsBoundedToo() {
+        var failure = new IllegalStateException("closed");
+        for (var run = 0; run < 100; run++) {
+            thrown.set(run % 2 == 0 ? failure : null);
+            task.run();
+        }
+        assertEquals(1, lines(Level.ERROR).size(), appender.list.toString());
+        assertEquals(1, lines(Level.INFO).size(), appender.list.toString());
+        assertEquals(List.of(), lines(Level.WARN));
     }
 
     @Test
