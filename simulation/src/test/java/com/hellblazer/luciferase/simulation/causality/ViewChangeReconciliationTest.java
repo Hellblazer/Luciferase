@@ -490,7 +490,7 @@ class ViewChangeReconciliationTest {
             members.removeAll(left);
 
             // Notify listeners
-            var change = new ViewChange<>(joined, left);
+            var change = new ViewChange<>(joined, left, null);
             for (var listener : listeners) {
                 listener.accept(change);
             }

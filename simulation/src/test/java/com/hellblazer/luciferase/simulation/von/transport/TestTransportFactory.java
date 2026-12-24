@@ -17,18 +17,15 @@
 
 package com.hellblazer.luciferase.simulation.von.transport;
 
-import com.hellblazer.delos.context.DynamicContext;
-import com.hellblazer.delos.cryptography.Digest;
-import com.hellblazer.delos.fireflies.View;
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.luciferase.simulation.bubble.RealTimeController;
 import com.hellblazer.luciferase.simulation.causality.FirefliesViewMonitor;
 import com.hellblazer.luciferase.simulation.delos.fireflies.FirefliesMembershipView;
+import com.hellblazer.luciferase.simulation.delos.mock.DelosViewDouble;
 import com.hellblazer.luciferase.simulation.delos.mock.MockFirefliesView;
 
 import java.util.UUID;
 
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 /**
  * Test utility for creating SocketTransport instances with mocked Fireflies components.
@@ -47,15 +44,11 @@ public class TestTransportFactory {
      * @param myAddress Process address
      * @return SocketTransport with stable mocked Fireflies infrastructure
      */
-    @SuppressWarnings("unchecked")
     public static SocketTransport createTestTransport(UUID localId, ProcessAddress myAddress) {
-        // Create mocked Fireflies membership view
-        var mockView = mock(View.class);
-        var mockContext = mock(DynamicContext.class);
-        when(mockView.getContext()).thenReturn((DynamicContext) mockContext);
-        when(mockContext.getId()).thenReturn(Digest.NONE);  // Stable view ID
-
-        var membership = new FirefliesMembershipView(mockView);
+        // A Fireflies membership view that has received one view
+        var delos = new DelosViewDouble();
+        var membership = new FirefliesMembershipView(delos.view());
+        delos.deliver(DigestAlgorithm.DEFAULT.digest("view"));
 
         // Create view monitor with MockFirefliesView
         var viewMonitor = new FirefliesViewMonitor(new MockFirefliesView<>());

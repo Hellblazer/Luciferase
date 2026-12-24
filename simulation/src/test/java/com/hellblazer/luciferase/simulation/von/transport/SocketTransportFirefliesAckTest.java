@@ -17,13 +17,11 @@
 
 package com.hellblazer.luciferase.simulation.von.transport;
 
-import com.hellblazer.delos.context.DynamicContext;
-import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.cryptography.DigestAlgorithm;
-import com.hellblazer.delos.fireflies.View;
 import com.hellblazer.luciferase.simulation.bubble.RealTimeController;
 import com.hellblazer.luciferase.simulation.causality.FirefliesViewMonitor;
 import com.hellblazer.luciferase.simulation.delos.fireflies.FirefliesMembershipView;
+import com.hellblazer.luciferase.simulation.delos.mock.DelosViewDouble;
 import com.hellblazer.luciferase.simulation.delos.mock.MockFirefliesView;
 import com.hellblazer.luciferase.simulation.von.Message;
 import com.hellblazer.luciferase.common.time.TestClock;
@@ -42,7 +40,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
 
 /**
  * Tests for SocketTransport Fireflies virtual synchrony ACK semantics.
@@ -69,7 +66,7 @@ class SocketTransportFirefliesAckTest {
     private SocketTransport transport2;
     private UUID transport2BubbleId;  // Store transport2's bubble ID for tests
     private MessageFactory factory;
-    private DynamicContext mockContext;  // mocked view context; tests can mutate getId()
+    private DelosViewDouble delos;       // the Delos view; tests deliver view changes through it
     private ProcessAddress addr2;        // transport2's address, reused by ad-hoc transports
 
     private final List<SocketTransport> transports = new ArrayList<>();
@@ -84,12 +81,10 @@ class SocketTransportFirefliesAckTest {
         mockView = new MockFirefliesView<>();
         viewMonitor = new FirefliesViewMonitor(mockView);
 
-        // Create membership view with mocked Delos View
-        var delosView = mock(View.class);
-        mockContext = mock(DynamicContext.class);
-        when(delosView.getContext()).thenReturn((DynamicContext) mockContext);
-        when(mockContext.getId()).thenReturn(Digest.NONE);  // Stable view ID
-        membership = new FirefliesMembershipView(delosView);
+        // Create membership view over a Delos view that has delivered one view change
+        delos = new DelosViewDouble();
+        membership = new FirefliesMembershipView(delos.view());
+        delos.deliver(DigestAlgorithm.DEFAULT.digest("view"));
 
         // Create transports, each on a port the operating system picks when the server binds
         var addr1 = ProcessAddress.localhost("p1", 0);
@@ -179,32 +174,66 @@ class SocketTransportFirefliesAckTest {
     /**
      * Test 2: View change → ACK fails with exception.
      * <p>
-     * Note: Current implementation captures view ID at send time.
-     * This test validates the expected behavior once view change detection is fully implemented.
+     * The monitor never becomes stable, so the ACK stays pending until the view change is delivered.
      */
     @Test
-    void testViewChangeDetection() {
-        assertTimeoutPreemptively(java.time.Duration.ofSeconds(3), () -> {
-            // Drive the mocked Delos view to change its id AFTER the send captures the
-            // initial (Digest.NONE) view. sendToNeighborAsync() captures the view id at
-            // send time; the next tick must observe a different id and fail the future.
-            var changedViewId = DigestAlgorithm.DEFAULT.digest("view-changed");
-            // First call (at send time) returns NONE; every subsequent call returns the changed id.
-            when(mockContext.getId()).thenReturn(Digest.NONE).thenReturn(changedViewId);
+    void testViewChangeDetection() throws Exception {
+        var pendingTransport = neverStableTransport("p-change");
+        var message = factory.createAck(UUID.randomUUID(), transport2BubbleId);
 
-            var message = factory.createAck(UUID.randomUUID(), transport2BubbleId);
-            var ackFuture = transport1.sendToNeighborAsync(transport2BubbleId, message);
+        var ackFuture = pendingTransport.sendToNeighborAsync(transport2BubbleId, message);
+        assertFalse(ackFuture.isDone(), "pending while the view is unstable");
 
-            // The controller is already ticking at 100Hz; the listener fires within a few ms
-            // and must observe the changed view id, completing the future exceptionally.
-            var ex = assertThrows(ExecutionException.class,
-                                  () -> ackFuture.get(2, TimeUnit.SECONDS),
-                                  "ACK must fail when the view changes mid-send");
-            assertInstanceOf(SocketTransport.TransportException.class, ex.getCause(),
-                             "Cause should be TransportException");
-            assertTrue(ex.getCause().getMessage().contains("View changed during send"),
-                       "Message should describe the view change: " + ex.getCause().getMessage());
-        });
+        delos.deliver(DigestAlgorithm.DEFAULT.digest("view-changed"));
+
+        var ex = assertThrows(ExecutionException.class,
+                              () -> ackFuture.get(2, TimeUnit.SECONDS),
+                              "ACK must fail when the view changes mid-send");
+        assertInstanceOf(SocketTransport.TransportException.class, ex.getCause(),
+                         "Cause should be TransportException");
+        assertTrue(ex.getCause().getMessage().contains("View changed during send"),
+                   "Message should describe the view change: " + ex.getCause().getMessage());
+    }
+
+    /**
+     * No view has been received, so there is no view to have delivered the message in (RDR-025 phase 0).
+     */
+    @Test
+    void testNoViewFailsTheAck() throws Exception {
+        var unjoined = new FirefliesMembershipView(new DelosViewDouble().view());
+        var addr = ProcessAddress.localhost("p-no-view", 0);
+        var transport = SocketTransport.create(UUID.randomUUID(), addr, unjoined, viewMonitor, controller);
+        transports.add(transport);
+        transport.listenOn(addr);
+        transport.registerMember(transport2BubbleId, addr2);
+        transport.connectTo(addr2);
+
+        var ackFuture = transport.sendToNeighborAsync(transport2BubbleId,
+                                                      factory.createAck(UUID.randomUUID(), transport2BubbleId));
+
+        var ex = assertThrows(ExecutionException.class, () -> ackFuture.get(2, TimeUnit.SECONDS),
+                              "ACK must fail with no view");
+        assertInstanceOf(SocketTransport.TransportException.class, ex.getCause());
+        assertTrue(ex.getCause().getMessage().contains("No view"), ex.getCause().getMessage());
+    }
+
+    /** A transport whose ACKs stay pending: its view monitor saw a change and never settles. */
+    private SocketTransport neverStableTransport(String name) throws IOException {
+        var neverStableMonitor = new FirefliesViewMonitor(mockView, Integer.MAX_VALUE);
+        controller.addTickListener((simTime, lamportClock) -> neverStableMonitor.onTick(simTime));
+        // Fire a view change -> monitor.hasChanged=true, never re-stabilizes.
+        mockView.addMember("perturber");
+        neverStableMonitor.onTick(1L);
+        assertFalse(neverStableMonitor.isViewStable(),
+                    "Monitor must be unstable after a view change with an unreachable threshold");
+
+        var addr = ProcessAddress.localhost(name, 0);
+        var transport = SocketTransport.create(UUID.randomUUID(), addr, membership, neverStableMonitor, controller);
+        transports.add(transport);
+        transport.listenOn(addr);
+        transport.registerMember(transport2BubbleId, addr2);
+        transport.connectTo(addr2);
+        return transport;
     }
 
     /**
@@ -240,26 +269,9 @@ class SocketTransportFirefliesAckTest {
      */
     @Test
     void testTimeoutWhenViewNeverStabilizes() throws Exception {
-        // Build a dedicated monitor whose stability threshold can never be reached within
-        // the 5s failsafe (Integer.MAX_VALUE ticks). Trigger a single view change so the
-        // monitor is permanently unstable, but keep the Delos view id constant so the
-        // value-change branch never fires either. The only path that can complete the
+        // A monitor that never settles and a view that does not change: the only path that can complete the
         // future is the orTimeout(5s) failsafe under test.
-        var neverStableMonitor = new FirefliesViewMonitor(mockView, Integer.MAX_VALUE);
-        controller.addTickListener((simTime, lamportClock) -> neverStableMonitor.onTick(simTime));
-        // Fire a view change -> monitor.hasChanged=true, never re-stabilizes.
-        mockView.addMember("perturber");
-        neverStableMonitor.onTick(1L);
-        assertFalse(neverStableMonitor.isViewStable(),
-                    "Monitor must be unstable after a view change with an unreachable threshold");
-
-        var addr = ProcessAddress.localhost("p-timeout", 0);
-        var timeoutTransport = SocketTransport.create(UUID.randomUUID(), addr, membership,
-                                                      neverStableMonitor, controller);
-        transports.add(timeoutTransport);
-        timeoutTransport.listenOn(addr);
-        timeoutTransport.registerMember(transport2BubbleId, addr2);
-        timeoutTransport.connectTo(addr2);
+        var timeoutTransport = neverStableTransport("p-timeout");
 
         var message = factory.createAck(UUID.randomUUID(), transport2BubbleId);
 

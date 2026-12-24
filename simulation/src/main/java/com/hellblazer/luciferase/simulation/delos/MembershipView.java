@@ -17,6 +17,8 @@
 
 package com.hellblazer.luciferase.simulation.delos;
 
+import com.hellblazer.delos.cryptography.Digest;
+
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -75,8 +77,10 @@ public interface MembershipView<M> {
      *
      * @param joined  members that joined the cluster
      * @param left    members that left the cluster
+     * @param viewId  identifier of the view this change installed (the Delos diadem, a digest of the view's members),
+     *                or null from a membership view that does not identify its views, such as a test double
      * @param <M>     the member type
      */
-    record ViewChange<M>(java.util.List<M> joined, java.util.List<M> left) {
+    record ViewChange<M>(java.util.List<M> joined, java.util.List<M> left, Digest viewId) {
     }
 }

@@ -22,6 +22,8 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.fireflies.View;
 import com.hellblazer.delos.membership.Member;
 import com.hellblazer.luciferase.simulation.delos.MembershipView;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -38,10 +40,23 @@ import java.util.stream.Stream;
  * Wraps a Delos Fireflies View to provide cluster membership information
  * and notifications. Adapts Delos ViewChange events (using Digests) to
  * our MembershipView.ViewChange format (using Members).
+ * <p>
+ * The view identifier is the diadem of the last view change Delos delivered here (RDR-025 phase 0, D13). Delos 0.5.1
+ * gives no public way to ask the view for it, so:
+ * <ul>
+ * <li>it is null until the first view change arrives;</li>
+ * <li>an adapter made after its node has joined stays null until the membership next changes. Make the adapter before
+ * {@code View.start};</li>
+ * <li>Delos runs each notification on its own virtual thread behind a semaphore that is not fair, so two view changes
+ * installed close together can arrive in the wrong order, and the identifier is then the older one until the next
+ * change.</li>
+ * </ul>
  *
  * @author hal.hildebrand
  */
 public class FirefliesMembershipView implements MembershipView<Member>, AutoCloseable {
+
+    private static final Logger log = LoggerFactory.getLogger(FirefliesMembershipView.class);
 
     private final View                               view;
     /**
@@ -56,6 +71,8 @@ public class FirefliesMembershipView implements MembershipView<Member>, AutoClos
     // context.getMember(digest). We resolve leaving Digests from this cache (the previous-view
     // snapshot) instead, otherwise ViewChange.left is always empty in production.
     private final Map<Digest, Member>                knownMembers = new ConcurrentHashMap<>();
+    // Written on a Delos notification thread, read on any thread
+    private volatile Digest                          currentViewId;
 
     /**
      * Create a new FirefliesMembershipView wrapping a Delos Fireflies View.
@@ -112,10 +129,10 @@ public class FirefliesMembershipView implements MembershipView<Member>, AutoClos
      * Phase 7G Day 1: Committee Consensus integration.
      * This ID is used to prevent double-commit race conditions across view boundaries.
      *
-     * @return Current view context ID
+     * @return the identifier of the last view change received, or null before the first
      */
     public Digest getCurrentViewId() {
-        return view.getContext().getId();
+        return currentViewId;
     }
 
     /**
@@ -159,8 +176,17 @@ public class FirefliesMembershipView implements MembershipView<Member>, AutoClos
             }
         }
 
-        // Notify all our listeners
-        var change = new ViewChange<Member>(joinedMembers, leftMembers);
-        listeners.forEach(listener -> listener.accept(change));
+        // Published before the listeners run, so that one asking for the identifier gets this view's
+        currentViewId = delosChange.diadem();
+
+        // Notify all our listeners. One that throws must not take the view change from those after it.
+        var change = new ViewChange<Member>(joinedMembers, leftMembers, delosChange.diadem());
+        for (var listener : listeners) {
+            try {
+                listener.accept(change);
+            } catch (Exception e) {
+                log.error("Error in view change listener for view {}", change.viewId(), e);
+            }
+        }
     }
 }

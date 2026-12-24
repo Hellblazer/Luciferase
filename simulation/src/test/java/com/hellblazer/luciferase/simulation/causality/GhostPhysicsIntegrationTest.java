@@ -507,7 +507,7 @@ class GhostPhysicsIntegrationTest {
             members.removeAll(left);
 
             // Notify listeners
-            var change = new MembershipView.ViewChange<>(joined, left);
+            var change = new MembershipView.ViewChange<>(joined, left, null);
             for (var listener : listeners) {
                 listener.accept(change);
             }

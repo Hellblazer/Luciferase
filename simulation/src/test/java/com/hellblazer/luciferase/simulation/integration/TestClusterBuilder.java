@@ -171,6 +171,19 @@ public class TestClusterBuilder {
                         .toList();
         }
 
+        /**
+         * Take a node away as a crash would: stop its view and close its endpoints, so that the others find it
+         * unreachable and remove it. A stopped view whose router stays open answers {@code NOT_FOUND}, which Fireflies
+         * does not accuse, and so it stays a member.
+         *
+         * @param index the node
+         */
+        public void crash(int index) {
+            views.get(index).stop();
+            communications.get(index).close(Duration.ofSeconds(0));
+            gateways.get(index).close(Duration.ofSeconds(0));
+        }
+
         @Override
         public void close() {
             // Stop views
