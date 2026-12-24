@@ -6,6 +6,7 @@ import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntityManager;
 import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -423,28 +424,32 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                                  plan.getSourceTreeId(), plan.getTargetTreeId());
                         continue;
                     }
-                    // Into the target first: a tree that does not take the entity leaves it in its source
-                    var inserted = false;
-                    try {
-                        if (bounds != null) {
-                            targetTree.insert(entityId, position, level, content, bounds);
-                        } else {
-                            targetTree.insert(entityId, position, level, content);
+                    // Into the target first: a tree that does not take the entity leaves it in its source. A listener
+                    // failure of the target is held until the move is made, so anything insert itself throws is a write
+                    // that did not finish
+                    try (var held = holdListenerFailures(targetTree)) {
+                        var inserted = false;
+                        try {
+                            if (bounds != null) {
+                                targetTree.insert(entityId, position, level, content, bounds);
+                            } else {
+                                targetTree.insert(entityId, position, level, content);
+                            }
+                            inserted = true;
+                        } finally {
+                            if (!inserted) {
+                                Forest.takeBack(targetTree, entityId);
+                            }
                         }
-                        inserted = true;
-                    } finally {
-                        // An index finishes an insert whose listener fails and then throws: that move is completed
-                        if (inserted || Forest.keptAfterFailedInsert(targetTree, entityId)) {
+                        try {
+                            if (shape != null) {
+                                carryShape(targetTree, entityId, shape, bounds);
+                            }
+                        } finally {
                             try {
-                                if (shape != null) {
-                                    carryShape(targetTree, entityId, shape, bounds);
-                                }
+                                sourceTree.removeEntity(entityId);
                             } finally {
-                                try {
-                                    sourceTree.removeEntity(entityId);
-                                } finally {
-                                    migratedCount++;
-                                }
+                                migratedCount++;
                             }
                         }
                     }
@@ -462,6 +467,12 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                 ghostRebuildHook.run();
             }
         }
+    }
+
+    /** The index's hold on its listeners' failures, or null for an index of a kind that has none. */
+    private EntityManager.ListenerFailureHold holdListenerFailures(SpatialIndex<Key, ID, Content> index) {
+        return index instanceof AbstractSpatialIndex<Key, ID, Content> held ? held.getEntityManager()
+                                                                                  .holdListenerFailures() : null;
     }
 
     /** Give the moved entity its collision shape, and keep the bounds it had if they are not the shape's box. */

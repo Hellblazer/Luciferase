@@ -42,6 +42,8 @@ class SpanningNearOriginTest {
 
             assertTrue(index.getEntitySpanCount(ID) > 1, name + " spans");
             assertTrue(index.lookup(new Point3f(140, 140, 140), LEVEL).contains(ID), name + " far corner");
+            // The cell at the origin is one of them
+            assertTrue(index.lookup(new Point3f(5, 5, 5), LEVEL).contains(ID), name + " at the origin");
         }
     }
 

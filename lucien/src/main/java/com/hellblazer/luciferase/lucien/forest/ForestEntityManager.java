@@ -308,13 +308,17 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     }
     
     /**
-     * A tree has been removed, and what it held went with it: an entity this manager still has in it is gone, and its
-     * ID is free to insert again. A split or a merge moves its entities out before it removes a tree.
+     * A tree has been removed or emptied, and what it held went with it: an entity this manager still has in it is gone,
+     * and its ID is free to insert again. A split or a merge moves its entities out before it removes a tree. An emptied
+     * tree stays in the forest, and what it holds by now is still tracked.
      */
     private void forget(String treeId) {
         lock.writeLock().lock();
         try {
-            entityLocations.values().removeIf(location -> location.getTreeId().equals(treeId));
+            var tree = forest.getTree(treeId);
+            entityLocations.entrySet()
+                           .removeIf(entry -> entry.getValue().getTreeId().equals(treeId)
+                           && (tree == null || !tree.getSpatialIndex().containsEntity(entry.getKey())));
         } finally {
             lock.writeLock().unlock();
         }
@@ -401,17 +405,22 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 log.warn("Entity {} is not inserted: tree {} already holds that ID", entityId, treeId);
                 return null;
             }
-            var inserted = false;
-            try {
-                spatialIndex.insert(entityId, position, (byte)0, content, bounds);
-                inserted = true;
-            } finally {
-                if (inserted || Forest.keptAfterFailedInsert(spatialIndex, entityId)) {
-                    // Track the location
-                    entityLocations.put(entityId, new TreeLocation(treeId, position));
-                    // Update tree bounds, with point bounds for an entity without any
-                    treeNode.expandGlobalBounds(bounds != null ? bounds : new EntityBounds(position, position));
+            // An index finishes a write whose change listener fails and then throws. Held here, that failure comes after
+            // the entity is tracked, and anything insert itself throws is a write that did not finish
+            try (var held = spatialIndex.getEntityManager().holdListenerFailures()) {
+                var inserted = false;
+                try {
+                    spatialIndex.insert(entityId, position, (byte)0, content, bounds);
+                    inserted = true;
+                } finally {
+                    if (!inserted) {
+                        Forest.takeBack(spatialIndex, entityId);
+                    }
                 }
+                // Track the location
+                entityLocations.put(entityId, new TreeLocation(treeId, position));
+                // Update tree bounds, with point bounds for an entity without any
+                treeNode.expandGlobalBounds(bounds != null ? bounds : new EntityBounds(position, position));
             }
             
             log.debug("Inserted entity {} into tree {}", entityId, treeId);
@@ -555,32 +564,36 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         var bounds = translate(currentIndex.getEntityBounds(entityId), delta);
         var shape = currentIndex.getCollisionShape(entityId);
 
-        // Into the new tree first: the old one gives the entity up only once the new one holds it
-        var inserted = false;
-        try {
-            newIndex.insert(entityId, newPosition, (byte)0, content, bounds);
-            inserted = true;
-        } finally {
-            if (inserted || Forest.keptAfterFailedInsert(newIndex, entityId)) {
-                entityLocations.put(entityId, new TreeLocation(to.getTreeId(), newPosition));
+        // Into the new tree first: the old one gives the entity up only once the new one holds it. A listener failure of
+        // the new tree is held until the move is made, so anything insert itself throws is a write that did not finish
+        try (var held = newIndex.getEntityManager().holdListenerFailures()) {
+            var inserted = false;
+            try {
+                newIndex.insert(entityId, newPosition, (byte)0, content, bounds);
+                inserted = true;
+            } finally {
+                if (!inserted) {
+                    Forest.takeBack(newIndex, entityId);
+                }
+            }
+            entityLocations.put(entityId, new TreeLocation(to.getTreeId(), newPosition));
+            try {
+                // The shape moves only once the entity has: the old tree shares it until then
+                if (shape != null) {
+                    shape.translate(delta);
+                    newIndex.setCollisionShape(entityId, shape);
+                }
+                to.expandGlobalBounds(new EntityBounds(newPosition, newPosition));
+                var reached = newIndex.getEntityBounds(entityId);
+                if (reached != null) {
+                    to.expandGlobalBounds(reached);
+                }
+                forest.entityCopied(to.getTreeId(), entityId, newPosition);
+            } finally {
                 try {
-                    // The shape moves only once the entity has: the old tree shares it until then
-                    if (shape != null) {
-                        shape.translate(delta);
-                        newIndex.setCollisionShape(entityId, shape);
-                    }
-                    to.expandGlobalBounds(new EntityBounds(newPosition, newPosition));
-                    var reached = newIndex.getEntityBounds(entityId);
-                    if (reached != null) {
-                        to.expandGlobalBounds(reached);
-                    }
-                    forest.entityCopied(to.getTreeId(), entityId, newPosition);
+                    currentIndex.removeEntity(entityId);
                 } finally {
-                    try {
-                        currentIndex.removeEntity(entityId);
-                    } finally {
-                        forest.entityReleased(from.getTreeId(), entityId);
-                    }
+                    forest.entityReleased(from.getTreeId(), entityId);
                 }
             }
         }
@@ -724,14 +737,16 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     }
     
     /**
-     * Clear all entities from all trees, those written straight into a tree's index included. A change listener that
-     * fails does not stop this: every tree is cleared, and then the failure is thrown, an {@code Error} before an
-     * exception, the others suppressed under it.
+     * Clear all entities from all trees, those written straight into a tree's index included. Every entity manager of
+     * the forest forgets them, and they are no longer counted in density tracking. A change listener that fails does not
+     * stop this: every tree is cleared, and then the failure is thrown, an {@code Error} before an exception, the others
+     * suppressed under it.
      */
     public void clear() {
+        Throwable failure = null;
+        var emptied = new ArrayList<String>();
         lock.writeLock().lock();
         try {
-            Throwable failure = null;
             for (var tree : forest.getAllTrees()) {
                 var index = tree.getSpatialIndex();
                 var held = new ArrayList<>(index.getEntitiesWithPositions().keySet());
@@ -740,22 +755,25 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 } catch (RuntimeException | Error e) {
                     failure = gather(failure, e);
                 }
-                held.forEach(entityId -> forest.entityReleased(tree.getTreeId(), entityId));
+                held.stream()
+                    .filter(entityId -> !index.containsEntity(entityId))
+                    .forEach(entityId -> forest.entityReleased(tree.getTreeId(), entityId));
+                forget(tree.getTreeId());
+                emptied.add(tree.getTreeId());
             }
-            
-            // Clear location tracking
-            entityLocations.clear();
-            
-            if (failure instanceof Error error) {
-                throw error;
-            }
-            if (failure != null) {
-                throw (RuntimeException) failure;
-            }
-            log.info("Cleared all entities from forest");
         } finally {
             lock.writeLock().unlock();
         }
+        // The other managers, with this one's lock released: two clearing at once would wait on each other
+        emptied.forEach(forest::treeEmptied);
+
+        if (failure instanceof Error error) {
+            throw error;
+        }
+        if (failure != null) {
+            throw (RuntimeException) failure;
+        }
+        log.info("Cleared all entities from forest");
     }
 
     /** The failure to throw of the two, the other suppressed under it: an {@code Error}, else the earlier one. */

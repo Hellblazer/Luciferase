@@ -55,13 +55,16 @@ Constructors:
   be set later with `setAssignmentStrategy`.
 
 `insert` takes the entity ID, the content, the position and the `EntityBounds`, and returns the ID of the tree that
-received the entity. It returns null, and changes nothing, for an ID the manager tracks or the tree already holds. A change listener on a tree's index that fails does not stop the index's write, so an `insert` or
-`updatePosition` that throws for that reason has stored or moved the entity, and the manager records it where it is
-held. A migration puts the entity into the new tree before it takes it out of the old one; a tree that does not take it
-leaves it where it was. It takes the collision shape along and moves shape and bounds by as much as the position. It
-throws `IllegalStateException`, and changes nothing, when the new tree already holds an entity with that ID.
-`clear()` removes every entity from every tree, those written straight into a tree's index included. Lookups: `getEntityLocation`, `getEntityPosition`, `getEntityContent`, `getEntitiesInTree`,
-`getEntityDistribution`, `containsEntity`, `getAllEntityIds`, `getEntityCount`.
+received the entity. It returns null, and changes nothing, for an ID the manager tracks or the tree already holds. A
+change listener on a tree's index that fails does not stop the index's write, so an `insert` or `updatePosition` that
+throws for that reason has stored or moved the entity, and the manager records it where it is held. A migration puts
+the entity into the new tree before it takes it out of the old one; a tree that does not take it leaves it where it
+was. It takes the collision shape along and moves shape and bounds by as much as the position. It throws
+`IllegalStateException`, and changes nothing, when the new tree already holds an entity with that ID. `clear()`
+removes every entity from every tree, those written straight into a tree's index included; every entity manager of
+the forest forgets them, and density tracking no longer counts them. Lookups: `getEntityLocation`,
+`getEntityPosition`, `getEntityContent`, `getEntitiesInTree`, `getEntityDistribution`, `containsEntity`,
+`getAllEntityIds`, `getEntityCount`.
 
 ## Adaptive forest
 
@@ -203,7 +206,8 @@ TreeNode<MortonKey, LongEntityID, String> cell = grid.getTreeAt(x, y, z);
 A split, a merge and a removal move every entity the source tree's index holds, whether or not a `ForestEntityManager`
 knows it, with the copy `AdaptiveForest` uses: content, position, bounds, level, spanned nodes and collision shape. The
 entity leaves its tree only after the copy is made. One that the target does not take, or whose ID the target already
-holds, stays where it is; its tree is then kept and the method returns false. `getLostEntities()` is always empty.
+holds, stays where it is; its tree is then kept and the method returns false. `getLostEntities()` and its `LostEntity`
+type are deprecated: a move copies an entity before it removes it, so none is lost and the list is always empty.
 
 On a forest that splits trees in place (`AdaptiveForest`), the manager leaves what a split made to the forest:
 

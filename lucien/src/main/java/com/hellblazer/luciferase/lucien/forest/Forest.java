@@ -91,7 +91,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         entityMoveListeners.forEach(listener -> listener.moved(entityId, fromTreeId, toTreeId));
     }
 
-    /** Hear of each tree removed from the forest, with whatever it still held. */
+    /** Hear of each tree removed from the forest, with whatever it still held, and of each tree emptied. */
     void addTreeRemovalListener(Consumer<String> listener) {
         treeRemovalListeners.add(listener);
     }
@@ -156,22 +156,26 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
 
     /**
-     * After an insert that threw: whether it finished its write all the same, as it does when only a change listener
-     * failed, so that the entity is in a node. A record left in no node is taken out again.
+     * A tree of the forest has been emptied: every entity manager of the forest forgets what it no longer holds. Not to
+     * be called while a manager's lock is held, since each listener takes its own.
      */
-    static <K extends SpatialKey<K>, I extends EntityID, C> boolean keptAfterFailedInsert(SpatialIndex<K, I, C> index,
-                                                                                          I entityId) {
-        if (!index.getEntityLocations(entityId).isEmpty()) {
-            return true;
-        }
+    void treeEmptied(String treeId) {
+        treeRemovalListeners.forEach(listener -> listener.accept(treeId));
+    }
+
+    /**
+     * Take out whatever an insert that threw had written. The caller holds the index's listener failures around the
+     * insert, so one that threw did not finish its write, however much of it is filed: a spanning write can fail once
+     * the entity is in some of its nodes.
+     */
+    static <K extends SpatialKey<K>, I extends EntityID, C> void takeBack(SpatialIndex<K, I, C> index, I entityId) {
         if (index.containsEntity(entityId)) {
             try {
                 index.removeEntity(entityId);
             } catch (RuntimeException | Error e) {
-                log.warn("A listener failed while the record of entity {} was taken out again", entityId, e);
+                log.warn("Entity {} could not be taken out of the tree that did not take it", entityId, e);
             }
         }
-        return false;
     }
 
     /** Where {@link #release} reports what it could not do. */
