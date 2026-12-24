@@ -62,6 +62,9 @@ import java.util.stream.Collectors;
  *       either. It does not remove a split tree while it has children. {@link #removeTree} still removes a child the
  *       caller names, moving its entities to a tree outside every split set; if the child holds entities and there is
  *       no such tree, it is kept and the method returns false. A removed child's set is not merged back</li>
+ *   <li>On an {@link AdaptiveForest} the merge strategy picks the candidates and the forest's own merge rules decide
+ *       whether each group may be merged, whole or not at all ({@link #mergeTrees}). A plain {@link Forest} refuses
+ *       none. {@link #removeTree}, which moves a tree's entities into another, is not held to them</li>
  *   <li>Entity migration during split, merge and removal: every entity the source tree's index holds is moved, with its
  *       content, position, bounds, level and collision shape, and no tree is removed while it still holds one. That
  *       holds only while nothing else writes to the tree: the operations lock no tree against other writers</li>
@@ -351,6 +354,9 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     private volatile boolean autoManagementEnabled;
     private volatile long checkIntervalMs;
     
+    /** The groups whose refusal by the forest an automatic pass has logged. */
+    private final Set<Set<String>> reportedMergeRefusals = ConcurrentHashMap.newKeySet();
+
     // Statistics
     private final Map<String, TreeOperationStats> operationStats;
     private final ReadWriteLock statsLock;
@@ -642,7 +648,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     
     /**
      * Check for and execute tree merges based on the current strategy. The strategy is not offered a split tree or a
-     * child of a split.
+     * child of a split. A group it picks is merged only if the forest allows it, as {@link #mergeTrees} says; a
+     * refusal is logged the first time a pass meets that set of trees.
      *
      * @return number of merge operations performed
      */
@@ -654,9 +661,11 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         var candidates = forest.getAllTrees().stream().filter(tree -> !inSplitSet(tree)).toList();
         var mergeGroups = mergeStrategy.findMergeCandidates(candidates);
         var mergeCount = 0;
+        // Tree ids are not reused: what was said of a set that has lost a tree is of no further use
+        reportedMergeRefusals.removeIf(set -> set.stream().anyMatch(id -> forest.getTree(id) == null));
         
         for (var group : mergeGroups) {
-            if (mergeTrees(group)) {
+            if (mergeTrees(group, true)) {
                 mergeCount++;
             }
         }
@@ -771,10 +780,22 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * <p>A group that names a split tree or a child of a split, as one of its trees or as its target, is refused as a
      * whole: those merge only as a complete set into their parent, which is the forest's own merge.
      *
+     * <p>The forest may refuse the group. A plain {@link Forest} refuses none. An {@link AdaptiveForest} applies the
+     * rules of its own pairwise merge to the group as a whole, its target included, and the group is merged entirely or
+     * not at all: every tree it names is in the forest; none has {@link TetrahedralBounds}; each is reached from the
+     * target through trees of the group whose regions overlap or touch; their indexes are of one kind and settings and
+     * no two hold the same entity; together they hold at most half of {@code maxEntitiesPerTree}; and the box around
+     * them holds no space of a tree outside the group. A refused group changes nothing, and the reason is logged.
+     *
      * @param mergeGroup the group of trees to merge
-     * @return true if every source tree was emptied into the target and removed
+     * @return true if every source tree was emptied into the target and removed; false if the group was refused
      */
     public boolean mergeTrees(MergeGroup mergeGroup) {
+        return mergeTrees(mergeGroup, false);
+    }
+
+    /** @param automatic whether a pass makes this merge, which says why a set of trees is refused only once */
+    private boolean mergeTrees(MergeGroup mergeGroup, boolean automatic) {
         var targetId = mergeGroup.getTargetTreeId();
         var sourceIds = mergeGroup.getTreeIds().stream()
             .filter(id -> !id.equals(targetId))
@@ -792,6 +813,19 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                          targetId, id);
                 return false;
             }
+        }
+        // The target first, and each tree once
+        var members = new LinkedHashSet<String>();
+        if (targetId != null) {
+            members.add(targetId);
+        }
+        members.addAll(sourceIds);
+        var refusal = forest.mergeRefusal(members);
+        if (refusal != null) {
+            if (!automatic || reportedMergeRefusals.add(Set.copyOf(members))) {
+                log.warn("Trees {} are not merged into {}: {}", sourceIds, targetId, refusal);
+            }
+            return false;
         }
         log.info("Merging {} trees into tree {}", sourceIds.size(), targetId);
         

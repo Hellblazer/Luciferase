@@ -128,14 +128,16 @@ The parent is restored, not replaced: it has the same tree ID, index, settings a
 
 ### Trees that are not children of a split
 
-Trees added by the caller, a `DynamicForestManager`'s included, can merge two at a time, and this is the only pairwise merge the forest makes. `AdaptiveForest.planMerge` decides what the new tree covers:
+Trees added by the caller, a `DynamicForestManager`'s included, can merge two at a time, and this is the only merge of such trees the forest starts itself. `AdaptiveForest.planMerge` decides what the new tree covers:
 
 - The two hold no more than `maxEntitiesPerTree / 2` entities between them, the cap a set has.
 - A tree with `TetrahedralBounds` is not merged this way. The box around tetrahedra holds space of other tetrahedra: all six tets of a cube have the cube as their box.
 - The merged tree takes the box around the two. They are not merged if that box holds space of a third tree that neither of the two covers, as the box around two diagonal octants does.
 - The box becomes the merged tree's `CubicBounds` only if both trees had `CubicBounds`.
 
-The two indexes must also be of one kind and agree on their settings, or the pair is left alone and logged once (see [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md)). A `DynamicForestManager` run on the forest merges other trees by its own strategy and applies none of these checks.
+The two indexes must also be of one kind and agree on their settings, or the pair is left alone and logged once (see [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md)). The two must also overlap or touch.
+
+A `DynamicForestManager` run on the forest picks candidates with its own strategy, and the forest applies the same rules to each group before the manager moves anything. A group of three or more is judged as a whole: each tree is reached from the target through trees of the group that overlap or touch, all of them together hold at most `maxEntitiesPerTree / 2`, the box around all of them holds no other tree's space, and the group is merged entirely or not at all (see [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md)).
 
 ## Concurrency
 

@@ -174,6 +174,17 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         return false;
     }
 
+    /**
+     * Why these trees may not be merged into one of them, or null if they may. A {@code DynamicForestManager} asks
+     * this before it merges a group, so that a forest with merge rules of its own applies them in one place. A plain
+     * forest has none.
+     *
+     * @param treeIds the trees of the group, the one that is to receive the others first
+     */
+    String mergeRefusal(Collection<String> treeIds) {
+        return null;
+    }
+
     /** Where {@link #release} reports what it could not do. */
     Logger moveLog() {
         return log;

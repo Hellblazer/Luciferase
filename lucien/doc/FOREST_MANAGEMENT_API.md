@@ -128,14 +128,30 @@ of `densityThreshold` per unit of the parent's volume. A set that holds one enti
 merged, reported once. Listeners get one `TreesMerged` event that names the parent as
 `mergedId` and the whole set as `sourceIds`. A merge that fails leaves the children as they were and the parent split.
 
-Trees that are not children of a split can merge two at a time, and this is the only pairwise merge the forest makes. The two hold no
+Trees that are not children of a split can merge two at a time, and this is the only merge of such trees the forest starts itself. The two hold no
 more than `maxEntitiesPerTree / 2` entities between them, the cap a set has, so that a merged tree is not split again by
 the next few insertions. The new tree takes
 the box around the two, and keeps it as its `CubicBounds` when both trees had `CubicBounds`. The two are not merged when
 that box holds space of a third tree that neither covers, as for two diagonal octants, or when either has
 `TetrahedralBounds`. Merging runs in the periodic density analysis. See
-[TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md#merging). A `DynamicForestManager` run on the
-forest merges other trees by its own strategy and applies none of these checks.
+[TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md#merging).
+
+A `DynamicForestManager` on an adaptive forest picks candidates with its own merge strategy, and the forest applies
+these rules to each group before anything moves, in `mergeTrees` and in `checkAndMergeTrees` alike. A group of any size
+is judged as a whole, against the tree it would become, and is merged entirely or not at all:
+
+- every tree it names, the target included, is in the forest, and none has `TetrahedralBounds`;
+- each tree is reached from the target through trees of the group that overlap or touch (a row of three qualifies,
+  though its ends are apart);
+- the indexes are of one kind and settings, and no two hold the same entity ID;
+- all of them together hold at most `maxEntitiesPerTree / 2` entities;
+- the box around all of them holds no space of a tree outside the group that none of them covers.
+
+A refused group changes nothing and `mergeTrees` returns false with a warning that gives the reason; the automatic pass
+warns once for each set of trees. The manager does not try parts of a refused group, so a strategy that groups many
+trees at once, as `UnderutilizedMergeStrategy` can, has none of them merged while the group as a whole breaks a rule.
+The manager moves entities into the target, which keeps its own `TreeBounds`; only the forest's own pairwise merge
+makes a new tree with the box around the two.
 
 Runtime controls: `setAdaptationEnabled(boolean)`, `checkAndAdapt()`, `whenAdaptationQuiescent()`,
 `getSubdivisionCount()`, `getMergeCount()`, `getAdaptationStatistics()`, `getLeaves()`, `getTreesAtLevel(int)`,
