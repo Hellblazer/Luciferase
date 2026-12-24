@@ -41,11 +41,11 @@ import java.util.stream.Collectors;
  * identifier apart however alike they are. It reaches only what the node has still to submit.
  * <p>
  * A batch already submitted is applied by identifier, version and owner, and is submitted again until decided. If it is
- * still undecided when the identifier's next entity reaches this node at that version, it removes that entity, or moves
- * it with the earlier one's snapshot. It can be left behind by an operator's reassignment or, for a move, by the node's
- * own withdrawal winning. Where the move's target has left the view the node makes no withdrawal for the later entity,
- * so the batch takes it to the departed node. Each of these takes an identifier used twice, which a cluster's random
- * identifiers make unexpected (RDR-025, "Entity identifiers").
+ * still undecided when the identifier's next entity reaches this node at that version, it can remove that entity, or
+ * move it with the earlier one's snapshot. It can be left behind by an operator's reassignment or, for a move and its
+ * withdrawal, by whichever of the two loses. Where the move's target has left the view the node makes no withdrawal for
+ * the later entity, so the batch takes it to the departed node. Each of these takes an identifier used twice, which a
+ * cluster's random identifiers make unexpected (RDR-025, "Entity identifiers").
  * <p>
  * This has to be done before the next decision: a creator that had not applied a removal still finds the tombstone in
  * the checkpoint, because rule 5 waits for a batch of the creator filled after the removal. Once such a batch is applied
@@ -67,17 +67,19 @@ import java.util.stream.Collectors;
  * before a restore and passed after {@link Outbox#restored} is counted against the new maps, which count only what they
  * apply themselves, whether or not the checkpoint covers its batch, and {@link #decide} throws until another restore.
  * <p>
- * {@link Outbox#restored} assumes that the checkpoint is newer than the node's maps. Delos v0.5.1 enforces that:
- * {@code CheckpointManagerImpl.restoreFromCheckpoint} refuses a checkpoint that is no higher than the last one the node
- * processed, and {@code BlockDispatcher} records each one it processes.
+ * {@link Outbox#restored} assumes that the checkpoint is newer than the node's maps. In Delos v0.5.1
+ * {@code CheckpointManagerImpl.restoreFromCheckpoint} refuses a checkpoint that is not newer than the last checkpoint
+ * the node processed. But {@code CHOAM} (lines 908-911) calls {@code StateRestorer.restore()} after a checkpoint
+ * restore, which resets that record from the last stored block's header, so whether the same checkpoint can be accepted
+ * twice is not established. Phase 3 checks that before it relies on this.
  * <p>
  * The removals passed to {@link #decide} are asked about entities the node holds after the blocks' effects were carried
  * out; the rule takes identifiers only and cannot tell a request about an earlier entity of one.
  * <p>
- * Phase 3 must not assume that an identifier is never used twice, that a marked or given-up item can no longer act at
- * the log, that only an operator's reassignment leaves a submitted batch to act on a later entity, that identifier,
- * version and owner name one entity across a restore, that a report can be queued without its effects or a restore
- * without both maps, or that an old removal request can be passed to a later tick.
+ * Phase 3 must not assume that an identifier is never used twice, that a marked item can no longer act at the log, that
+ * only an operator's reassignment leaves a submitted batch to act on a later entity, that identifier, version and owner
+ * name one entity across a restore, that a report can be queued without its effects or a restore without both maps, or
+ * that an old removal request can be passed to a later tick.
  * <p>
  * Two things in Delos v0.5.1 bear on this. {@code BlockDispatcher} does not call {@code beginBlock} and
  * {@code endBlock} in pairs: the genesis block gets {@code endBlock} alone, and {@code processBlock} has no

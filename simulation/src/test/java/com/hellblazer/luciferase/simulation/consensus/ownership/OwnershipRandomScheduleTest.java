@@ -457,7 +457,7 @@ class OwnershipRandomScheduleTest {
     }
 
     @Test
-    void anIdentifierMadeAgainNeverTakesOnWhatWasMeantForItsEarlierLife() {
+    void anIdentifierMadeAgainDoesNotTakeOnWhatWasMeantForItsEarlierLifeInTheSchedulesSearched() {
         reusing = true;
         var counts = runSeeds(200) + " madeAgain " + madeAgain + " overtaken " + overtaken + " forALaterLife "
                      + forALaterLife + " closings " + closings + " liveRestores " + liveRestores;

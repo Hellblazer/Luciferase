@@ -1695,7 +1695,7 @@ class OwnershipScenarioTest {
     }
 
     /**
-     * A stated limit, not wanted behaviour (RDR-025 leaves it open; {@link SubmitRule}). The batch with A's move is
+     * A stated limit, not wanted behaviour (RDR-025 does not cover it; {@link SubmitRule}). The batch with A's move is
      * still in flight when the identifier's next entity reaches A at the version it names, and the move's target has
      * left A's view. A makes no withdrawal for the later entity, so the batch, once decided, takes that entity to the
      * departed node with the earlier one's snapshot.
