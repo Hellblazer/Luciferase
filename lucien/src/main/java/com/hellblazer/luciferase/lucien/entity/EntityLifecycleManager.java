@@ -501,7 +501,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
     /**
      * Bulk insert with explicit bounds per entity — uses the spanning policy to decide single-node vs.
-     * spanning placement. Drives the bulk-loading mode flag via the host like {@link #insertBatch}.
+     * spanning placement. Drives the bulk-loading mode flag via the host like {@link #insertBatch}, and like it stores
+     * nothing when it throws: what it had stored is taken out again.
      */
     public List<ID> insertBatchWithSpanning(List<EntityBounds> bounds, List<Content> contents, byte level) {
         if (bounds == null || contents == null) {
@@ -515,59 +516,76 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         }
 
         var startTime = clock.nanoTime();
-        List<ID> insertedIds = new ArrayList<>(bounds.size());
+        List<ID> insertedIds = new ArrayList<>(bounds.size()); // every id the batch may have stored
 
         var treeChanged = false; // as in insertBatch
         core.lock().writeLock().lock();
         try {
-            // Enable bulk loading mode if configured
-            var enabledHere = host.bulkConfig().isDeferSubdivision() && !host.bulkLoadingMode();
-            if (enabledHere) {
-                host.enableBulkLoading();
-            }
-            treeChanged = !enabledHere && !host.bulkLoadingMode();
-
+            var stored = false;
             try {
-                // Process each entity with bounds
-                for (int i = 0; i < bounds.size(); i++) {
-                    var entityBounds = bounds.get(i);
-                    var content = contents.get(i);
+                // Enable bulk loading mode if configured
+                var enabledHere = host.bulkConfig().isDeferSubdivision() && !host.bulkLoadingMode();
+                if (enabledHere) {
+                    host.enableBulkLoading();
+                }
+                treeChanged = !enabledHere && !host.bulkLoadingMode();
 
-                    // Calculate center position
-                    var center = new Point3f((entityBounds.getMinX() + entityBounds.getMaxX()) / 2,
-                                             (entityBounds.getMinY() + entityBounds.getMaxY()) / 2,
-                                             (entityBounds.getMinZ() + entityBounds.getMaxZ()) / 2);
+                try {
+                    // Process each entity with bounds
+                    for (int i = 0; i < bounds.size(); i++) {
+                        var entityBounds = bounds.get(i);
+                        var content = contents.get(i);
 
-                    try (var held = core.entityManager().holdListenerFailures()) {
-                        // Generate ID and store entity
-                        var entityId = core.entityManager().generateEntityId();
-                        insertedIds.add(entityId);
-                        core.entityManager().fileEntity(entityId, content, center, entityBounds);
+                        // Calculate center position
+                        var center = new Point3f((entityBounds.getMinX() + entityBounds.getMaxX()) / 2,
+                                                 (entityBounds.getMinY() + entityBounds.getMaxY()) / 2,
+                                                 (entityBounds.getMinZ() + entityBounds.getMaxZ()) / 2);
 
-                        // Handle spanning if configured
-                        var entitySize = Math.max(entityBounds.getMaxX() - entityBounds.getMinX(),
-                                                  Math.max(entityBounds.getMaxY() - entityBounds.getMinY(),
-                                                           entityBounds.getMaxZ() - entityBounds.getMinZ()));
-                        var nodeSize = callback.getCellSizeAtLevel(level);
-                        if (host.spanningPolicy().shouldSpan(entitySize, nodeSize)) {
-                            callback.insertWithSpanning(entityId, entityBounds, level);
-                            recordIfAwayFromNodes(entityId, center);
-                        } else {
-                            insertAtPosition(entityId, center, level);
+                        try (var held = core.entityManager().holdListenerFailures()) {
+                            // Generate ID and store entity
+                            var entityId = core.entityManager().generateEntityId();
+                            insertedIds.add(entityId);
+                            core.entityManager().fileEntity(entityId, content, center, entityBounds);
+
+                            // Handle spanning if configured
+                            var entitySize = Math.max(entityBounds.getMaxX() - entityBounds.getMinX(),
+                                                      Math.max(entityBounds.getMaxY() - entityBounds.getMinY(),
+                                                               entityBounds.getMaxZ() - entityBounds.getMinZ()));
+                            var nodeSize = callback.getCellSizeAtLevel(level);
+                            if (host.spanningPolicy().shouldSpan(entitySize, nodeSize)) {
+                                callback.insertWithSpanning(entityId, entityBounds, level);
+                                recordIfAwayFromNodes(entityId, center);
+                            } else {
+                                insertAtPosition(entityId, center, level);
+                            }
                         }
                     }
+                } finally {
+                    // Restore bulk mode state, also when the batch fails
+                    if (enabledHere) {
+                        host.finalizeBulkLoading();
+                    }
                 }
+                stored = true;
             } finally {
-                // Restore bulk mode state, also when the batch fails
-                if (enabledHere) {
-                    host.finalizeBulkLoading();
+                // Under the same lock as the store, so no reader of the lock sees a part of a failed batch
+                if (!stored) {
+                    removeFailedBatch(insertedIds);
                 }
             }
-
         } finally {
             core.lock().writeLock().unlock();
-            if (treeChanged) {
+        }
+
+        if (treeChanged) {
+            var updated = false;
+            try {
                 host.triggerGhostUpdateAfterAdaptation();
+                updated = true;
+            } finally {
+                if (!updated) {
+                    removeFailedBatch(insertedIds);
+                }
             }
         }
 
@@ -755,16 +773,18 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     public void clear() {
         core.lock().writeLock().lock();
         try {
-            var dsoc = host.dsocController();
-            if (dsoc != null) {
-                dsoc.forgetAllDeferred();
-            }
-            core.spatialIndex().clear();
-            core.entityManager().clear();
-            core.entityCache().clear();
-            var subdivisionManager = host.subdivisionManager();
-            if (subdivisionManager != null) {
-                subdivisionManager.clear();
+            try (var held = core.entityManager().holdListenerFailures()) {
+                var dsoc = host.dsocController();
+                if (dsoc != null) {
+                    dsoc.forgetAllDeferred();
+                }
+                core.spatialIndex().clear();
+                core.entityManager().clear();
+                core.entityCache().clear();
+                var subdivisionManager = host.subdivisionManager();
+                if (subdivisionManager != null) {
+                    subdivisionManager.clear();
+                }
             }
         } finally {
             core.lock().writeLock().unlock();

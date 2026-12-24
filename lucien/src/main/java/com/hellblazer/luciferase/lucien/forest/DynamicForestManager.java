@@ -30,7 +30,6 @@ import org.slf4j.LoggerFactory;
 import javax.vecmath.Point3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -57,7 +56,15 @@ import java.util.stream.Collectors;
  *       merges an underutilized tree into an underutilized neighbour or nearby tree, and an empty tree counts as
  *       underutilized;
  *       {@link #removeEmptyTrees()} releases empty trees on request</li>
- *   <li>Entity migration during split/merge operations</li>
+ *   <li>The sets a split made are left to the forest: on a forest that splits trees in place, such as an
+ *       {@link AdaptiveForest}, this manager does not merge a split tree or a child of one, as a source or as the
+ *       target, does not split either, whatever the strategies pick, and does not move another tree's entities into
+ *       either. It does not remove a split tree while it has children. {@link #removeTree} still removes a child the
+ *       caller names, moving its entities to a tree outside every split set; if the child holds entities and there is
+ *       no such tree, it is kept and the method returns false. A removed child's set is not merged back</li>
+ *   <li>Entity migration during split, merge and removal: every entity the source tree's index holds is moved, with its
+ *       content, position, bounds, level and collision shape, and no tree is removed while it still holds one. That
+ *       holds only while nothing else writes to the tree: the operations lock no tree against other writers</li>
  *   <li>Thread-safe concurrent operations</li>
  *   <li>Pluggable split/merge strategies</li>
  *   <li>Performance monitoring and statistics</li>
@@ -332,7 +339,6 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     
     // Core components
     private final Forest<Key, ID, Content> forest;
-    private final ForestEntityManager<Key, ID, Content> entityManager;
     private final Supplier<AbstractSpatialIndex<Key, ID, Content>> treeFactory;
     
     // Strategies
@@ -342,7 +348,6 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     
     // Monitoring and control
     private final ScheduledExecutorService scheduler;
-    private final List<LostEntity<ID, Content>> lostEntities = new CopyOnWriteArrayList<>();
     private volatile boolean autoManagementEnabled;
     private volatile long checkIntervalMs;
     
@@ -399,7 +404,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * Create a dynamic forest manager.
      *
      * @param forest        the forest to manage
-     * @param entityManager the entity manager
+     * @param entityManager only checked to be non-null: every entity manager of the forest follows the entities this
+     *                      manager moves, this one or not
      * @param treeFactory   factory for creating new trees
      */
     public DynamicForestManager(Forest<Key, ID, Content> forest,
@@ -412,7 +418,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * Create a dynamic forest manager with its own time source. The three-argument constructor uses the forest's clock.
      *
      * @param forest        the forest to manage
-     * @param entityManager the entity manager
+     * @param entityManager only checked to be non-null: every entity manager of the forest follows the entities this
+     *                      manager moves, this one or not
      * @param treeFactory   factory for creating new trees
      * @param clock         time source for tree creation and operation statistics
      */
@@ -421,7 +428,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                                Supplier<AbstractSpatialIndex<Key, ID, Content>> treeFactory, Clock clock) {
         this.clock = Objects.requireNonNull(clock, "clock cannot be null");
         this.forest = Objects.requireNonNull(forest);
-        this.entityManager = Objects.requireNonNull(entityManager);
+        Objects.requireNonNull(entityManager);
         this.treeFactory = Objects.requireNonNull(treeFactory);
         
         // Default strategies
@@ -500,9 +507,16 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     /**
-     * Remove a tree from the forest, migrating its entities. An entity the target tree does not take goes back into
-     * this tree, and a tree that still holds an entity is kept (the method returns false); see
-     * {@link #mergeTrees} for the entity that cannot go back either.
+     * Remove a tree from the forest, migrating its entities. An entity the target tree does not take stays in this
+     * tree, and a tree that still holds an entity is kept (the method returns false).
+     * <p>
+     * A split tree is not removed while it has children: the method returns false. To remove one, remove its children
+     * first; when the last has gone the tree is a leaf again and can be removed. A child of a split can be removed; its
+     * set is then incomplete, and is not merged back.
+     * <p>
+     * A split tree or a child of one does not receive entities: naming one as the target makes the method return false,
+     * whether or not there is anything to move, and none is chosen when no target is named, so a tree that holds
+     * entities is kept, and the method returns false, when every other tree is in a split set.
      *
      * @param treeId            the ID of the tree to remove
      * @param targetTreeId      optional target tree for entity migration
@@ -514,18 +528,29 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             log.warn("Tree {} not found for removal", treeId);
             return false;
         }
+        if (tree.isSubdivided()) {
+            log.warn("Tree {} is not removed: it is split, and its {} children belong to it", treeId,
+                     tree.getChildTreeIds().size());
+            return false;
+        }
+        var named = targetTreeId == null ? null : forest.getTree(targetTreeId);
+        if (named != null && inSplitSet(named)) {
+            log.warn("Tree {} is not removed: target {} is split or is a child of a split", treeId, targetTreeId);
+            return false;
+        }
         
         // Migrate entities if any exist
-        var entities = entityManager.getEntitiesInTree(treeId);
-        if (!entities.isEmpty()) {
+        var held = tree.getSpatialIndex().entityCount();
+        if (held > 0) {
             if (targetTreeId == null) {
                 // Select a target tree automatically
                 var otherTrees = forest.getAllTrees().stream()
-                    .filter(t -> !t.getTreeId().equals(treeId))
+                    .filter(t -> !t.getTreeId().equals(treeId) && !inSplitSet(t))
                     .collect(Collectors.toList());
                 
                 if (otherTrees.isEmpty()) {
-                    log.error("Cannot remove last tree with entities");
+                    log.error("Cannot remove tree {} with entities: no other tree outside a split set can take them",
+                              treeId);
                     return false;
                 }
                 
@@ -536,12 +561,11 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                     .orElse(null);
             }
             
-            log.info("Migrating {} entities from tree {} to {}", 
-                    entities.size(), treeId, targetTreeId);
+            log.info("Migrating {} entities from tree {} to {}", held, treeId, targetTreeId);
             
-            migrateEntities(entities, treeId, targetTreeId);
+            migrateEntities(treeId, targetTreeId);
             
-            var stillThere = entityManager.getEntitiesInTree(treeId).size();
+            var stillThere = tree.getSpatialIndex().entityCount();
             if (stillThere > 0) {
                 log.error("Tree {} still holds {} entities after migration into {}; it is kept", treeId, stillThere,
                           targetTreeId);
@@ -559,7 +583,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     /**
-     * Remove every tree that holds no entities, keeping at least one tree.
+     * Remove every tree that holds no entities, keeping at least one tree. A split tree and the children of a split are
+     * left, empty or not: the forest's merge of the whole set is what reclaims them.
      *
      * <p>Auto-management does not remove an empty tree as such, but it can merge one away. An empty tree is
      * underutilized, and {@link UnderutilizedMergeStrategy} merges an underutilized tree into another underutilized
@@ -579,9 +604,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             if (remaining <= 1) {
                 break;
             }
-            var treeId = tree.getTreeId();
-            if (tree.getEntityCount() == 0 && entityManager.getEntitiesInTree(treeId).isEmpty()
-            && removeTree(treeId, null)) {
+            // The index says what the tree holds: the cached count and the entity manager know only some of it
+            if (!inSplitSet(tree) && tree.getSpatialIndex().entityCount() == 0 && removeTree(tree.getTreeId(), null)) {
                 removed++;
                 remaining--;
             }
@@ -589,14 +613,21 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         return removed;
     }
 
+    /** Whether a split made the tree a parent or a child: the forest's own merge is what may put such trees together. */
+    private static boolean inSplitSet(TreeNode<?, ?, ?> tree) {
+        return tree.isSubdivided() || tree.getParentTreeId() != null;
+    }
+
     /**
-     * Check for and execute tree splits based on the current strategy.
+     * Check for and execute tree splits based on the current strategy. The strategy is not offered a split tree or a
+     * child of a split.
      *
      * @return number of trees split
      */
     public int checkAndSplitTrees() {
         var splitCount = 0;
         var treesToSplit = forest.getAllTrees().stream()
+            .filter(tree -> !inSplitSet(tree))
             .filter(splitStrategy::shouldSplit)
             .collect(Collectors.toList());
         
@@ -610,7 +641,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     }
     
     /**
-     * Check for and execute tree merges based on the current strategy.
+     * Check for and execute tree merges based on the current strategy. The strategy is not offered a split tree or a
+     * child of a split.
      *
      * @return number of merge operations performed
      */
@@ -619,7 +651,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         // refreshed, which makes every one of them underutilized, so the pass that split a tree merged its pieces
         // straight back and the next pass split it again.
         forest.refreshAllStatistics();
-        var mergeGroups = mergeStrategy.findMergeCandidates(forest.getAllTrees());
+        var candidates = forest.getAllTrees().stream().filter(tree -> !inSplitSet(tree)).toList();
+        var mergeGroups = mergeStrategy.findMergeCandidates(candidates);
         var mergeCount = 0;
         
         for (var group : mergeGroups) {
@@ -634,23 +667,27 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     /**
      * Split a tree into multiple trees.
      *
-     * <p>Each entity is removed from the tree being split and inserted into the new tree that fits its position. When
-     * that insert returns null or throws, the entity is put back into the tree being split. Only if that also fails is
-     * the entity declared lost: it is logged at ERROR with its content, position and bounds, and added to
-     * {@link #getLostEntities()}.
+     * <p>Each entity the tree's index holds is copied into the new tree that fits its position and then taken out of the
+     * tree being split. When the copy fails, the entity stays where it was.
      *
      * <p>State after a failure: the tree being split is removed only when it holds no entity any more. When some
-     * entity could not move (it stays in the tree being split), the method returns false, keeps the tree being split,
-     * and keeps the new trees with the entities already moved into them. Every entity is then in exactly one tree, and
-     * the next pass may split the tree again. When an entity was lost and nothing else is left in the tree being
-     * split, that tree is removed with the new trees kept, and the method returns false. The statistics count only the
-     * entities that moved.
+     * entity could not move, the method returns false, keeps the tree being split, and keeps the new trees with the
+     * entities already moved into them. Every entity is then in exactly one tree, and the next pass may split the tree
+     * again. The statistics count only the entities that moved.
+     *
+     * <p>Neither a tree that has been split in place nor a child of one is split, and the method returns false: the
+     * forest's own split is what subdivides a child.
      *
      * @param tree the tree to split
      * @return true if every entity moved into a new tree and the original tree was removed; false otherwise
      */
     public boolean splitTree(TreeNode<Key, ID, Content> tree) {
         var treeId = tree.getTreeId();
+        if (inSplitSet(tree)) {
+            log.warn("Tree {} is not split: it is split or is a child of a split, which the forest's own split "
+                     + "subdivides", treeId);
+            return false;
+        }
         log.info("Splitting tree {} with {} entities", treeId, tree.getEntityCount());
         
         try {
@@ -684,36 +721,21 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             }
             
             // Migrate entities to appropriate new trees
-            var entities = entityManager.getEntitiesInTree(treeId);
+            var source = tree.getSpatialIndex();
+            // A move DSOC has deferred is not yet in the index: the new trees are filled from the index
+            source.applyDeferredMoves();
             var migratedCount = 0;
-            var lostCount = 0;
             
-            for (var entityId : entities) {
-                try {
-                    var position = entityManager.getEntityPosition(entityId);
-                    if (position != null) {
-                        // Find best matching split
-                        var bestTree = findBestTreeForPosition(position, newTreeIds);
-                        if (bestTree != null) {
-                            // Read content and bounds BEFORE removing the entity: remove() deletes the
-                            // entity from the source spatial index, after which getEntity/getEntityBounds
-                            // return null and the entity would be re-inserted with null content (silent loss).
-                            var content = tree.getSpatialIndex().getEntity(entityId);
-                            var bounds = tree.getSpatialIndex().getEntityBounds(entityId);
-                            switch (moveEntity(entityId, treeId, bestTree, content, position, bounds)) {
-                                case MOVED -> migratedCount++;
-                                case LOST -> lostCount++;
-                                case KEPT -> { }
-                            }
-                        }
-                    }
-                } catch (Exception e) {
-                    log.error("Failed to move entity {} out of tree {}", entityId, treeId, e);
+            for (var entry : source.getEntitiesWithPositions().entrySet()) {
+                // Find best matching split
+                var bestTree = findBestTreeForPosition(entry.getValue(), newTreeIds);
+                if (bestTree != null && moveEntity(entry.getKey(), entry.getValue(), tree, forest.getTree(bestTree))) {
+                    migratedCount++;
                 }
             }
             
             // The original tree goes only when nothing is left in it
-            var remaining = entityManager.getEntitiesInTree(treeId).size();
+            var remaining = source.entityCount();
             if (remaining > 0) {
                 log.error("Split of tree {} incomplete: {} entities stay in it, {} moved into {} new trees; "
                           + "the original tree and the new trees are kept", treeId, remaining, migratedCount,
@@ -725,12 +747,6 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             // Record statistics
             getOrCreateStats(treeId).recordSplit(migratedCount);
             
-            if (lostCount > 0) {
-                log.error("Split of tree {} lost {} entities (see getLostEntities); the original tree is removed, "
-                          + "{} entities moved into {} new trees", treeId, lostCount, migratedCount,
-                          newTreeIds.size());
-                return false;
-            }
             log.info("Successfully split tree {} into {} new trees, migrated {} entities",
                     treeId, newTreeIds.size(), migratedCount);
             
@@ -745,17 +761,18 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     /**
      * Merge multiple trees into one.
      *
-     * <p>Each entity is removed from its source tree and inserted into the target tree. When that insert returns null
-     * or throws, the entity is put back into its source tree. Only if that also fails is the entity declared lost: it
-     * is logged at ERROR with its content, position and bounds, and added to {@link #getLostEntities()}.
+     * <p>Each entity a source tree's index holds is copied into the target tree and then taken out of the source. When
+     * the copy fails, the target already holding that entity ID included, the entity stays where it was.
      *
      * <p>State after a failure: a source tree is removed only when it holds no entity any more. A source tree that
      * still holds an entity stays in the forest with that entity, the entities already moved stay in the target, and
-     * the method returns false. The statistics of a source tree count the entities that moved out of it. A lost entity
-     * is in no tree, and the method returns false too.
+     * the method returns false. The statistics of a source tree count the entities that moved out of it.
+     *
+     * <p>A group that names a split tree or a child of a split, as one of its trees or as its target, is refused as a
+     * whole: those merge only as a complete set into their parent, which is the forest's own merge.
      *
      * @param mergeGroup the group of trees to merge
-     * @return true if every source tree was emptied into the target and removed, with no entity lost
+     * @return true if every source tree was emptied into the target and removed
      */
     public boolean mergeTrees(MergeGroup mergeGroup) {
         var targetId = mergeGroup.getTargetTreeId();
@@ -763,6 +780,19 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             .filter(id -> !id.equals(targetId))
             .collect(Collectors.toList());
         
+        // A group need not list its target among its trees
+        var named = new ArrayList<>(mergeGroup.getTreeIds());
+        if (targetId != null) {
+            named.add(targetId);
+        }
+        for (var id : named) {
+            var tree = forest.getTree(id);
+            if (tree != null && inSplitSet(tree)) {
+                log.warn("Trees {} are not merged into {}: tree {} is split or is a child of a split", sourceIds,
+                         targetId, id);
+                return false;
+            }
+        }
         log.info("Merging {} trees into tree {}", sourceIds.size(), targetId);
         
         try {
@@ -770,14 +800,13 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             var complete = true;
             
             for (var sourceId : sourceIds) {
-                var outcome = migrateEntities(entityManager.getEntitiesInTree(sourceId), sourceId, targetId);
-                migratedCount += outcome.moved();
+                var moved = migrateEntities(sourceId, targetId);
+                migratedCount += moved;
                 
-                var stillThere = entityManager.getEntitiesInTree(sourceId).size();
-                if (outcome.lost() > 0 || stillThere > 0) {
-                    complete = false;
-                }
+                var source = forest.getTree(sourceId);
+                var stillThere = source == null ? 0 : source.getSpatialIndex().entityCount();
                 if (stillThere > 0) {
+                    complete = false;
                     log.error("Source tree {} still holds {} entities after migration into {}; it is kept",
                               sourceId, stillThere, targetId);
                     continue;
@@ -792,7 +821,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                 forest.removeTree(sourceId);
 
                 // Record statistics
-                getOrCreateStats(sourceId).recordMerge(outcome.moved());
+                getOrCreateStats(sourceId).recordMerge(moved);
             }
             
             // Update target tree statistics
@@ -911,97 +940,91 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         return tree;
     }
     
-    private Migration migrateEntities(List<ID> entities, String sourceTreeId, String targetTreeId) {
+    /** Move every entity the source tree's index holds into the target. @return how many moved */
+    private int migrateEntities(String sourceTreeId, String targetTreeId) {
         var sourceTree = forest.getTree(sourceTreeId);
         var targetTree = forest.getTree(targetTreeId);
         
         if (sourceTree == null || targetTree == null) {
             log.error("Cannot migrate: source or target tree not found");
-            return new Migration(0, 0, 0);
+            return 0;
         }
         
+        var source = sourceTree.getSpatialIndex();
+        // A move DSOC has deferred is not yet in the index: the target is filled from the index
+        source.applyDeferredMoves();
         var moved = 0;
-        var kept = 0;
-        var lost = 0;
-        var sourceIndex = sourceTree.getSpatialIndex();
-        
-        for (var entityId : entities) {
-            try {
-                var position = entityManager.getEntityPosition(entityId);
-                var content = sourceIndex.getEntity(entityId);
-                var bounds = sourceIndex.getEntityBounds(entityId);
-                
-                if (position != null) {
-                    // Into the target: insert() would hand the entity to the assignment strategy, which spreads it
-                    // over the whole forest, including the source trees this merge removes next
-                    switch (moveEntity(entityId, sourceTreeId, targetTreeId, content, position, bounds)) {
-                        case MOVED -> moved++;
-                        case KEPT -> kept++;
-                        case LOST -> lost++;
-                    }
-                }
-            } catch (Exception e) {
-                log.error("Failed to migrate entity {}", entityId, e);
+        for (var entry : source.getEntitiesWithPositions().entrySet()) {
+            if (moveEntity(entry.getKey(), entry.getValue(), sourceTree, targetTree)) {
+                moved++;
             }
         }
-        
-        return new Migration(moved, kept, lost);
-    }
-    
-    /** What became of the entities of one migration: moved to the target, put back in the source, or declared lost. */
-    private record Migration(int moved, int kept, int lost) {
-    }
-    
-    private enum Move {
-        MOVED, KEPT, LOST
+        return moved;
     }
     
     /**
-     * Move one entity from a source tree to a target tree. When the target will not take it, the entity goes back into
-     * the source tree. When the source will not take it either, the entity is declared lost: logged at ERROR in full
-     * and kept in {@link #getLostEntities()}.
+     * Move one entity from a source tree to a target tree: copy it, with the forest's own copy, and only then take it
+     * out of the source. An entity manager of the forest follows it. A copy that fails is taken out of the target
+     * again, an index that stored the entity and then threw from a change listener included.
+     *
+     * @return false if the entity stays in the source tree
      */
-    private Move moveEntity(ID entityId, String sourceTreeId, String targetTreeId, Content content, Point3f position,
-                            EntityBounds bounds) {
-        entityManager.remove(entityId);
-        if (tryInsertInto(targetTreeId, entityId, content, position, bounds)) {
-            return Move.MOVED;
-        }
-        if (tryInsertInto(sourceTreeId, entityId, content, position, bounds)) {
-            log.warn("Tree {} did not take entity {}; it is back in tree {}", targetTreeId, entityId, sourceTreeId);
-            return Move.KEPT;
-        }
-        log.error("Entity {} declared lost: neither tree {} nor its source tree {} took it. content={} position={} "
-                  + "bounds={}", entityId, targetTreeId, sourceTreeId, content, position, bounds);
-        lostEntities.add(new LostEntity<>(sourceTreeId, entityId, content, position, bounds));
-        return Move.LOST;
-    }
-    
-    private boolean tryInsertInto(String treeId, ID entityId, Content content, Point3f position, EntityBounds bounds) {
-        try {
-            return entityManager.insertInto(treeId, entityId, content, position, bounds) != null;
-        } catch (Exception e) {
-            log.warn("Insert of entity {} into tree {} failed", entityId, treeId, e);
+    private boolean moveEntity(ID entityId, Point3f position, TreeNode<Key, ID, Content> sourceTree,
+                               TreeNode<Key, ID, Content> targetTree) {
+        var target = targetTree.getSpatialIndex();
+        if (target.containsEntity(entityId)) {
+            log.error("Entity {} stays in tree {}: tree {} already holds that ID", entityId, sourceTree.getTreeId(),
+                      targetTree.getTreeId());
             return false;
         }
+        var copied = false;
+        try {
+            forest.copyEntity(sourceTree.getSpatialIndex(), entityId, position, targetTree);
+            copied = true;
+        } catch (RuntimeException e) {
+            log.warn("Tree {} did not take entity {}; it stays in tree {}", targetTree.getTreeId(), entityId,
+                     sourceTree.getTreeId(), e);
+            return false;
+        } finally {
+            if (!copied) {
+                takeBack(targetTree, entityId);
+            }
+        }
+        forest.release(sourceTree, entityId, targetTree.getTreeId());
+        return true;
+    }
+    
+    private void takeBack(TreeNode<Key, ID, Content> tree, ID entityId) {
+        if (!tree.getSpatialIndex().containsEntity(entityId)) {
+            return;
+        }
+        try {
+            tree.getSpatialIndex().removeEntity(entityId);
+        } catch (RuntimeException | Error e) {
+            log.warn("A listener failed while entity {} was taken back out of tree {}", entityId, tree.getTreeId(), e);
+        }
+        forest.entityReleased(tree.getTreeId(), entityId);
     }
     
     /**
-     * Entities that a split or merge removed from their tree and could not insert anywhere, neither into the target
-     * nor back into the source. Each is also logged at ERROR with its content, position and bounds. Such an entity is in
-     * no tree, and the caller decides what to do with it.
+     * Entities a split or merge lost.
      *
-     * @return a snapshot of the lost entities, oldest first
+     * @return an empty list, always
+     * @deprecated a move copies an entity before it removes it, so none is lost and this always returns an empty list
      */
+    @Deprecated
     public List<LostEntity<ID, Content>> getLostEntities() {
-        return List.copyOf(lostEntities);
+        return List.of();
     }
     
     /**
      * An entity a split or merge lost.
      *
      * @param sourceTreeId the tree the entity was in before the operation
+     * @deprecated a move copies an entity before it removes it, so none is lost and {@link #getLostEntities()} always
+     *             returns an empty list
      */
+    @Deprecated
     public record LostEntity<ID, Content>(String sourceTreeId, ID entityId, Content content, Point3f position,
                                           EntityBounds bounds) {
     }

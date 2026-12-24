@@ -207,6 +207,67 @@ class AdaptiveForestMergeTest {
         assertEquals(secondChildren, forest.getTree(second).getChildTreeIds());
     }
 
+    /**
+     * Two trees that are each under the merge threshold can hold more than half the split threshold between them. As for
+     * a set of children, they are then left alone: the next few insertions would split the merged tree again.
+     */
+    @Test
+    void twoTreesThatHoldMoreThanHalfTheMaximumAreNotMerged() {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = merging(10, 100);
+        var left = root(forest, new Octree<>(idGenerator), "left", 0);
+        var right = root(forest, new Octree<>(idGenerator), "right", 400);
+        for (int i = 0; i < 3; i++) {
+            insert(forest, left, new Point3f(100 + i, 100, 100));
+            insert(forest, right, new Point3f(500 + i, 500, 500));
+        }
+
+        forest.performDensityAnalysis();
+
+        assertEquals(0, forest.getMergeCount());
+        assertNotNull(forest.getTree(left));
+        assertNotNull(forest.getTree(right));
+    }
+
+    @Test
+    void twoTreesThatHoldHalfTheMaximumAreMerged() {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = merging(10, 100);
+        var left = root(forest, new Octree<>(idGenerator), "left", 0);
+        var right = root(forest, new Octree<>(idGenerator), "right", 400);
+        for (int i = 0; i < 3; i++) {
+            insert(forest, left, new Point3f(100 + i, 100, 100));
+        }
+        for (int i = 0; i < 2; i++) {
+            insert(forest, right, new Point3f(500 + i, 500, 500));
+        }
+
+        forest.performDensityAnalysis();
+
+        assertEquals(1, forest.getMergeCount());
+        assertEquals(1, forest.getTreeCount());
+    }
+
+    /** A split tree holds no entities and has no parent, but its space is its children's: it merges with no other tree. */
+    @Test
+    void aSplitTreeIsNotMergedWithAnotherRoot() throws Exception {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = merging(10, 100);
+        var parent = root(forest, new Octree<>(idGenerator), "parent", 0);
+        for (int i = 0; i < 16; i++) {
+            insert(forest, parent, new Point3f((i % 2 == 0 ? 50 : 300) + i, 100, 100));
+        }
+        adapt(forest);
+        assertTrue(forest.getTree(parent).isSubdivided(), "split");
+        var loose = root(forest, new Octree<>(idGenerator), "loose", 400);
+        insert(forest, loose, new Point3f(500, 500, 500));
+        var merge = AdaptiveForest.class.getDeclaredMethod("mergeTrees", TreeNode.class, TreeNode.class);
+        merge.setAccessible(true);
+
+        assertEquals(false, merge.invoke(forest, forest.getTree(parent), forest.getTree(loose)));
+        assertEquals(false, merge.invoke(forest, forest.getTree(loose), forest.getTree(parent)));
+
+        assertEquals(0, forest.getMergeCount());
+        assertEquals(4, forest.getTreeCount());
+    }
+
     @Test
     void aRemovedChildTreeLeavesItsParent() {
         AdaptiveForest<MortonKey, LongEntityID, String> forest = merging(10, 100);

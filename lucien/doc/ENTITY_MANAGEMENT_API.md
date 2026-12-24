@@ -116,11 +116,11 @@ Forest<MortonKey, LongEntityID, GameObject> forest = new Forest<>();
 ForestEntityManager<MortonKey, LongEntityID, GameObject> forestEntities =
     new ForestEntityManager<>(forest, new SequentialLongIDGenerator());
 forestEntities.setAssignmentStrategy(strategy);   // a TreeAssignmentStrategy
-List<LongEntityID> ids = forestEntities.insertBatch(positions, contents, (byte) 10);
+forestEntities.insert(entityId, content, position, bounds);
 ```
 
 Constructors: `ForestEntityManager(Forest, EntityIDGenerator)` and `ForestEntityManager(Forest, EntityIDGenerator,
-TreeAssignmentStrategy)`. Its batch methods are `insertBatch`, `insertBatchParallel` and `insertBatchWithSpanning`. The
+TreeAssignmentStrategy)`. `ForestEntityManager` has no batch methods; `insert` takes one entity. The
 `TreeAssignmentStrategy` interface (in `forest`) chooses the tree for an entity on insert and for a migration.
 
 ## Batch loading

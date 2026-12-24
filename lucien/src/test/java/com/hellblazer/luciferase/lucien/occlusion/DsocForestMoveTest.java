@@ -7,6 +7,9 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.AdaptiveForest;
 import com.hellblazer.luciferase.lucien.forest.CubicBounds;
+import com.hellblazer.luciferase.lucien.forest.DynamicForestManager;
+import com.hellblazer.luciferase.lucien.forest.Forest;
+import com.hellblazer.luciferase.lucien.forest.ForestEntityManager;
 import com.hellblazer.luciferase.lucien.forest.ForestConfig;
 import com.hellblazer.luciferase.lucien.forest.ForestTestUtil;
 import com.hellblazer.luciferase.lucien.forest.TreeMetadata;
@@ -16,6 +19,7 @@ import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -109,6 +113,64 @@ class DsocForestMoveTest {
         } finally {
             forest.shutdown();
         }
+    }
+
+    @Test
+    void aMergeByTheManagerKeepsADeferredMove() throws Exception {
+        var setup = new DsocDeferredMoveTest.Setup(DsocOcclusionScene.OCTREE, true);
+        var forest = new Forest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig());
+        var manager = manager(forest);
+        try {
+            var source = forest.addTree(index(setup), metadata("source"));
+            var target = forest.addTree(new Octree<>(new SequentialLongIDGenerator()), metadata("target"));
+            var destination = deferAMove(setup);
+
+            manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, source), target));
+
+            assertEquals(destination, forest.getTree(target).getSpatialIndex().getEntityPosition(setup.e));
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void aSplitByTheManagerKeepsADeferredMove() throws Exception {
+        var setup = new DsocDeferredMoveTest.Setup(DsocOcclusionScene.OCTREE, true);
+        var forest = new Forest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig());
+        var manager = manager(forest);
+        try {
+            var treeId = forest.addTree(index(setup), metadata("whole"));
+            var scale = setup.scene.kind.scale();
+            forest.getTree(treeId)
+                  .expandGlobalBounds(new EntityBounds(new Point3f(0, 0, 0), new Point3f(scale, scale, scale)));
+            var destination = deferAMove(setup);
+
+            manager.splitTree(forest.getTree(treeId));
+
+            var holder = forest.getAllTrees()
+                               .stream()
+                               .filter(tree -> tree.getSpatialIndex().containsEntity(setup.e))
+                               .findFirst()
+                               .orElseThrow();
+            assertEquals(destination, holder.getSpatialIndex().getEntityPosition(setup.e));
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    private static DynamicForestManager<MortonKey, LongEntityID, String> manager(
+    Forest<MortonKey, LongEntityID, String> forest) {
+        var ids = new SequentialLongIDGenerator();
+        return new DynamicForestManager<>(forest, new ForestEntityManager<>(forest, ids), () -> new Octree<>(ids));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static AbstractSpatialIndex<MortonKey, LongEntityID, String> index(DsocDeferredMoveTest.Setup setup) {
+        return (AbstractSpatialIndex<MortonKey, LongEntityID, String>) (AbstractSpatialIndex<?, LongEntityID, String>) setup.index;
+    }
+
+    private static TreeMetadata metadata(String name) {
+        return TreeMetadata.builder().name(name).treeType(TreeMetadata.TreeType.OCTREE).build();
     }
 
     private static Point3f deferAMove(DsocDeferredMoveTest.Setup setup) throws Exception {
