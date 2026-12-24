@@ -308,26 +308,14 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         core.lock().writeLock().lock();
         try {
             try (var held = core.entityManager().holdListenerFailures()) {
-                // Validate spatial constraints
-                callback.validateSpatialConstraints(position);
+                // Whatever can refuse the input runs before anything is written
+                callback.validateEntityPosition(position);
+                var key = callback.calculateSpatialIndex(position, level);
 
                 // Create or update entity
                 core.entityManager().fileEntity(entityId, content, position, bounds);
 
-                // If spanning is enabled and entity has bounds, check for spanning
-                if (host.spanningPolicy().isSpanningEnabled() && bounds != null) {
-                    // Use advanced spanning logic
-                    if (shouldSpanEntity(bounds, level)) {
-                        insertWithAdvancedSpanning(entityId, bounds, level);
-                        recordIfAwayFromNodes(entityId, position);
-                    } else {
-                        // Standard single-node insertion even with bounds
-                        insertAtPosition(entityId, position, level);
-                    }
-                } else {
-                    // Standard single-node insertion
-                    insertAtPosition(entityId, position, level);
-                }
+                place(entityId, key, position, bounds, level);
 
                 core.spatialVersion().incrementAndGet();
             }
@@ -381,6 +369,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         if (positions.isEmpty()) {
             return Collections.emptyList();
         }
+        positions.forEach(callback::validateEntityPosition); // a refused position stores nothing of the batch
 
         var effectiveLevel = determineBatchInsertionLevel(positions, level);
         var startTime = clock.nanoTime();
@@ -536,10 +525,9 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                         var entityBounds = bounds.get(i);
                         var content = contents.get(i);
 
-                        // Calculate center position
-                        var center = new Point3f((entityBounds.getMinX() + entityBounds.getMaxX()) / 2,
-                                                 (entityBounds.getMinY() + entityBounds.getMaxY()) / 2,
-                                                 (entityBounds.getMinZ() + entityBounds.getMaxZ()) / 2);
+                        // The entity's position is the centre of its box, or where that has no cell the nearest
+                        // point that has one
+                        var center = callback.nearestPositionWithCell(entityBounds.getCenter());
 
                         try (var held = core.entityManager().holdListenerFailures()) {
                             // Generate ID and store entity
@@ -689,7 +677,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         core.lock().writeLock().lock();
         try {
             try (var held = core.entityManager().holdListenerFailures()) {
-                callback.validateSpatialConstraints(newPosition);
+                callback.validateEntityPosition(newPosition);
 
                 // RDR-008 P1: DSOC may defer this move behind a still-valid temporal bounding volume. Read the
                 // controller via the host at each call so a concurrent enableDSOC publication is observed.
@@ -703,6 +691,9 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 if (oldPosition == null) {
                     throw new IllegalArgumentException("Entity not found: " + entityId);
                 }
+
+                // Before anything is written, so that a refused update leaves the entity where it was
+                var key = callback.calculateSpatialIndex(newPosition, level);
 
                 // Calculate movement delta
                 var delta = new Vector3f();
@@ -747,8 +738,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 }
                 core.entityManager().clearEntityLocations(entityId);
 
-                // Re-insert at new position
-                insertAtPosition(entityId, newPosition, level);
+                // Re-insert at the new position, spanning as an insert does
+                place(entityId, key, newPosition, core.entityManager().getEntityBounds(entityId), level);
 
                 core.spatialVersion().incrementAndGet();
 
@@ -792,6 +783,19 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     }
 
     // ===== Internal helpers (verbatim port from the pre-extraction facade) =====
+
+    /**
+     * File a recorded entity: in the cells of its bounds when the spanning policy says so, else at {@code key}, the key
+     * of its position.
+     */
+    private void place(ID entityId, Key key, Point3f position, EntityBounds bounds, byte level) {
+        if (shouldSpanEntity(bounds, level)) {
+            insertWithAdvancedSpanning(entityId, bounds, level);
+            recordIfAwayFromNodes(entityId, position);
+        } else {
+            insertAtKey(entityId, key, position, level);
+        }
+    }
 
     /** After a spanning insert: record an entity whose position is in none of the cells it was stored in. */
     private void recordIfAwayFromNodes(ID entityId, Point3f position) {
@@ -969,6 +973,11 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     void insertWithMemoryEfficientSpanning(ID entityId, EntityBounds bounds, byte level, int maxSpanNodes) {
         // Use conservative spanning to minimize memory usage
         var center = bounds.getCenter();
+        if (callback.nearestPositionWithCell(center) != center) {
+            // The centre has no cell: file the cells of the box that exist, as the other strategies do
+            callback.insertWithSpanning(entityId, bounds, level);
+            return;
+        }
 
         // Start with center node
         insertAtPosition(entityId, center, level);

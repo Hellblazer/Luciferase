@@ -162,6 +162,38 @@ Factory methods: `adaptive()`, `memoryOptimized()`, `performanceOptimized()`, `w
 
 `AbstractSpatialIndex` keeps the policy in its `spanningPolicy` field, set at construction.
 
+### Positions and the edges of the domain
+
+The domain is `[0, 2^21)` on each axis for `Octree`, `SFCArrayIndex` and `Tetree`, and `[0, worldSize)` for `Prism`.
+The position given to `insert`, `insertBatch` or `updateEntity` must be inside it. One that is not throws
+`IllegalArgumentException` before anything is written: an insert leaves no record, an update leaves the entity where it
+was, and `insertBatch` stores nothing. `PyramidIndex` refuses no position; it files one outside the domain under a
+single reserved cell.
+
+Bounds may reach past either edge, or lie wholly outside the domain:
+
+| Call | Where an entity with such bounds is filed |
+| ---- | ----------------------------------------- |
+| `insert` or `updateEntity`, spanning | the cells of its box that exist; the cell of its position when there are none |
+| `insert` or `updateEntity`, not spanning | the cell of its position |
+| `insertBatchWithSpanning`, spanning | the cells of its box that exist; the cell of its position when there are none |
+| `insertBatchWithSpanning`, not spanning | the cell of its position |
+
+`insertBatchWithSpanning` takes no positions. The entity's position is the centre of its box, or, when the centre is
+outside the domain, the nearest point inside it (`PyramidIndex` included).
+
+Under `memoryOptimized()`, and under `adaptive()` when it takes the memory-efficient path, `insert` and `updateEntity`
+file a spanning box in the cell of its centre, and across its cells as well only when it is more than two cells wide.
+When the centre is outside the domain they file it as the spanning row above says.
+
+`Prism` does not span: it files every entity at its position (and, under the memory-efficient path, at the centre of
+its box).
+
+`updateEntity` translates the bounds with the position and files the entity again under the spanning policy, at the
+level given, as `insert` would.
+
+At level 0 a `Tetree` has one cell, the type 0 root tetrahedron.
+
 ```java
 int span = index.getEntitySpanCount(buildingId);
 if (span > 10) {

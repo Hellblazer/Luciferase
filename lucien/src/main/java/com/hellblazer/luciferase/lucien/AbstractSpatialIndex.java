@@ -2051,6 +2051,16 @@ implements SpatialIndex<Key, ID, Content>,
         }
 
         @Override
+        public void validateEntityPosition(Point3f position) {
+            AbstractSpatialIndex.this.validateEntityPosition(position);
+        }
+
+        @Override
+        public Point3f nearestPositionWithCell(Point3f position) {
+            return AbstractSpatialIndex.this.nearestPositionWithCell(position);
+        }
+
+        @Override
         public boolean hasChildren(Key spatialIndex) {
             return AbstractSpatialIndex.this.hasChildren(spatialIndex);
         }
@@ -3124,6 +3134,25 @@ implements SpatialIndex<Key, ID, Content>,
      */
     protected void validateSpatialConstraints(Point3f position) {
         // Default: no spatial constraints
+    }
+
+    /**
+     * The point with a cell nearest to the one given, and the very object given when that has a cell itself. An index
+     * over a bounded domain overrides this; the default says that every point has a cell.
+     */
+    protected Point3f nearestPositionWithCell(Point3f position) {
+        return position;
+    }
+
+    /**
+     * Refuse a position an entity cannot be stored at. Every insert and update asks this before it writes anything, so
+     * that a refused one leaves the index as it was. Queries do not ask it: they may start outside the domain.
+     */
+    protected void validateEntityPosition(Point3f position) {
+        validateSpatialConstraints(position);
+        if (nearestPositionWithCell(position) != position) {
+            throw new IllegalArgumentException("Position " + position + " is outside the domain of this index");
+        }
     }
 
     /**

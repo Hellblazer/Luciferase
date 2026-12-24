@@ -364,6 +364,19 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
     /** Defensive cap on the spanning cube-grid enumeration to avoid pathological memory blow-up. */
     private static final int MAX_SPANNING_CELLS = 1_000_000;
 
+    @Override
+    protected Point3f nearestPositionWithCell(Point3f position) {
+        return Constants.nearestPositionWithCell(position);
+    }
+
+    /**
+     * Every position can be stored here: one outside the domain is filed under the unowned cell, so none is refused.
+     */
+    @Override
+    protected void validateEntityPosition(Point3f position) {
+        validateSpatialConstraints(position);
+    }
+
     /**
      * Distribute a bounded entity across the pyramid-SFC elements its bounds overlap (RDR-010, beads
      * Luciferase-7eb / Luciferase-401t), so {@code getEntitySpanCount > 1} for space-spanning bounds.

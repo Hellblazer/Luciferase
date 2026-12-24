@@ -1754,6 +1754,11 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     // insertAtPosition is now handled by AbstractSpatialIndex with proper subdivided node handling
     // The following was moved to AbstractSpatialIndex to reduce code duplication
 
+    @Override
+    protected Point3f nearestPositionWithCell(Point3f position) {
+        return Constants.nearestPositionWithCell(position);
+    }
+
     /**
      * Optimized tetrahedral spanning insertion using SFC ranges
      * Finds all tetrahedra that intersect with the entity bounds
@@ -1790,15 +1795,19 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         var result = new HashSet<TetreeKey<? extends TetreeKey<?>>>();
         var cellSize = Constants.lengthAtLevel(level);
         
-        // Calculate the range of cube cells that might contain intersecting tetrahedra
-        // There are no cells below zero: a box that reaches there is filed in the cells of it that exist
-        var minX = Math.max(0, (int) Math.floor(bounds.getMinX() / cellSize) * cellSize);
-        var minY = Math.max(0, (int) Math.floor(bounds.getMinY() / cellSize) * cellSize);
-        var minZ = Math.max(0, (int) Math.floor(bounds.getMinZ() / cellSize) * cellSize);
-        
-        var maxX = (int) Math.floor(bounds.getMaxX() / cellSize) * cellSize;
-        var maxY = (int) Math.floor(bounds.getMaxY() / cellSize) * cellSize;
-        var maxZ = (int) Math.floor(bounds.getMaxZ() / cellSize) * cellSize;
+        // Calculate the range of cube cells that might contain intersecting tetrahedra. Only cells of the domain exist:
+        // a box that reaches past it is filed in the cells of it that do
+        var minX = Constants.firstCell(bounds.getMinX(), cellSize);
+        var minY = Constants.firstCell(bounds.getMinY(), cellSize);
+        var minZ = Constants.firstCell(bounds.getMinZ(), cellSize);
+
+        var maxX = Constants.lastCell(bounds.getMaxX(), cellSize);
+        var maxY = Constants.lastCell(bounds.getMaxY(), cellSize);
+        var maxZ = Constants.lastCell(bounds.getMaxZ(), cellSize);
+
+        // A cube holds one tetrahedron of each of the six types, except at level 0: the domain's one cell is the root
+        // tetrahedron, which is of type 0
+        var types = level == 0 ? 1 : 6;
         
         // Debug output
         boolean debug = true;
@@ -1811,12 +1820,14 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         }
         
         // Check each cube that might contain intersecting tetrahedra
-        for (int x = minX; x <= maxX; x += cellSize) {
-            for (int y = minY; y <= maxY; y += cellSize) {
-                for (int z = minZ; z <= maxZ; z += cellSize) {
-                    // Each cube at this level contains 6 tetrahedra (S0-S5)
-                    // Check each tetrahedron for intersection with bounds
-                    for (byte type = 0; type < 6; type++) {
+        for (int i = minX; i <= maxX; i++) {
+            for (int j = minY; j <= maxY; j++) {
+                for (int k = minZ; k <= maxZ; k++) {
+                    var x = i * cellSize;
+                    var y = j * cellSize;
+                    var z = k * cellSize;
+                    // Check each tetrahedron of the cube for intersection with bounds
+                    for (byte type = 0; type < types; type++) {
                         var tet = new Tet(x, y, z, level, type);
                         
                         // Debug specific tetrahedron

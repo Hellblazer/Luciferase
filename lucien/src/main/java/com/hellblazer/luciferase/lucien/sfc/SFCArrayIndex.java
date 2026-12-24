@@ -512,6 +512,11 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
     }
 
     @Override
+    protected Point3f nearestPositionWithCell(Point3f position) {
+        return Constants.nearestPositionWithCell(position);
+    }
+
+    @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
         var intersectingNodes = findIntersectingNodesForEntity(bounds, level);
         if (intersectingNodes.isEmpty()) {
@@ -652,14 +657,14 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
         var result = new HashSet<MortonKey>();
         var cellSize = Constants.lengthAtLevel(level);
 
-        // There are no cells below zero: a box that reaches there is filed in the cells of it that exist
-        var minX = Math.max(0, (int) Math.floor(bounds.getMinX() / cellSize));
-        var minY = Math.max(0, (int) Math.floor(bounds.getMinY() / cellSize));
-        var minZ = Math.max(0, (int) Math.floor(bounds.getMinZ() / cellSize));
+        // Only cells of the domain exist: a box that reaches past it is filed in the cells of it that do
+        var minX = Constants.firstCell(bounds.getMinX(), cellSize);
+        var minY = Constants.firstCell(bounds.getMinY(), cellSize);
+        var minZ = Constants.firstCell(bounds.getMinZ(), cellSize);
 
-        var maxX = (int) Math.floor(bounds.getMaxX() / cellSize);
-        var maxY = (int) Math.floor(bounds.getMaxY() / cellSize);
-        var maxZ = (int) Math.floor(bounds.getMaxZ() / cellSize);
+        var maxX = Constants.lastCell(bounds.getMaxX(), cellSize);
+        var maxY = Constants.lastCell(bounds.getMaxY(), cellSize);
+        var maxZ = Constants.lastCell(bounds.getMaxZ(), cellSize);
 
         for (var x = minX; x <= maxX; x++) {
             for (var y = minY; y <= maxY; y++) {

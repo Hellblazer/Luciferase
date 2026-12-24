@@ -69,10 +69,18 @@ public interface EntityLifecycleGeometry<Key extends SpatialKey<Key>, ID extends
     void insertWithSpanning(ID entityId, EntityBounds bounds, byte level);
 
     /**
-     * Validate spatial constraints for a position (e.g., positive coordinates for Tetree). Overridden by Tetree;
-     * default implementation does nothing.
+     * Validate spatial constraints for a position a query asks about (e.g., positive coordinates for Tetree).
+     * Overridden by Tetree; default implementation does nothing.
      */
     void validateSpatialConstraints(Point3f position);
+
+    /**
+     * Refuse a position an entity cannot be stored at. Asked before an insert or update writes anything.
+     */
+    void validateEntityPosition(Point3f position);
+
+    /** The point with a cell nearest to the one given, and the very object given when that has a cell itself. */
+    Point3f nearestPositionWithCell(Point3f position);
 
     // ===== Subclass-overrideable subdivision / node-tracking hooks =====
 

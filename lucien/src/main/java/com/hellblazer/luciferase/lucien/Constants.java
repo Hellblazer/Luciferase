@@ -126,6 +126,35 @@ public class Constants {
     }
 
     /**
+     * The position given if it has a cell, that is if it is in {@code [0, 2^21)} on each axis; otherwise the nearest
+     * one that does. Unlike {@link #nearestInDomain} this answers the very object given for a position inside.
+     */
+    public static Point3f nearestPositionWithCell(Point3f position) {
+        float edge = 1 << getMaxRefinementLevel();
+        if (position.x < 0 || position.x >= edge || position.y < 0 || position.y >= edge || position.z < 0
+        || position.z >= edge) {
+            return nearestInDomain(position.x, position.y, position.z);
+        }
+        return position;
+    }
+
+    /**
+     * The number, along one axis, of the first cell {@code cellSize} wide that a span reaching down to {@code min}
+     * meets. There are no cells below zero.
+     */
+    public static int firstCell(float min, int cellSize) {
+        return Math.max(0, (int) Math.floor(min / cellSize));
+    }
+
+    /**
+     * The number of the last such cell that a span reaching up to {@code max} meets. There are no cells past the high
+     * edge of the domain. Less than {@link #firstCell} of the span when it meets no cell.
+     */
+    public static int lastCell(float max, int cellSize) {
+        return Math.min(MAX_COORD / cellSize, (int) Math.floor(max / cellSize));
+    }
+
+    /**
      * Calculate the Morton index for a given point and level
      *
      * @param point the 3D point (must have non-negative coordinates)
