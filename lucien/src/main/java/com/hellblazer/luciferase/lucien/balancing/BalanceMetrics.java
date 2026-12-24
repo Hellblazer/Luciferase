@@ -46,6 +46,7 @@ public final class BalanceMetrics {
     private final AtomicInteger refinementsRequested = new AtomicInteger(0);
     private final AtomicInteger refinementsApplied = new AtomicInteger(0);
     private final AtomicInteger requestsUnanswered = new AtomicInteger(0);
+    private final AtomicInteger resyncsUnanswered = new AtomicInteger(0);
 
     /**
      * Create a new balance metrics tracker.
@@ -100,6 +101,23 @@ public final class BalanceMetrics {
      */
     public int requestsUnanswered() {
         return requestsUnanswered.get();
+    }
+
+    /**
+     * Record a rank that did not get a ghost synchronization: its flush failed, or did not complete in the time
+     * allowed.
+     */
+    public void recordResyncUnanswered() {
+        resyncsUnanswered.incrementAndGet();
+    }
+
+    /**
+     * Get the number of ghost synchronizations of a rank that failed or did not complete in time.
+     *
+     * @return the unanswered synchronization count
+     */
+    public int resyncsUnanswered() {
+        return resyncsUnanswered.get();
     }
 
     /**
@@ -197,6 +215,7 @@ public final class BalanceMetrics {
         refinementsRequested.set(0);
         refinementsApplied.set(0);
         requestsUnanswered.set(0);
+        resyncsUnanswered.set(0);
     }
 
     /**
@@ -215,7 +234,8 @@ public final class BalanceMetrics {
             averageRoundTime(),
             refinementsRequested.get(),
             refinementsApplied.get(),
-            requestsUnanswered.get()
+            requestsUnanswered.get(),
+            resyncsUnanswered.get()
         );
     }
 
@@ -223,9 +243,10 @@ public final class BalanceMetrics {
     public String toString() {
         return String.format(
             "BalanceMetrics[rounds=%d, totalTime=%s, avgTime=%s, minTime=%s, maxTime=%s, requested=%d, applied=%d, "
-            + "unanswered=%d]",
+            + "unanswered=%d, resyncsUnanswered=%d]",
             roundCount(), totalTime(), averageRoundTime(), minRoundTime(), maxRoundTime(),
-            refinementsRequested(), refinementsApplied(), requestsUnanswered()
+            refinementsRequested(), refinementsApplied(), requestsUnanswered(),
+            resyncsUnanswered()
         );
     }
 
@@ -240,6 +261,7 @@ public final class BalanceMetrics {
      * @param refinementsRequested the number of refinements requested
      * @param refinementsApplied the number of refinements applied
      * @param requestsUnanswered the number of refinement requests that went unanswered
+     * @param resyncsUnanswered the number of ghost synchronizations of a rank that failed or did not complete
      */
     public record Snapshot(
         int roundCount,
@@ -249,13 +271,14 @@ public final class BalanceMetrics {
         Duration averageRoundTime,
         int refinementsRequested,
         int refinementsApplied,
-        int requestsUnanswered
+        int requestsUnanswered,
+        int resyncsUnanswered
     ) {
-        /** A snapshot with no unanswered requests. */
+        /** A snapshot with nothing unanswered. */
         public Snapshot(int roundCount, Duration totalTime, Duration minRoundTime, Duration maxRoundTime,
                         Duration averageRoundTime, int refinementsRequested, int refinementsApplied) {
             this(roundCount, totalTime, minRoundTime, maxRoundTime, averageRoundTime, refinementsRequested,
-                 refinementsApplied, 0);
+                 refinementsApplied, 0, 0);
         }
 
         /**

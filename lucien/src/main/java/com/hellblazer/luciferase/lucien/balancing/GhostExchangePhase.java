@@ -39,7 +39,8 @@ import java.util.Objects;
  * </ol>
  *
  * <p>The ghost exchange phase coordinates with {@link DistributedGhostManager}
- * to perform inter-partition communication.
+ * to perform inter-partition communication. It waits no longer than {@link BalanceConfiguration#timeoutPerRound()};
+ * the result says which ranks the exchange did not reach.
  *
  * <p><b>TDD RED PHASE</b>: This is a skeleton implementation that compiles but does NOT work yet.
  *
@@ -81,9 +82,8 @@ public class GhostExchangePhase<Key extends SpatialKey<Key>, ID extends EntityID
         log.debug("Exchanging {} boundary ghosts with neighbors", localGhosts.size());
 
         try {
-            // Perform synchronization with all processes
-            // This triggers the distributed ghost exchange protocol
-            ghostManager.synchronizeWithAllProcesses();
+            // Perform synchronization with all processes, no longer than a round may take
+            var sync = ghostManager.synchronizeWithAllProcesses(configuration.timeoutPerRound());
 
             // Retrieve received ghosts from the ghost manager
             // In the mock, this is handled by the synchronizeWithAllProcesses override
@@ -98,11 +98,13 @@ public class GhostExchangePhase<Key extends SpatialKey<Key>, ID extends EntityID
             log.debug("Ghost exchange completed: sent {}, received {}",
                      localGhosts.size(), receivedGhosts.size());
 
-            return new GhostExchangeResult<>(localGhosts.size(), receivedGhosts);
+            return new GhostExchangeResult<>(localGhosts.size(), receivedGhosts, sync);
 
         } catch (Exception e) {
             log.error("Ghost exchange failed", e);
-            return new GhostExchangeResult<>(0, new ArrayList<>());
+            return new GhostExchangeResult<>(0, new ArrayList<>(),
+                                             new DistributedGhostManager.SyncOutcome(List.of(), List.of(), false,
+                                                                                     String.valueOf(e.getMessage())));
         }
     }
 
@@ -136,13 +138,15 @@ public class GhostExchangePhase<Key extends SpatialKey<Key>, ID extends EntityID
      *
      * @param ghostsSent the number of ghosts sent to neighbors
      * @param receivedGhosts the ghost elements received from neighbors
+     * @param sync what became of the synchronization with them
      * @param <K> the spatial key type
      * @param <I> the entity ID type
      * @param <C> the content type
      */
     public record GhostExchangeResult<K extends SpatialKey<K>, I extends EntityID, C>(
         int ghostsSent,
-        List<GhostElement<K, I, C>> receivedGhosts
+        List<GhostElement<K, I, C>> receivedGhosts,
+        DistributedGhostManager.SyncOutcome sync
     ) {
         /**
          * Check if any ghosts were exchanged.

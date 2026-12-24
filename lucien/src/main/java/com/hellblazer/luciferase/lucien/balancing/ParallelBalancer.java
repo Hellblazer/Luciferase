@@ -64,10 +64,14 @@ public interface ParallelBalancer<Key extends SpatialKey<Key>, ID extends Entity
      * boundary elements and their refinement levels across partition boundaries.
      * This information is used to detect cross-partition imbalances.
      *
+     * <p>The exchange waits no longer than a round may take. One that does not reach every rank is reported in the
+     * returned outcome, and {@link #balance} does not report success unless the refinement phase completes it.
+     *
      * @param ghostManager the distributed ghost manager for inter-partition communication
+     * @return what became of the exchange
      * @throws IllegalArgumentException if ghostManager is null
      */
-    void exchangeGhosts(DistributedGhostManager<Key, ID, Content> ghostManager);
+    DistributedGhostManager.SyncOutcome exchangeGhosts(DistributedGhostManager<Key, ID, Content> ghostManager);
 
     /**
      * Perform Phase 3: Cross-partition balance in O(log P) rounds.

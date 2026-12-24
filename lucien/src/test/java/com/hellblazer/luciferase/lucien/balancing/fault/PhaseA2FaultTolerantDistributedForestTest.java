@@ -56,6 +56,9 @@ class PhaseA2FaultTolerantDistributedForestTest {
         tracker = new InFlightOperationTracker();
 
         org.mockito.Mockito.when(mockGhostManager.getGhostLayer()).thenReturn(mockGhostLayer);
+        org.mockito.Mockito.when(mockGhostManager.synchronizeWithAllProcesses(
+            org.mockito.ArgumentMatchers.any(java.time.Duration.class)))
+                           .thenReturn(DistributedGhostManager.SyncOutcome.COMPLETE);
     }
 
     @AfterEach

@@ -74,6 +74,9 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
     private volatile DistributedGhostManager<Key, ID, Content> currentGhostManager;
     private volatile CrossPartitionBalancePhase<Key, ID, Content> crossPartitionPhase;
 
+    // Set while a balance cycle's ghost exchange is incomplete: the refinement phase then has to run it again
+    private volatile boolean ghostExchangeOwed = false;
+
     // Recovery support: pause cross-partition balance during recovery
     private volatile boolean crossPartitionBalancePaused = false;
 
@@ -150,7 +153,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
     }
 
     @Override
-    public void exchangeGhosts(DistributedGhostManager<Key, ID, Content> ghostManager) {
+    public DistributedGhostManager.SyncOutcome exchangeGhosts(DistributedGhostManager<Key, ID, Content> ghostManager) {
         if (ghostManager == null) {
             throw new IllegalArgumentException("Ghost manager cannot be null");
         }
@@ -169,6 +172,11 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
 
         log.debug("Ghost exchange completed: sent {}, received {}",
                  exchangeResult.ghostsSent(), exchangeResult.ghostsReceived());
+
+        var sync = exchangeResult.sync();
+        sync.timedOut().forEach(rank -> metrics.recordResyncUnanswered());
+        sync.failed().forEach(rank -> metrics.recordResyncUnanswered());
+        return sync;
     }
 
     @Override
@@ -220,7 +228,8 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
                 return crossPartitionPhase.execute(
                     currentForest,
                     registry.getCurrentPartitionId(),
-                    registry.getPartitionCount()
+                    registry.getPartitionCount(),
+                    ghostExchangeOwed
                 );
 
             } catch (Exception e) {
@@ -293,10 +302,25 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
             }
 
             // Phase 2: Ghost exchange
-            exchangeGhosts(currentGhostManager);
+            var exchange = exchangeGhosts(currentGhostManager);
+            if (exchange.interrupted()) {
+                return new BalanceResult(false, metrics.snapshot(), localResult.refinementsApplied(),
+                                         "Interrupted during ghost exchange");
+            }
+            this.ghostExchangeOwed = !exchange.complete();
 
             // Phase 3: Cross-partition balance
             var crossPartitionResult = crossPartitionBalance(distributedForest.getPartitionRegistry());
+
+            // The refinement phase, where it ran, has run the exchange again and judged by the outcome. Where it did
+            // not, the exchange is as incomplete as it was.
+            if (ghostExchangeOwed && crossPartitionPhase == null && crossPartitionResult.successful()) {
+                var message = "Balance did not converge: the ghost exchange was incomplete (timed out: rank(s) "
+                              + exchange.timedOut() + ", failed: rank(s) " + exchange.failed()
+                              + (exchange.error() == null ? "" : ", " + exchange.error()) + ")";
+                log.warn(message);
+                return new BalanceResult(false, metrics.snapshot(), crossPartitionResult.refinementsApplied(), message);
+            }
 
             // Return final result
             return crossPartitionResult;
@@ -309,6 +333,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
             this.currentForest = null;
             this.currentGhostManager = null;
             this.crossPartitionPhase = null;
+            this.ghostExchangeOwed = false;
         }
     }
 

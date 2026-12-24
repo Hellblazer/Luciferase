@@ -18,6 +18,7 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ForestConfig;
+import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager.SyncOutcome;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostType;
@@ -125,7 +126,10 @@ class BunnyTwoOneBalanceDemoTest {
         phase.setForestContext(forest, ghostLayer);
         // No setBalanceChecker(): the phase already defaults to a real TwoOneBalanceChecker, so the whole
         // detect -> refine loop runs against our real ghost layer with zero seam.
-        phase.setGhostResync(ghostResyncs::incrementAndGet);
+        phase.setGhostResync(remaining -> {
+            ghostResyncs.incrementAndGet();
+            return SyncOutcome.COMPLETE;
+        });
 
         int nodesBefore = octree.getNodeCount();
         long finerBefore = octree.nodes().filter(n -> n.sfcIndex().getLevel() > COARSE_LEVEL).count();

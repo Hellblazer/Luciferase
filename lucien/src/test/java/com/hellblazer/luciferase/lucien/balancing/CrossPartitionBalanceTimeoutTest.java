@@ -105,14 +105,56 @@ class CrossPartitionBalanceTimeoutTest {
     }
 
     @Test
-    void aFailedRequestIsReportedAsItWasBefore() {
+    void aBalanceWhoseRequestsAllFailIsNotReportedAsBalanced() {
         var phase = phase((rank, treeId, round, level, keys) -> CompletableFuture.failedFuture(
         new IllegalStateException("unreachable")), SHORT, 2, round -> true, 1);
 
         var result = phase.execute(forest(), 0, 2);
 
-        assertTrue(result.successful(), "a failed request is not an unanswered one: " + result.message());
-        assertEquals(0, result.finalMetrics().requestsUnanswered());
+        assertFalse(result.successful(), result.message());
+        assertTrue(result.message().contains("[1] failed"), "the failed rank is named: " + result.message());
+        assertEquals(0, result.finalMetrics().requestsUnanswered(), "a failed request is not an unanswered one");
+    }
+
+    @Test
+    void aRequestThatCannotBeSentIsAFailedOne() {
+        var phase = phase((rank, treeId, round, level, keys) -> {
+            throw new IllegalStateException("no route");
+        }, SHORT, 1, round -> true, 3);
+
+        var result = phase.execute(forest(), 0, 4);
+
+        assertFalse(result.successful(), result.message());
+        assertTrue(result.message().contains("[3] failed"), "the failed rank is named: " + result.message());
+    }
+
+    @Test
+    void violationsLeftAfterTheLastRoundAreNotReportedAsBalanced() {
+        var phase = phase((rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(answer(rank, round)),
+                          SHORT, 3, round -> true, 1);
+
+        var result = phase.execute(forest(), 0, 2);
+
+        assertFalse(result.successful(), result.message());
+        assertEquals(3, result.finalMetrics().roundCount());
+        assertTrue(result.message().contains("2:1 violations remain"), result.message());
+    }
+
+    @Test
+    void aBalanceThatOtherPartitionsNeverAgreeOnIsNotReportedAsBalanced() {
+        var config = BalanceConfiguration.defaultConfig().withMaxRounds(2);
+        RefinementExchange<MortonKey, LongEntityID, String> exchange = (rank, treeId, round, level, keys) -> silence();
+        var phase = new CrossPartitionBalancePhase<>(exchange, new Registry() {
+            @Override
+            public boolean allReduceConverged(boolean locallyBalanced) {
+                return false;
+            }
+        }, config);
+
+        var result = phase.execute(forest(), 0, 2);
+
+        assertFalse(result.successful(), result.message());
+        assertTrue(result.message().contains("did not all report balanced"), result.message());
     }
 
     @Test
@@ -175,7 +217,7 @@ class CrossPartitionBalanceTimeoutTest {
         return phase;
     }
 
-    private static final class Registry implements ParallelBalancer.PartitionRegistry {
+    private static class Registry implements ParallelBalancer.PartitionRegistry {
         @Override
         public int getCurrentPartitionId() {
             return 0;

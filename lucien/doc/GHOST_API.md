@@ -64,6 +64,9 @@ manager.setSyncInterval(1000);               // milliseconds
 manager.shutdown();
 ```
 
+A synchronization waits 30 seconds by default (`setSyncTimeout`, or a `Duration` passed to either method), cancels the
+flushes still out, and returns a `SyncOutcome` naming the ranks that timed out or failed. It does not throw.
+
 Ownership is recorded per key: `setElementOwner(key, rank)` and `getElementOwner(key)`. Known processes are added with
 `addKnownProcess(rank)` and removed with `removeKnownProcess(rank)`. `getStatistics()` returns a map of counters.
 

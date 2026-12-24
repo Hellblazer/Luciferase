@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ForestConfig;
 import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
+import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager.SyncOutcome;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -378,8 +379,9 @@ public class ParallelBalancerTest {
         }
 
         @Override
-        public void synchronizeWithAllProcesses() {
+        public SyncOutcome synchronizeWithAllProcesses(java.time.Duration timeout) {
             // Mock implementation - no-op for testing
+            return SyncOutcome.COMPLETE;
         }
     }
 
