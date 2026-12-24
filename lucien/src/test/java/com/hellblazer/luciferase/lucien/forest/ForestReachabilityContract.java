@@ -340,6 +340,20 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
         assertSpansDeep(at(deep), FAR);
     }
 
+    /** The wide entity is merged first, into an empty target, which only the merge of the next source splits. */
+    @Test
+    void aSpanningEntityThatArrivesBeforeTheTreeIsSplitSpansAgainOnceItIs() {
+        var manager = dynamic();
+        var unsplit = wideInAnUnsplitTree(manager);
+        var deep = tree("deep");
+        var target = tree("merged");
+        splitAround(at(deep), new Point3f(101, 101, 101));
+
+        assertTrue(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, unsplit, deep), target)));
+
+        assertSpansDeep(at(target), FAR);
+    }
+
     @Test
     void theFarCornerStillFindsASpanningEntityOnceTheUnsplitTreeItWasCopiedIntoIsSplit() {
         var manager = dynamic();
