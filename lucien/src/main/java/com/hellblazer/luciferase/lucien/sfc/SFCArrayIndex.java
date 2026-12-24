@@ -502,6 +502,11 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
     }
 
     @Override
+    protected java.util.Collection<MortonKey> nodesMeeting(VolumeBounds box) {
+        return cellsMeeting(box);
+    }
+
+    @Override
     protected NavigableSet<MortonKey> getSpatialIndexRange(VolumeBounds bounds) {
         return getMortonCodeRange(bounds);
     }

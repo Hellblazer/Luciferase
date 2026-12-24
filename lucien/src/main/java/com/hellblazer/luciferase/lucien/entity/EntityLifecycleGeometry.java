@@ -99,4 +99,7 @@ public interface EntityLifecycleGeometry<Key extends SpatialKey<Key>, ID extends
 
     /** Remove an empty node from the spatial index and release it to the node pool, if eligible. */
     void cleanupEmptyNode(Key spatialIndex, SpatialNodeImpl<ID> node);
+
+    /** The entities held by nodes above the cell {@code key} that belong in the cell. */
+    java.util.List<ID> heldAbove(Key key);
 }
