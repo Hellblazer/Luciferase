@@ -11,8 +11,9 @@ import com.hellblazer.luciferase.lucien.tetree.Tetree;
 class TetreeForestReachabilityTest extends ForestReachabilityContract<TetreeKey<? extends TetreeKey<?>>> {
 
     @Override
-    AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String> index(int maxEntitiesPerNode, EntitySpanningPolicy policy) {
-        return new Tetree<>(new SequentialLongIDGenerator(), maxEntitiesPerNode, (byte) 21, policy);
+    AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String> index(int maxEntitiesPerNode, byte maxDepth,
+                                                      EntitySpanningPolicy policy) {
+        return new Tetree<>(new SequentialLongIDGenerator(), maxEntitiesPerNode, maxDepth, policy);
     }
 
     @Override

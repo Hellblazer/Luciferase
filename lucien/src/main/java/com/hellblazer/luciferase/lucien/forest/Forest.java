@@ -62,6 +62,9 @@ import java.util.stream.Stream;
 public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     
     private static final Logger log = LoggerFactory.getLogger(Forest.class);
+
+    /** The level each spanning entity of the forest was inserted at. */
+    final SpanLevels<ID, Content> spanLevels = new SpanLevels<>();
     
     /**
      * Single source of truth for all trees: concurrent map keyed by tree ID.
@@ -97,49 +100,30 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
 
     /**
-     * The level to file an entity at in {@code target} when it is held in {@code source}: the coarsest it is stored at
-     * there, or the root for an entity in no node, and no deeper than the target goes.
-     */
-    static <K extends SpatialKey<K>, I extends EntityID, C> byte heldLevel(AbstractSpatialIndex<K, I, C> source,
-                                                                          I entityId,
-                                                                          AbstractSpatialIndex<K, I, C> target) {
-        var stored = source.getEntityLocations(entityId).stream().mapToInt(key -> key.getLevel()).min().orElse(0);
-        return (byte) Math.min(stored, target.getMaxDepth());
-    }
-
-    /**
-     * The level to file a copy of an entity at in {@code target}. An entity that {@code source} reaches from its root is
-     * filed no deeper than {@code target} is split around it, so that the root of the target reaches it too. One that
-     * source holds below an unsplit or missing node was not reached there, and is copied at {@link #heldLevel}.
-     */
-    static <K extends SpatialKey<K>, I extends EntityID, C> byte copyLevel(AbstractSpatialIndex<K, I, C> source,
-                                                                          I entityId, Point3f position,
-                                                                          AbstractSpatialIndex<K, I, C> target) {
-        var stored = (byte) source.getEntityLocations(entityId).stream().mapToInt(key -> key.getLevel()).min().orElse(0);
-        var held = heldLevel(source, entityId, target);
-        return source.levelFromRoot(position, stored) < stored ? held : target.levelFromRoot(position, held);
-    }
-
-    /**
      * Copy an entity into a tree as it is held in {@code source}: content, position, bounds, level and collision shape.
-     * The level is {@link #copyLevel}: coarser than in the source where the target is not split as deep.
-     * The source keeps it, so that a split or a merge that fails has lost nothing.
+     * An entity the source reaches from its root is filed so that the root of the target reaches it too: no deeper than
+     * the target is split, when it spans. One the source holds below an unsplit or missing node was not reached there,
+     * and is copied at the level it is held. The source keeps it, so that a split or a merge that fails has lost
+     * nothing.
      */
     void copyEntity(AbstractSpatialIndex<Key, ID, Content> source, ID entityId, Point3f position,
                             TreeNode<Key, ID, Content> target) {
         var index = target.getSpatialIndex();
         var content = source.getEntity(entityId);
         var bounds = source.getEntityBounds(entityId);
-        var level = copyLevel(source, entityId, position, index);
+        var reached = source.isReachedFromRoot(entityId);
+        var level = (byte) Math.min(spanLevels.levelToFile(source, entityId), index.getMaxDepth());
+        // One node in the source, so one node here: bounds given to insert could spread it over several
+        var spans = source.getEntitySpanCount(entityId) > 1 || spanLevels.spans(entityId);
+        var spanned = spans ? bounds : null;
 
-        if (source.getEntitySpanCount(entityId) > 1) {
-            index.insert(entityId, position, level, content, bounds);
+        if (reached) {
+            index.insertFromRoot(entityId, position, level, content, spanned);
         } else {
-            // One node in the source, so one node here: bounds given to insert could spread it over several
-            index.insert(entityId, position, level, content);
-            if (bounds != null) {
-                index.getEntityManager().setEntityBounds(entityId, bounds);
-            }
+            index.insert(entityId, position, level, content, spanned);
+        }
+        if (!spans && bounds != null) {
+            index.getEntityManager().setEntityBounds(entityId, bounds);
         }
         var shape = source.getCollisionShape(entityId);
         if (shape != null) {
@@ -199,6 +183,19 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
                 log.warn("Entity {} could not be taken out of the tree that did not take it", entityId, e);
             }
         }
+    }
+
+    /** Forget the level kept for a spanning entity that has left the forest. */
+    void forgetSpan(ID entityId) {
+        spanLevels.forget(entityId);
+    }
+
+    /**
+     * Span again, at the level kept for it, each spanning entity of a tree that is now split deeper around it than it
+     * was when the entity was filed. Called once a split or a merge has put its entities into the tree.
+     */
+    void spanAgain(AbstractSpatialIndex<Key, ID, Content> index) {
+        spanLevels.spanAgain(index, moveLog());
     }
 
     /** Where {@link #release} reports what it could not do. */

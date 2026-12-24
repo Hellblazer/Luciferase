@@ -742,6 +742,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                           newTreeIds.size());
                 return false;
             }
+            newTreeIds.forEach(id -> forest.spanAgain(forest.getTree(id).getSpatialIndex()));
             removeTree(treeId, null);
             
             // Record statistics
@@ -959,6 +960,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                 moved++;
             }
         }
+        forest.spanAgain(targetTree.getSpatialIndex());
         return moved;
     }
     

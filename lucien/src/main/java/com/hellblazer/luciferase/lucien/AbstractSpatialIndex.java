@@ -1751,9 +1751,8 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * The level at which an insert from the root files an entity at {@code position}: that of the first node on the way
-     * down that is not split, and no deeper than {@code deepest}. Every cell above it is split, so a lookup of the
-     * position from the root reaches an entity filed at this level. An index with no node hierarchy answers 0, as does
-     * a position outside the domain of the index.
+     * down that is not split, and no deeper than {@code deepest}. An index with no node hierarchy answers 0, as does a
+     * position outside the domain of the index.
      */
     public byte levelFromRoot(Point3f position, byte deepest) {
         if (nearestPositionWithCell(position) != position) {
@@ -1761,22 +1760,93 @@ implements SpatialIndex<Key, ID, Content>,
         }
         lock.readLock().lock();
         try {
-            byte level = 0;
-            var key = calculateSpatialIndex(position, level);
-            while (level < deepest && level < maxDepth && hasChildren(key)) {
-                key = subdivisionChildOf(key, level, position);
-                level++;
-            }
-            return level;
+            return keyFromRoot(position, deepest).getLevel();
         } finally {
             lock.readLock().unlock();
         }
     }
 
     /**
-     * {@link #updateEntity} for a caller that keeps its entities reachable from the root: the entity is filed at the
-     * {@link #levelFromRoot} of its new position, no deeper than {@code deepest}, taken once the entity is out of its
-     * old nodes. A spanning entity spans the cells of that level. A move that DSOC defers is applied at level 0.
+     * The cell an insert from the root files an entity at {@code position} in, stopping at {@code deepest}. On a face
+     * that two cells share it is the one a node subdivision picks, which need not be the one
+     * {@code calculateSpatialIndex} names. The caller holds the lock.
+     */
+    Key keyFromRoot(Point3f position, byte deepest) {
+        byte level = 0;
+        var key = calculateSpatialIndex(position, level);
+        while (level < deepest && level < maxDepth && hasChildren(key)) {
+            key = subdivisionChildOf(key, level, position);
+            level++;
+        }
+        return key;
+    }
+
+    /**
+     * The entities at exactly {@code position} in the nodes on the way from the root to it: an entity is found at its
+     * own position even where the way from the root and {@code calculateSpatialIndex} name different cells. The caller
+     * holds the lock.
+     */
+    private List<ID> atPositionFromRoot(Point3f position) {
+        var found = new ArrayList<ID>();
+        if (!hasNodeHierarchy()) {
+            return found;
+        }
+        var key = calculateSpatialIndex(position, (byte) 0);
+        for (byte level = 0; ; level++) {
+            var node = spatialIndex.get(key);
+            if (node != null) {
+                for (var entityId : node.getEntityIds()) {
+                    if (position.equals(entityManager.getEntityPosition(entityId))) {
+                        found.add(entityId);
+                    }
+                }
+            }
+            if (level >= maxDepth || !hasChildren(key)) {
+                return found;
+            }
+            key = subdivisionChildOf(key, level, position);
+        }
+    }
+
+    /**
+     * Whether a node on the way from the root to the entity's position holds it, so that a lookup from the root finds
+     * it. False for an entity the index does not hold.
+     */
+    public boolean isReachedFromRoot(ID entityId) {
+        lock.readLock().lock();
+        try {
+            var position = entityManager.getEntityPosition(entityId);
+            if (position == null || nearestPositionWithCell(position) != position) {
+                return false;
+            }
+            var locations = entityManager.getEntityLocations(entityId);
+            var key = calculateSpatialIndex(position, (byte) 0);
+            for (byte level = 0; ; level++) {
+                if (locations.contains(key)) {
+                    return true;
+                }
+                if (level >= maxDepth || !hasChildren(key)) {
+                    return false;
+                }
+                key = subdivisionChildOf(key, level, position);
+            }
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * Insert where an insert at level 0 leads, but no deeper than {@code deepest} for a spanning entity: the level is
+     * read and the entity filed under one hold of the write lock. An entity of one node goes on down through split
+     * nodes, past {@code deepest}, as any insert does.
+     */
+    public void insertFromRoot(ID entityId, Point3f position, byte deepest, Content content, EntityBounds bounds) {
+        entityLifecycle.insertFromRoot(entityId, position, deepest, content, bounds);
+    }
+
+    /**
+     * {@link #updateEntity} for a caller that keeps its entities reachable from the root: the entity is filed as
+     * {@link #insertFromRoot} files it, once it is out of its old nodes. A move that DSOC defers is applied at level 0.
      */
     public void updateEntityFromRoot(ID entityId, Point3f newPosition, byte deepest) {
         entityLifecycle.updateEntityFromRoot(entityId, newPosition, deepest);
@@ -2131,8 +2201,13 @@ implements SpatialIndex<Key, ID, Content>,
         }
 
         @Override
-        public byte levelFromRoot(Point3f position, byte deepest) {
-            return AbstractSpatialIndex.this.levelFromRoot(position, deepest);
+        public Key keyFromRoot(Point3f position, byte deepest) {
+            return AbstractSpatialIndex.this.keyFromRoot(position, deepest);
+        }
+
+        @Override
+        public java.util.List<ID> atPositionFromRoot(Point3f position) {
+            return AbstractSpatialIndex.this.atPositionFromRoot(position);
         }
 
         @Override

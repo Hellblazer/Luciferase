@@ -407,7 +407,10 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             }
             // An index finishes a write whose change listener fails and then throws. Held here, that failure comes after
             // the entity is tracked, and anything insert itself throws is a write that did not finish
-            try (var held = spatialIndex.getEntityManager().holdListenerFailures()) {
+            // Closed in a finally of its own: try-with-resources would add the failure held here to one the body threw,
+            // and fail with "Self-suppression not permitted" where both are one instance
+            var held = spatialIndex.getEntityManager().holdListenerFailures();
+            try {
                 var inserted = false;
                 try {
                     spatialIndex.insert(entityId, position, (byte)0, content, bounds);
@@ -418,9 +421,12 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     }
                 }
                 // Track the location
+                forest.forgetSpan(entityId);
                 entityLocations.put(entityId, new TreeLocation(treeId, position));
                 // Update tree bounds, with point bounds for an entity without any
                 treeNode.expandGlobalBounds(bounds != null ? bounds : new EntityBounds(position, position));
+            } finally {
+                held.close();
             }
             
             log.debug("Inserted entity {} into tree {}", entityId, treeId);
@@ -441,6 +447,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         lock.writeLock().lock();
         try {
             var location = entityLocations.remove(entityId);
+            forest.forgetSpan(entityId);
             if (location == null) {
                 log.debug("Entity {} not found in forest", entityId);
                 return false;
@@ -520,14 +527,17 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     return false;
                 }
                 
-                migrate(entityId, currentTree, newTree, newPosition);
+                if (!migrate(entityId, currentTree, newTree, newPosition)) {
+                    return false;
+                }
                 
                 log.info("Migrated entity {} from tree {} to tree {}", entityId, currentTreeId, newTreeId);
                 
             } else {
                 // Update position within current tree
                 var spatialIndex = currentTree.getSpatialIndex();
-                var level = Forest.heldLevel(spatialIndex, entityId, spatialIndex);
+                var level = (byte) Math.min(forest.spanLevels.levelToFile(spatialIndex, entityId),
+                                            spatialIndex.getMaxDepth());
                 var updated = false;
                 try {
                     spatialIndex.updateEntityFromRoot(entityId, newPosition, level);
@@ -549,11 +559,23 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         }
     }
     
-    /** Move an entity to another tree at a new position. The caller holds the write lock. */
-    private void migrate(ID entityId, TreeNode<Key, ID, Content> from, TreeNode<Key, ID, Content> to,
+    /**
+     * Move an entity to another tree at a new position. The caller holds the write lock.
+     *
+     * @return false, having dropped the stale record, when the tree the record names no longer holds the entity
+     */
+    private boolean migrate(ID entityId, TreeNode<Key, ID, Content> from, TreeNode<Key, ID, Content> to,
                          Point3f newPosition) {
         var currentIndex = from.getSpatialIndex();
         var newIndex = to.getSpatialIndex();
+        // A record of an entity its tree no longer holds: there is nothing to move, and an insert would file one with
+        // no content
+        if (!currentIndex.containsEntity(entityId)) {
+            log.warn("Entity {} is no longer in tree {}: its record is dropped", entityId, from.getTreeId());
+            entityLocations.remove(entityId);
+            forest.forgetSpan(entityId);
+            return false;
+        }
         // An insert would keep the entity the new tree holds under this ID, and the move would then drop this one
         if (newIndex.containsEntity(entityId)) {
             throw new IllegalStateException("Entity " + entityId + " stays in tree " + from.getTreeId() + ": tree "
@@ -567,14 +589,17 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         }
         var bounds = translate(currentIndex.getEntityBounds(entityId), delta);
         var shape = currentIndex.getCollisionShape(entityId);
-        var level = newIndex.levelFromRoot(newPosition, Forest.heldLevel(currentIndex, entityId, newIndex));
+        var level = (byte) Math.min(forest.spanLevels.levelToFile(currentIndex, entityId), newIndex.getMaxDepth());
 
         // Into the new tree first: the old one gives the entity up only once the new one holds it. A listener failure of
         // the new tree is held until the move is made, so anything insert itself throws is a write that did not finish
-        try (var held = newIndex.getEntityManager().holdListenerFailures()) {
+        // Closed in a finally of its own: try-with-resources would add the failure held here to one the body threw,
+        // and fail with "Self-suppression not permitted" where both are one instance
+        var held = newIndex.getEntityManager().holdListenerFailures();
+        try {
             var inserted = false;
             try {
-                newIndex.insert(entityId, newPosition, level, content, bounds);
+                newIndex.insertFromRoot(entityId, newPosition, level, content, bounds);
                 inserted = true;
             } finally {
                 if (!inserted) {
@@ -601,7 +626,10 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     forest.entityReleased(from.getTreeId(), entityId);
                 }
             }
+        } finally {
+            held.close();
         }
+        return true;
     }
 
     private static EntityBounds translate(EntityBounds bounds, Vector3f delta) {

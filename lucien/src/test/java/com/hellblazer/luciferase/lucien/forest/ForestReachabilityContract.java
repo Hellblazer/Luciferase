@@ -32,13 +32,18 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
     private final Forest<K, LongEntityID, String>            forest = new Forest<>();
     private       ForestEntityManager<K, LongEntityID, String> entities;
 
-    abstract AbstractSpatialIndex<K, LongEntityID, String> index(int maxEntitiesPerNode, EntitySpanningPolicy policy);
+    abstract AbstractSpatialIndex<K, LongEntityID, String> index(int maxEntitiesPerNode, byte maxDepth,
+                                                                 EntitySpanningPolicy policy);
 
     abstract TreeMetadata.TreeType type();
 
     private String tree(String name) {
+        return tree(name, (byte) 21);
+    }
+
+    private String tree(String name, byte depth) {
         var box = new EntityBounds(new Point3f(0, 0, 0), new Point3f((1 << 21) - 1, (1 << 21) - 1, (1 << 21) - 1));
-        var id = forest.addTree(index(4, EntitySpanningPolicy.withSpanning()), TreeMetadata.builder()
+        var id = forest.addTree(index(4, depth, EntitySpanningPolicy.withSpanning()), TreeMetadata.builder()
                                                                                         .name(name)
                                                                                         .treeType(type())
                                                                                         .property("initialBounds",
@@ -83,14 +88,18 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
         assertFalse(levels.isEmpty(), id + " is in a node");
         assertTrue(tree.lookup(at, (byte) 0).contains(id), "lookup from the root of " + id + " at levels " + levels);
         levels.forEach(level -> assertTrue(tree.lookup(at, level).contains(id), "lookup at level " + level));
-        assertTrue(tree.kNearestNeighbors(at, 100, Float.MAX_VALUE).contains(id), "nearest neighbours");
+        assertTrue(tree.kNearestNeighbors(at, 1, Float.MAX_VALUE).contains(id), "nearest neighbours");
         assertTrue(tree.entitiesInRegion(new Spatial.Cube(at.x - 1, at.y - 1, at.z - 1, 2)).contains(id), "region");
     }
 
     /** Entities go into the first tree, and move to the second past {@link #SECOND}. */
     private String[] manager() {
+        return manager((byte) 21);
+    }
+
+    private String[] manager(byte secondDepth) {
         var first = tree("first");
-        var second = tree("second");
+        var second = tree("second", secondDepth);
         entities = new ForestEntityManager<>(forest, ids, new ForestEntityManager.TreeAssignmentStrategy<>() {
             @Override
             public String selectTree(LongEntityID id, Point3f position, EntityBounds bounds,
@@ -156,7 +165,7 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
 
     private DynamicForestManager<K, LongEntityID, String> dynamic() {
         entities = new ForestEntityManager<>(forest, ids);
-        return new DynamicForestManager<>(forest, entities, () -> index(4, EntitySpanningPolicy.withSpanning()));
+        return new DynamicForestManager<>(forest, entities, () -> index(4, (byte) 21, EntitySpanningPolicy.withSpanning()));
     }
 
     private void assertAllReached(List<Point3f> positions) {
@@ -261,5 +270,143 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
 
         assertEquals(0, tree.levelFromRoot(new Point3f(-5, -5, -5), (byte) 10));
         assertTrue(tree.levelFromRoot(new Point3f(100, 100, 100), (byte) 3) == 3, "stops at the depth asked for");
+    }
+
+    private static final LongEntityID WIDE = new LongEntityID(99);
+    private static final Point3f      FAR  = new Point3f(4990, 590, 590);
+
+    private static EntityBounds wideBox() {
+        return new EntityBounds(new Point3f(100, 100, 100), new Point3f(5000, 600, 600));
+    }
+
+    /** Filed in more than one cell, of a level below the root, and found at the far end of its box. */
+    private void assertSpansDeep(AbstractSpatialIndex<K, LongEntityID, String> tree, Point3f far) {
+        assertTrue(tree.getEntitySpanCount(WIDE) > 1, "spans");
+        var level = levels(tree, WIDE).get(0);
+        assertTrue(level > 2, "in cells well below the root: " + levels(tree, WIDE));
+        assertTrue(tree.lookup(far, level).contains(WIDE), "far corner");
+    }
+
+    /** Spans the wide entity at the level of the probe's cell. */
+    private void addWide(AbstractSpatialIndex<K, LongEntityID, String> tree) {
+        var position = new Point3f(101, 101, 101);
+        tree.insert(WIDE, position, levels(tree, PROBE).get(0), "wide", wideBox());
+        assertSpansDeep(tree, FAR);
+    }
+
+    @Test
+    void aSpanningEntityMovedThroughAnUnsplitPartOfATreeSpansAgain() {
+        var trees = manager();
+        for (int i = 0; i <= 12; i++) {
+            entities.insert(new LongEntityID(i), "e" + i, spot(i), null);
+        }
+        var first = at(trees[0]);
+        var start = new Point3f(101, 101, 101);
+        entities.insert(WIDE, "wide", start, wideBox());
+        first.updateEntity(WIDE, start, levels(first, PROBE).get(0));
+        assertSpansDeep(first, FAR);
+
+        entities.updatePosition(WIDE, EMPTY);
+        assertTrue(levels(first, WIDE).get(0) <= 2, "fixture: coarse where the tree is not split");
+
+        entities.updatePosition(WIDE, start);
+
+        assertSpansDeep(first, FAR);
+    }
+
+    /** The wide entity alone in a tree merged into an empty one: one node, spanning nothing. */
+    private String wideInAnUnsplitTree(DynamicForestManager<K, LongEntityID, String> manager) {
+        var source = tree("source");
+        var target = tree("target");
+        cluster(at(source));
+        addWide(at(source));
+        for (int i = 0; i <= 12; i++) {
+            at(source).removeEntity(new LongEntityID(i));
+        }
+        assertTrue(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, source), target)));
+        assertEquals(1, at(target).getEntitySpanCount(WIDE), "fixture: one node in the unsplit tree");
+        return target;
+    }
+
+    @Test
+    void aSpanningEntityCopiedIntoAnUnsplitTreeSpansAgainWhenCopiedIntoASplitOne() {
+        var manager = dynamic();
+        var unsplit = wideInAnUnsplitTree(manager);
+        var deep = tree("deep");
+        splitAround(at(deep), new Point3f(101, 101, 101));
+
+        assertTrue(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(deep, unsplit), deep)));
+
+        assertSpansDeep(at(deep), FAR);
+    }
+
+    @Test
+    void theFarCornerStillFindsASpanningEntityOnceTheUnsplitTreeItWasCopiedIntoIsSplit() {
+        var manager = dynamic();
+        var unsplit = wideInAnUnsplitTree(manager);
+        splitAround(at(unsplit), new Point3f(101, 101, 101));
+
+        for (byte level = 0; level <= 12; level++) {
+            assertTrue(at(unsplit).lookup(FAR, level).contains(WIDE), "far corner at level " + level);
+        }
+    }
+
+    /**
+     * Entities either side of a point at every scale, and then one across the domain: the split of the root that last
+     * one brings cascades down, each level having some entity to send elsewhere, as a node declines to split when all
+     * of its entities would go to one child.
+     */
+    private void splitAround(AbstractSpatialIndex<K, LongEntityID, String> tree, Point3f at) {
+        long next = 200;
+        for (int i = 0; i < 20; i++) {
+            for (var sign : new int[] { 1, -1 }) {
+                var offset = sign * (1 << i);
+                for (var near : List.of(new Point3f(at.x + offset, at.y, at.z), new Point3f(at.x, at.y + offset, at.z),
+                                        new Point3f(at.x, at.y, at.z + offset))) {
+                    if (near.x >= 0 && near.y >= 0 && near.z >= 0 && near.x < 1 << 21 && near.y < 1 << 21
+                    && near.z < 1 << 21) {
+                        tree.insert(new LongEntityID(next++), near, (byte) 0, "near");
+                    }
+                }
+            }
+        }
+        var across = at.x > 1 << 20 ? 5 : 2_000_000;
+        tree.insert(new LongEntityID(next), new Point3f(across, across, across), (byte) 0, "across");
+        var depth = tree.levelFromRoot(at, (byte) 21);
+        assertTrue(depth >= Math.min(9, tree.getMaxDepth()), "fixture: split deep, not " + depth);
+    }
+
+    @Test
+    void aSpanningMigrationKeepsItsSpan() {
+        var trees = manager();
+        for (int i = 0; i <= 12; i++) {
+            entities.insert(new LongEntityID(i), "e" + i, spot(i), null);
+        }
+        var first = at(trees[0]);
+        var start = new Point3f(101, 101, 101);
+        entities.insert(WIDE, "wide", start, wideBox());
+        first.updateEntity(WIDE, start, levels(first, PROBE).get(0));
+        splitAround(at(trees[1]), THERE);
+
+        entities.updatePosition(WIDE, THERE);
+
+        assertFalse(first.containsEntity(WIDE));
+        var moved = THERE.x - start.x;
+        assertSpansDeep(at(trees[1]), new Point3f(FAR.x + moved, FAR.y + moved, FAR.z + moved));
+    }
+
+    @Test
+    void aMigrationIntoAShallowerTreeStopsAtItsDepth() {
+        var trees = manager((byte) 6);
+        for (int i = 0; i <= 12; i++) {
+            entities.insert(new LongEntityID(i), "e" + i, spot(i), null);
+        }
+        splitAround(at(trees[1]), THERE);
+
+        entities.updatePosition(PROBE, new Point3f(THERE.x + 1, THERE.y + 1, THERE.z + 1));
+
+        var levels = levels(at(trees[1]), PROBE);
+        assertTrue(levels.stream().allMatch(level -> level <= 6), "no deeper than the tree: " + levels);
+        assertReached(at(trees[1]), PROBE, new Point3f(THERE.x + 1, THERE.y + 1, THERE.z + 1));
     }
 }

@@ -918,6 +918,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             region.splitChildren = subdivided.childIds();
         }
         handOver(parent, children);
+        children.forEach(child -> spanAgain(child.getSpatialIndex()));
         subdivisionCount.incrementAndGet();
 
         // Trigger ghost updates for all affected trees after subdivision
@@ -1104,6 +1105,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 release(child, entityId, parentId);
             }
         }
+        spanAgain(parent.getSpatialIndex());
         mergeCount.incrementAndGet();
 
         try {
@@ -2080,6 +2082,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 release(source, entityId, mergedId);
             }
         }
+        spanAgain(mergedTree.getSpatialIndex());
         mergeCount.incrementAndGet();
 
         // Announce the merge (RDR-010 Luciferase-l4p0): the merged tree was created via addTreeInternal

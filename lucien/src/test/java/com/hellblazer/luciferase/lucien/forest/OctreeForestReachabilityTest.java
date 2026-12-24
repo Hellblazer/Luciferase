@@ -11,8 +11,9 @@ import com.hellblazer.luciferase.lucien.octree.Octree;
 class OctreeForestReachabilityTest extends ForestReachabilityContract<MortonKey> {
 
     @Override
-    AbstractSpatialIndex<MortonKey, LongEntityID, String> index(int maxEntitiesPerNode, EntitySpanningPolicy policy) {
-        return new Octree<>(new SequentialLongIDGenerator(), maxEntitiesPerNode, (byte) 21, policy);
+    AbstractSpatialIndex<MortonKey, LongEntityID, String> index(int maxEntitiesPerNode, byte maxDepth,
+                                                      EntitySpanningPolicy policy) {
+        return new Octree<>(new SequentialLongIDGenerator(), maxEntitiesPerNode, maxDepth, policy);
     }
 
     @Override
