@@ -17,9 +17,12 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * What the CPU reader answers on shallow trees for rays with no zero component, bit for bit: the digest was taken from
- * the reader as it was before the determinant test became relative and the clamp of zero components went (main at
- * e5d32c8b8).
+ * What the CPU reader answers on shallow trees for rays with no zero component, bit for bit (whether there is a hit, and
+ * for a hit the distance, point, node, child, type, faces, level and normal): the digest was taken from the reader as it
+ * was before the determinant test became relative and the clamp of zero components went (main at e5d32c8b8).
+ * <p>
+ * The iteration count is not in the digest: six of the rays walk two or four more steps, through a cell whose faces round
+ * to one distance and which is now tested again.
  * <p>
  * One ray of the 400,000 answers differently, and its digest leaves it out: at depth 8 the absolute determinant threshold
  * already dropped a face met at a slant, and main reported the face behind it.
@@ -42,13 +45,13 @@ class ESVTShallowResultPinTest {
 
     private static final Pin[] PINS = {
         new Pin("spheres", 11, 32, 5, 4, false, -1, 40010,
-                "12caec224b71381dc3f7f696b40cc5bb38780ba4c413fcf4f3a0399ec975764c"),
+                "d722a6d57d78b0a050392c9afcb08c34ebaf1b99d141a920763e35948ba892d1"),
         new Pin("spheres", 11, 32, 5, 4, true, -1, 39879,
-                "b57d433c66f637c681a336faf016d56eb78b1976566fef29b62d9bbaae33288c"),
+                "6cda14ac8dc0241668ea6cd35b7040126e3e1a444011cb5f7ff359333c1a2613"),
         new Pin("scatter", 11, 32, 5, 2000, true, -1, 98993,
-                "da49e5b863582481960ecc21b7dde13330cbfc33c3cb41a29a16065896f941c0"),
+                "79fff85456030f02f7681646b8c5893ab46548ef2e4133f92e7d3a31e594fc69"),
         new Pin("spheres", 23, 128, 8, 4, true, MOVED, 18679,
-                "bc32474c4a12e1563e8b01866c7f0de910f23b73f875a7570738940b67d5a0de") };
+                "c01463a1de87bb49c6c704a5cc9b45ffd9d9bc9dacdaaa58b92bb074933b735c") };
 
     /** Rays from about 100 away, which the reader moves toward the cube before it traverses. */
     private static float[] far(long seed, int count) {
@@ -83,7 +86,7 @@ class ESVTShallowResultPinTest {
             var r = traversal.castRay(ray, data.nodes(), data.hasContours() ? data.contours() : null,
                                       data.hasFarPointers() ? data.farPointers() : null, 0);
             record.clear();
-            record.put((byte) (r.hit ? 1 : 0)).putInt(r.iterations);
+            record.put((byte) (r.hit ? 1 : 0));
             if (r.hit) {
                 hits++;
                 record.putInt(Float.floatToIntBits(r.t)).putInt(Float.floatToIntBits(r.x))
@@ -119,18 +122,21 @@ class ESVTShallowResultPinTest {
 
     /**
      * The ray meets the face at {@code |cos| = 0.0027}, a determinant of 4.0e-8, under the old 1e-7; main skipped it and
-     * reported {@code t = 0.61410123}, the face of the same leaf behind it.
+     * reported {@code t = 0.61410123}, a face behind it. Brute force over the leaf tetrahedra and their clip slabs gives
+     * the answer asked here.
      */
     @Test
-    @DisplayName("the one shallow ray that moved now hits the slanted face in front")
+    @DisplayName("the one shallow ray that moved hits where brute force does")
     void theRayThatMovedHitsTheFaceInFront() {
         var rays = InspectionRays.seeded(31, RAYS);
         var data = PINS[PINS.length - 1].build();
         int at = 6 * MOVED;
-        var result = new ESVTTraversal().castRay(
-        new ESVTRay(rays[at], rays[at + 1], rays[at + 2], rays[at + 3], rays[at + 4], rays[at + 5]), data.nodes(),
-        data.hasContours() ? data.contours() : null, data.hasFarPointers() ? data.farPointers() : null, 0);
+        var ray = java.util.Arrays.copyOfRange(rays, at, at + 6);
+        var result = new ESVTTraversal().castRay(new ESVTRay(ray[0], ray[1], ray[2], ray[3], ray[4], ray[5]),
+                                                 data.nodes(), data.contours(), data.farPointers(), 0);
         assertEquals(true, result.hit);
         assertEquals(0.6110411f, result.t);
+        var oracle = BruteForceOracle.of(data);
+        assertEquals(oracle.first(ray, 0, -1), result.t, 2e-6, "brute force");
     }
 }

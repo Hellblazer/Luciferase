@@ -14,10 +14,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Leaves are hit down to the deepest level of the format, 21. Every centroid ray hits to depth 19. At 20 and 21 some are
- * lost to the distance along the ray being a float: 2 units from the origin it steps by 2.4e-7, a quarter and a half of
- * the leaf's edge, so the two faces of a cell that the ray crosses near a corner round to one distance, and a cell with
- * no distance between entry and exit is not hit.
+ * Leaves are hit down to the deepest level of the format, 21, on the rays cast here. 2 units from the origin a float
+ * distance steps by 2.4e-7, half the edge of a depth-21 leaf, so a cell under {@link MollerTrumboreIntersection#SMALL_CELL}
+ * is tested from an origin on the ray beside it.
  */
 class ESVTDeepLeafTest {
 
@@ -71,10 +70,10 @@ class ESVTDeepLeafTest {
         assertTrue(failures.isEmpty(), String.join("; ", failures));
     }
 
-    /** The measured loss of the two deepest levels, on 5000 rays each; the rays and the reader are deterministic. */
+    /** 5000 rays at each of the two deepest levels; the reader before the small-cell origin lost 13 and 174. */
     @Test
-    @DisplayName("at depth 20 and 21 nearly every centroid ray hits")
-    void theTwoDeepestLevelsLoseFewRays() {
+    @DisplayName("at depth 20 and 21 every one of 5000 centroid rays hits")
+    void theTwoDeepestLevelsAreHit() {
         var missed = new int[2];
         for (int depth = 20; depth <= 21; depth++) {
             for (int seed = 0; seed < 25; seed++) {
@@ -85,7 +84,116 @@ class ESVTDeepLeafTest {
                 }
             }
         }
-        assertTrue(missed[0] <= 13 && missed[1] <= 174, "missed " + missed[0] + " and " + missed[1] + " of 5000");
+        assertTrue(missed[0] == 0 && missed[1] == 0, "missed " + missed[0] + " and " + missed[1] + " of 5000");
+    }
+
+    /**
+     * From 16 leaf edges away the near face of a deep leaf is less than 1e-5 ahead, under 1e-7 for some rays at depth 21:
+     * a least distance on the triangle hit drops it.
+     */
+    @Test
+    @DisplayName("a leaf centroid is hit from 16 leaf edges away down to depth 21")
+    void leafCentroidsAreHitFromSixteenLeafEdgesAway() {
+        var failures = new ArrayList<String>();
+        for (int depth : new int[] { 16, 19, 20, 21 }) {
+            var random = new Random(depth);
+            int missed = 0, cast = 0;
+            for (int seed = 0; seed < 25; seed++) {
+                var tree = ScatteredLeafTree.of(depth, LEAVES, 1000 * depth + seed);
+                var rays = new float[6 * tree.leaves().size()];
+                for (int i = 0; i < tree.leaves().size(); i++) {
+                    var target = tree.centroid(i);
+                    double x = random.nextGaussian(), y = random.nextGaussian(), z = random.nextGaussian();
+                    double length = Math.sqrt(x * x + y * y + z * z), back = 16 * Math.scalb(1.0, -depth);
+                    var origin = new double[] { (float) (target[0] + back * x / length),
+                                                (float) (target[1] + back * y / length),
+                                                (float) (target[2] + back * z / length) };
+                    AxisRays.aim(rays, i, origin, target);
+                }
+                for (int i = 0; i < tree.leaves().size(); i++) {
+                    cast++;
+                    missed += cast(tree.data(), rays, i).hit ? 0 : 1;
+                }
+            }
+            if (missed != 0) {
+                failures.add("depth " + depth + ": missed " + missed + " of " + cast);
+            }
+        }
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    /**
+     * Against brute force at the deep levels: rays in the plane of a leaf face and just off it, at leaf vertices, and
+     * through a block of neighbouring leaves. No reported point is farther than half a leaf edge from a leaf, and no leaf
+     * entered a quarter of its edge deep is passed. With the slack of a far origin in the small cells, hundreds of hits
+     * at depth 21 are farther than that.
+     */
+    @Test
+    @DisplayName("at depth 13 to 21 no hit is reported over half an edge from a leaf and no leaf is passed")
+    void deepHitsAreWhereTheLeavesAre() {
+        var failures = new ArrayList<String>();
+        for (int depth : new int[] { 13, 16, 19, 21 }) {
+            var tree = ScatteredLeafTree.of(depth, LEAVES, 1000 * depth);
+            var oracle = BruteForceOracle.of(tree.data());
+            for (double angle : new double[] { 0, 0.01, 0.3 }) {
+                againstOracle("face " + angle, depth, tree.data(), oracle, EdgeOnRays.at(oracle, angle, 1000, 7), failures);
+            }
+            var random = new Random(3);
+            var rays = new float[6 * 1000];
+            for (int i = 0; i < 1000; i++) {
+                var vertex = oracle.vertex(random.nextInt(oracle.leafCount()), random.nextInt(4));
+                var origin = new double[] { random.nextFloat() * 4 - 1.5, random.nextFloat() * 4 - 1.5,
+                                            random.nextFloat() * 4 - 1.5 };
+                AxisRays.aim(rays, i, origin, new double[] { vertex[0], vertex[1], vertex[2] });
+            }
+            againstOracle("vertex", depth, tree.data(), oracle, rays, failures);
+
+            int grid = 1 << depth;
+            var voxels = new ArrayList<Point3i>();
+            for (int x = -2; x < 2; x++) {
+                for (int y = -2; y < 2; y++) {
+                    for (int z = -2; z < 2; z++) {
+                        voxels.add(new Point3i(grid / 2 + x, grid / 2 + y, grid / 2 + z));
+                    }
+                }
+            }
+            var data = new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(voxels, depth, grid);
+            var block = BruteForceOracle.of(data);
+            var through = new float[6 * 1000];
+            for (int i = 0; i < 1000; i++) {
+                var one = block.vertex(random.nextInt(block.leafCount()), random.nextInt(4));
+                var other = block.vertex(random.nextInt(block.leafCount()), random.nextInt(4));
+                double x = random.nextGaussian(), y = random.nextGaussian(), z = random.nextGaussian();
+                double n = Math.sqrt(x * x + y * y + z * z);
+                double along = i % 2 == 0 ? 0 : random.nextDouble();
+                var target = new double[] { one[0] + along * (other[0] - one[0]), one[1] + along * (other[1] - one[1]),
+                                            one[2] + along * (other[2] - one[2]) };
+                AxisRays.aim(through, i, new double[] { 0.5 + 2 * x / n, 0.5 + 2 * y / n, 0.5 + 2 * z / n }, target);
+            }
+            againstOracle("block", depth, data, block, through, failures);
+        }
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    private void againstOracle(String name, int depth, ESVTData data, BruteForceOracle oracle, float[] rays,
+                               ArrayList<String> failures) {
+        double edge = Math.scalb(1.0, -depth);
+        int away = 0, passed = 0;
+        for (int i = 0; i < rays.length / 6; i++) {
+            var one = java.util.Arrays.copyOfRange(rays, 6 * i, 6 * i + 6);
+            var result = cast(data, rays, i);
+            double reader = result.hit ? result.t : Double.POSITIVE_INFINITY;
+            if (result.hit && !oracle.holds(one, reader, 0.5 * edge)) {
+                away++;
+            }
+            if (reader > oracle.first(one, -0.25 * edge, -1) + 1e-6) {
+                passed++;
+            }
+        }
+        if (away + passed != 0) {
+            failures.add(name + " depth " + depth + ": " + away + " hits over half an edge from every leaf, " + passed
+                         + " leaves passed, of " + rays.length / 6);
+        }
     }
 
     /**
@@ -131,8 +239,7 @@ class ESVTDeepLeafTest {
                         missed++;
                     }
                 }
-                // depth 21 loses a few, as theTwoDeepestLevelsLoseFewRays does
-                if (missed > (depth == 21 ? 4 : 0)) {
+                if (missed != 0) {
                     failures.add("depth " + depth + (contoured ? " contoured" : " plain") + ": " + missed
                                  + " of 200 rays miss the block");
                 }

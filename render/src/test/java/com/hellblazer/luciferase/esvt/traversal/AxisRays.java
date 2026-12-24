@@ -57,7 +57,7 @@ public final class AxisRays {
     }
 
     /** Ray {@code i} from {@code origin}, rounded to floats, toward {@code target}, with a unit direction. */
-    static void aim(float[] rays, int i, double[] origin, double[] target) {
+    public static void aim(float[] rays, int i, double[] origin, double[] target) {
         var from = new float[] { (float) origin[0], (float) origin[1], (float) origin[2] };
         double dx = target[0] - from[0], dy = target[1] - from[1], dz = target[2] - from[2];
         double length = Math.sqrt(dx * dx + dy * dy + dz * dz);
@@ -65,5 +65,38 @@ public final class AxisRays {
         rays[6 * i + 3] = (float) (dx / length);
         rays[6 * i + 4] = (float) (dy / length);
         rays[6 * i + 5] = (float) (dz / length);
+    }
+
+    /**
+     * Rays from inside a leaf at a point of one of its edges: the origin has every barycentric coordinate at least 1/13,
+     * so that the rounded origin is inside too.
+     */
+    public static float[] fromInsideAtEdges(BruteForceOracle oracle, long seed, int count) {
+        var random = new java.util.Random(seed);
+        var rays = new float[6 * count];
+        for (int i = 0; i < count; i++) {
+            int leaf = random.nextInt(oracle.leafCount());
+            var corners = new float[4][];
+            var weight = new double[4];
+            double total = 0;
+            for (int k = 0; k < 4; k++) {
+                corners[k] = oracle.vertex(leaf, k);
+                weight[k] = 0.25 + random.nextDouble();
+                total += weight[k];
+            }
+            int from = random.nextInt(4), to = (from + 1 + random.nextInt(3)) % 4;
+            double along = random.nextDouble();
+            var origin = new double[3];
+            var target = new double[3];
+            for (int axis = 0; axis < 3; axis++) {
+                for (int k = 0; k < 4; k++) {
+                    origin[axis] += weight[k] / total * corners[k][axis];
+                }
+                origin[axis] = (float) origin[axis];
+                target[axis] = corners[from][axis] + along * (corners[to][axis] - corners[from][axis]);
+            }
+            aim(rays, i, origin, target);
+        }
+        return rays;
     }
 }

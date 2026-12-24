@@ -5,7 +5,10 @@ import com.hellblazer.luciferase.esvt.builder.ESVTBuilder;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.gpu.ESVTOpenCLRenderer;
 import com.hellblazer.luciferase.esvt.traversal.AxisRays;
+import com.hellblazer.luciferase.esvt.traversal.BruteForceOracle;
+import com.hellblazer.luciferase.esvt.traversal.EdgeOnRays;
 import com.hellblazer.luciferase.esvt.traversal.ESVTTraversalSink;
+import com.hellblazer.luciferase.esvt.traversal.ParallelSlabRays;
 import com.hellblazer.luciferase.esvt.traversal.ScatteredLeafTree;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -128,17 +131,14 @@ class InspectionParityDeviceTest {
         return rays;
     }
 
-    /**
-     * Leaves at every depth of the format, where the kernel's triangle test must keep what the CPU reader's keeps. Depth
-     * 20 and 21 lose a few rays to the float distance in both (ESVTDeepLeafTest), so there only the agreement is asked.
-     */
+    /** Leaves at every depth of the format, where the kernel's triangle test must keep what the CPU reader's keeps. */
     @Test
     void theKernelHitsLeavesAtEveryDepth() {
         var failures = new ArrayList<String>();
         for (int depth = 5; depth <= 21; depth++) {
             var tree = ScatteredLeafTree.of(depth, 200, 100 + depth);
             var result = compare("leaf centroids depth " + depth, tree.data(), tree.centroidRays(depth), 1, failures);
-            if (depth <= 19 && result.deviceHits() != tree.leaves().size()) {
+            if (result.deviceHits() != tree.leaves().size()) {
                 failures.add("depth " + depth + ": " + result.deviceHits() + " of " + tree.leaves().size()
                              + " centroid rays hit on the device");
             }
@@ -167,6 +167,46 @@ class InspectionParityDeviceTest {
             }
         }
         compare("grazing with negative zeros", shallow, rays, 1000, failures);
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    /**
+     * What the tetrahedron test does beyond four triangle tests, each against rays that need it: the second look at a
+     * nearly edge-on face, the origin asked about first, a clip slab the ray is parallel to, a small cell tested from
+     * beside it, and faces a few leaf edges ahead.
+     */
+    @Test
+    void theKernelAnswersEdgeOnInsideParallelAndDeepRaysAsTheCpuReaderDoes() {
+        var failures = new ArrayList<String>();
+        for (var data : List.of(scene("spheres", 11, 32, 5, 4, false), scene("scatter", 5, 256, 8, 3000, false))) {
+            var oracle = BruteForceOracle.of(data);
+            var name = " depth " + data.maxDepth();
+            for (double angle : new double[] { 1e-3, 1e-4, 1e-5, 3e-6 }) {
+                compare("edge-on " + angle + name, data, EdgeOnRays.at(oracle, angle, 10_000, 11), 1000, failures);
+            }
+            compare("from inside at an edge" + name, data, AxisRays.fromInsideAtEdges(oracle, 9, 10_000), 10_000,
+                    failures);
+        }
+        var contoured = scene("spheres", 11, 32, 5, 4, true);
+        compare("parallel to a clip slab", contoured, ParallelSlabRays.of(BruteForceOracle.of(contoured)), 100, failures);
+        for (int depth : new int[] { 13, 16, 19, 21 }) {
+            var tree = ScatteredLeafTree.of(depth, 200, 1000 * depth);
+            var oracle = BruteForceOracle.of(tree.data());
+            for (double angle : new double[] { 0, 0.01, 0.3 }) {
+                compare("face " + angle + " depth " + depth, tree.data(), EdgeOnRays.at(oracle, angle, 1000, 7), 1,
+                        failures);
+            }
+            var near = new float[6 * tree.leaves().size()];
+            var random = new java.util.Random(depth);
+            for (int i = 0; i < tree.leaves().size(); i++) {
+                var target = tree.centroid(i);
+                double x = random.nextGaussian(), y = random.nextGaussian(), z = random.nextGaussian();
+                double back = 16 * Math.scalb(1.0, -depth) / Math.sqrt(x * x + y * y + z * z);
+                AxisRays.aim(near, i, new double[] { (float) (target[0] + back * x), (float) (target[1] + back * y),
+                                                     (float) (target[2] + back * z) }, target);
+            }
+            compare("16 edges away depth " + depth, tree.data(), near, tree.leaves().size(), failures);
+        }
         assertTrue(failures.isEmpty(), String.join("; ", failures));
     }
 

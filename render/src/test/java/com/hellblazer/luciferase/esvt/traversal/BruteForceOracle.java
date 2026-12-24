@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.esvt.traversal;
 
+import com.hellblazer.luciferase.esvt.core.ESVTContour;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
+import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -9,27 +11,33 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The first leaf a ray meets, by brute force over every leaf tetrahedron of a tree, in double precision.
+ * The first leaf a ray meets, by brute force over the leaf tetrahedra of a tree, in double precision.
  * <p>
  * A tetrahedron is taken as the closed intersection of four half-spaces and the ray is clipped against them one by one
- * (Cyrus-Beck): no triangle test, no determinant threshold, no barycentric slack, no traversal order, no pruning and no
- * clamp of the direction, so it shares no intersection code with the readers. What it does share is the data they read:
- * the node masks and child pointers, and the vertices of {@link ESVTChildGeometry}. A wrong vertex there is invisible to
- * it.
+ * (Cyrus-Beck), skipping leaves whose bounding box the ray misses: no triangle test, no determinant threshold, no
+ * barycentric slack, no traversal order and no clamp of the direction, so it shares no intersection code with the
+ * readers. What it does share is the data they read: the node masks, child pointers and tet types, and the vertices of
+ * {@link ESVTChildGeometry}. A wrong vertex there is invisible to it.
  * <p>
  * The vertices are dyadic and the ray's origin and direction are floats, so the face normals, the dot products with them
  * and the test for a parallel face are exact in double; each crossing distance has the one rounding of its division.
  * <p>
- * Contours are not modelled: compare with trees built without them.
+ * A leaf with a clip slab (a contour the builder stamped) is cut to it: the ray's part inside the tetrahedron is cut to
+ * the part inside the slab, and the hit is at the slab's centre plane held to what is left, which is what the readers
+ * state they do. The builder writes the same contour for all four faces, so the first one is taken.
  */
 public final class BruteForceOracle {
 
     private static final int BLOCKS = 16;
     private static final int[][] FACES = { { 1, 2, 3, 0 }, { 0, 2, 3, 1 }, { 0, 1, 3, 2 }, { 0, 1, 2, 3 } };
 
-    /** Outward normal, a point on the face and the normal's length, per face; the leaf's box and its corners. */
+    /**
+     * Outward normal, a point on the face and the normal's length, per face; the leaf's box and its corners; where the
+     * tree keeps it (parent node and child slot); and its clip slab, {@code n . p} from {@code slab[3]} to
+     * {@code slab[4]} with the centre {@code slab[5]} and the normal in the first three, or null.
+     */
     private record Leaf(double[] normals, double[] points, double[] lengths, double[] low, double[] high,
-                        float[] corners) {
+                        float[] corners, int node, int slot, double[] slab) {
     }
 
     private static final class Block {
@@ -62,7 +70,12 @@ public final class BruteForceOracle {
     public static BruteForceOracle of(ESVTData data) {
         var leaves = new ArrayList<Leaf>();
         var root = data.nodes()[0];
-        collect(data, 0, new float[12], root.getTetType(), leaves);
+        // a cube root's children do not read its vertices; an older single root tetrahedron's do
+        var vertices = new float[12];
+        if (root.getTetType() != ESVTChildGeometry.CUBE_ROOT) {
+            ESVTChildGeometry.rootVertices(root.getTetType(), vertices);
+        }
+        collect(data, 0, vertices, root.getTetType(), leaves);
         return new BruteForceOracle(leaves);
     }
 
@@ -75,7 +88,9 @@ public final class BruteForceOracle {
             var child = new float[12];
             ESVTChildGeometry.childVertices(vertices, slot, type, child);
             if (node.isChildLeaf(slot)) {
-                into.add(leaf(child));
+                var at = node.getChildIndex(slot, index, data.farPointers());
+                var descriptor = data.hasContours() && at >= 0 && at < data.nodes().length ? data.nodes()[at] : null;
+                into.add(leaf(child, index, slot, slab(descriptor, data.contours(), child)));
             } else {
                 int at = node.getChildIndex(slot, index, data.farPointers());
                 collect(data, at, child, data.nodes()[at].getTetType(), into);
@@ -83,7 +98,32 @@ public final class BruteForceOracle {
         }
     }
 
-    private static Leaf leaf(float[] v) {
+    private static double[] slab(ESVTNodeUnified leaf, int[] contours, float[] v) {
+        if (leaf == null || !leaf.hasContour() || !leaf.hasContourClip()) {
+            return null;
+        }
+        int contour = contours[leaf.getContourPtr()];
+        if (contour == 0) {
+            return null;
+        }
+        var normal = ESVTContour.decodeNormal(contour);
+        var posThick = ESVTContour.decodePosThick(contour);
+        double size = 0;
+        var anchor = new double[] { 9, 9, 9 };
+        for (int i = 0; i < 4; i++) {
+            for (int axis = 0; axis < 3; axis++) {
+                anchor[axis] = Math.min(anchor[axis], v[3 * i + axis]);
+            }
+        }
+        for (int i = 0; i < 4; i++) {
+            size = Math.max(size, v[3 * i] - anchor[0]);
+        }
+        double at = normal.x * anchor[0] + normal.y * anchor[1] + normal.z * anchor[2];
+        double centre = at + posThick[0] * size, half = posThick[1] * size * 0.5;
+        return new double[] { normal.x, normal.y, normal.z, centre - half, centre + half, centre };
+    }
+
+    private static Leaf leaf(float[] v, int node, int slot, double[] slab) {
         var normals = new double[12];
         var points = new double[12];
         var lengths = new double[4];
@@ -112,7 +152,7 @@ public final class BruteForceOracle {
                 high[axis] = Math.max(high[axis], v[3 * i + axis]);
             }
         }
-        return new Leaf(normals, points, lengths, low, high, v);
+        return new Leaf(normals, points, lengths, low, high, v, node, slot, slab);
     }
 
     public int leafCount() {
@@ -123,6 +163,12 @@ public final class BruteForceOracle {
     public float[] vertex(int leaf, int corner) {
         var v = all.get(leaf).corners();
         return new float[] { v[3 * corner], v[3 * corner + 1], v[3 * corner + 2] };
+    }
+
+    /** A leaf's clip slab, {@code n . p} from [3] to [4] with centre [5] and the normal in [0..2], or null. */
+    public double[] slab(int leaf) {
+        var slab = all.get(leaf).slab();
+        return slab == null ? null : slab.clone();
     }
 
     /**
@@ -147,6 +193,32 @@ public final class BruteForceOracle {
             }
         }
         return best;
+    }
+
+    /**
+     * Whether the leaf in child slot {@code slot} of node {@code node} has the point at distance {@code t} in it, faces
+     * moved out by {@code grow}, and, when {@code face} is 0 to 3, on the plane of that face (face i is opposite corner i)
+     * to within {@code grow}. False when the tree has no such leaf.
+     */
+    public boolean leafHolds(float[] ray, double t, int node, int slot, int face, double grow) {
+        var at = new double[] { ray[0] + t * ray[3], ray[1] + t * ray[4], ray[2] + t * ray[5] };
+        for (var leaf : all) {
+            if (leaf.node() != node || leaf.slot() != slot) {
+                continue;
+            }
+            if (!inside(at, leaf, grow)) {
+                return false;
+            }
+            if (face < 0) {
+                return true;
+            }
+            var n = leaf.normals();
+            var p = leaf.points();
+            int i = 3 * face;
+            double height = n[i] * (at[0] - p[i]) + n[i + 1] * (at[1] - p[i + 1]) + n[i + 2] * (at[2] - p[i + 2]);
+            return Math.abs(height) <= grow * leaf.lengths()[face];
+        }
+        return false;
     }
 
     /** Whether the point at distance {@code t} along the ray is in a leaf whose faces are moved out by {@code grow}. */
@@ -179,6 +251,12 @@ public final class BruteForceOracle {
                 > grow * leaf.lengths()[face]) {
                 return false;
             }
+        }
+        var slab = leaf.slab();
+        if (slab != null) {
+            double height = slab[0] * at[0] + slab[1] * at[1] + slab[2] * at[2];
+            double length = Math.sqrt(slab[0] * slab[0] + slab[1] * slab[1] + slab[2] * slab[2]);
+            return height >= slab[3] - grow * length && height <= slab[4] + grow * length;
         }
         return true;
     }
@@ -220,6 +298,28 @@ public final class BruteForceOracle {
                 from = Math.max(from, -height / slope);
             }
         }
-        return from <= to && to > 0 && to - from > minChord ? from : Double.POSITIVE_INFINITY;
+        var slab = leaf.slab();
+        if (slab == null) {
+            return from <= to && to > 0 && to - from > minChord ? from : Double.POSITIVE_INFINITY;
+        }
+        double origin = slab[0] * ray[0] + slab[1] * ray[1] + slab[2] * ray[2];
+        double slope = slab[0] * ray[3] + slab[1] * ray[4] + slab[2] * ray[5];
+        double length = Math.sqrt(slab[0] * slab[0] + slab[1] * slab[1] + slab[2] * slab[2]);
+        double below = slab[3] - grow * length, above = slab[4] + grow * length;
+        double centre = from;
+        if (slope == 0) {
+            if (origin < below || origin > above) {
+                return Double.POSITIVE_INFINITY;
+            }
+        } else {
+            double one = (below - origin) / slope, other = (above - origin) / slope;
+            from = Math.max(from, Math.min(one, other));
+            to = Math.min(to, Math.max(one, other));
+            centre = (slab[5] - origin) / slope;
+        }
+        if (!(from <= to && to > 0 && to - from > minChord)) {
+            return Double.POSITIVE_INFINITY;
+        }
+        return Math.max(from, Math.min(to, centre));
     }
 }

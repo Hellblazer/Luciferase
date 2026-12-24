@@ -40,9 +40,6 @@ import javax.vecmath.Vector3f;
  */
 public final class MollerTrumboreIntersection {
 
-    /** The least distance along the ray of a triangle hit: a hit at or before the origin is none. */
-    private static final float EPSILON = 1e-7f;
-
     /**
      * The determinant test of a triangle hit: a triangle is rejected when {@code |a|}, the determinant, is at most this
      * times the largest component of each of its two edges from v0 and of the ray's direction, {@code 2^-19}. It asks
@@ -63,6 +60,15 @@ public final class MollerTrumboreIntersection {
      * shader round alike; the same constant, with the same value and order of factors, is in the other two.
      */
     static final float DETERMINANT_TOLERANCE = 0x1p-19f;
+
+    /**
+     * A ray nearly in the plane of a face has a small determinant, and the barycentric coordinates and {@code t} that are
+     * divided by it are then noise: they can read as inside the triangle for a point {@code origin + t * direction} that
+     * is far from it. When {@code |a|} is at most this times the same product as for {@link #DETERMINANT_TOLERANCE}, the
+     * hit is kept only if that point, projected on the triangle's plane, is on the triangle (with the same slack). The
+     * same constant is in the kernel and the shader.
+     */
+    static final float GRAZING_TOLERANCE = 0x1p-8f;
 
     /**
      * Slack on the barycentric bounds of a triangle hit. A ray that lies in a plane two root tetrahedra share crosses
@@ -87,6 +93,21 @@ public final class MollerTrumboreIntersection {
      * constant, with the same value, is in the kernel and the shader (Luciferase-r8jrw).
      */
     static final float BOUNDARY_FLOAT_ERROR = 4e-7f;
+
+    /**
+     * A cell whose side is under this (scene depth 13 and on) is tested from an origin on the ray beside it. From 2 away
+     * the float error of the barycentric coordinates and of {@code t} is a sizeable part of such a cell: without this,
+     * hits at depth 19 to 21 are reported away from every leaf, and cells are lost (ESVTDeepLeafTest). The same constant
+     * is in the kernel and the shader.
+     */
+    static final float SMALL_CELL = 0x1p-12f;
+
+    /**
+     * {@link #BOUNDARY_FLOAT_ERROR} for a small cell, tested from beside it, where the positions are known to about a
+     * fourth of what they are from 2 away. A one-off run with 5e-8 lost 2 of 5000 centroid rays at depth 21. The same
+     * constant is in the kernel and the shader.
+     */
+    static final float SMALL_CELL_FLOAT_ERROR = 1e-7f;
 
     /**
      * Slack on the barycentric coordinates of the "origin is inside" test ({@link #containsPoint}): a coordinate of
@@ -149,6 +170,8 @@ public final class MollerTrumboreIntersection {
     private final Vector3f s = new Vector3f();
     private final Vector3f q = new Vector3f();
     private final float[]  slabT = new float[2];
+    private final FaceHits faceHits = new FaceHits();
+    private final Point3f  near     = new Point3f();
 
     private MollerTrumboreIntersection() {
         // Utility class - use static methods or create instance for thread-local use
@@ -170,11 +193,21 @@ public final class MollerTrumboreIntersection {
      * @param v1 Triangle vertex 1
      * @param v2 Triangle vertex 2
      * @param result Result object to fill
-     * @return true if ray intersects triangle
+     * @return true if ray intersects triangle, at a distance above 0
      */
     public boolean intersectTriangle(Point3f rayOrigin, Vector3f rayDir,
                                      Point3f v0, Point3f v1, Point3f v2,
                                      TriangleResult result) {
+        return intersectTriangle(rayOrigin, rayDir, v0, v1, v2, 0.0f, BOUNDARY_FLOAT_ERROR, result);
+    }
+
+    /**
+     * As the public method, for a hit at a distance above {@code least}, with the slack of an origin whose positions are
+     * known to {@code floatError}.
+     */
+    private boolean intersectTriangle(Point3f rayOrigin, Vector3f rayDir,
+                                      Point3f v0, Point3f v1, Point3f v2,
+                                      float least, float floatError, TriangleResult result) {
         result.reset();
 
         // Edge vectors
@@ -200,7 +233,7 @@ public final class MollerTrumboreIntersection {
         s.set(rayOrigin.x - v0.x, rayOrigin.y - v0.y, rayOrigin.z - v0.z);
 
         float tol = Math.max(BOUNDARY_TOLERANCE,
-                             BOUNDARY_FLOAT_ERROR / (float) Math.sqrt(Math.min(edge1.dot(edge1), edge2.dot(edge2))));
+                             floatError / (float) Math.sqrt(Math.min(edge1.dot(edge1), edge2.dot(edge2))));
         // u = f * (s · h)
         float u = f * s.dot(h);
         if (u < -tol || u > 1.0f + tol) {
@@ -219,8 +252,12 @@ public final class MollerTrumboreIntersection {
         // t = f * (edge2 · q)
         float t = f * edge2.dot(q);
 
-        // Ray intersection (t > epsilon means intersection in front of ray origin)
-        if (t > EPSILON) {
+        // A hit is in front of the origin, however little: an absolute least distance drops the near faces of a deep leaf
+        if (t > least) {
+            if (Math.abs(a) <= GRAZING_TOLERANCE * maxAbs(edge1) * maxAbs(edge2) * maxAbs(rayDir)
+                && !onTriangle(t, rayDir, tol)) {
+                return false;
+            }
             result.hit = true;
             result.t = t;
             result.u = u;
@@ -229,6 +266,16 @@ public final class MollerTrumboreIntersection {
         }
 
         return false;
+    }
+
+    /** Whether the point at {@code t} is on the triangle of {@link #edge1} and {@link #edge2}; {@link #s} is origin - v0. */
+    private boolean onTriangle(float t, Vector3f rayDir, float tol) {
+        float px = Math.fma(t, rayDir.x, s.x), py = Math.fma(t, rayDir.y, s.y), pz = Math.fma(t, rayDir.z, s.z);
+        float d11 = edge1.dot(edge1), d12 = edge1.dot(edge2), d22 = edge2.dot(edge2);
+        float p1 = px * edge1.x + py * edge1.y + pz * edge1.z, p2 = px * edge2.x + py * edge2.y + pz * edge2.z;
+        float inverse = 1.0f / (d11 * d22 - d12 * d12);
+        float u = (d22 * p1 - d12 * p2) * inverse, v = (d11 * p2 - d12 * p1) * inverse;
+        return !(u < -tol || v < -tol || u + v > 1.0f + tol);
     }
 
     private static float maxAbs(Vector3f v) {
@@ -241,6 +288,24 @@ public final class MollerTrumboreIntersection {
      * {@code pointInTetrahedron}.
      */
     static boolean containsPoint(Point3f p, Point3f v0, Point3f v1, Point3f v2, Point3f v3) {
+        return leastBarycentric(p, v0, v1, v2, v3) >= -INSIDE_TOLERANCE;
+    }
+
+    /**
+     * Whether {@code p} is inside the tetrahedron with no slack: in its box and with no barycentric coordinate below 0.
+     * The box costs a few comparisons and turns away the origin of a ray from outside the model.
+     */
+    private static boolean strictlyInside(Point3f p, Point3f v0, Point3f v1, Point3f v2, Point3f v3) {
+        return between(p.x, v0.x, v1.x, v2.x, v3.x) && between(p.y, v0.y, v1.y, v2.y, v3.y)
+               && between(p.z, v0.z, v1.z, v2.z, v3.z) && leastBarycentric(p, v0, v1, v2, v3) >= 0.0f;
+    }
+
+    private static boolean between(float x, float a, float b, float c, float d) {
+        return x >= Math.min(Math.min(a, b), Math.min(c, d)) && x <= Math.max(Math.max(a, b), Math.max(c, d));
+    }
+
+    /** The least of the four barycentric coordinates of {@code p}; minus infinity for a flat tetrahedron. */
+    private static float leastBarycentric(Point3f p, Point3f v0, Point3f v1, Point3f v2, Point3f v3) {
         float ax = v1.x - v0.x, ay = v1.y - v0.y, az = v1.z - v0.z;
         float bx = v2.x - v0.x, by = v2.y - v0.y, bz = v2.z - v0.z;
         float cx = v3.x - v0.x, cy = v3.y - v0.y, cz = v3.z - v0.z;
@@ -249,7 +314,7 @@ public final class MollerTrumboreIntersection {
         float bcx = by * cz - bz * cy, bcy = bz * cx - bx * cz, bcz = bx * cy - by * cx;
         float det = ax * bcx + ay * bcy + az * bcz;
         if (det > -1e-30f && det < 1e-30f) {
-            return false;
+            return Float.NEGATIVE_INFINITY;
         }
         float inv = 1.0f / det;
         float l1 = (dx * bcx + dy * bcy + dz * bcz) * inv;
@@ -258,7 +323,7 @@ public final class MollerTrumboreIntersection {
         // a . (b x d)
         float l3 = (ax * (by * dz - bz * dy) + ay * (bz * dx - bx * dz) + az * (bx * dy - by * dx)) * inv;
         float l0 = 1.0f - l1 - l2 - l3;
-        return l0 >= -INSIDE_TOLERANCE && l1 >= -INSIDE_TOLERANCE && l2 >= -INSIDE_TOLERANCE && l3 >= -INSIDE_TOLERANCE;
+        return Math.min(Math.min(l0, l1), Math.min(l2, l3));
     }
 
     /**
@@ -278,103 +343,131 @@ public final class MollerTrumboreIntersection {
                                         TetrahedronResult result) {
         result.reset();
 
-        var triResult = new TriangleResult();
-        float minT = Float.MAX_VALUE;
-        float maxT = -Float.MAX_VALUE;
-        int entryFace = -1;
-        int exitFace = -1;
-        float entryU = 0, entryV = 0;
-        int hitCount = 0;
-
-        // Face 0: opposite v0, triangle (v1, v2, v3)
-        if (intersectTriangle(rayOrigin, rayDir, v1, v2, v3, triResult)) {
-            hitCount++;
-            if (triResult.t < minT) {
-                minT = triResult.t;
-                entryFace = 0;
-                entryU = triResult.u;
-                entryV = triResult.v;
-            }
-            if (triResult.t > maxT) {
-                maxT = triResult.t;
-                exitFace = 0;
+        // Every edge of a tetrahedron of a tree has the cell's side as its largest component. A small cell is tested from
+        // an origin on the ray at about its own distance; distances from there are from the moved origin, base is the
+        // distance between the two, and a hit must still be ahead of the ray's own origin
+        float base = 0;
+        var from = rayOrigin;
+        float floatError = BOUNDARY_FLOAT_ERROR;
+        float side = Math.max(Math.abs(v1.x - v0.x), Math.max(Math.abs(v1.y - v0.y), Math.abs(v1.z - v0.z)));
+        if (side < SMALL_CELL) {
+            floatError = SMALL_CELL_FLOAT_ERROR;
+            float along = ((v0.x - rayOrigin.x) * rayDir.x + (v0.y - rayOrigin.y) * rayDir.y
+                           + (v0.z - rayOrigin.z) * rayDir.z)
+                          / (rayDir.x * rayDir.x + rayDir.y * rayDir.y + rayDir.z * rayDir.z);
+            if (along > 0) {
+                base = along;
+                from = moved(rayOrigin, rayDir, base);
             }
         }
 
-        // Face 1: opposite v1, triangle (v0, v2, v3)
-        if (intersectTriangle(rayOrigin, rayDir, v0, v2, v3, triResult)) {
-            hitCount++;
-            if (triResult.t < minT) {
-                minT = triResult.t;
-                entryFace = 1;
-                entryU = triResult.u;
-                entryV = triResult.v;
-            }
-            if (triResult.t > maxT) {
-                maxT = triResult.t;
-                exitFace = 1;
-            }
-        }
+        var faces = faceHits;
+        faces.cast(from, rayDir, v0, v1, v2, v3, -base, floatError);
+        boolean forward = faces.count >= 1 && faces.exitFace >= 0 && faces.maxT > -base;
 
-        // Face 2: opposite v2, triangle (v0, v1, v3)
-        if (intersectTriangle(rayOrigin, rayDir, v0, v1, v3, triResult)) {
-            hitCount++;
-            if (triResult.t < minT) {
-                minT = triResult.t;
-                entryFace = 2;
-                entryU = triResult.u;
-                entryV = triResult.v;
-            }
-            if (triResult.t > maxT) {
-                maxT = triResult.t;
-                exitFace = 2;
-            }
-        }
-
-        // Face 3: opposite v3, triangle (v0, v1, v2)
-        if (intersectTriangle(rayOrigin, rayDir, v0, v1, v2, triResult)) {
-            hitCount++;
-            if (triResult.t < minT) {
-                minT = triResult.t;
-                entryFace = 3;
-                entryU = triResult.u;
-                entryV = triResult.v;
-            }
-            if (triResult.t > maxT) {
-                maxT = triResult.t;
-                exitFace = 3;
-            }
+        // Origin inside the tetrahedron, with no slack: the ray only leaves it. Asked first, because a ray aimed at an
+        // edge crosses the two faces of that edge at distances that differ by rounding, which reads as entry and exit
+        if (forward && strictlyInside(rayOrigin, v0, v1, v2, v3)) {
+            return fromInside(result, faces, base);
         }
 
         // Check for valid intersection (ray must enter and exit)
-        if (entryFace >= 0 && exitFace >= 0 && minT < maxT) {
-            result.hit = true;
-            result.tEntry = minT;
-            result.tExit = maxT;
-            result.entryFace = entryFace;
-            result.exitFace = exitFace;
-            result.entryU = entryU;
-            result.entryV = entryV;
-            return true;
+        if (faces.entryFace >= 0 && faces.exitFace >= 0 && faces.minT < faces.maxT) {
+            return crossing(result, faces, base);
         }
 
-        // Origin inside the tetrahedron: the ray leaves it at one distance, so there is one forward hit, or two or three
-        // at that distance when it leaves through an edge or a vertex. The same is what a ray gives that grazes a
-        // tetrahedron it does not start in (for example a ray lying in the plane two root tetrahedra share); that is a
-        // miss, so the origin must be inside. The OpenCL kernel and the GLSL shader apply the same rule
-        // (Luciferase-r8jrw).
-        if (hitCount >= 1 && exitFace >= 0 && maxT > 0 && containsPoint(rayOrigin, v0, v1, v2, v3)) {
-            result.hit = true;
-            result.tEntry = 0;
-            result.tExit = maxT;
-            result.entryFace = exitFace;
-            result.exitFace = exitFace;
-            result.entryU = entryU;
-            result.entryV = entryV;
-            return true;
+        // Origin inside the tetrahedron, or within rounding of its boundary: the ray leaves it at one distance, so there
+        // is one forward hit, or two or three at that distance when it leaves through an edge or a vertex. The same is
+        // what a ray gives that grazes a tetrahedron it does not start in (for example a ray lying in the plane two root
+        // tetrahedra share); that is a miss, so the origin must be inside. The OpenCL kernel and the GLSL shader apply
+        // the same rule (Luciferase-r8jrw).
+        if (forward && containsPoint(rayOrigin, v0, v1, v2, v3)) {
+            return fromInside(result, faces, base);
+        }
+
+        // Two or more faces at one distance and no entry: the entry and exit of the cell round to one float distance, as
+        // for a ray that crosses it near an edge. Test once more from an origin on the ray at that distance, where a float
+        // step is far smaller, and keep the answer only if it now has an entry and an exit.
+        if (faces.count >= 2) {
+            float shift = base + faces.minT;
+            faces.cast(moved(rayOrigin, rayDir, shift), rayDir, v0, v1, v2, v3, -shift, floatError);
+            if (faces.entryFace >= 0 && faces.exitFace >= 0 && faces.minT < faces.maxT) {
+                return crossing(result, faces, shift);
+            }
         }
 
         return false;
+    }
+
+    /** The point of the ray at distance {@code by}, with one rounding in each coordinate. */
+    private Point3f moved(Point3f origin, Vector3f dir, float by) {
+        near.set(Math.fma(by, dir.x, origin.x), Math.fma(by, dir.y, origin.y), Math.fma(by, dir.z, origin.z));
+        return near;
+    }
+
+    private static boolean crossing(TetrahedronResult result, FaceHits faces, float shift) {
+        result.hit = true;
+        result.tEntry = shift + faces.minT;
+        result.tExit = shift + faces.maxT;
+        result.entryFace = faces.entryFace;
+        result.exitFace = faces.exitFace;
+        result.entryU = faces.entryU;
+        result.entryV = faces.entryV;
+        return true;
+    }
+
+    private static boolean fromInside(TetrahedronResult result, FaceHits faces, float base) {
+        result.hit = true;
+        result.tEntry = 0;
+        result.tExit = base + faces.maxT;
+        result.entryFace = faces.exitFace;
+        result.exitFace = faces.exitFace;
+        result.entryU = faces.entryU;
+        result.entryV = faces.entryV;
+        return true;
+    }
+
+    /** What a ray hits of the four faces of a tetrahedron: how many, and the nearest and farthest of them. */
+    private final class FaceHits {
+        private final TriangleResult triangle = new TriangleResult();
+        private int   count;
+        private int   entryFace, exitFace;
+        private float minT, maxT;
+        private float entryU, entryV;
+
+        private void cast(Point3f origin, Vector3f dir, Point3f v0, Point3f v1, Point3f v2, Point3f v3, float least,
+                          float floatError) {
+            count = 0;
+            entryFace = -1;
+            exitFace = -1;
+            minT = Float.MAX_VALUE;
+            maxT = -Float.MAX_VALUE;
+            entryU = 0;
+            entryV = 0;
+            // face i is opposite vertex i
+            face(0, origin, dir, v1, v2, v3, least, floatError);
+            face(1, origin, dir, v0, v2, v3, least, floatError);
+            face(2, origin, dir, v0, v1, v3, least, floatError);
+            face(3, origin, dir, v0, v1, v2, least, floatError);
+        }
+
+        private void face(int face, Point3f origin, Vector3f dir, Point3f a, Point3f b, Point3f c, float least,
+                          float floatError) {
+            if (!intersectTriangle(origin, dir, a, b, c, least, floatError, triangle)) {
+                return;
+            }
+            count++;
+            if (triangle.t < minT) {
+                minT = triangle.t;
+                entryFace = face;
+                entryU = triangle.u;
+                entryV = triangle.v;
+            }
+            if (triangle.t > maxT) {
+                maxT = triangle.t;
+                exitFace = face;
+            }
+        }
     }
 
     /**

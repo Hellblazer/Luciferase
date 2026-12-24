@@ -521,7 +521,9 @@ class ESVTShaderSourcePinTest {
         int from = clSource.indexOf("TriangleHit intersectTriangle(");
         var body = clSource.substring(from, clSource.indexOf("return result;\n}", clSource.indexOf("result.v = v;", from)));
         assertFalse(builtIn.matcher(body).find(), "a built-in cross or dot in the triangle test");
-        for (var helper : new String[] { "float3 exactCross(float3 a, float3 b) {", "float exactDot(float3 a, float3 b) {" }) {
+        for (var helper : new String[] { "float3 exactCross(float3 a, float3 b) {", "float exactDot(float3 a, float3 b) {",
+                                         "float leastBarycentric(float3 p, float3 v0, float3 v1, float3 v2, float3 v3) {",
+                                         "bool onTriangle(float t, float3 rayDir, float3 s, float3 edge1, float3 edge2, float tol) {" }) {
             int at = clSource.indexOf(helper);
             assertTrue(at >= 0, helper);
             var written = clSource.substring(at + helper.length(), clSource.indexOf("\n}", at));
@@ -560,5 +562,49 @@ class ESVTShaderSourcePinTest {
         }
         assertTrue(clSource.replaceAll("\\s+", " ").contains("if (absA <= leastA)"));
         assertTrue(compSource.replaceAll("\\s+", " ").contains("if (abs(a) <= leastA)"));
+    }
+
+    /**
+     * The rules of a tetrahedron test that the CPU reader, the kernel and the shader share, with their constants: a hit
+     * any distance ahead, a second look at a nearly edge-on face, a small cell tested from beside it, the origin asked
+     * about first, and a second test of a cell whose faces round to one distance. No job runs the shader on these paths
+     * against a tree that needs all of them, so their lines are held here.
+     */
+    @Test
+    void theTetrahedronRules_areTheSameInAllThreeReaders() throws Exception {
+        var constants = new String[][] { { "GRAZING_TOLERANCE", "GRAZING_TOLERANCE" }, { "SMALL_CELL", "SMALL_CELL" },
+                                         { "SMALL_CELL_FLOAT_ERROR", "SMALL_CELL_FLOAT_ERROR" },
+                                         { "BOUNDARY_FLOAT_ERROR", "BOUNDARY_FLOAT_ERROR" } };
+        for (var constant : constants) {
+            var field = com.hellblazer.luciferase.esvt.traversal.MollerTrumboreIntersection.class
+                                                                                          .getDeclaredField(constant[0]);
+            field.setAccessible(true);
+            float cpu = field.getFloat(null);
+            var kernel = java.util.regex.Pattern.compile("#define " + constant[1] + " ([0-9.eE+-]+)f\\s").matcher(clSource);
+            assertTrue(kernel.find(), "the kernel defines " + constant[1]);
+            assertEquals(cpu, Float.parseFloat(kernel.group(1)), 0f, "the kernel's " + constant[1]);
+            var shader = java.util.regex.Pattern.compile("const float " + constant[1] + " = ([0-9.eE+-]+);")
+                                                .matcher(compSource);
+            assertTrue(shader.find(), "the shader declares " + constant[1]);
+            assertEquals(cpu, Float.parseFloat(shader.group(1)), 0f, "the shader's " + constant[1]);
+        }
+        var kernel = clSource.replaceAll("\\s+", " ");
+        var shader = compSource.replaceAll("\\s+", " ");
+        for (var source : new String[] { kernel, shader }) {
+            assertFalse(source.contains("EPSILON 1e-7") || source.contains("EPSILON = 1e-7")
+                        || source.contains("RAY_EPSILON"), "an absolute least distance");
+            assertTrue(source.contains("if (t > least) {"), "a hit is ahead of the least distance");
+            assertTrue(source.contains("&& !onTriangle(t, rayDir, s, edge1, edge2, tol)) {"), "the second look");
+            assertTrue(source.contains("if (maxAbs(v1 - v0) < SMALL_CELL) {"), "the small cell");
+        }
+        assertTrue(kernel.contains("from = fma((float3)(base), rayDir, rayOrigin);"), "the kernel moves to the cell");
+        assertTrue(shader.contains("from = fma(vec3(base), rayDir, rayOrigin);"), "the shader moves to the cell");
+        assertTrue(kernel.contains("float shift = base + tMin;"), "the kernel tests a tie again");
+        assertTrue(shader.contains("float shift = base + result.tEntry;"), "the shader tests a tie again");
+        assertTrue(kernel.indexOf("strictlyInside(rayOrigin, v0, v1, v2, v3)) {")
+                   < kernel.indexOf("} else if (hitCount >= 2 && minFace != maxFace) {"),
+                   "the kernel asks about the origin first");
+        assertTrue(shader.indexOf("if (forward && strictlyInside(")
+                   < shader.indexOf("result.tEntry < result.tExit"), "the shader asks about the origin first");
     }
 }

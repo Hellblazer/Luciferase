@@ -22,11 +22,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Rays whose direction has a zero component, and rays at leaf vertices, against {@link BruteForceOracle} on the ray as
- * given. The scenes are built without contours, which the oracle does not model.
+ * given. The scenes are built without contours.
  * <p>
  * A ray may differ from the oracle only at a leaf's surface, and both sides of that are asserted:
  * <ul>
- * <li><b>no hit is made up</b>: the point the reader reports is in a leaf grown by {@code LOOSE} on every face;</li>
+ * <li><b>no hit is made up</b>: the point the reader reports is in a leaf grown by {@code LOOSE} on every face, and the
+ * leaf it names has that point, on the face it names, to within {@code LOOSE};</li>
  * <li><b>no leaf is passed through</b>: the reader's distance is not beyond the first contact with a leaf shrunk by
  * {@code REACH} on every face.</li>
  * </ul>
@@ -35,10 +36,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <li><b>early</b>: the reader reports a hit before the ray meets a leaf, at a point within {@code REACH} of one: the
  * readers' barycentric slack (a direction aimed at a vertex misses it by its own rounding);</li>
  * <li><b>loose</b>: the reported point is farther than {@code REACH} and within {@code LOOSE} of a leaf: a face met at a
- * slant from a distance, where the float error of the barycentric coordinates and of {@code t} is that large. The reader
- * before this class did the same on the same rays;</li>
- * <li><b>late</b>: the reader reports a farther leaf, or none: what it passed over the ray only grazes, at a vertex, along
- * an edge or in a face. The readers ask for a hit ahead of the origin and an entry nearer than the exit.</li>
+ * slant from a distance, where the float error of the barycentric coordinates and of {@code t} is that large. The
+ * reader at e5d32c8b8 does this too, on fewer rays (scatter d8: 7 against 13);</li>
+ * <li><b>late</b>: the reader reports a farther leaf or none, and no leaf it passed is entered more than {@code REACH}
+ * deep. The contact it drops is at a vertex, along an edge or in a face; its length is not measured.</li>
  * </ul>
  */
 class ESVTAxisRayTest {
@@ -88,6 +89,14 @@ class ESVTAxisRayTest {
     private void compare(Scene scene, float[] ray, Tally tally) {
         var result = cast(scene.data(), ray);
         double reader = result.hit ? result.t : Double.POSITIVE_INFINITY;
+        // the leaf and the face, not only the distance; a hit at 0 is from inside the leaf, on no face of it
+        if (result.hit) {
+            assertEquals(scene.data().maxDepth() + 1, ESVTTraversal.MAX_DEPTH - result.scale, scene.name() + ": level");
+            int face = result.t == 0f ? -1 : result.entryFace;
+            assertTrue(scene.oracle().leafHolds(ray, reader, result.nodeIndex, result.childIndex, face, LOOSE),
+                       () -> scene.name() + ": the leaf " + result.nodeIndex + "/" + result.childIndex + " face "
+                             + result.entryFace + " does not hold the hit of ray " + java.util.Arrays.toString(ray));
+        }
         double exact = scene.oracle().first(ray, 0, -1);
         tally.rays++;
         tally.hits += Double.isInfinite(exact) ? 0 : 1;
@@ -134,18 +143,21 @@ class ESVTAxisRayTest {
         assertTrue(failures.isEmpty(), String.join("; ", failures));
     }
 
-    /** The measured residual per scene: early, loose, late. */
-    private static final Map<String, int[]> GRAZING_MOST = Map.of("spheres d5", new int[] { 0, 0, 60 }, "scatter d5",
-                                                                  new int[] { 0, 0, 337 }, "scatter d8",
-                                                                  new int[] { 0, 0, 513 });
+    /**
+     * The residual per scene: early, loose, late. Each bound equals the count this reader measured; the rays and the
+     * reader are deterministic, and a change that raises a count fails here.
+     */
+    private static final Map<String, int[]> GRAZING_MOST = Map.of("spheres d5", new int[] { 0, 0, 40 }, "scatter d5",
+                                                                  new int[] { 0, 0, 218 }, "scatter d8",
+                                                                  new int[] { 0, 0, 357 });
     private static final Map<String, int[]> LATTICE_MOST = Map.of("scatter d5", new int[] { 0, 0, 71 }, "scatter d8",
                                                                   new int[] { 0, 0, 111 });
     private static final Map<String, int[]> FREE_MOST    = Map.of();
-    private static final Map<String, int[]> PLANE_MOST   = Map.of("scatter d5", new int[] { 0, 0, 77 }, "scatter d8",
-                                                                  new int[] { 0, 0, 47 });
-    private static final Map<String, int[]> VERTEX_MOST  = Map.of("spheres d5", new int[] { 54, 3, 6 }, "scatter d5",
-                                                                  new int[] { 89, 1, 28 }, "scatter d8",
-                                                                  new int[] { 909, 13, 115 });
+    private static final Map<String, int[]> PLANE_MOST   = Map.of("scatter d5", new int[] { 0, 0, 76 }, "scatter d8",
+                                                                  new int[] { 0, 0, 45 });
+    private static final Map<String, int[]> VERTEX_MOST  = Map.of("spheres d5", new int[] { 58, 2, 2 }, "scatter d5",
+                                                                  new int[] { 96, 1, 18 }, "scatter d8",
+                                                                  new int[] { 1064, 13, 42 });
 
     @Test
     @DisplayName("grazing rays: in grid planes, along an axis or a diagonal")
@@ -277,5 +289,24 @@ class ESVTAxisRayTest {
         assertFalse(intersector.intersectTetrahedron(new javax.vecmath.Point3f(1.25f, 0.5f, 0.25f),
                                                      new javax.vecmath.Vector3f(-0.25f, 0.5f, 0), v0, v1, v2, v3,
                                                      result));
+    }
+
+    /**
+     * An origin inside a leaf has one answer, 0, whatever the ray aims at. Aimed at an edge, the ray crosses the two
+     * faces of that edge at distances that differ by rounding, which reads as an entry and an exit unless the origin is
+     * asked about first.
+     */
+    @Test
+    @DisplayName("a ray from inside a leaf aimed at one of its edges hits at 0")
+    void aRayFromInsideALeafAimedAtItsEdgeHitsAtZero() {
+        for (var scene : SCENES) {
+            var rays = AxisRays.fromInsideAtEdges(scene.oracle(), 9, RAYS);
+            int notZero = 0;
+            for (int i = 0; i < RAYS; i++) {
+                var result = cast(scene.data(), java.util.Arrays.copyOfRange(rays, 6 * i, 6 * i + 6));
+                notZero += result.hit && result.t == 0f ? 0 : 1;
+            }
+            assertEquals(0, notZero, scene.name() + ": rays from inside a leaf that do not answer 0");
+        }
     }
 }

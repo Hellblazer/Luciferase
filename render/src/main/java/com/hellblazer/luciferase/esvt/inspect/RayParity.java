@@ -9,10 +9,9 @@ import java.util.List;
 /**
  * Casts the same rays on the CPU reader and a {@link ParityDevice} and compares the answers.
  * <p>
- * Agreement is not accuracy: an error both readers make passes. Three are known, all of the float arithmetic of the
- * triangle test, and {@code render/doc/ESVT_INSPECTION_SCHEMA.md} gives their figures: rays lost at scene depth 20 and
- * 21, where the distance along the ray cannot tell a cell's entry from its exit; a face within 1e-7 ahead of the origin
- * not counted; and hits up to about 4e-5 outside their leaf.
+ * Agreement is not accuracy: an error both readers make passes. {@code render/doc/ESVT_INSPECTION_SCHEMA.md} lists the
+ * known ones with their figures: hits outside their leaf (under 4e-5 on the rays measured), and rays that only graze a
+ * leaf, which may miss it. The brute-force comparison behind them is on trees without contours.
  */
 public final class RayParity {
 

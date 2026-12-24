@@ -170,8 +170,10 @@ public final class MollerTrumboreSIMD {
 
         // Check for parallel rays (|a| < epsilon)
         var epsVec = FloatVector.broadcast(SPECIES, EPSILON);
-        var negEps = FloatVector.broadcast(SPECIES, -EPSILON);
-        var notParallel = a.compare(VectorOperators.LT, negEps).or(a.compare(VectorOperators.GT, epsVec));
+        var leastA = e1x.abs().max(e1y.abs()).max(e1z.abs()).mul(0x1p-19f)
+                        .mul(e2x.abs().max(e2y.abs()).max(e2z.abs()))
+                        .mul(Math.max(Math.abs(rayDx), Math.max(Math.abs(rayDy), Math.abs(rayDz))));
+        var notParallel = a.abs().compare(VectorOperators.GT, leastA);
 
         // f = 1 / a
         var one = FloatVector.broadcast(SPECIES, 1.0f);
@@ -304,8 +306,10 @@ public final class MollerTrumboreSIMD {
 
         // Check parallel
         var eps = FloatVector.broadcast(SPECIES, EPSILON);
-        var negEps = FloatVector.broadcast(SPECIES, -EPSILON);
-        var notParallel = a.compare(VectorOperators.LT, negEps).or(a.compare(VectorOperators.GT, eps));
+        float m1 = Math.max(Math.abs(e1x), Math.max(Math.abs(e1y), Math.abs(e1z)));
+        float m2 = Math.max(Math.abs(e2x), Math.max(Math.abs(e2y), Math.abs(e2z)));
+        var leastA = vrdx.abs().max(vrdy.abs()).max(vrdz.abs()).mul(0x1p-19f * m1 * m2);
+        var notParallel = a.abs().compare(VectorOperators.GT, leastA);
 
         // f = 1/a
         var one = FloatVector.broadcast(SPECIES, 1.0f);

@@ -174,9 +174,9 @@ class ESVTCubeRootSourcePinTest {
         // The kernel and the shader take it as a hit only when the origin is inside, and both count the hits.
         // MollerTrumboreIntersectionTest checks the CPU reader's rule by running it. Whitespace is collapsed so a
         // line break or an indent change does not break the pin.
-        assertTrue(squash(clSource).contains("hitCount >= 1 && maxFace >= 0 && tMax > 0.0f && pointInTetrahedron("));
+        assertTrue(squash(clSource).contains("hitCount >= 1 && maxFace >= 0 && tMax > -base && pointInTetrahedron("));
         var shader = squash(compSource);
-        assertTrue(shader.contains("hitCount >= 1 && result.exitFace >= 0 && result.tExit > 0.0 && pointInTetrahedron("));
+        assertTrue(shader.contains("hitCount >= 1 && result.exitFace >= 0 && result.tExit > -base && pointInTetrahedron("));
         assertEquals(4, shader.split("hitCount\\+\\+;", -1).length - 1, "one count for each face of the tetrahedron");
     }
 
@@ -216,11 +216,14 @@ class ESVTCubeRootSourcePinTest {
         assertEquals(cpuError, Float.parseFloat(shaderError.group(1)), 0f, "the shader value");
 
         var cl = squash(clSource);
-        assertTrue(cl.contains("float tol = max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / min(length(edge1), length(edge2)));"));
+        // floatError is BOUNDARY_FLOAT_ERROR but for a small cell (ESVTShaderSourcePinTest)
+        assertTrue(cl.contains("float floatError = BOUNDARY_FLOAT_ERROR;"));
+        assertTrue(squash(compSource).contains("float floatError = BOUNDARY_FLOAT_ERROR;"));
+        assertTrue(cl.contains("float tol = max(BOUNDARY_TOLERANCE, floatError / min(length(edge1), length(edge2)));"));
         assertTrue(cl.contains("u < -tol || u > 1.0f + tol"));
         assertTrue(cl.contains("v < -tol || u + v > 1.0f + tol"));
         var comp = squash(compSource);
-        assertTrue(comp.contains("float tol = max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / min(length(edge1), length(edge2)));"));
+        assertTrue(comp.contains("float tol = max(BOUNDARY_TOLERANCE, floatError / min(length(edge1), length(edge2)));"));
         assertTrue(comp.contains("u < -tol || u > 1.0 + tol"));
         assertTrue(comp.contains("v < -tol || u + v > 1.0 + tol"));
     }
@@ -321,9 +324,12 @@ class ESVTCubeRootSourcePinTest {
         assertEquals(cpu, Float.parseFloat(kernel.group(1)), 0f, "the kernel value");
         assertEquals(cpu, Float.parseFloat(shader.group(1)), 0f, "the shader value");
 
-        var use = "l0 >= -INSIDE_TOLERANCE && l1 >= -INSIDE_TOLERANCE && l2 >= -INSIDE_TOLERANCE && l3 >= -INSIDE_TOLERANCE;";
-        assertTrue(squash(clSource).contains(use), "the kernel applies it to all four coordinates");
-        assertTrue(squash(compSource).contains(use), "the shader applies it to all four coordinates");
+        // it is applied to the least of the four coordinates
+        var use = "leastBarycentric(p, v0, v1, v2, v3) >= -INSIDE_TOLERANCE;";
+        assertTrue(squash(clSource).contains(use), "the kernel applies it to the least coordinate");
+        assertTrue(squash(compSource).contains(use), "the shader applies it to the least coordinate");
+        assertTrue(clSource.contains("fmin(fmin(l0, l1), fmin(l2, l3))"), "the kernel takes all four coordinates");
+        assertTrue(compSource.contains("min(min(l0, l1), min(l2, l3))"), "the shader takes all four coordinates");
         // The CPU copy is run at the boundary by MollerTrumboreIntersectionTest.theOriginInsideSlackIsOneTolerance
     }
 

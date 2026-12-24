@@ -125,4 +125,40 @@ class ESVTDeterminantToleranceTest {
             assertEquals(0, hits, "edge-on hits at size " + s);
         }
     }
+
+    /**
+     * The SIMD intersector has the same relative test: it reports a leaf of depth 15, whose determinant for a head-on ray
+     * is about 1e-9, through both of its entry points, and no hit on a flat tetrahedron.
+     */
+    @Test
+    @DisplayName("the SIMD intersector hits a leaf of depth 15")
+    void theSimdIntersectorHitsSmallTetrahedra() {
+        assertTrue(MollerTrumboreSIMD.isAvailable(), "the module's tests run with jdk.incubator.vector");
+        var simd = MollerTrumboreSIMD.create();
+        float h = 0x1p-15f, lo = 0.5f, hi = lo + h;
+        // the ray runs along +z through (0.75, 0.5) of the cell: in at the bottom face, out after half the edge
+        float x = lo + 0.75f * h, y = lo + 0.5f * h;
+        var result = new MollerTrumboreSIMD.TetrahedronResult();
+        assertTrue(simd.intersectTetrahedron(x, y, -0.5f, 0, 0, 1, lo, lo, lo, hi, lo, lo, hi, hi, lo, hi, hi, hi,
+                                             result), "one ray");
+        assertEquals(1f, result.tEntry, 1e-6f);
+        assertEquals(1f + 0.5f * h, result.tExit, 1e-6f);
+
+        var results = new MollerTrumboreSIMD.TetrahedronResult[4];
+        for (int i = 0; i < 4; i++) {
+            results[i] = new MollerTrumboreSIMD.TetrahedronResult();
+        }
+        var four = new float[] { x, x, x, x };
+        var ys = new float[] { y, y, y, y };
+        var zs = new float[] { -0.5f, -0.5f, -0.5f, -0.5f };
+        var zero = new float[4];
+        var one = new float[] { 1, 1, 1, 1 };
+        assertEquals(4, simd.intersect4RaysTet(four, ys, zs, zero, zero, one, lo, lo, lo, hi, lo, lo, hi, hi, lo, hi, hi,
+                                               hi, results), "four rays");
+        assertEquals(1f, results[3].tEntry, 1e-6f);
+
+        // all four vertices in one plane that holds the ray
+        assertFalse(simd.intersectTetrahedron(x, lo, -0.5f, 0, 0, 1, lo, lo, lo, hi, lo, lo, hi, lo, hi, lo, lo, hi,
+                                              result), "a flat tetrahedron along the ray");
+    }
 }
