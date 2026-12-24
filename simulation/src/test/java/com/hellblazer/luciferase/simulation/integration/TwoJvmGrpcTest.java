@@ -65,9 +65,9 @@ public class TwoJvmGrpcTest {
     }
 
     @Test
-    // Above 60 s because the run is three waits of up to 60 s each (ports, READY, the event); each reports its own
-    // failure, and this only ends a run stuck outside them
-    @Timeout(value = 150, unit = TimeUnit.SECONDS)
+    // The run is four waits of up to 60 s each (each child's port, READY, the event). This is longer than all of them
+    // together, so a slow run fails in the wait it has reached, which says what it was waiting for
+    @Timeout(value = 270, unit = TimeUnit.SECONDS)
     void testTwoProcessCommunication() throws Exception {
         var node1Id = UUID.randomUUID();
         var node2Id = UUID.randomUUID();

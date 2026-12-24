@@ -194,8 +194,7 @@ public class BucketScheduler<ID extends EntityID, Content> {
      * polls of that time are not run ({@link ControllerTime}); this holds also for a controller that two schedulers
      * share.
      *
-     * @throws IllegalStateException after {@link #shutdown()}, which stops the controller: one started again right
-     * after a stop can lose the first event it takes ({@link EventChain})
+     * @throws IllegalStateException after {@link #shutdown()}
      */
     public synchronized void start() {
         if (shutDown) {
@@ -227,7 +226,7 @@ public class BucketScheduler<ID extends EntityID, Content> {
      * Stop the event-driven bucket advancement. A poll in flight completes, and this returns after it has, waiting up
      * to two seconds; an interrupt does not cut the wait short. A poll that takes longer, or a call made from within a
      * poll (the checkpoint or physics callback), is not waited for; it schedules nothing after itself. The controller
-     * runs on for the next {@link #start()}; {@link #shutdown()} stops it.
+     * runs on, for the next {@link #start()} and for whoever else uses it: it is its maker's to stop.
      */
     public void stop() {
         synchronized (this) {
@@ -250,9 +249,10 @@ public class BucketScheduler<ID extends EntityID, Content> {
     }
 
     /**
-     * Stop the scheduler and its controller, for good: a scheduler sharing the controller loses it too. The controller
-     * is stopped once no poll is queued on it or in flight; a poll that takes over two seconds, or a call made from
-     * within a poll, leaves it running with nothing to do.
+     * Stop the scheduler for good: {@link #start()} throws from here on. The controller was given to the scheduler and
+     * is left running, for its maker to stop. On return none of this scheduler's polls is queued or being evaluated, so
+     * the controller may be stopped as far as this scheduler goes ({@link EventChain}); a sharer's polls are not waited
+     * for. A poll that takes over two seconds, or a call made from within a poll, is not waited for either.
      */
     public void shutdown() {
         synchronized (this) {
@@ -260,12 +260,8 @@ public class BucketScheduler<ID extends EntityID, Content> {
         }
         stop();
         var ending = chain;
-        if (ending != null && ending.awaitEnd(stopWait)) {
-            synchronized (this) {
-                if (chain == ending) {
-                    controller.stop();
-                }
-            }
+        if (ending != null) {
+            ending.awaitEnd(stopWait);
         }
     }
 

@@ -128,7 +128,7 @@ void testNoPerformanceRegression() {
         "Ghost animation overhead should be < 150%, was: " + (overhead * 100) + "%");
 ```
 
-The bound is a wall-clock one, so it runs under `-Pperformance` only (Luciferase-8znoq.56). The other tests in the class run in the default build and in CI. An earlier `@DisabledIfEnvironmentVariable` on this method added nothing to the tag and was removed (Luciferase-8znoq.73).
+The bound is a wall-clock one, so it runs under `-Pperformance` only (Luciferase-8znoq.56). The other tests in the class run in the default build and in CI. An earlier `@DisabledIfEnvironmentVariable` on this method added nothing to the tag and was removed (Luciferase-8znoq.61, commit `172b5a80`).
 
 **Threshold Values**:
 - Current acceptance: 150% overhead (temporary, will be optimized)

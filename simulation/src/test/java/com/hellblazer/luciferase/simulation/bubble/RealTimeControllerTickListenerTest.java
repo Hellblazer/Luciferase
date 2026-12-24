@@ -219,6 +219,17 @@ class RealTimeControllerTickListenerTest {
      */
     @Test
     void aTickThreadThatOutlivesStopDoesNotTickBesideARestart() throws Exception {
+        assertAStaleThreadEnds(controller);
+    }
+
+    /** The bucket-synchronized controller has a tick loop of its own. */
+    @Test
+    void aStaleBucketSynchronizedThreadDoesNotTickBesideARestart() throws Exception {
+        controller = new BucketSynchronizedController(bubbleId, "test-bucket-controller", 100);
+        assertAStaleThreadEnds(controller);
+    }
+
+    private static void assertAStaleThreadEnds(RealTimeController controller) throws Exception {
         var parked = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var first = new AtomicReference<Thread>();

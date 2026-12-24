@@ -165,6 +165,7 @@ class BucketSchedulerEventDrivenTest {
         if (scheduler != null) {
             scheduler.shutdown();
         }
+        controller.stop();
         Thread.setDefaultUncaughtExceptionHandler(handler);
     }
 
@@ -558,12 +559,63 @@ class BucketSchedulerEventDrivenTest {
         assertThat(uncaught).isEmpty();
     }
 
-    /**
-     * shutdown() does not stop the controller under a poll that is still in flight: Prime-Mover would then throw on the
-     * poll's thread ({@code Devi.java:678}). Once the poll is over, it does.
-     */
+    /** The controller is its maker's: shutdown() waits for its own polls and leaves it running. */
     @Test
-    void shutdownLeavesTheControllerToAPollStillInFlight() throws Exception {
+    void shutdownLeavesACallersControllerRunning() {
+        var stops = countStopsOfANewController();
+        var mine = newScheduler(processed::add);
+        var other = newScheduler(processed::add);
+        var otherClock = new PolledClock();
+        other.setClock(otherClock);
+        try {
+            mine.start();
+            other.start();
+            awaitMorePolls();
+
+            mine.shutdown();
+
+            assertThat(stops).as("the other scheduler runs on this controller").hasValue(0);
+            var seen = otherClock.reads.get();
+            await().atMost(HANG_GUARD).until(() -> otherClock.reads.get() >= seen + 5);
+        } finally {
+            other.shutdown();
+        }
+        controller.stop(); // the owner, once both have shut down: no poll is left for it to catch
+        assertThat(stops).hasValue(1);
+        assertThat(uncaught).isEmpty();
+    }
+
+    /** So the controller's owner may stop it as soon as shutdown() returns. */
+    @Test
+    void shutdownReturnsWithNoPollQueued() throws Exception {
+        var held = new AtomicBoolean(true);
+        var offset = new AtomicLong();
+        var idle = new RealTimeController("EventDrivenTest") {
+            @Override
+            public void start(long from) {
+                offset.set(from);
+                if (!held.get()) {
+                    super.start(from);
+                }
+            }
+        };
+        controller = idle;
+        var mine = newScheduler(processed::add);
+        mine.setStopWaitForTesting(Duration.ofMinutes(10));
+        mine.start(); // the first poll is queued, and nothing runs it yet
+        var shutdown = new Thread(mine::shutdown);
+        shutdown.start();
+        await().atMost(HANG_GUARD)
+               .until(() -> shutdown.getState() == Thread.State.TIMED_WAITING || !shutdown.isAlive());
+
+        assertThat(shutdown.isAlive()).as("shutdown() waits while a poll is queued").isTrue();
+        held.set(false);
+        idle.start(offset.get());
+        assertThat(shutdown.join(HANG_GUARD)).isTrue();
+        assertThat(idle.getTotalEvents()).isEqualTo(1);
+    }
+
+    private AtomicInteger countStopsOfANewController() {
         var stops = new AtomicInteger();
         controller = new RealTimeController("EventDrivenTest") {
             @Override
@@ -572,18 +624,7 @@ class BucketSchedulerEventDrivenTest {
                 super.stop();
             }
         };
-        var poll = startWithAHeldPoll();
-        scheduler.setStopWaitForTesting(Duration.ofMillis(1));
-
-        scheduler.shutdown(); // gives up: the poll is held
-        assertThat(stops).as("no controller is stopped under a poll in flight").hasValue(0);
-        poll.release.countDown();
-        assertThat(poll.thread.get().join(HANG_GUARD)).isTrue();
-        scheduler.setStopWaitForTesting(HANG_GUARD);
-        scheduler.shutdown();
-
-        assertThat(stops).hasValue(1);
-        assertThat(uncaught).isEmpty();
+        return stops;
     }
 
     /** The controller runs on after stop(); a restart moves its time on, so no polls are owed for the time stopped. */
@@ -676,7 +717,7 @@ class BucketSchedulerEventDrivenTest {
         assertThat(uncaught).isEmpty();
     }
 
-    /** shutdown() stops the controller, and one started again at once would lose the restarted run's first poll. */
+    /** shutdown() is final: the owner may stop the controller, and one started again at once could lose a poll. */
     @Test
     void aShutDownSchedulerDoesNotStartAgain() {
         scheduler.start();

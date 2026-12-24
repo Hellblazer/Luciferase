@@ -25,8 +25,10 @@ import java.util.function.IntSupplier;
  * fails {@code acquire()} on the interrupt flag, drops the event, counts it, and releases a permit it never took.
  * {@code Devi.evaluate()} releases its {@code serializer} in a {@code finally} that runs whether or not the acquire
  * succeeded, so the controller then holds two permits where it had one, and two events can run at once.
- * So an owner stops a controller only when {@link #awaitEnd} or {@link #hasEnded()} has returned true, with nothing of
- * the run queued or being evaluated, and does not start that controller again.
+ * So an owner stops a controller only where the stop cannot catch an event: once {@link #awaitEnd} or
+ * {@link #hasEnded()} has returned true, with nothing of the run queued or being evaluated, or while no event is being
+ * evaluated and the queued one is not due for a while, as {@code SimulationBubble} does with a long tick interval. It
+ * does not start that controller again.
  */
 public final class EventChain {
 
@@ -79,8 +81,15 @@ public final class EventChain {
         return stopped;
     }
 
-    /** Whether the last event of the chain has run and the controller has counted it: none is queued or running. */
+    /**
+     * Whether none is queued or running: the last event of the chain has run and the controller has counted it, or an
+     * event threw, which the controller does not count, and its thread has ended.
+     */
     public boolean hasEnded() {
+        if (failed) {
+            var thrower = evaluating;
+            return thrower != null && !thrower.isAlive();
+        }
         var at = endedAt;
         return at >= 0 && evaluated.getAsInt() > at;
     }
@@ -90,15 +99,15 @@ public final class EventChain {
      * short; the caller finds itself interrupted afterwards.
      *
      * @param bound how long to wait at most
-     * @return {@link #hasEnded()}: false if the chain has not ended after {@code bound}, if the caller is one of its
-     * own events, or if an event of it threw
+     * @return {@link #hasEnded()}: false if the chain has not ended after {@code bound}, or if the caller is one of its
+     * own events
      */
     public boolean awaitEnd(Duration bound) {
         var deadline = clock.nanoTime() + bound.toNanos();
         var interrupted = false;
         try {
             while (!hasEnded()) {
-                if (failed || evaluating == Thread.currentThread() || clock.nanoTime() - deadline >= 0) {
+                if (evaluating == Thread.currentThread() || clock.nanoTime() - deadline >= 0) {
                     return false;
                 }
                 LockSupport.parkNanos(100_000);

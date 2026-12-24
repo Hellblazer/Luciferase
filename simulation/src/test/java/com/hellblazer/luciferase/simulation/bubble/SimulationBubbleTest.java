@@ -21,6 +21,8 @@ import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
@@ -38,6 +40,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
@@ -881,7 +884,7 @@ class SimulationBubbleTest {
 
         simulation.shutdown();
 
-        assertEquals(1, stops.get());
+        await().atMost(Duration.ofSeconds(60)).until(() -> stops.get() == 1);
     }
 
     /** A tick that shuts its bubble down cannot wait for itself: the controller is stopped once it has returned. */
@@ -909,6 +912,73 @@ class SimulationBubbleTest {
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(handler);
         }
+    }
+
+    /** The controller does not count a tick that threw; shutdown() stops it all the same. */
+    @Test
+    void shutdownStopsTheControllerAfterATickThrew() throws Exception {
+        var ticking = new AtomicReference<Thread>();
+        var throwing = new ParkingBehavior(new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f,
+                                                                  WorldBounds.DEFAULT), 0);
+        throwing.beforeParking = () -> {
+            ticking.set(Thread.currentThread());
+            throw new IllegalStateException("the tick fails");
+        };
+        simulation = new SimulationBubble(bubble, throwing, 16L);
+        var stops = countControllerStops(simulation);
+        simulation.start();
+        await().atMost(Duration.ofSeconds(60)).until(() -> ticking.get() != null && !ticking.get().isAlive());
+
+        simulation.shutdown();
+
+        assertEquals(1, stops.get());
+    }
+
+    /**
+     * No tick interval leaves the controller running: on either side of the second past which a queued tick is far off,
+     * of the two seconds shutdown() waits, and of the two together.
+     */
+    @ParameterizedTest
+    @ValueSource(longs = { 900, 1100, 1900, 2100, 2500, 3100 })
+    void shutdownStopsTheControllerAtAnyTickInterval(long intervalMs) throws Exception {
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        simulation = new SimulationBubble(bubble, behavior, intervalMs);
+        var stops = countControllerStops(simulation);
+        simulation.start();
+        awaitTicks(simulation, 1);
+
+        simulation.shutdown();
+
+        await().atMost(Duration.ofSeconds(60)).until(() -> stops.get() > 0);
+        assertEquals(1, stops.get());
+    }
+
+    /** A stop() made after a tick has begun and before it holds the tick lock: that tick does no work. */
+    @Test
+    void aTickThatStopOvertakesDoesNothing() throws Exception {
+        var behavior = new RandomWalkBehavior(new Random(42), 5.0f, 10.0f, 0.1f, WorldBounds.DEFAULT);
+        simulation = new SimulationBubble(bubble, behavior, 16L);
+        var lock = simulation.tickLockForTesting();
+        lock.lock();
+        try {
+            simulation.start();
+            await().atMost(Duration.ofSeconds(60)).until(lock::hasQueuedThreads);
+            simulation.stop(); // does not wait: this thread holds the lock
+        } finally {
+            lock.unlock();
+        }
+        await().atMost(Duration.ofSeconds(60)).until(() -> simulation.getController().getTotalEvents() > 0);
+
+        assertEquals(0, simulation.getMetrics().getTotalTicks());
+    }
+
+    private static AtomicInteger countControllerStops(SimulationBubble bubble) {
+        var stops = new AtomicInteger();
+        bubble.setControllerStopForTesting(controller -> {
+            stops.incrementAndGet();
+            controller.stop();
+        });
+        return stops;
     }
 
     private static Clock aheadBy(AtomicLong skew) {
@@ -1034,6 +1104,7 @@ class SimulationBubbleTest {
             parking.release.countDown();
 
             assertTrue(parking.thread.join(Duration.ofSeconds(60)));
+            await().atMost(Duration.ofSeconds(60)).until(() -> stops.get() == 1);
             assertEquals(List.of(), uncaught);
         } finally {
             parking.release.countDown();

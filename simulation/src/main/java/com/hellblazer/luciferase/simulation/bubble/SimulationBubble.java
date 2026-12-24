@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
@@ -115,6 +116,7 @@ public class SimulationBubble {
     private       volatile Clock           clock = Clock.system();
     private       volatile boolean         running = false;
     private       volatile EventChain      chain;       // the ticks of the last start()
+    private       volatile Thread          lastTick;    // the thread of the last tick to begin
     private       volatile Duration        stopWait = Duration.ofSeconds(2);
     private       volatile Consumer<com.hellblazer.primeMover.controllers.RealTimeController> controllerStop =
     com.hellblazer.primeMover.controllers.RealTimeController::stop;
@@ -207,6 +209,9 @@ public class SimulationBubble {
      * Start the simulation bubble.
      * Triggers the initial physicsTick() event, and starts the Prime-Mover controller on the first call. Does nothing
      * if the simulation is already running.
+     * <p>
+     * A restart within one tick interval of the last tick runs its first tick only when the stopped run's next one
+     * would have fallen due: up to one interval late.
      *
      * @throws IllegalStateException after {@link #shutdown()}
      */
@@ -257,6 +262,11 @@ public class SimulationBubble {
         stopWait = wait;
     }
 
+    /** Package-private seam: the lock every tick holds over its work, so that a test can hold a tick before it. */
+    ReentrantLock tickLockForTesting() {
+        return tickLock;
+    }
+
     /** Package-private seam: how a controller is stopped, so that a test can see when it is. */
     void setControllerStopForTesting(Consumer<com.hellblazer.primeMover.controllers.RealTimeController> stop) {
         controllerStop = stop;
@@ -265,10 +275,14 @@ public class SimulationBubble {
     /**
      * Stop the simulation for good and release resources: {@link #start()} throws from here on.
      * <p>
-     * The controller is stopped once no tick is queued on it or in flight, which this waits for up to twice two seconds.
-     * Called from within a tick, it leaves that to another thread. A tick that outlasts both waits leaves the controller
-     * running with nothing to do. Releases the EnhancedBubble's ghost coordinator and owned controller via
-     * bubble.close(). EnhancedBubble.close() is idempotent; safe to call even if caller also closes the bubble.
+     * The controller is stopped where the stop cannot catch a tick ({@link EventChain}): once the stopped run's last tick
+     * has been evaluated, or while its queued tick is more than a second off. This waits up to two seconds for that,
+     * after {@link #stop()} has waited up to two seconds for a tick in flight. Where neither holds by then, as with a
+     * tick interval of a few seconds or a tick still running, a thread of its own stops the controller when one does.
+     * Called from within a tick, this leaves all of that to another thread.
+     * <p>
+     * Releases the EnhancedBubble's ghost coordinator and owned controller via bubble.close().
+     * EnhancedBubble.close() is idempotent; safe to call even if caller also closes the bubble.
      */
     public void shutdown() {
         synchronized (this) {
@@ -284,27 +298,29 @@ public class SimulationBubble {
         bubble.close();
     }
 
-    /** Stop the controller where that cannot break a tick ({@link EventChain}); leave it idle otherwise. */
+    /** Stop the controller where that cannot break a tick ({@link EventChain}), now or from a thread that waits. */
     private void stopController() {
         var ending = chain;
-        if (ending == null || ending.awaitEnd(stopWait) || nextTickFarOff()) {
+        if (ending == null || nextTickFarOff() || ending.awaitEnd(stopWait) || nextTickFarOff()) {
             controllerStop.accept(controller);
+            return;
         }
+        Thread.ofVirtual().name("SimBubble-stop-" + bubble.id()).start(() -> {
+            while (!ending.hasEnded() && !nextTickFarOff()) {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+            }
+            controllerStop.accept(controller);
+        });
     }
 
     /**
-     * Whether no tick is running and the stopped run's queued one is over a second off, as with a long tick interval,
-     * so that stopping the controller cannot catch it.
+     * Whether no tick is being evaluated and the stopped run's queued one is over a second off, as with a long tick
+     * interval, so that stopping the controller cannot catch it. Each event runs on a thread of its own, which ends
+     * with its evaluation.
      */
     private boolean nextTickFarOff() {
-        if (tickLock.isHeldByCurrentThread() || !tickLock.tryLock()) {
-            return false;
-        }
-        try {
-            return controllerTime.ahead(controller) > TimeUnit.SECONDS.toNanos(1);
-        } finally {
-            tickLock.unlock();
-        }
+        var last = lastTick;
+        return (last == null || !last.isAlive()) && controllerTime.ahead(controller) > TimeUnit.SECONDS.toNanos(1);
     }
 
     /**
@@ -573,6 +589,7 @@ public class SimulationBubble {
          * Follows VolumeAnimator.AnimationFrame.track() pattern exactly.
          */
         public void physicsTick(EventChain run) {
+            lastTick = Thread.currentThread();
             if (!run.enter()) {
                 return;
             }

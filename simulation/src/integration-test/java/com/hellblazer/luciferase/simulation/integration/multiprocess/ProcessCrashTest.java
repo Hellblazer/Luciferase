@@ -44,9 +44,6 @@ import static org.assertj.core.api.Assertions.assertThat;
     disabledReason = "Multi-process integration test: spawns child JVMs and forces crashes; CI scheduling makes timing assertions non-deterministic. See simulation/doc/DISABLED_TESTS_POLICY.md.")
 public class ProcessCrashTest {
 
-    /** A hang guard, not a performance bound: how long to wait for a child JVM to say something. */
-    private static final Duration HANG_GUARD = Duration.ofSeconds(60);
-
     /** The process in each slot and the log it writes. A restart replaces both, so a poll reads the live process. */
     private final List<Process> processes = new ArrayList<>();
     private final List<Path>    logFiles  = new ArrayList<>();
@@ -93,10 +90,9 @@ public class ProcessCrashTest {
      * killed; the test checks that.
      */
     @Test
-    // Above 60 s because the run is several child JVM starts and waits in turn, each with its own guard that says what it
-    // was waiting for; this only ends a run stuck outside them
     @Timeout(value = 180, unit = TimeUnit.SECONDS)
     void testCrashDuringOperation() throws Exception {
+        var budget = new RunBudget(Duration.ofSeconds(150));
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
         var node2Port = findAvailablePort();
@@ -111,30 +107,30 @@ public class ProcessCrashTest {
         var node2 = startNodeProcess(1, "Node2", node2Port, node1Port, 10);
 
         // Wait for both nodes to be ready
-        assertThat(waitForNodesReady(HANG_GUARD)).as("Both nodes should start and be ready").isTrue();
+        assertThat(waitForNodesReady(budget.left())).as("Both nodes should start and be ready").isTrue();
         System.out.println("✓ Both nodes ready");
 
         // Wait for entities to spawn
-        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", HANG_GUARD)).as("Node 1 should spawn entities").isTrue();
-        assertThat(pollForMarker(1, "ENTITIES_SPAWNED", HANG_GUARD)).as("Node 2 should spawn entities").isTrue();
+        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", budget.left())).as("Node 1 should spawn entities").isTrue();
+        assertThat(pollForMarker(1, "ENTITIES_SPAWNED", budget.left())).as("Node 2 should spawn entities").isTrue();
         System.out.println("✓ Entities spawned on both nodes");
 
         // Run until each node has sent an entity and taken one in, so the crash hits a path that has carried traffic
         for (var node : List.of(0, 1)) {
-            assertThat(pollForMarker(node, "ENTITY_MIGRATED:", HANG_GUARD)).as("node %s sends", node).isTrue();
-            assertThat(pollForMarker(node, "ENTITY_ARRIVED", HANG_GUARD)).as("node %s receives", node).isTrue();
+            assertThat(pollForMarker(node, "ENTITY_MIGRATED:", budget.left())).as("node %s sends", node).isTrue();
+            assertThat(pollForMarker(node, "ENTITY_ARRIVED", budget.left())).as("node %s receives", node).isTrue();
         }
 
         // Phase 2: Crash Node 2 (forcibly terminate)
         System.out.println("\n=== Simulating Unexpected Crash ===");
         var crashedLog = logFiles.get(1);
         node2.destroyForcibly();
-        assertThat(node2.waitFor(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("Node 2 should die").isTrue();
+        assertThat(node2.waitFor(budget.left().toMillis(), TimeUnit.MILLISECONDS)).as("Node 2 should die").isTrue();
         System.out.println("✓ Node 2 crashed (exit code: " + node2.exitValue() + ")");
         var lostWithNode2 = NodeLogs.held(crashedLog, 10);
 
         // Phase 3: Node 1 continues operating: its simulation loop reports again after the crash
-        assertThat(NodeLogs.pollForNewMarker(logFiles.get(0), "LAMPORT_CLOCK:", HANG_GUARD))
+        assertThat(NodeLogs.pollForNewMarker(logFiles.get(0), "LAMPORT_CLOCK:", budget.left()))
             .as("Node 1 should keep ticking after its peer crashed")
             .isTrue();
         assertThat(processes.get(0).isAlive()).as("Node 1 should continue running after peer crash").isTrue();
@@ -149,33 +145,33 @@ public class ProcessCrashTest {
         // Phase 4: Restart crashed node. Its log is new, so what follows is read from the restarted process
         System.out.println("\n=== Recovery ===");
         node2 = startNodeProcess(1, "Node2", node2Port, node1Port, 0); // No initial entities
-        assertThat(pollForMarker(1, "READY", HANG_GUARD)).as("Node 2 should restart successfully").isTrue();
+        assertThat(pollForMarker(1, "READY", budget.left())).as("Node 2 should restart successfully").isTrue();
         System.out.println("✓ Node 2 recovered");
 
         // The restarted node holds nothing of its own, so anything that arrives there came from Node 1
-        assertThat(pollForMarker(1, "ENTITY_ARRIVED", HANG_GUARD))
+        assertThat(pollForMarker(1, "ENTITY_ARRIVED", budget.left()))
             .as("Node 1 should reach the restarted Node 2")
             .isTrue();
         assertThat(processes.get(1).isAlive()).as("Node 2 should be running after recovery").isTrue();
 
-        NodeLogs.assertBooksBalance(logFiles.get(0), 10, HANG_GUARD);
-        NodeLogs.assertBooksBalance(logFiles.get(1), 0, HANG_GUARD);
-        var total = NodeLogs.matchedTotal(log0, sentBeforeRestart, arrivedBeforeRestart, logFiles.get(1), HANG_GUARD);
+        NodeLogs.assertBooksBalance(logFiles.get(0), 10, budget.left());
+        NodeLogs.assertBooksBalance(logFiles.get(1), 0, budget.left());
+        var total = NodeLogs.matchedTotal(log0, sentBeforeRestart, arrivedBeforeRestart, logFiles.get(1), budget.left());
         assertThat(total + lostWithNode2).as("every entity is on a node, but those Node 2 took down with it")
                                          .isEqualTo(20L);
 
         // Phase 5: kill Node 2 again and let Node 1 send to the dead peer: it keeps what it could not hand over
         System.out.println("\n=== Sending to a dead peer ===");
         node2.destroyForcibly();
-        assertThat(node2.waitFor(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("Node 2 should die").isTrue();
-        assertThat(NodeLogs.pollForNewMarker(log0, "ENTITY_COUNT:", HANG_GUARD)).isTrue();
+        assertThat(node2.waitFor(budget.left().toMillis(), TimeUnit.MILLISECONDS)).as("Node 2 should die").isTrue();
+        assertThat(NodeLogs.pollForNewMarker(log0, "ENTITY_COUNT:", budget.left())).isTrue();
         var heldBefore = NodeLogs.lastEntityCount(log0);
         var sentBefore = NodeLogs.sent(log0);
 
-        assertThat(NodeLogs.pollForNewMarker(log0, "MIGRATION_FAILED:", HANG_GUARD))
+        assertThat(NodeLogs.pollForNewMarker(log0, "MIGRATION_FAILED:", budget.left()))
             .as("Node 1 should try to send to the dead peer")
             .isTrue();
-        NodeLogs.assertBooksBalance(log0, 10, HANG_GUARD);
+        NodeLogs.assertBooksBalance(log0, 10, budget.left());
         assertThat(NodeLogs.sent(log0)).as("nothing is handed to a dead peer").isEqualTo(sentBefore);
         assertThat(NodeLogs.lastEntityCount(log0)).as("Node 1 keeps every entity").isEqualTo(heldBefore);
 
@@ -186,10 +182,9 @@ public class ProcessCrashTest {
      * Test rapid crash and recovery cycles.
      */
     @Test
-    // Above 60 s because the run is several child JVM starts and waits in turn, each with its own guard that says what it
-    // was waiting for; this only ends a run stuck outside them
     @Timeout(value = 180, unit = TimeUnit.SECONDS)
     void testRapidCrashRecovery() throws Exception {
+        var budget = new RunBudget(Duration.ofSeconds(150));
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
         var node2Port = findAvailablePort();
@@ -203,7 +198,7 @@ public class ProcessCrashTest {
         startNodeProcess(0, "Node1", node1Port, node2Port, 15);
 
         // Wait for Node 1 to be ready
-        assertThat(pollForMarker(0, "READY", HANG_GUARD)).as("Node 1 should start").isTrue();
+        assertThat(pollForMarker(0, "READY", budget.left())).as("Node 1 should start").isTrue();
         System.out.println("✓ Node 1 ready");
 
         // Crash/recovery cycle 3 times
@@ -212,22 +207,22 @@ public class ProcessCrashTest {
 
             // Start Node 2 and wait for this process, not an earlier one, to report ready
             var node2 = startNodeProcess(1, "Node2", node2Port, node1Port, 0);
-            assertThat(pollForMarker(1, "READY", HANG_GUARD)).as("Node 2 should start in cycle " + cycle).isTrue();
+            assertThat(pollForMarker(1, "READY", budget.left())).as("Node 2 should start in cycle " + cycle).isTrue();
             System.out.println("  ✓ Node 2 started");
 
             // Crash Node 2
             node2.destroyForcibly();
-            assertThat(node2.waitFor(HANG_GUARD.toSeconds(), TimeUnit.SECONDS)).as("Node 2 should die").isTrue();
+            assertThat(node2.waitFor(budget.left().toMillis(), TimeUnit.MILLISECONDS)).as("Node 2 should die").isTrue();
             System.out.println("  ✓ Node 2 crashed");
 
             // Node 1 runs on alone
-            assertThat(NodeLogs.pollForNewMarker(logFiles.get(0), "LAMPORT_CLOCK:", HANG_GUARD))
+            assertThat(NodeLogs.pollForNewMarker(logFiles.get(0), "LAMPORT_CLOCK:", budget.left()))
                 .as("Node 1 should keep ticking in cycle " + cycle)
                 .isTrue();
             assertThat(processes.get(0).isAlive()).as("Node 1 should survive cycle " + cycle).isTrue();
         }
 
-        NodeLogs.assertBooksBalance(logFiles.get(0), 15, HANG_GUARD);
+        NodeLogs.assertBooksBalance(logFiles.get(0), 15, budget.left());
 
         System.out.println("✓ Rapid Crash/Recovery Test PASSED");
     }

@@ -222,6 +222,40 @@ class CrossProcessMigrationEndingTest {
         assertTrue(later.future().join().success(), "the real outcome was recorded");
     }
 
+    /**
+     * Prime-Mover's controller, stopped while it evaluates an event, throws a {@code NullPointerException} on the
+     * event's own thread once the event returns, where no caller can catch it.
+     */
+    @Test
+    void stopUnderARunningMigrationThrowsNothingOnTheEventsThread() throws Exception {
+        migration.setStopWaitForTesting(0);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var eventThread = new AtomicReference<Thread>();
+        b.onAdd = () -> {
+            eventThread.set(Thread.currentThread());
+            block(inAdd, release);
+        };
+        var uncaught = new CopyOnWriteArrayList<Throwable>();
+        var previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
+        try {
+            var future = migration.migrate(UUID.randomUUID(), ENTITY, a, b);
+            assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+            try {
+                migration.stop();
+                assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
+            } finally {
+                release.countDown();
+            }
+            assertTrue(eventThread.get().join(java.time.Duration.ofSeconds(60)), "the event ran to its end");
+
+            assertEquals(List.of(), uncaught);
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous);
+        }
+    }
+
     @Test
     void aRepeatOfAnOrphanedMigrationThatIsStillRunningIsNotLeftWaiting() throws Exception {
         var inAdd = new CountDownLatch(1);
@@ -264,6 +298,20 @@ class CrossProcessMigrationEndingTest {
 
         migration.setEntityStarterForTesting(entity -> entity.startMigration());
         assertTrue(await(migration.migrate(id, ENTITY, a, b)).success());
+    }
+
+    /** The controller does not count an event that threw; stop() stops it all the same. */
+    @Test
+    void stopStopsTheControllerAfterAMigrationThrew() throws Exception {
+        b.onAdd = () -> {
+            throw new Error("injected");
+        };
+        var future = migration.migrate(UUID.randomUUID(), ENTITY, a, b);
+        future.handle((result, failure) -> null).get(60, TimeUnit.SECONDS);
+
+        migration.stop();
+
+        assertFalse(migration.isControllerRunningForTesting());
     }
 
     // ---- an answer never contradicts where the entity ends up ----

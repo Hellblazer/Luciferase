@@ -60,7 +60,7 @@ Used in this repository:
 
 | Class | Constructor | Methods with call sites |
 |-------|-------------|-------------------------|
-| `RealTimeController` | `RealTimeController(String name)` | `start()` (in `CrossProcessMigration`, `SimulationBubble`, `VolumeAnimator` and the example nodes); `start(long)` (in `BucketScheduler`); `stop()` (in `BucketScheduler`, `CrossProcessMigration`, `SimulationBubble` and `VolumeAnimator`); `getTotalEvents()` (in `BucketScheduler` and `SimulationBubble`); `getCurrentTime()` and `setCurrentTime(long)` (in `ControllerTime`); `getSimulationEnd()` (in `VolumeAnimatorCloseTest` only) |
+| `RealTimeController` | `RealTimeController(String name)` | `start()` (in `CrossProcessMigration`, `SimulationBubble`, `VolumeAnimator` and the example nodes); `start(long)` (in `BucketScheduler`); `stop()` (in `CrossProcessMigration`, `SimulationBubble`, `VolumeAnimator` and `TwoNodeExample`); `post(EventImpl)` (overridden in `CrossProcessMigration`); `getTotalEvents()` (in `BucketScheduler`, `CrossProcessMigration`, `SimulationBubble`, `VolumeAnimator` and `TwoNodeExample`); `getCurrentTime()` (in `BucketScheduler` and `ControllerTime`) and `setCurrentTime(long)` (in `ControllerTime`); `getSimulationEnd()` (in `VolumeAnimatorCloseTest` only) |
 
 Present in 1.0.6 but not called in this repository:
 

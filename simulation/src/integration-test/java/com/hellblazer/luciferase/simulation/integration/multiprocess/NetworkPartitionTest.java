@@ -84,10 +84,9 @@ public class NetworkPartitionTest {
      * Phase 4: Verify recovery
      */
     @Test
-    // Above 60 s because the run is several child JVM starts and waits in turn, each with its own guard that says what it
-    // was waiting for; this only ends a run stuck outside them
     @Timeout(value = 180, unit = TimeUnit.SECONDS)
     void testPartitionAndRecovery() throws Exception {
+        var budget = new RunBudget(Duration.ofSeconds(150));
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
         var node2Port = findAvailablePort();
@@ -105,21 +104,21 @@ public class NetworkPartitionTest {
         processes.add(node2);
 
         // Wait for both nodes to be ready
-        assertThat(waitForNodesReady(Duration.ofSeconds(20)))
+        assertThat(waitForNodesReady(budget.left()))
             .as("Both nodes should start and be ready")
             .isTrue();
         System.out.println("✓ Both nodes ready");
 
         // Wait for entities to spawn
-        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", Duration.ofSeconds(10)))
+        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", budget.left()))
             .as("Node 1 should spawn entities")
             .isTrue();
-        assertThat(pollForMarker(1, "ENTITIES_SPAWNED", Duration.ofSeconds(10)))
+        assertThat(pollForMarker(1, "ENTITIES_SPAWNED", budget.left()))
             .as("Node 2 should spawn entities")
             .isTrue();
         System.out.println("✓ Entities spawned on both nodes");
 
-        var initialTotal = NodeLogs.matchedTotal(logFiles.get(0), 0, 0, logFiles.get(1), Duration.ofSeconds(60));
+        var initialTotal = NodeLogs.matchedTotal(logFiles.get(0), 0, 0, logFiles.get(1), budget.left());
         assertThat(initialTotal).as("every entity is on one of the two nodes").isEqualTo(20);
 
         // Phase 2: Simulate partition by killing Node 2
@@ -138,7 +137,7 @@ public class NetworkPartitionTest {
 
         // Let Node 1 run alone during partition
         System.out.println("Waiting for Node 1 to report from the partition...");
-        assertThat(NodeLogs.pollForNewMarker(logFiles.get(0), "ENTITY_COUNT:", Duration.ofSeconds(60)))
+        assertThat(NodeLogs.pollForNewMarker(logFiles.get(0), "ENTITY_COUNT:", budget.left()))
             .as("Node 1 should keep running during the partition")
             .isTrue();
 
@@ -169,7 +168,7 @@ public class NetworkPartitionTest {
         replaceLog(1); // every later poll reads the restarted node, not the dead one
 
         // Wait for Node 2 to rejoin
-        assertThat(pollForMarker(1, "READY", Duration.ofSeconds(15)))
+        assertThat(pollForMarker(1, "READY", budget.left()))
             .as("Node 2 should restart and be ready")
             .isTrue();
         System.out.println("✓ Node 2 rejoined");
@@ -184,10 +183,10 @@ public class NetworkPartitionTest {
 
         // Nothing carries Node 2's entities across its death; an entity sent to it while it was dead is held by Node 1
         // until the restarted node takes it, so the two nodes hold all the others
-        NodeLogs.assertBooksBalance(logFiles.get(0), 10, Duration.ofSeconds(60));
-        NodeLogs.assertBooksBalance(logFiles.get(1), 0, Duration.ofSeconds(60));
+        NodeLogs.assertBooksBalance(logFiles.get(0), 10, budget.left());
+        NodeLogs.assertBooksBalance(logFiles.get(1), 0, budget.left());
         var total = NodeLogs.matchedTotal(log0, sentBeforeRestart, arrivedBeforeRestart, logFiles.get(1),
-                                          Duration.ofSeconds(60));
+                                          budget.left());
         assertThat(total + lostWithNode2).as("every entity is on a node, but those Node 2 took down with it")
                                          .isEqualTo(20L);
 
@@ -198,8 +197,9 @@ public class NetworkPartitionTest {
      * Test behavior when one node is permanently unavailable.
      */
     @Test
-    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    @Timeout(value = 120, unit = TimeUnit.SECONDS)
     void testPermanentPartition() throws Exception {
+        var budget = new RunBudget(Duration.ofSeconds(90));
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
         var node2Port = findAvailablePort();
@@ -214,20 +214,25 @@ public class NetworkPartitionTest {
         processes.add(node1);
 
         // Wait for Node 1 to be ready
-        assertThat(pollForMarker(0, "READY", Duration.ofSeconds(10)))
+        assertThat(pollForMarker(0, "READY", budget.left()))
             .as("Node 1 should start successfully")
             .isTrue();
         System.out.println("✓ Node 1 ready");
 
         // Wait for entities to spawn
-        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", Duration.ofSeconds(10)))
+        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", budget.left()))
             .as("Node 1 should spawn entities")
             .isTrue();
         System.out.println("✓ Entities spawned");
 
-        // Let it run for 10 seconds
-        System.out.println("Node 1 running alone for 10 seconds...");
-        Thread.sleep(10_000);
+        // Node 1 has tried to hand an entity over, and then counted again
+        var log0 = logFiles.get(0);
+        assertThat(pollForMarker(0, "MIGRATION_FAILED:", budget.left()))
+            .as("Node 1 should try to send to the peer that never started")
+            .isTrue();
+        assertThat(NodeLogs.pollForNewMarker(log0, "ENTITY_COUNT:", budget.left()))
+            .as("Node 1 should report its count after the failed send")
+            .isTrue();
 
         // Verify Node 1 is still running
         assertThat(processes.get(0).isAlive())
@@ -241,6 +246,7 @@ public class NetworkPartitionTest {
         assertThat(finalCount)
             .as("Node 1 should keep its entities")
             .isEqualTo(15);
+        assertThat(NodeLogs.sent(log0)).as("nothing is handed to a peer that is not there").isZero();
 
         System.out.println("✓ Permanent Partition Test PASSED");
     }

@@ -174,7 +174,7 @@ Dead reckoning extrapolates a position from the last authoritative update and ve
 
 Flow:
 
-1. `ACQUIRING_LOCK`: `tryLock` on a per-entity lock. A held lock is retried up to `MigrationConfig.maxLockRetries()` times (10 by default), `lockRetryIntervalNs` apart (5 ms by default). Per-entity locks are held in a `ConcurrentHashMap` of `WeakReference<ReentrantLock>`.
+1. `ACQUIRING_LOCK`: one timed `tryLock` on a per-entity lock. It waits up to `MigrationConfig.maxLockRetries()` x `lockRetryIntervalNs()` (10 x 5 ms = 50 ms by default), and blocks the coordinator's controller event thread while it does, so later migrations wait behind it. Per-entity locks are held in a `ConcurrentHashMap` of `WeakReference<ReentrantLock>`.
 2. `PREPARE`: snapshot the whole entity record (position, content, velocity, type, sensing radius, added bucket), write the PREPARE record to the WAL, and remove the entity from the source. A failed removal fails the migration and resolves the PREPARE as ABORT. A removal that throws is checked with `EntityStoreOperations.holding`: HELD resolves as ABORT, NOT_HELD restores the entity, and UNKNOWN (including a store that returns no snapshot) records the transaction ORPHANED and re-adds nothing.
 3. `COMMIT`: add the snapshot to the destination. A refused add moves the migration to `ABORT`. An add that throws is checked the same way: HELD completes the migration, NOT_HELD aborts, UNKNOWN records ORPHANED (`ADD_OUTCOME_UNKNOWN`) and restores nothing. Once the add returns true the destination holds the entity and nothing after it may abort; the COMMIT record is written, retried once, and queued if the WAL still refuses it.
 4. `ABORT`: add the snapshot back to the source and write ABORT. If the restore fails, the entity is recorded as orphaned (ORPHANED in the WAL) and the rollback failure is counted in `MigrationMetrics`. An `Error` in any phase still releases the lock and completes the future (`INTERNAL_ERROR`, or success if the destination had already acknowledged the add).
@@ -187,7 +187,7 @@ Ordering: PREPARE removes the entity from the source before COMMIT adds it to th
 
 | Result reason | Cause in `CrossProcessMigration` |
 |---------------|-----------------------------------|
-| `ALREADY_MIGRATING` | The entity's lock was still held after `maxLockRetries` attempts, so another migration of the same entity is running. |
+| `ALREADY_MIGRATING` | The entity's lock was still held after the timed wait (`maxLockRetries` x `lockRetryIntervalNs`), so another migration of the same entity is running or a caller holds the entity. |
 | `ALREADY_APPLIED` | The idempotency store reported a duplicate token when the call was checked. |
 | `UNREACHABLE` | The destination reference is null (`DESTINATION_NULL`), or it implements `EntityStoreOperations` and reports `isReachable() == false` (`DESTINATION_UNREACHABLE`). |
 | `WAL_PREPARE_FAILED` | The WAL could not record PREPARE. This is checked before the removal, so the entity was not removed and nothing needs rollback. |

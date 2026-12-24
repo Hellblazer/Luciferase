@@ -30,10 +30,12 @@ import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -46,8 +48,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * to GrpcBalanceExchangeTest.
  *
  * <p>The per-method {@code @Timeout} is a hang guard, not a speed bound (Luciferase-8znoq.56): 60 s. At 5 s it failed
- * on a CI runner that stalled the whole JVM for 5-6 s inside a method that only logs and returns. The same 60 s applies
- * to {@code testIdentifyRefinementNeeds_AsyncTimeout}, which waits out the production 5 s request timeout.
+ * on a CI runner that stalled the whole JVM for 5-6 s inside a method that only logs and returns. No test waits out a
+ * request timeout: {@code testIdentifyRefinementNeeds_AsyncTimeout} reads the wait the phase asks for and ends it at
+ * once.
  *
  * @author hal.hildebrand
  */
@@ -483,6 +486,7 @@ public class CrossPartitionBalancePhaseTest {
         assertThrows(java.util.concurrent.TimeoutException.class, () ->
             phase.identifyRefinementNeeds(1, 2, balanceChecker, mockCoordinator),
             "Should throw TimeoutException when coordinator times out");
+        assertEquals(Duration.ofSeconds(5), mockCoordinator.waitAskedFor(), "how long the phase waits for a response");
     }
 
     // TEST 6: Coordinator exception - should propagate
@@ -701,6 +705,7 @@ public class CrossPartitionBalancePhaseTest {
         private final List<RefinementRequest<K>> capturedRequests =
             Collections.synchronizedList(new ArrayList<>());
         private boolean shouldTimeout = false;
+        private Duration waitAskedFor;
         private boolean shouldThrowException = false;
 
         @Override
@@ -716,8 +721,14 @@ public class CrossPartitionBalancePhaseTest {
             var futures = new ArrayList<CompletableFuture<RefinementResponse<K, I, C>>>();
             for (var request : requests) {
                 if (shouldTimeout) {
-                    var future = new CompletableFuture<RefinementResponse<K, I, C>>();
-                    // Don't complete the future - let it timeout
+                    // Times out at once, noting how long the caller was prepared to wait
+                    var future = new CompletableFuture<RefinementResponse<K, I, C>>() {
+                        @Override
+                        public RefinementResponse<K, I, C> get(long timeout, TimeUnit unit) throws TimeoutException {
+                            waitAskedFor = Duration.of(timeout, unit.toChronoUnit());
+                            throw new TimeoutException("no response");
+                        }
+                    };
                     futures.add(future);
                 } else {
                     var response = new RefinementResponse<K, I, C>(
@@ -737,6 +748,8 @@ public class CrossPartitionBalancePhaseTest {
         }
 
         public void setShouldTimeout(boolean shouldTimeout) { this.shouldTimeout = shouldTimeout; }
+
+        Duration waitAskedFor() { return waitAskedFor; }
 
         public void setShouldThrowException(boolean shouldThrowException) {
             this.shouldThrowException = shouldThrowException;
