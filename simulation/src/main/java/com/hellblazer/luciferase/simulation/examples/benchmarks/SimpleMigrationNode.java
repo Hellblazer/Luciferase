@@ -159,7 +159,7 @@ public class SimpleMigrationNode {
                     );
                     departures.depart(entityId, position, send.apply(departureEvent));
                 } else {
-                    bubble.updateEntityPosition(entityId, newPosition);
+                    bubble.updateEntityPosition(entityId, newPosition, velocity);
                 }
             }
             return departed + departures.settle();

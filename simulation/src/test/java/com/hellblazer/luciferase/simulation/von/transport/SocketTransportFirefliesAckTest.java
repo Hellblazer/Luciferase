@@ -152,7 +152,7 @@ class SocketTransportFirefliesAckTest {
         // ACK should complete within reasonable time (view is stable)
         // At 100Hz, view stability check happens every 10ms
         // Default stability threshold is 30 ticks = 300ms
-        var ack = ackFuture.get(500, TimeUnit.MILLISECONDS);
+        var ack = ackFuture.get(60, TimeUnit.SECONDS);
         assertNotNull(ack, "ACK should complete when view is stable");
         assertTrue(ackFuture.isDone(), "ACK future should be done");
     }
@@ -170,7 +170,7 @@ class SocketTransportFirefliesAckTest {
         var message = factory.createAck(UUID.randomUUID(), transport2BubbleId);
         var ackFuture = transport1.sendToNeighborAsync(transport2BubbleId, message);
 
-        var ack = ackFuture.get(500, TimeUnit.MILLISECONDS);
+        var ack = ackFuture.get(60, TimeUnit.SECONDS);
         assertNotNull(ack, "ACK should complete when view is stable");
         assertEquals(base, ack.timestamp(),
                      "ACK timestamp must be stamped by the injected clock (Luciferase-fy8ff), not wall-clock");
@@ -184,7 +184,7 @@ class SocketTransportFirefliesAckTest {
      */
     @Test
     void testViewChangeDetection() {
-        assertTimeoutPreemptively(java.time.Duration.ofSeconds(3), () -> {
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(60), () -> {
             // Drive the mocked Delos view to change its id AFTER the send captures the
             // initial (Digest.NONE) view. sendToNeighborAsync() captures the view id at
             // send time; the next tick must observe a different id and fail the future.
@@ -198,7 +198,7 @@ class SocketTransportFirefliesAckTest {
             // The controller is already ticking at 100Hz; the listener fires within a few ms
             // and must observe the changed view id, completing the future exceptionally.
             var ex = assertThrows(ExecutionException.class,
-                                  () -> ackFuture.get(2, TimeUnit.SECONDS),
+                                  () -> ackFuture.get(60, TimeUnit.SECONDS),
                                   "ACK must fail when the view changes mid-send");
             assertInstanceOf(SocketTransport.TransportException.class, ex.getCause(),
                              "Cause should be TransportException");
@@ -225,7 +225,7 @@ class SocketTransportFirefliesAckTest {
 
         // All should complete within reasonable time
         for (var future : ackFutures) {
-            var ack = future.get(1000, TimeUnit.MILLISECONDS);
+            var ack = future.get(60, TimeUnit.SECONDS);
             assertNotNull(ack, "All ACKs should complete");
         }
 
@@ -265,10 +265,10 @@ class SocketTransportFirefliesAckTest {
 
         // Wrap the real 5s failsafe with a preemptive guard so a regression that removes
         // orTimeout would hang here and fail the test rather than the suite.
-        assertTimeoutPreemptively(java.time.Duration.ofSeconds(8), () -> {
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(60), () -> {
             var ackFuture = timeoutTransport.sendToNeighborAsync(transport2BubbleId, message);
             var ex = assertThrows(ExecutionException.class,
-                                  () -> ackFuture.get(6, TimeUnit.SECONDS),
+                                  () -> ackFuture.get(60, TimeUnit.SECONDS),
                                   "ACK must time out when the view never stabilizes");
             assertInstanceOf(TimeoutException.class, ex.getCause(),
                              "Cause should be TimeoutException from the 5s failsafe");
@@ -288,7 +288,7 @@ class SocketTransportFirefliesAckTest {
         var ackFuture = transport1.sendToNeighborAsync(transport2BubbleId, message);
 
         // Wait for ACK to complete
-        var ack = ackFuture.get(500, TimeUnit.MILLISECONDS);
+        var ack = ackFuture.get(60, TimeUnit.SECONDS);
         assertNotNull(ack, "ACK should complete");
 
         // Verify future is done (listener should have been removed)

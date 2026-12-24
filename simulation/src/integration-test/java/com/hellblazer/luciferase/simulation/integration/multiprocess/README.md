@@ -43,6 +43,7 @@ The `CI` variable must be unset or not `true`, or the classes are skipped.
 - It creates a `GrpcBubbleNetworkChannel`.
 - It runs a single-thread scheduled executor every 10 ms (100 Hz) to tick the simulation and increment a Lamport clock (`AtomicLong`).
 - It prints log markers on stdout.
+- An entity it sends to the peer stays in its count until the peer says it took it, and is sent again if the send fails (`examples/benchmarks/Departures`), so a dead peer costs no entity.
 
 ```
 Test Process (JUnit)
@@ -63,7 +64,9 @@ The tests poll node logs for these markers (strings printed by `MigrationTestNod
 - `READY`: node initialized
 - `ENTITIES_SPAWNED`: initial entities created
 - `ENTITY_ARRIVED`: an entity migrated from the peer
-- `ENTITY_COUNT: N`: current entity count, used for conservation checks
+- `ENTITY_MIGRATED: <id>`: the peer took an entity this node sent, which it now drops
+- `MIGRATION_FAILED: <id>`: a send of an entity failed; printed once per entity, which the node keeps and sends again
+- `ENTITY_COUNT: N`: current entity count, printed every 100 ticks and after each arrival, used for conservation checks. Counts of two nodes are compared on a matched cut (`NodeLogs.matchedTotal`)
 - `LAMPORT_CLOCK: N`: printed every 100 ticks, used for causality checks
 
 ### Ports

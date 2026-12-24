@@ -6,6 +6,7 @@
 
 package com.hellblazer.luciferase.simulation.von.transport;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -38,7 +39,7 @@ class SocketClientTest {
      * connect attempt immediately rather than letting it hang, which is the fast-fail path we care
      * about. A timeout-based hang would take {@value SocketClient#DEFAULT_CONNECT_TIMEOUT_MS} ms
      * and a SocketTimeoutException; an immediate RESET throws ConnectException. Either is an
-     * IOException — the test just requires it arrives within 4 seconds (well under the 5 s default).
+     * IOException, and the test requires one.
      */
     @Test
     void connectToRefusedPortFailsFast() throws Exception {
@@ -51,7 +52,7 @@ class SocketClientTest {
         var addr = ProcessAddress.localhost("test-refused", refusedPort);
         var client = new SocketClient(addr, msg -> {}, SocketClient.DEFAULT_CONNECT_TIMEOUT_MS);
 
-        assertTimeoutPreemptively(java.time.Duration.ofSeconds(4), () -> {
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(60), () -> {
             assertThrows(IOException.class, client::connect,
                 "connect() to a refused port must throw IOException");
         });
@@ -65,8 +66,8 @@ class SocketClientTest {
      * pass regardless: the connect would succeed (also fast). The important property is that it
      * does NOT hang for minutes.
      * <p>
-     * Skipped on systems where 192.0.2.1 is erroneously routable and connects immediately (almost
-     * never true, but the assertTimeoutPreemptively 4-second bound catches that anyway).
+     * That the failure comes after the configured 200 ms and not after a longer timeout is
+     * {@link #connectHonoursTheShortTimeout()}.
      */
     @Test
     void connectWithShortTimeoutThrowsSocketTimeoutException() {
@@ -75,16 +76,31 @@ class SocketClientTest {
         var addr = ProcessAddress.localhost("192.0.2.1", 9999);
         var client = new SocketClient(addr, msg -> {}, 200); // 200 ms timeout
 
-        // Must complete (with any IOException) within 3 s — not hang for minutes.
-        assertTimeoutPreemptively(java.time.Duration.ofSeconds(3), () -> {
+        // Must complete (with any IOException) — not hang for minutes.
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(60), () -> {
             var ex = assertThrows(IOException.class, client::connect,
                 "connect() to unroutable address must throw IOException within timeout");
             // SocketTimeoutException is the expected class for a timeout; ConnectException
-            // is acceptable if the OS rejects fast. Either is fine — the key property is
-            // IOException within the bounded window above.
+            // is acceptable if the OS rejects fast.
             assertTrue(ex instanceof SocketTimeoutException || ex.getMessage() != null,
                 "expected SocketTimeoutException or connection error: " + ex);
         });
+    }
+
+    /**
+     * Wall-clock half of {@link #connectWithShortTimeoutThrowsSocketTimeoutException()}: 3 s separates the 200 ms
+     * asked for from the {@value SocketClient#DEFAULT_CONNECT_TIMEOUT_MS} ms default.
+     */
+    @Test
+    @Tag("performance")
+    void connectHonoursTheShortTimeout() {
+        var client = new SocketClient(ProcessAddress.localhost("192.0.2.1", 9999), msg -> {}, 200);
+
+        var start = System.nanoTime();
+        assertThrows(IOException.class, client::connect);
+        var elapsedMs = (System.nanoTime() - start) / 1_000_000;
+
+        assertTrue(elapsedMs < 3000, "connect() took " + elapsedMs + "ms with a 200ms timeout");
     }
 
     // -----------------------------------------------------------------------

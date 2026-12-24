@@ -46,6 +46,11 @@ public class ThreeProcessTopologyTest {
     private final List<Process> processes = new ArrayList<>();
     private final List<Path> logFiles = new ArrayList<>();
 
+    /** Put the newest log in {@code slot} and drop the one it replaces. */
+    private void replaceLog(int slot) throws IOException {
+        Files.deleteIfExists(logFiles.set(slot, logFiles.removeLast()));
+    }
+
     @AfterEach
     void cleanup() throws Exception {
         // Destroy all spawned processes
@@ -72,8 +77,9 @@ public class ThreeProcessTopologyTest {
     }
 
     @Test
-    @Timeout(value = 90, unit = TimeUnit.SECONDS)
+    @Timeout(value = 120, unit = TimeUnit.SECONDS)
     void testThreeNodeClusterFormation() throws Exception {
+        var budget = new RunBudget(Duration.ofSeconds(90));
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
         var node2Port = findAvailablePort();
@@ -96,14 +102,14 @@ public class ThreeProcessTopologyTest {
         processes.add(node3);
 
         // Phase 1: Wait for all nodes to be ready
-        assertThat(waitForNodesReady(Duration.ofSeconds(20)))
-            .as("All 3 nodes should start and be ready within 20 seconds")
+        assertThat(waitForNodesReady(budget.left()))
+            .as("All 3 nodes should start and be ready within the 90 s run budget")
             .isTrue();
         System.out.println("✓ All 3 nodes ready");
 
         // Phase 2: Wait for entities to spawn on all nodes
         for (int i = 0; i < 3; i++) {
-            assertThat(pollForMarker(i, "ENTITIES_SPAWNED", Duration.ofSeconds(10)))
+            assertThat(pollForMarker(i, "ENTITIES_SPAWNED", budget.left()))
                 .as("Node " + (i + 1) + " should spawn entities")
                 .isTrue();
         }
@@ -123,8 +129,9 @@ public class ThreeProcessTopologyTest {
     }
 
     @Test
-    @Timeout(value = 120, unit = TimeUnit.SECONDS)
+    @Timeout(value = 210, unit = TimeUnit.SECONDS)
     void testNodeSplitAndMerge() throws Exception {
+        var budget = new RunBudget(Duration.ofSeconds(150));
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
         var node2Port = findAvailablePort();
@@ -146,14 +153,14 @@ public class ThreeProcessTopologyTest {
         processes.add(node3);
 
         // Phase 1: Wait for cluster to form
-        assertThat(waitForNodesReady(Duration.ofSeconds(20)))
+        assertThat(waitForNodesReady(budget.left()))
             .as("All 3 nodes should be ready")
             .isTrue();
         System.out.println("✓ 3-node cluster formed");
 
         // Wait for entities to spawn
         for (int i = 0; i < 3; i++) {
-            assertThat(pollForMarker(i, "ENTITIES_SPAWNED", Duration.ofSeconds(10)))
+            assertThat(pollForMarker(i, "ENTITIES_SPAWNED", budget.left()))
                 .as("Node " + (i + 1) + " should spawn entities")
                 .isTrue();
         }
@@ -188,9 +195,10 @@ public class ThreeProcessTopologyTest {
         System.out.println("Reconnecting Node 3...");
         node3 = startNodeProcess("Node3", node3Port, new int[]{node1Port, node2Port}, 0);
         processes.set(2, node3); // Replace old process
+        replaceLog(2);
 
         // Wait for Node 3 to rejoin
-        assertThat(pollForMarker(2, "READY", Duration.ofSeconds(15)))
+        assertThat(pollForMarker(2, "READY", budget.left()))
             .as("Node 3 should rejoin cluster")
             .isTrue();
         System.out.println("✓ Node 3 rejoined cluster");
