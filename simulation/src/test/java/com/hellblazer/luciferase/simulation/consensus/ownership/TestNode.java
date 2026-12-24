@@ -102,14 +102,37 @@ final class TestNode implements OwnershipLog.Subscriber {
         log.restart(0);
     }
 
-    /** The process starts again from a checkpoint taken at {@code height}. */
+    /**
+     * The node takes a checkpoint taken at {@code height} in place of the blocks it covers, after a restart or while it
+     * runs. No effects come with it, so the node brings its stores to what the maps hold, as
+     * {@link SubmitRule} asks of its caller.
+     */
     void restartFrom(byte[] checkpoint, long height) {
         alive = true;
         maps = OwnershipMaps.restore(checkpoint, height);
         outbox = outbox.restored(maps.applications());
         log.restart(height);
         maps.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
+        store.keySet().removeIf(id -> !keeps(id));
+        crossing.keySet().retainAll(store.keySet());
+        for (var id : store.keySet()) {
+            if (RunRule.identifierRepeats(id, created.contains(id), self, maps)) {
+                rejected.add(id);
+            }
+        }
+        built = false;
         build();
+    }
+
+    private boolean keeps(String entityId) {
+        var owner = maps.ownership().owned(entityId).map(OwnershipMap.Owned::owner);
+        if (owner.isPresent() && owner.get().equals(self)) {
+            return true;
+        }
+        return created.contains(entityId) && maps.ownership()
+                                                 .creator(entityId)
+                                                 .map(c -> !c.equals(self))
+                                                 .orElse(true);
     }
 
     /** A new process that begins with another node's checkpoint, taken at {@code height}. */
@@ -225,7 +248,8 @@ final class TestNode implements OwnershipLog.Subscriber {
         refusals = new SubmitRule.Refusals(refusals.fewerThanFour() + decision.refusals().fewerThanFour(),
                                            refusals.targetAbsent() + decision.refusals().targetAbsent(),
                                            refusals.targetPadding() + decision.refusals().targetPadding(),
-                                           refusals.atLimit() + decision.refusals().atLimit());
+                                           refusals.atLimit() + decision.refusals().atLimit(),
+                                           refusals.mayNotRun() + decision.refusals().mayNotRun());
         if (decision.newBatch() != null && decision.refusals().equals(SubmitRule.Refusals.NONE)
             && !offered.isEmpty()) {
             var taken = decision.newBatch().moves().stream().map(Move::entityId).toList();

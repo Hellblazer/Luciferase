@@ -29,7 +29,7 @@ public final class Outbox {
     private final List<Batch>                undecided;
     private final List<Move>                 heldMoves;
     private final List<Removal>              heldRemovals;
-    private final Map<String, List<Waiting>> waiting = new HashMap<>();
+    private final Map<String, List<Waiting>> waiting;
 
     /**
      * @param run          the node's run, a random value chosen when it started (and again when a run is closed)
@@ -50,6 +50,7 @@ public final class Outbox {
         this.undecided = List.copyOf(undecided);
         this.heldMoves = List.copyOf(heldMoves);
         this.heldRemovals = List.copyOf(heldRemovals);
+        this.waiting = new HashMap<>();
         for (var batch : this.undecided) {
             batch.moves().forEach(m -> waits(m.entityId(), m.version(), batch.id()));
             batch.removals().forEach(r -> waits(r.entityId(), r.version(), batch.id()));
@@ -60,6 +61,17 @@ public final class Outbox {
 
     private void waits(String entityId, long version, BatchId batch) {
         waiting.computeIfAbsent(entityId, id -> new ArrayList<>(1)).add(new Waiting(version, batch));
+    }
+
+    /** The same batches and held items, their index shared, with another count of reports. */
+    private Outbox(Outbox from, long reports) {
+        this.run = from.run;
+        this.nextSequence = from.nextSequence;
+        this.reports = reports;
+        this.undecided = from.undecided;
+        this.heldMoves = from.heldMoves;
+        this.heldRemovals = from.heldRemovals;
+        this.waiting = from.waiting;
     }
 
     /** The outbox of a node that has just started with the random run {@code run}. */
@@ -87,8 +99,10 @@ public final class Outbox {
      * and an entity that has since been removed, and forgotten, would come back.
      */
     public Outbox report(BatchId id, ApplyResult.Status status) {
-        var rest = status == ApplyResult.Status.APPLIED ? undecided.stream().filter(b -> !b.id().equals(id)).toList()
-                                                        : undecided;
+        if (status != ApplyResult.Status.APPLIED || undecided.stream().noneMatch(b -> b.id().equals(id))) {
+            return new Outbox(this, reports + 1);
+        }
+        var rest = undecided.stream().filter(b -> !b.id().equals(id)).toList();
         return new Outbox(run, nextSequence, reports + 1, rest, heldMoves, heldRemovals);
     }
 
@@ -96,10 +110,11 @@ public final class Outbox {
      * This outbox after the node's maps were replaced by a checkpoint's. {@code applications} is what
      * {@link OwnershipMaps#applications} answers for the restored maps, before any batch is applied to them; the reports
      * from here on are counted from it. A checkpoint does not say which batches of a closed run took effect; what they
-     * did is in the node's stores, which {@link SubmitRule} asks before it proposes anything again.
+     * did is in the node's stores, which the node brings to what the restored maps hold ({@link SubmitRule}) and which
+     * {@link SubmitRule} asks before it proposes anything again.
      */
     public Outbox restored(long applications) {
-        return new Outbox(run, nextSequence, applications, undecided, heldMoves, heldRemovals);
+        return new Outbox(this, applications);
     }
 
     public long run() {

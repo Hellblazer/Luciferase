@@ -487,6 +487,7 @@ class OwnershipExhaustiveScheduleTest {
         var schedules = searchClosing(List.of(), "");
         System.out.println("CLOSING states=" + memo.size() + " schedules=" + schedules + " ends=" + ends + " stopped="
                            + stoppedStates + " " + stoppedWith);
+        assertTrue(ends > 0, "no schedule reached its end, where A runs again and what it was asked is done");
         assertEquals(Set.of("move-applied", "move-waiting", "removal move-applied", "removal move-waiting",
                             "crossing move-applied", "crossing move-waiting", "removal crossing move-applied",
                             "removal crossing move-waiting"), stoppedWith,

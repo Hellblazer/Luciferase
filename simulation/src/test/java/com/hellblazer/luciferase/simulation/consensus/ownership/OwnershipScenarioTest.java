@@ -905,6 +905,7 @@ class OwnershipScenarioTest {
         world.b().tick();
         world.b().remove(E);
         openTheNewRun(world, world.b());
+        assertEquals(1, world.b().refusals.mayNotRun());
         assertEquals(List.of(world.b()), world.runners(E));
         assertNull(world.b().tick().newBatch());
         assertEquals(List.of(world.b()), world.runners(E));
@@ -1309,11 +1310,45 @@ class OwnershipScenarioTest {
 
         // A takes B's maps in place of the three blocks, and drops from its store what they took away.
         world.a().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
-        world.a().store.remove(E);
-        world.a().crossing.clear();
         world.settle();
         assertNull(owner(world.a(), E), "it came back");
         assertTrue(world.runners(E).isEmpty());
+    }
+
+    /**
+     * Once a removed entity is forgotten the maps do not tell it from one of its creator's that never moved. A creator
+     * that takes a checkpoint in place of the removal still finds the tombstone there, whatever it has put into the log
+     * meanwhile: rule 5 waits for a batch it filled after applying the removal.
+     */
+    @Test
+    void aLaggingCreatorStillFindsTheTombstoneInACheckpointHoweverManyBatchesItHasSent() {
+        var world = World.open();
+        world.a().create(E, cell(1));
+        world.a().cross(E, BUBBLE_B);
+        world.a().tick();
+        world.decide(world.only(A));
+        world.catchUp(world.b());
+        world.b().remove(E);
+        decideNewBatch(world, world.b());
+        world.catchUp(world.b());
+        for (var other : List.of("f", "g", "h")) {
+            world.a().create(other, cell(3));
+            world.a().cross(other, BUBBLE_B);
+            decideNewBatch(world, world.a());
+            world.catchUp(world.b());
+            assertTrue(world.b().maps.ownership().tombstone(E).isPresent(), () -> "forgotten after " + other);
+        }
+
+        world.a().restartFrom(world.b().maps.checkpoint(), world.b().log.height());
+        assertTrue(world.a().maps.ownership().tombstone(E).isPresent());
+        world.settle();
+        // The batch that releases it is one filled after the checkpoint, when A holds the entity no more.
+        assertTrue(world.a().maps.ownership().creator(E).isEmpty(), "the tombstone is still there");
+        assertFalse(world.a().store.containsKey(E));
+        for (int i = 0; i < 3; i++) {
+            world.settle();
+            assertTrue(world.runners(E).isEmpty(), "it came back");
+        }
     }
 
     @Test

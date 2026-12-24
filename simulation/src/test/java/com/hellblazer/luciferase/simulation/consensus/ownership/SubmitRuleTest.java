@@ -399,32 +399,84 @@ class SubmitRuleTest {
         world.a().tick();
     }
 
-    /**
-     * A caller that lets a block be applied, and reports it, while it decides: the decision's outbox replaces the one
-     * that had the report, and the next decision finds it missing.
-     */
     @Test
-    void aReportThatADecisionOverwritesIsCaughtByTheNext() {
+    void aDecisionThatABlockOverlapsIsRefused() {
         var world = World.open();
         world.a().create("e", cell(1));
         world.a().cross("e", BUBBLE_B);
+        var opening = new Batch(Batch.FORMAT, new BatchId(P, 909, 0), true, List.of(), null, 0, List.of(), List.of(),
+                                0);
+        var refused = assertThrows(IllegalStateException.class, () -> decideOnTheLiveMaps(world, () -> {
+            var status = world.a().maps.apply(opening, world.log.height() + 1).status();
+            world.a().outbox = world.a().outbox.report(opening.id(), status);
+        }));
+        assertTrue(refused.getMessage().contains("while the node was deciding"), refused::getMessage);
+    }
+
+    /** The second batch of a block leaves the maps' height as the first left it. */
+    @Test
+    void aSecondBatchOfABlockAppliedDuringADecisionIsRefused() {
+        var world = World.open();
+        world.a().create("x", cell(1));
+        world.a().cross("x", BUBBLE_B);
         world.a().tick();
-        var batch = world.a().outbox.undecided().getFirst().id();
-        var decided = world.a().maps.copy();
-        var view = world.a().view;
-        var inputs = new SubmitRule.Inputs(
-        new RunRule.NodeView(true, A, decided, world.a().outbox, Set.of()), Set.of("e"), Map.of("e", cell(1)), false,
-        List.of(), 1, null, 1, List.of(), List.of(), List.of(), List.of(), List.of(), Set.of(), view, view, 16,
-        1 << 20);
-        world.decide(world.only(A));
-        var height = world.log.height();
-        var result = world.a().maps.apply(world.log.block(height), height);
-        world.a().outbox = SubmitRule.decide(inputs).outbox();
-        assertEquals(1, world.a().outbox.undecided().size());
-        var refused = assertThrows(IllegalStateException.class, () -> world.a().tick());
-        assertTrue(refused.getMessage().contains("reported"), refused::getMessage);
-        assertEquals(ApplyResult.Status.APPLIED, result.status());
-        assertEquals(batch, world.a().outbox.undecided().getFirst().id());
+        world.b().create("f", cell(2));
+        world.b().cross("f", BUBBLE_A);
+        world.b().tick();
+        var mine = world.only(A);
+        var theirs = world.only(B);
+        var height = world.log.decideTogether(List.of(theirs, mine));
+        var first = world.a().maps.apply(theirs.batch, height).status();
+        world.a().outbox = world.a().outbox.report(theirs.batch.id(), first);
+        var refused = assertThrows(IllegalStateException.class, () -> decideOnTheLiveMaps(world, () -> {
+            var status = world.a().maps.apply(mine.batch, height).status();
+            world.a().outbox = world.a().outbox.report(mine.batch.id(), status);
+        }));
+        assertTrue(refused.getMessage().contains("while the node was deciding"), refused::getMessage);
+    }
+
+    /**
+     * A decides on its live maps, not on a copy, and {@code during} runs once while it does: as it asks the view how
+     * many members there are, for the move of "e".
+     */
+    private static SubmitRule.Decision decideOnTheLiveMaps(World world, Runnable during) {
+        var a = world.a();
+        var view = new TreeSet<Digest>(OwnershipMap.NODE_ORDER) {
+            private boolean ran;
+
+            @Override
+            public int size() {
+                if (!ran) {
+                    ran = true;
+                    during.run();
+                }
+                return super.size();
+            }
+        };
+        view.addAll(a.view);
+        return SubmitRule.decide(new SubmitRule.Inputs(
+        new RunRule.NodeView(true, A, a.maps, a.outbox, Set.of()), Set.of("e"), Map.of("e", cell(1)), false, List.of(),
+        1, null, 1, List.of(new SubmitRule.Crossing("e", BUBBLE_B, TestNode.state(1))), List.of(), List.of(), List.of(),
+        List.of(), Set.of(), view, view, 16, 1 << 20));
+    }
+
+    @Test
+    void aRefusedRemovalIsCountedOnAnOpenNodeAndOnTheOneThatStops() {
+        for (boolean stopped : new boolean[] { false, true }) {
+            var world = World.open();
+            world.moveToB("e");
+            // Frozen by a move that the log has not decided.
+            world.b().cross("e", BUBBLE_A);
+            world.b().tick();
+            if (stopped) {
+                world.closeRun(B);
+                world.catchUp(world.b());
+            }
+            world.b().remove("e");
+            var decision = world.b().tick();
+            assertEquals(1, decision.refusals().mayNotRun(), () -> "stopped: " + stopped);
+            assertTrue(decision.outbox().heldRemovals().isEmpty());
+        }
     }
 
     @Test
