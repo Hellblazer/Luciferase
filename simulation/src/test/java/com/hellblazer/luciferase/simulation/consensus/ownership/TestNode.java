@@ -60,6 +60,14 @@ final class TestNode implements OwnershipLog.Subscriber {
     int                            cuts;
     /** {@link SubmitRule.Refusals#overtaken}, over all the node's incarnations. */
     int                            overtaken;
+    /**
+     * Of those, the moves and removals whose identifier had been made again by the time the node gave them up: held
+     * ones at a report or a restore, marked ones when their closed run's batch is retired. Zero where no identifier is
+     * used twice.
+     */
+    int                            givenUpForALaterLife;
+    /** For each removal the outbox took up, the mark of the entity it was taken up for. */
+    private final Map<String, Double> takenRemovals = new HashMap<>();
     /** Moves proposed for entities that were frozen for placement. */
     int                            placementProposals;
     /** The identifier this node takes if it has to open another run; drawn once, so that ticks draw nothing. */
@@ -90,6 +98,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         crossing.clear();
         removing.clear();
         removingLife.clear();
+        takenRemovals.clear();
         reassignment = null;
         built = false;
         refusals = SubmitRule.Refusals.NONE;
@@ -116,7 +125,9 @@ final class TestNode implements OwnershipLog.Subscriber {
         alive = true;
         var before = maps;
         maps = OwnershipMaps.restore(checkpoint, height);
+        var held = outbox;
         outbox = outbox.restored(before, maps);
+        countGivenUpHeld(held, outbox);
         log.restart(height);
         maps.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
         // One given to this node by an entry that is not the one it last applied has been away, or is another entity
@@ -271,7 +282,14 @@ final class TestNode implements OwnershipLog.Subscriber {
                     .filter(id -> !outbox.freezes(id, maps.ownership().version(id), maps))
                     .forEach(askedRemovals::remove);
         }
+        var previous = outbox;
         outbox = decision.outbox();
+        for (var id : removing) {
+            if (removingLife.containsKey(id) && removalIds(outbox).contains(id) && !removalIds(previous).contains(id)) {
+                takenRemovals.put(id, removingLife.get(id));
+            }
+        }
+        countGivenUpWithAClosedRun(previous, outbox);
         if (outbox.run() == nextRun) {
             nextRun = world.freshRun();
         }
@@ -314,6 +332,50 @@ final class TestNode implements OwnershipLog.Subscriber {
         return decision;
     }
 
+    /** The identifiers that the outbox has a removal for, in a batch or held. */
+    private static Set<String> removalIds(Outbox outbox) {
+        var ids = new HashSet<String>();
+        outbox.undecided().forEach(b -> b.removals().forEach(r -> ids.add(r.entityId())));
+        outbox.heldRemovals().forEach(r -> ids.add(r.entityId()));
+        return ids;
+    }
+
+    private void countGivenUpHeld(Outbox before, Outbox after) {
+        before.heldMoves().stream().filter(m -> !after.heldMoves().contains(m)).forEach(this::countLaterLife);
+        before.heldRemovals().stream().filter(r -> !after.heldRemovals().contains(r)).forEach(this::countLaterLife);
+    }
+
+    private void countGivenUpWithAClosedRun(Outbox before, Outbox after) {
+        for (var batch : before.undecided()) {
+            if (batch.id().run() == after.run() || after.undecided().contains(batch)) {
+                continue;
+            }
+            batch.moves()
+                 .stream()
+                 .filter(m -> before.isOvertaken(batch.id(), m.entityId()) && m.source().equals(self)
+                              && !m.target().equals(self))
+                 .forEach(this::countLaterLife);
+            batch.removals()
+                 .stream()
+                 .filter(r -> before.isOvertaken(batch.id(), r.entityId()))
+                 .forEach(this::countLaterLife);
+        }
+    }
+
+    /** A move names the life it was taken up for in its state. */
+    private void countLaterLife(Move move) {
+        if (world.madeAgainSince(move.entityId(), World.mark(move.state()))) {
+            givenUpForALaterLife++;
+        }
+    }
+
+    private void countLaterLife(Removal removal) {
+        var mark = takenRemovals.get(removal.entityId());
+        if (mark != null && world.madeAgainSince(removal.entityId(), mark)) {
+            givenUpForALaterLife++;
+        }
+    }
+
     /** A node that has applied its first batch builds the entities the ownership map gives it, from their snapshots. */
     private void build() {
         if (built || !outbox.isOpen(self, maps)) {
@@ -337,7 +399,9 @@ final class TestNode implements OwnershipLog.Subscriber {
             appliedIds.add(batch.id());
         }
         if (!unreported.contains(batch.id())) {
+            var held = outbox;
             outbox = outbox.report(batch.id(), result);
+            countGivenUpHeld(held, outbox);
         }
         var written = new ArrayList<String>();
         for (var moved : result.moved()) {

@@ -1587,6 +1587,11 @@ class OwnershipScenarioTest {
      * bubbles go to A, and C makes E again, with the same state, and moves it to A: the two lives leave the same entry.
      */
     private static void endTheLifeAndBringTheNextBack(World world) {
+        endTheLifeAndBringTheNextBack(world, TestNode.state(E.hashCode() & 0xff));
+    }
+
+    /** The same, with the second life made with {@code state}. */
+    private static void endTheLifeAndBringTheNextBack(World world, EntityState state) {
         world.settle(world.a());
         reassignWithoutA(world, world.b(), A, B);
         assertEquals(B, owner(world.b(), E));
@@ -1594,7 +1599,7 @@ class OwnershipScenarioTest {
         world.settle(world.a());
         assertTrue(world.b().maps.ownership().creator(E).isEmpty(), "the tombstone is still there");
         reassignWithoutA(world, world.c(), B, A);
-        world.c().create(E, cell(3));
+        world.c().create(E, cell(3), state);
         world.c().cross(E, BUBBLE_A);
         world.settle(world.a());
         assertEquals(A, owner(world.b(), E));
@@ -1654,15 +1659,56 @@ class OwnershipScenarioTest {
         assertTheNextLifeStandsOnA(world, first.state());
     }
 
-    /** The batch with A's move is still in flight, and its target leaves A's view. */
+    /** The move is taken out of a closed run's batch and held at the limit of the new run. */
     @Test
-    void noWithdrawalIsMadeForAMoveOfAnEarlierLife() {
+    void aMoveHeldAtTheLimitDoesNotMoveALaterLifeThatComesBackToTheNode() {
         var world = cMadeItAndARunsIt();
+        var first = world.a().maps.ownership().owned(E).orElseThrow();
+        world.a().maxUndecided = 1;
+        world.a().cross(E, BUBBLE_C);
+        world.a().tick();
+        world.log.lose(world.only(A));
+        world.closeRun(A);
+        world.catchUp(world.a());
+        world.catchUp(world.b());
+        world.catchUp(world.c());
+        world.a().crossing.clear();
+        world.a().tick();                                   // opens the new run; its batch 0 is undecided
+        var opening = world.only(A);
+        world.queued.add(opening);
+        world.decide(opening);
+        world.queued.remove(opening);
+        world.catchUp(world.a());
+        world.a().create("x", cell(1));
+        world.a().cross("x", BUBBLE_B);
+        world.a().maxUndecided = 0;                         // at the limit: the move is taken out and held
+        assertNull(world.a().tick().newBatch());
+        assertEquals(List.of(E), world.a().outbox.heldMoves().stream().map(Move::entityId).toList());
+        world.a().crossing.clear();
+        endTheLifeAndBringTheNextBack(world);
+        assertEquals(first, world.b().maps.ownership().owned(E).orElseThrow(), "the entry does not tell the lives");
+
+        world.a().maxUndecided = 16;
+        world.catchUp(world.a());
+        world.settle();
+        assertTheNextLifeStandsOnA(world, first.state());
+    }
+
+    /**
+     * A stated limit, not wanted behaviour (RDR-025 leaves it open; {@link SubmitRule}). The batch with A's move is
+     * still in flight when the identifier's next entity reaches A at the version it names, and the move's target has
+     * left A's view. A makes no withdrawal for the later entity, so the batch, once decided, takes that entity to the
+     * departed node with the earlier one's snapshot.
+     */
+    @Test
+    void limitAnEarlierLifesMoveInFlightTakesTheNextLifeToItsDepartedTargetUnwithdrawn() {
+        var world = cMadeItAndARunsIt();
+        var first = world.a().maps.ownership().owned(E).orElseThrow();
         world.a().cross(E, BUBBLE_C);
         world.a().tick();
         var move = world.only(A);
         world.queued.add(move);
-        endTheLifeAndBringTheNextBack(world);
+        endTheLifeAndBringTheNextBack(world, TestNode.state(99));
 
         world.catchUp(world.a());
         world.a().view.remove(C);
@@ -1670,6 +1716,56 @@ class OwnershipScenarioTest {
         var decision = world.a().tick();
         assertEquals(List.of(), decision.submit(), "a withdrawal of the first life's move");
         assertEquals(0, decision.refusals().overtaken(), "its batch is still in flight: nothing is given up yet");
+
+        world.queued.remove(move);
+        world.decide(move);
+        world.settle();
+        var later = world.b().maps.ownership().owned(E).orElseThrow();
+        assertEquals(C, later.owner(), "the limit: the later entity goes to the departed target");
+        assertEquals(first.state(), later.state(), "the limit: with the earlier entity's snapshot, not its own");
+        assertEquals(List.of(world.c()), world.runners(E));
+        assertEquals(0, world.a().refusals.overtaken(), "a batch that is decided is not counted");
+        world.assertMapsEqual();
+    }
+
+    /**
+     * The same limit with no operator. A's move to B is still in a committee member's queue when B leaves A's view, and
+     * A's withdrawal is decided first. A removes the entity, C releases the tombstone, makes the identifier again and
+     * moves it to A, and the queued batch is decided: the later entity goes to B with the earlier one's snapshot, and no
+     * refusal is counted.
+     */
+    @Test
+    void limitAMoveOutlivedByItsWithdrawalTakesTheNextLifeToTheDepartedTarget() {
+        var world = cMadeItAndARunsIt();
+        var first = world.a().maps.ownership().owned(E).orElseThrow();
+        world.a().cross(E, BUBBLE_B);
+        world.a().tick();
+        var move = world.only(A);
+        world.queued.add(move);
+        world.a().view.remove(B);
+        world.a().view.add(World.digest("fifth"));
+        world.settle();
+        assertEquals(2, world.a().maps.ownership().version(E), "the withdrawal was not decided first");
+        assertEquals(List.of(world.a()), world.runners(E));
+        world.a().remove(E);
+        world.settle();
+        assertTrue(world.c().maps.ownership().creator(E).isEmpty(), "the tombstone is still there");
+        world.c().create(E, cell(3), TestNode.state(99));
+        world.c().cross(E, BUBBLE_A);
+        world.settle();
+        assertEquals(A, owner(world.a(), E));
+        assertEquals(1, world.a().maps.ownership().version(E));
+        assertEquals(List.of(), world.a().tick().submit(), "a withdrawal for the later entity");
+
+        world.queued.remove(move);
+        world.decide(move);
+        world.settle();
+        var later = world.b().maps.ownership().owned(E).orElseThrow();
+        assertEquals(B, later.owner(), "the limit: the later entity goes to the departed target");
+        assertEquals(first.state(), later.state(), "the limit: with the earlier entity's snapshot, not its own");
+        assertEquals(List.of(world.b()), world.runners(E));
+        assertEquals(SubmitRule.Refusals.NONE, world.a().refusals);
+        world.assertMapsEqual();
     }
 
     /**

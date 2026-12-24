@@ -87,6 +87,12 @@ final class World {
         lives.put(entityId, mark);
     }
 
+    /** Whether the identifier has been made again since the entity of this mark was. */
+    boolean madeAgainSince(String entityId, double mark) {
+        var latest = lives.get(entityId);
+        return latest != null && latest != mark;
+    }
+
     void asked(Digest node, String entityId, double mark) {
         asked.add(node + "|" + entityId + "|" + mark);
     }

@@ -24,8 +24,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * (Luciferase-ut59r): a late opening that closes a running node's run, a checkpoint restored into a running node, more
  * removals, and an identifier made again by its creator once the log has forgotten it. Now and then one host falls
  * behind: it gets no block until it wakes, by catching up or by a checkpoint. While it is behind, the removals go for
- * what it holds and an identifier made again is sent to it, and the others may go on until nothing is left to do. No move or removal of one life may take effect on
- * another.
+ * what it holds and an identifier made again is sent to it, and the others may go on until nothing is left to do. The
+ * search fails if a move or removal of one life takes effect on another in a schedule it reaches. It reassigns only
+ * stopped hosts and gives each life its own mark, and no seed reaches either case that {@link SubmitRule} leaves open.
  */
 @Timeout(60)
 class OwnershipRandomScheduleTest {
@@ -48,6 +49,7 @@ class OwnershipRandomScheduleTest {
     private boolean reusing;
     private long madeAgain;
     private long overtaken;
+    private long forALaterLife;
     private long closings;
     private long liveRestores;
     /** The host that gets no block, in the second search; or null. */
@@ -290,6 +292,7 @@ class OwnershipRandomScheduleTest {
             cuts += h.cuts;
             placementProposals += h.placementProposals;
             overtaken += h.overtaken;
+            forALaterLife += h.givenUpForALaterLife;
         });
         late += world.repeatedOrLate();
     }
@@ -456,9 +459,10 @@ class OwnershipRandomScheduleTest {
     @Test
     void anIdentifierMadeAgainNeverTakesOnWhatWasMeantForItsEarlierLife() {
         reusing = true;
-        var counts = runSeeds(200) + " madeAgain " + madeAgain + " overtaken " + overtaken + " closings " + closings
-                     + " liveRestores " + liveRestores;
+        var counts = runSeeds(200) + " madeAgain " + madeAgain + " overtaken " + overtaken + " forALaterLife "
+                     + forALaterLife + " closings " + closings + " liveRestores " + liveRestores;
         System.out.println("REUSE " + counts);
-        assertTrue(madeAgain > 30 && overtaken > 5 && closings > 0 && liveRestores > 0, counts);
+        // Not overtaken: a stale item of an identifier used once counts there too.
+        assertTrue(madeAgain > 30 && forALaterLife > 0 && closings > 0 && liveRestores > 0, counts);
     }
 }

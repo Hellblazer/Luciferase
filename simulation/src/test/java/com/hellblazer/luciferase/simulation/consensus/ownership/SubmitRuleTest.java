@@ -479,6 +479,25 @@ class SubmitRuleTest {
         }
     }
 
+    /**
+     * A held item whose entry has not changed, and that is not the node's to propose: here the entity is B's, and A
+     * holds neither. The reports and a restore give up only what has changed, so this is the decision's to give up.
+     */
+    @Test
+    void aHeldItemThatIsNotTheNodesIsGivenUpAndCounted() {
+        var world = World.open();
+        world.moveToB("e");
+        world.moveToB("f");
+        var a = world.a();
+        var move = new Move("e", 1, A, C, BUBBLE_C, TestNode.state(1), null);
+        a.outbox = new Outbox(a.outbox.run(), a.outbox.nextSequence(), a.outbox.reports(), a.outbox.undecided(),
+                              List.of(move), List.of(new Removal("f", 1)));
+        var decision = a.tick();
+        assertNull(decision.newBatch());
+        assertTrue(decision.outbox().heldMoves().isEmpty() && decision.outbox().heldRemovals().isEmpty());
+        assertEquals(2, decision.refusals().overtaken());
+    }
+
     /** A report queued before a restore and passed after it counts against the new maps, which did not apply it. */
     @Test
     void aReportPassedAfterTheRestoreItWasQueuedBeforeMakesDecisionsThrowUntilAnotherRestore() {

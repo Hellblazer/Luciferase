@@ -6,8 +6,10 @@ package com.hellblazer.luciferase.simulation.consensus.ownership;
 import com.hellblazer.delos.cryptography.Digest;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,8 +25,8 @@ import java.util.stream.Stream;
  * taken up for only for as long as the map's entry for the identifier stands. The outbox is told when an entry changes:
  * by the effects of each applied batch ({@link #report}) and, where a checkpoint delivers none, by the maps before and
  * after it ({@link #restored}). From then on the item is overtaken. One that is held is given up at once. One in an
- * undecided batch is marked: the batch is still submitted until it is decided, but the item is not taken out of it
- * again if its run closes, and no withdrawal is made for it. {@link SubmitRule} counts what is given up in
+ * undecided batch is marked: the batch is still submitted until it is decided, but the item is not taken out of it to
+ * be proposed again if its run closes, and no withdrawal is made for it. {@link SubmitRule} counts what is given up in
  * {@link SubmitRule.Refusals#overtaken}.
  * <p>
  * A class rather than a record, for the index of {@link #freezes}: a node asks it of every entity, every tick.
@@ -45,7 +47,7 @@ public final class Outbox {
     private final List<Batch>                undecided;
     private final List<Move>                 heldMoves;
     private final List<Removal>              heldRemovals;
-    private final List<Overtaken>            overtaken;
+    private final Set<Overtaken>             overtaken;
     private final int                        givenUp;
     private final Map<String, List<Waiting>> waiting;
 
@@ -62,18 +64,18 @@ public final class Outbox {
      */
     public Outbox(long run, long nextSequence, long reports, List<Batch> undecided, List<Move> heldMoves,
                   List<Removal> heldRemovals) {
-        this(run, nextSequence, reports, undecided, heldMoves, heldRemovals, List.of(), 0);
+        this(run, nextSequence, reports, undecided, heldMoves, heldRemovals, Set.of(), 0);
     }
 
     private Outbox(long run, long nextSequence, long reports, List<Batch> undecided, List<Move> heldMoves,
-                   List<Removal> heldRemovals, List<Overtaken> overtaken, int givenUp) {
+                   List<Removal> heldRemovals, Set<Overtaken> overtaken, int givenUp) {
         this.run = run;
         this.nextSequence = nextSequence;
         this.reports = reports;
         this.undecided = List.copyOf(undecided);
         this.heldMoves = List.copyOf(heldMoves);
         this.heldRemovals = List.copyOf(heldRemovals);
-        this.overtaken = List.copyOf(overtaken);
+        this.overtaken = Collections.unmodifiableSet(overtaken);
         this.givenUp = givenUp;
         this.waiting = new HashMap<>();
         for (var batch : this.undecided) {
@@ -181,9 +183,12 @@ public final class Outbox {
                           givenUp + dropped);
     }
 
-    /** The items of {@code batches} that are marked, and those of the entities {@code changed}, in batch order. */
-    private List<Overtaken> marks(List<Batch> batches, Set<String> changed) {
-        var marks = new ArrayList<Overtaken>();
+    /**
+     * The items of {@code batches} that are marked, and those of the entities {@code changed}. The set keeps the order
+     * of the batches, so that equal outboxes print alike.
+     */
+    private Set<Overtaken> marks(List<Batch> batches, Set<String> changed) {
+        var marks = new LinkedHashSet<Overtaken>();
         for (var batch : batches) {
             Stream.concat(batch.moves().stream().map(Move::entityId), batch.removals().stream().map(Removal::entityId))
                   .filter(id -> changed.contains(id) || isOvertaken(batch.id(), id))

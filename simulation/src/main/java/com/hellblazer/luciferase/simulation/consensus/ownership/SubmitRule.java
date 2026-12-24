@@ -7,6 +7,7 @@ import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 
 import java.util.*;
+import java.util.stream.Collectors;
 
 /**
  * What does the node submit now? (RDR-025, "Submitting until it is decided", "Per tick: batching and back-pressure",
@@ -34,13 +35,17 @@ import java.util.*;
  * dropped the identifier may be made again, and its version starts over. Two entities of one identifier that leave the
  * same entry cannot be told apart.
  * <p>
- * The version alone does not tell what the outbox holds either, so it gives up a move or removal once the map's entry
- * for the entity has changed since it was taken up: by the effects it is told of, and at a restore by the same
- * comparison of entries ({@link Outbox}). Where no restore is involved, that tells two entities of one identifier apart
- * however alike they are. It reaches only what the node has still to submit. A batch that is already submitted is applied
- * by identifier, version and owner: one still undecided after an operator has reassigned the entity, the identifier has
- * been used again and the later entity has come to the node, acts on that entity. Each of these takes an identifier used
- * twice, which a cluster's random identifiers make unexpected (RDR-025, "Entity identifiers").
+ * Nor does the version say which entity a held move or removal was taken up for, so it gives up a move or removal once
+ * the map's entry for the entity has changed since it was taken up: by the effects it is told of, and at a restore by
+ * the same comparison of entries ({@link Outbox}). Where no restore is involved, that tells two entities of one
+ * identifier apart however alike they are. It reaches only what the node has still to submit.
+ * <p>
+ * A batch already submitted is applied by identifier, version and owner, and is submitted again until decided. If it is
+ * still undecided when the identifier's next entity reaches this node at that version, it removes that entity, or moves
+ * it with the earlier one's snapshot. It can be left behind by an operator's reassignment or, for a move, by the node's
+ * own withdrawal winning. Where the move's target has left the view the node makes no withdrawal for the later entity,
+ * so the batch takes it to the departed node. Each of these takes an identifier used twice, which a cluster's random
+ * identifiers make unexpected (RDR-025, "Entity identifiers").
  * <p>
  * This has to be done before the next decision: a creator that had not applied a removal still finds the tombstone in
  * the checkpoint, because rule 5 waits for a batch of the creator filled after the removal. Once such a batch is applied
@@ -56,9 +61,23 @@ import java.util.*;
  * outbox, in order, and decides on the copy without the lock. The copy's count then matches, and its height, which a new
  * batch states as {@code seen}, is that of a block that is wholly in it.
  * <p>
- * A restore of a checkpoint goes into the same queue, in its place among the reports: a report queued before a restore
- * and passed after {@link Outbox#restored} is counted against the new maps, which count only what they apply themselves,
- * whether or not the checkpoint covers its batch, and {@link #decide} throws until another restore.
+ * Each queued report carries the batch's identifier and its effects. A restore of a checkpoint goes into the same
+ * queue, in its place among the reports, with the maps as they were before it and a copy of the restored maps taken
+ * before any later batch is applied to them: CHOAM's thread goes on applying into the restored ones. A report queued
+ * before a restore and passed after {@link Outbox#restored} is counted against the new maps, which count only what they
+ * apply themselves, whether or not the checkpoint covers its batch, and {@link #decide} throws until another restore.
+ * <p>
+ * {@link Outbox#restored} assumes that the checkpoint is newer than the node's maps. Delos v0.5.1 enforces that:
+ * {@code CheckpointManagerImpl.restoreFromCheckpoint} refuses a checkpoint that is no higher than the last one the node
+ * processed, and {@code BlockDispatcher} records each one it processes.
+ * <p>
+ * The removals passed to {@link #decide} are asked about entities the node holds after the blocks' effects were carried
+ * out; the rule takes identifiers only and cannot tell a request about an earlier entity of one.
+ * <p>
+ * Phase 3 must not assume that an identifier is never used twice, that a marked or given-up item can no longer act at
+ * the log, that only an operator's reassignment leaves a submitted batch to act on a later entity, that identifier,
+ * version and owner name one entity across a restore, that a report can be queued without its effects or a restore
+ * without both maps, or that an old removal request can be passed to a later tick.
  * <p>
  * Two things in Delos v0.5.1 bear on this. {@code BlockDispatcher} does not call {@code beginBlock} and
  * {@code endBlock} in pairs: the genesis block gets {@code endBlock} alone, and {@code processBlock} has no
@@ -102,7 +121,10 @@ public final class SubmitRule {
      * @param viewId               the current view, for logs; may be null
      * @param tick                 the current tick, for logs
      * @param crossings            the entities that are outside their cells now, on every tick while they are
-     * @param removals             this tick's removals. One of an entity that may not run is refused and not remembered
+     * @param removals             this tick's removals, asked about entities the node holds after the blocks' effects
+     *                             were carried out; the rule takes identifiers only and cannot tell a request about an
+     *                             earlier entity of one. One of an entity that may not run is refused and not
+     *                             remembered
      * @param frozenForPlacement   entities held that are placed elsewhere
      * @param reassignmentEntries  the placement changes of a reassignment this node was told to make
      * @param reassignmentMoves    and its moves
@@ -134,13 +156,17 @@ public final class SubmitRule {
     }
 
     /**
-     * Moves and removals that were not proposed, counted by why.
+     * Moves and removals counted by why they were not proposed, or are not proposed again; an overtaken one may already
+     * have taken effect.
      *
      * @param mayNotRun removals asked of an entity that the node may not run: it is frozen, held by no bubble of the
      *                  node, not the node's, or the node's run is not open
      * @param overtaken moves and removals taken up earlier and given up since: the map's entry for the entity has
      *                  changed, by the node's own batch having taken effect unseen included, or the entity is no longer
-     *                  the node's to move. The first decision that knows of one counts it
+     *                  the node's to move. A held one is counted at the next decision, one in a closed run's batch at
+     *                  the decision that retires the batch, and one whose batch is decided is not counted. The count is
+     *                  for the operator: it names no entity, it is not a failure count, and the caller has nothing to
+     *                  undo
      */
     public record Refusals(int fewerThanFour, int targetAbsent, int targetPadding, int atLimit, int mayNotRun,
                            int overtaken) {
@@ -151,7 +177,7 @@ public final class SubmitRule {
      * @param submit   what to submit now, in this order
      * @param outbox   what to remember
      * @param newBatch the new batch, if one was filled; it is also in {@code submit}
-     * @param refusals what was not proposed
+     * @param refusals what was not proposed, or is not proposed again
      */
     public record Decision(List<Batch> submit, Outbox outbox, Batch newBatch, Refusals refusals) {
     }
@@ -368,16 +394,12 @@ public final class SubmitRule {
             var moves = new LinkedHashMap<String, Move>();
             var outbox = in.node().outbox();
             // Entities with an undecided move of this node's, at their current version, to a node that is there.
-            var goingSomewhere = new HashSet<String>();
-            for (var batch : undecided) {
-                for (var move : batch.moves()) {
-                    if (move.source().equals(self) && move.version() == ownership.version(move.entityId())
-                        && !outbox.isOvertaken(batch.id(), move.entityId())
-                        && (move.target().equals(self) || in.view().contains(move.target()))) {
-                        goingSomewhere.add(move.entityId());
-                    }
-                }
-            }
+            var goingSomewhere = undecided.stream()
+                                          .flatMap(b -> b.moves().stream())
+                                          .filter(m -> m.source().equals(self) && m.version() == ownership.version(
+                                          m.entityId()) && (m.target().equals(self) || in.view().contains(m.target())))
+                                          .map(Move::entityId)
+                                          .collect(Collectors.toSet());
             for (var batch : undecided) {
                 for (var move : batch.moves()) {
                     if (!move.source().equals(self) || move.target().equals(self) || in.view().contains(move.target())
