@@ -11,6 +11,7 @@ package com.hellblazer.luciferase.simulation.viz.render;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
@@ -380,7 +381,7 @@ public class RenderingServer implements AutoCloseable {
             return thread;
         });
         backfillRetryExecutor.scheduleAtFixedRate(
-            () -> {
+            new PeriodicTask("Periodic backfill retry", log, () -> clock.currentTimeMillis(), () -> {
                 try {
                     int skipped = regionManager.backfillDirtyRegions();
                     if (skipped > 0) {
@@ -389,7 +390,7 @@ public class RenderingServer implements AutoCloseable {
                 } catch (Exception e) {
                     log.error("Error during periodic backfill retry", e);
                 }
-            },
+            }),
             10,   // Initial delay: 10 seconds
             10,   // Period: retry every 10 seconds
             TimeUnit.SECONDS

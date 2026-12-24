@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.lifecycle;
 
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.simulation.causality.FirefliesViewMonitor;
 import com.hellblazer.luciferase.common.time.Clock;
 import org.slf4j.Logger;
@@ -120,7 +121,8 @@ public class ViewStabilityGate implements AutoCloseable {
 
         try {
             // Schedule polling task on the shared executor — no new pool created per call.
-            var pollingTask = scheduler.scheduleAtFixedRate(() -> {
+            var pollingTask = scheduler.scheduleAtFixedRate(new PeriodicTask("View stability poll", log,
+                    () -> clock.currentTimeMillis(), () -> {
                 try {
                     var elapsed = clock.currentTimeMillis() - startTime;
                     if (elapsed >= timeoutMs) {
@@ -137,8 +139,11 @@ public class ViewStabilityGate implements AutoCloseable {
 
                 } catch (Exception e) {
                     future.completeExceptionally(e);
+                } catch (Error e) {
+                    future.completeExceptionally(e);     // no later poll: the Error ends the schedule
+                    throw e;
                 }
-            }, 0, POLL_INTERVAL_MS, TimeUnit.MILLISECONDS);
+            }), 0, POLL_INTERVAL_MS, TimeUnit.MILLISECONDS);
 
             // Cancel this call's polling task once the future settles (normal or exceptional).
             // The shared pool itself is NOT shut down here.

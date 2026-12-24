@@ -231,7 +231,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
             thread.setDaemon(true);
             return thread;
         });
-        this.cleanupScheduler.scheduleAtFixedRate(this::periodicMaintenance, 60, 60, TimeUnit.SECONDS);
+        this.cleanupScheduler.scheduleAtFixedRate(new com.hellblazer.luciferase.common.concurrent.PeriodicTask("Migration maintenance", log, () -> clock.currentTimeMillis(), this::periodicMaintenance), 60, 60, TimeUnit.SECONDS);
     }
 
     /**

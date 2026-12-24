@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
@@ -827,7 +828,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         this.checkIntervalMs = intervalMs;
         this.autoManagementEnabled = true;
         
-        scheduler.scheduleAtFixedRate(this::performAutoManagement, 
+        scheduler.scheduleAtFixedRate(
+            new PeriodicTask("Auto-management", log, () -> clock.currentTimeMillis(), this::performAutoManagement),
             intervalMs, intervalMs, TimeUnit.MILLISECONDS);
         
         log.info("Enabled auto-management with {}ms interval", intervalMs);

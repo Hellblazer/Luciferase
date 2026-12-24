@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.von;
 
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import com.hellblazer.luciferase.simulation.von.transport.VonWireConverter;
 import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
@@ -126,7 +127,8 @@ public class Bubble extends EnhancedBubble implements Node {
 
         // Schedule periodic sweep to clean up orphaned JOIN response entries
         // (Fix for Luciferase-ziyl: prevent memory leak from failed JOINs)
-        retryScheduler.scheduleAtFixedRate(() -> {
+        retryScheduler.scheduleAtFixedRate(new PeriodicTask("JOIN response sweep", log,
+                                                            () -> clockContext.clock.currentTimeMillis(), () -> {
             try {
                 var ctx = clockContext;  // Single volatile read
                 var now = ctx.clock.currentTimeMillis();
@@ -153,7 +155,7 @@ public class Bubble extends EnhancedBubble implements Node {
             } catch (Exception e) {
                 log.error("Error during JOIN response sweep: {}", LogText.bounded(e.getMessage()), LogText.loggable(e));
             }
-        }, 60, 60, TimeUnit.SECONDS);
+        }), 60, 60, TimeUnit.SECONDS);
 
         // Register message handler
         this.messageHandler = this::handleMessage;

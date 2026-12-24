@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.forest.Forest;
@@ -133,7 +134,7 @@ public class ForestMonitor {
         }
 
         pollTask = executor.scheduleAtFixedRate(
-            this::poll,
+            new PeriodicTask("Health poll", log, timeSource, this::poll),
             0,
             interval,
             unit

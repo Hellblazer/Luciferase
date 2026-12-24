@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
@@ -252,7 +253,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
 
         // Schedule periodic density analysis
         adaptationExecutor.scheduleWithFixedDelay(
-            this::performDensityAnalysis,
+            new PeriodicTask("Density analysis", log, () -> clock().currentTimeMillis(), this::performDensityAnalysis),
             10, 10, TimeUnit.SECONDS
         );
 
