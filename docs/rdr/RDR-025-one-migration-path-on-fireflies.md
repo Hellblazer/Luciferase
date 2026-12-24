@@ -1015,11 +1015,13 @@ submitted without this rule.
 The node counts what it gives up in this way, and held items for an entity that
 is no longer its to move. A held one is counted at the next decision, and one
 in a closed run's batch at the decision that drops the batch. A marked item
-whose batch is decided is not counted, and neither is a move dropped because it
-cannot be proposed. The count is for the operator. It names no entity, and it
-includes items whose own batch had taken effect unseen, so it is not a failure
-count. The caller has nothing to undo: a behaviour that still wants an entity
-gone asks again while its node runs it.
+whose batch is decided is not counted. Nor is a move dropped because it cannot
+be proposed: that one is counted, if at all, under the refusal that stopped it
+(too few members, or a target that is absent or a padding member). The count is
+for the operator. It names no entity, and it includes items whose own batch had
+taken effect unseen, so it is not a failure count. The caller has nothing to
+undo: a behaviour that still wants an entity gone asks again while its node
+runs it.
 
 The removals that a tick asks for are identifiers only, so the node cannot tell
 a request about an earlier entity of an identifier from one about the present
@@ -1150,10 +1152,9 @@ Whether the world has a log and whether this node is a padding member are
 inputs of the deployment too. A node does not work any of these inputs out from
 what it finds. For a new world, every genesis member is told to form it and is
 given the list of genesis members with the padding members marked, and CHOAM's
-`generateGenesis` is set from that. On CHOAM 0.5.1 every other start is a join,
-a restart included, and after a full stop the deployment removes the block
-stores and starts the nodes as a new world. With the release that phase 3
-takes, a phase 3 node resumes the log after a full stop from the store it kept.
+`generateGenesis` is set from that. Every start that neither forms a world nor
+resumes one is a join, a restart included. CHOAM 0.5.1 cannot resume a stopped
+log, and phase 3 does not run on it.
 
 A world of fewer than four genesis members has no log. In such a world CHOAM is
 not started and `generateGenesis` is set on no node, and a node that joins it is
@@ -2429,10 +2430,10 @@ On a removal asked of a node whose run is not open he said "refuse". On a live
 node whose run is closed he said "alternative is correct, i believe" and then
 "propose them again, as the RDR said". He accepted as built that a removal
 asked for at the undecided limit is held, that a reassignment leaves out an
-entity whose bubble returns to the lost node, and that the run rule goes by the
-holding bubble. The rules are under "The ownership map", "Per tick: batching
-and back-pressure", "Reassigning a lost node's entities" and "What 'at most one
-owner' means".
+entity whose bubble returns to the lost node after the first batch, and that
+the run rule goes by the holding bubble. The rules are under "The ownership
+map", "Per tick: batching and back-pressure", "Reassigning a lost node's
+entities" and "What 'at most one owner' means".
 
 ### The gate on phase 3
 
@@ -2503,13 +2504,13 @@ Asked "should the deployment tell each node at start whether it forms a new
 world, joins a running one with an empty block store, or resumes a stopped one
 with its store kept?", he answered "yes". The session's recommendation, stated
 with the question, was yes, with a node refusing to start when the mode
-contradicts what it finds, for example told to resume with no store, or to form
-a world with one, so that a mistaken restart cannot silently discard a store or
-fork a world. He was also told, and not asked separately, that a node
-restarting alone while the others run then joins with an empty block store,
-which CHOAM 0.5.1 requires anyway; the session called that case still undecided
-afterwards. This RDR takes the empty store as the consequence of the three
-modes.
+contradicts what it finds, so that a mistaken restart cannot silently discard a
+store or fork a world. The examples he had been given earlier were a node told
+to resume with no store, and one told to form a world with one. He was also
+told, and not asked separately, that a node restarting alone while the others
+run then joins with an empty block store, which CHOAM 0.5.1 requires anyway;
+the session called that case still undecided afterwards. This RDR takes the
+empty store as the consequence of the three modes.
 
 Not decided: the form the mode takes (a flag, a configuration entry or a file),
 which contradictions beyond the two examples are refused, and whether a node
