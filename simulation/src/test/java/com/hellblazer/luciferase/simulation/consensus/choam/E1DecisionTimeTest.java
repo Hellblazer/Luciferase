@@ -34,7 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * to measure. The rows go to {@code target/choam-measurements/e1.csv}.
  * <p>
  * {@code -De1.runs}, {@code -De1.seconds} and {@code -De1.intervalMillis} change the number of runs, the measured
- * window and the time between two submissions of one node.
+ * window and the time between two submissions of one node; {@code -De1.settings} names the settings the loss
+ * classification runs, separated by commas.
  *
  * @author hal.hildebrand
  */
@@ -124,7 +125,7 @@ class E1DecisionTimeTest {
         var lines = new ArrayList<String>();
         for (var members : new int[] { 4, 7 }) {
             for (var transport : List.of("in-process", "grpc")) {
-                for (var name : List.of("g2 b2", "g5 b5")) {
+                for (var name : System.getProperty("e1.settings", "g2 b2,g5 b5").split(",")) {
                     for (int run = 1; run <= runs; run++) {
                         var line = undecided(dir.resolve("%d-%s-%s-%d".formatted(members, transport,
                                                                                  name.replace(' ', '_'), run)),
