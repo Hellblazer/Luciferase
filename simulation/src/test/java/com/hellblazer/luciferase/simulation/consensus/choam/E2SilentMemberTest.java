@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -28,7 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * timeouts, and the time to return to normal after Fireflies removes a member of five or seven. A measurement: it
  * asserts only that there was something to measure. The lines go to {@code target/choam-measurements/e2.txt}.
  * <p>
- * {@code -De2.runs} changes the number of runs.
+ * {@code -De2.runs} changes the number of runs and {@code -De2.unitTimeouts} the unit timeouts, in seconds, of the
+ * silent member runs. Each line ends with the Ethereal epochs that one instance created twice and the units its timeout
+ * check dropped.
  *
  * @author hal.hildebrand
  */
@@ -46,10 +49,13 @@ class E2SilentMemberTest {
 
     @Test
     void oneSilentMemberOfFour(@TempDir Path dir) throws Exception {
-        for (var timeout : List.of(1, 2, 5, 10)) {
+        for (var timeout : Arrays.stream(System.getProperty("e2.unitTimeouts", "1,2,5,10").split(","))
+                                 .map(Integer::valueOf)
+                                 .toList()) {
             var settings = ChoamSettings.standard().withUnitTimeout(Duration.ofSeconds(timeout));
             for (int run = 1; run <= runs; run++) {
-                try (var cluster = ChoamCluster.builder(dir.resolve(timeout + "-" + run)).settings(settings).start();
+                try (var ethereal = EtherealWatch.start();
+                     var cluster = ChoamCluster.builder(dir.resolve(timeout + "-" + run)).settings(settings).start();
                      var load = new LoadDriver(cluster, () -> cluster.running().subList(0, 3), INTERVAL, PAYLOAD, 0)) {
                     var observers = cluster.nodes().subList(0, 3);
                     Thread.sleep(2_000);
@@ -61,9 +67,10 @@ class E2SilentMemberTest {
                     var to = System.nanoTime();
                     load.stop();
                     cluster.awaitApplied(observers, load.submissions().keySet(), Duration.ofSeconds(30));
-                    record("E2 silent unitTimeout=%ds run %d: before {%s} silent {%s} view sizes %s".formatted(
+                    record("E2 silent unitTimeout=%ds run %d: before {%s} silent {%s} view sizes %s; %s".formatted(
                     timeout, run, load.figures(observers, from, silent), load.figures(observers, silent, to),
-                    observers.stream().map(n -> ChoamCluster.members(n.view().getContext()).size()).toList()));
+                    observers.stream().map(n -> ChoamCluster.members(n.view().getContext()).size()).toList(),
+                    ethereal.counts()));
                 }
             }
         }
@@ -108,7 +115,8 @@ class E2SilentMemberTest {
     }
 
     private void window(Path dir, int members, ChoamSettings settings, boolean shortEpochs, int run) throws Exception {
-        try (var choam = new LogWatch("com.hellblazer.delos.choam.CHOAM");
+        try (var ethereal = EtherealWatch.start();
+             var choam = new LogWatch("com.hellblazer.delos.choam.CHOAM");
              var coordinator = new LogWatch("com.hellblazer.delos.choam.support.ReconfigurationCoordinator");
              var cluster = ChoamCluster.builder(dir).members(members).settings(settings).start()) {
             var victim = cluster.nodes()
@@ -141,10 +149,12 @@ class E2SilentMemberTest {
                 record(("E2 reconfiguration assertions=" + getClass().desiredAssertionStatus()
                 + " members=%d shortEpochs=%s run %d: before {%s} decided/submitted@median per "
                 + "10 s after the stop %s; reconfiguration lines after the stop %d; the last still seats the stopped "
-                + "member: %s; CHOAM lines on a view that is not BFT: %d").formatted(members, shortEpochs, run,
-                                                                               load.figures(observers, from, stopped),
-                                                                               windows, after.size(), seated,
-                                                                               choam.containing("not BFT").size()));
+                + "member: %s; CHOAM lines on a view that is not BFT: %d; %s").formatted(members, shortEpochs, run,
+                                                                                   load.figures(observers, from,
+                                                                                                stopped), windows,
+                                                                                   after.size(), seated,
+                                                                                   choam.containing("not BFT").size(),
+                                                                                   ethereal.counts()));
             }
         }
     }
@@ -194,6 +204,29 @@ class E2SilentMemberTest {
             inARow = Utils.waitForCondition((int) limit.toMillis(), 5, () -> via.ledger().contains(id)) ? inARow + 1 : 0;
         }
         return inARow >= 5;
+    }
+
+    /** What Ethereal logs about its two ways of losing a unit, while a cluster runs. */
+    private record EtherealWatch(LogWatch epochs, LogWatch dropped) implements AutoCloseable {
+
+        static EtherealWatch start() {
+            return new EtherealWatch(LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", "new epoch created"),
+                                     new LogWatch("com.hellblazer.delos.ethereal.Adder"));
+        }
+
+        /** A line names its epoch and its instance, so a line seen twice is one epoch created twice. */
+        String counts() {
+            var created = epochs.containing("new epoch created");
+            return "epochs created %d, created twice by one instance %d, units dropped by the timeout check %d".formatted(
+            created.size(), created.size() - created.stream().distinct().count(),
+            dropped.containing("LIVENESS TIMEOUT").size());
+        }
+
+        @Override
+        public void close() {
+            epochs.close();
+            dropped.close();
+        }
     }
 
     private void record(String line) {

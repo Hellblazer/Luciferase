@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -55,7 +56,10 @@ class OutcomeMeasurementTest {
     /** A4: a running member is stopped, the others go on past checkpoints, and it starts again from its files. */
     @Test
     void rejoinOfAStoppedMember(@TempDir Path dir) throws Exception {
-        for (var behind : new int[] { 0, 1, 2 }) {
+        // -Da4.behind narrows the run to some numbers of checkpoints passed
+        for (var behind : Arrays.stream(System.getProperty("a4.behind", "0,1,2").split(","))
+                                .map(Integer::valueOf)
+                                .toList()) {
             var counts = new TreeMap<String, Integer>();
             for (int trial = 1; trial <= trials; trial++) {
                 var outcome = rejoin(dir.resolve(behind + "-" + trial), behind);

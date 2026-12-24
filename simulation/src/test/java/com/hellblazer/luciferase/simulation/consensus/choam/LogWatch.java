@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Predicate;
 
 /**
  * The messages a Delos class logs, with the message of any exception logged with them, while a test runs. Several of the
@@ -29,6 +30,9 @@ final class LogWatch implements AutoCloseable {
     private final AppenderBase<ILoggingEvent> appender  = new AppenderBase<>() {
         @Override
         protected void append(ILoggingEvent event) {
+            if (!keep.test(event.getMessage())) {
+                return;
+            }
             var thrown = event.getThrowableProxy();
             messages.add(thrown == null ? event.getFormattedMessage()
                                         : "%s | %s: %s".formatted(event.getFormattedMessage(), thrown.getClassName(),
@@ -36,7 +40,9 @@ final class LogWatch implements AutoCloseable {
         }
     };
 
-    private final Level previous;
+    private final Level             previous;
+    private final boolean           additive;
+    private       Predicate<String> keep = pattern -> true;
 
     LogWatch(String loggerName) {
         this(loggerName, null);
@@ -46,11 +52,23 @@ final class LogWatch implements AutoCloseable {
     LogWatch(String loggerName, Level level) {
         this.logger = (Logger) LoggerFactory.getLogger(loggerName);
         this.previous = logger.getLevel();
+        this.additive = logger.isAdditive();
         if (level != null) {
             logger.setLevel(level);
         }
         appender.start();
         logger.addAppender(appender);
+    }
+
+    /**
+     * Keep only the messages whose pattern starts with the prefix, logged at TRACE or above, and pass nothing on to the
+     * configured appenders until closed. For a TRACE line in a class that logs too much at TRACE to print.
+     */
+    static LogWatch only(String loggerName, String prefix) {
+        var watch = new LogWatch(loggerName, Level.TRACE);
+        watch.keep = pattern -> pattern.startsWith(prefix);
+        watch.logger.setAdditive(false);
+        return watch;
     }
 
     /** The messages so far that contain the text. */
@@ -63,5 +81,6 @@ final class LogWatch implements AutoCloseable {
         logger.detachAppender(appender);
         appender.stop();
         logger.setLevel(previous);
+        logger.setAdditive(additive);
     }
 }
