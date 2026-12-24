@@ -95,9 +95,18 @@ index.setCollisionShape(entityId, new MeshShape(position, meshData));
 
 ## Phases
 
-- Broad phase: the index restricts candidates to entities in nearby nodes.
+- Broad phase: `findAllCollisions()` is one sweep along the x axis over every entity a node holds, whatever nodes and
+  levels hold them. It takes each entity's bounds, or its position when it has none, and passes on the pairs that are
+  close enough on all three axes to collide. `findCollisions(ID)` looks instead at the entities in the nodes that meet
+  the entity's bounds or surround its position, at every level, and at all entities with bounds.
 - Early rejection: when both entities have cached bounds, `CollisionEngine.checkCollision` rejects the pair if the AABBs do not intersect.
 - Narrow phase: the shape test runs for the remaining pairs.
+
+A pair lists the smaller ID as `entityId1`. When no shape test applies, `contactNormal` runs from `entityId1` to
+`entityId2`, with one exception. In a pair of one entity with bounds and one without, `findCollisions(ID)` and
+`checkCollision` follow the order you ask in: when the first ID you give is the entity without bounds, the normal runs
+from `entityId2` to `entityId1`. `findAllCollisions()` takes the entity with bounds first, so its normals have no
+exception.
 
 The code does not give a single fixed point-collision threshold in this path.
 

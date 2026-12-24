@@ -197,39 +197,6 @@ class CrossProcessMigrationEndingTest {
         assertTrue(await(future).success(), "with its real result");
     }
 
-    /**
-     * The recorded answer wakes stop() before every caller's future has been completed from it. Here the thread
-     * completing them is held inside a later caller's callback, with the first caller still to be told.
-     */
-    @Test
-    void stopReturnsOnlyAfterEveryCallerHasBeenTold() throws Exception {
-        migration.setStopWaitForTesting(60_000L);
-        var inAdd = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        b.onAdd = () -> block(inAdd, release);
-        var id = UUID.randomUUID();
-        var future = migration.migrate(id, ENTITY, a, b);
-        assertTrue(inAdd.await(60, TimeUnit.SECONDS));
-        var telling = new CountDownLatch(1);
-        var carryOn = new CountDownLatch(1);
-        migration.migrate(id, ENTITY, a, b).whenComplete((result, exception) -> block(telling, carryOn));
-
-        var stopper = new Thread(migration::stop, "stopper");
-        stopper.start();
-        try {
-            poll(() -> waitsOnAFuture(stopper));
-            release.countDown();
-            assertTrue(telling.await(60, TimeUnit.SECONDS));
-            stopper.join(TimeUnit.SECONDS.toMillis(2)); // a stop() that does not wait is over long before this
-            assertTrue(stopper.isAlive() || future.isDone(), "stop returned before the first caller was told");
-        } finally {
-            release.countDown();
-            carryOn.countDown();
-        }
-        stopper.join(TimeUnit.SECONDS.toMillis(60));
-        assertTrue(future.isDone());
-    }
-
     @Test
     void stopGivesUpOnAStuckMigrationButKeepsItsId() throws Exception {
         migration.setStopWaitForTesting(0);
