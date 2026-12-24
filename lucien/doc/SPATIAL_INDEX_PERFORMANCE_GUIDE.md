@@ -102,3 +102,5 @@ Size the heap for the entity count. The lucien surefire base argument line sets 
 - High memory use: check how many nodes are nearly empty. Pre-allocate with `preAllocateNodes` for a bulk load, and use `SpatialNodePool` where the code creates nodes repeatedly.
 - Slow bulk load: measure before turning an option on. The stack-based builder is meant for large batches.
 - Slow queries: check whether the workload matches the index chosen in the table above.
+- A node over its maximum: a split looks one level down. When every entity of a node falls into the same child, the
+  node is not split, even if they would separate further down. Insert at a finer level to separate them.

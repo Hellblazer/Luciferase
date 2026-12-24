@@ -434,6 +434,11 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
     // ===== SpatialIndex Interface Implementation =====
 
     @Override
+    protected java.util.Collection<MortonKey> nodesMeeting(VolumeBounds box) {
+        return cellsMeeting(box);
+    }
+
+    @Override
     protected NavigableSet<MortonKey> getSpatialIndexRange(VolumeBounds bounds) {
         return getMortonCodeRange(bounds);
     }
@@ -517,6 +522,14 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         if (!forceGeometric) {
             splitOverfullChildren(childEntityMap.keySet(), childLevel);
         }
+    }
+
+    /**
+     * For the balancer, after a merge: a node whose last child the merge removed is a leaf again, and goes if it holds
+     * nothing.
+     */
+    void pruneNode(MortonKey key) {
+        removeIfDead(key);
     }
 
     @Override

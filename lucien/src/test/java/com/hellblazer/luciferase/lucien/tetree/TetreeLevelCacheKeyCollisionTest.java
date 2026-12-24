@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -102,6 +103,26 @@ public class TetreeLevelCacheKeyCollisionTest {
             if (held != first) {
                 assertEquals(-1L, held, "the evicted tuple must miss, never read the colliding tuple's value");
                 assertEquals(value, TetreeLevelCache.getCachedIndex(x, y, z, level, type));
+                return;
+            }
+        }
+        throw new AssertionError("no tuple shared the slot of the first");
+    }
+
+    /** The same guard for the key cache: the evicted tuple misses, and never reads the colliding tuple's key. */
+    @Test
+    public void slotCollisionInTheKeyCacheEvictsRatherThanServingStale() {
+        byte level = 2, type = 1;
+        var first = new CompactTetreeKey(level, 1L);
+        TetreeLevelCache.cacheTetreeKey(0, 0, 0, level, type, first);
+        assertEquals(first, TetreeLevelCache.getCachedTetreeKey(0, 0, 0, level, type), "precondition: cached");
+
+        for (int y = 1; y < 1 << 23; y++) {
+            var value = new CompactTetreeKey(level, 1L + y % 60);
+            TetreeLevelCache.cacheTetreeKey(0, y, 0, level, type, value);
+            var held = TetreeLevelCache.getCachedTetreeKey(0, 0, 0, level, type);
+            if (held != first) {
+                assertNull(held, "the evicted tuple must miss");
                 return;
             }
         }

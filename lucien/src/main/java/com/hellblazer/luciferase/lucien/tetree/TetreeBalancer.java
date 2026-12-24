@@ -160,7 +160,7 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
                 tetree.getSpatialIndex().remove(tetIndex);
                 tetree.getSortedSpatialIndices().remove(tetIndex);
             }
-            makeLeafIfChildless(parentIndex);
+            tetree.pruneNode(parentIndex);
             return true;
         }
 
@@ -189,18 +189,10 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
             }
         }
 
-        makeLeafIfChildless(parentIndex);
+        tetree.pruneNode(parentIndex);
 
         // Record merge operation if strategy supports it
         return true;
-    }
-
-    /** A parent whose last child a merge removed is a leaf again. */
-    private void makeLeafIfChildless(TetreeKey<? extends TetreeKey<?>> parentIndex) {
-        var parent = tetree.getSpatialIndex().get(parentIndex);
-        if (parent != null && getChildNodesInIndex(parentIndex).isEmpty()) {
-            parent.setHasChildren(false);
-        }
     }
 
     /**

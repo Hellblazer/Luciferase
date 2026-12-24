@@ -38,10 +38,10 @@ public class BulkOperationConfig {
 
     /**
      * A configuration for large batch loads: deferred subdivision, pre-sorting, batches of 5000, and spatial keys
-     * computed in parallel for batches of 50,000 and more. Below that size parallel keys did not pay for themselves: a
-     * load of 10,000 entities took 20% to 40% longer with them (hellmini, 2026-12-23). It builds the index that inserting the entities one by one builds. The stack builder's settings are filled
-     * in but the builder is off, and the level is the one the caller gives: a caller that wants either behaviour turns
-     * it on with {@link #withStackBasedBuilder} or {@link #withDynamicLevelSelection}, and gets a different index.
+     * computed in parallel for batches of 50,000 and more. It builds the index that inserting the entities one by one
+     * builds. The stack builder's settings are filled in but the builder is off, and the level is the one the caller
+     * gives: a caller that wants either behaviour turns it on with {@link #withStackBasedBuilder} or
+     * {@link #withDynamicLevelSelection}, and gets a different index.
      */
     public static BulkOperationConfig highPerformance() {
         return new BulkOperationConfig().withDeferredSubdivision(true)
@@ -134,8 +134,11 @@ public class BulkOperationConfig {
     // Fluent API for configuration
 
     /**
-     * No code reads this setting. The stack-based builder has one of its own,
-     * {@link StackBasedTreeBuilder.BuildConfig#withAdaptiveSubdivision}.
+     * Whether a node's split threshold grows with its depth (the index's maximum, doubled for each level deeper than
+     * 10, at most 1000 unless the maximum is higher), so that deep, small cells are not split for a handful of
+     * entities. It holds for every
+     * split the index decides once the configuration is set, and turns on the stack builder's setting of the same name,
+     * which also places entities two levels below the one asked for. Off by default.
      */
     public boolean isUseAdaptiveSubdivision() {
         return useAdaptiveSubdivision;
@@ -152,8 +155,8 @@ public class BulkOperationConfig {
 
     /**
      * Whether to build batches at or above {@link #getStackBuilderThreshold} with the stack-based builder. Off in every
-     * preset: the builder has its own rules for when a node splits, so the index differs from the one that inserting one
-     * by one builds.
+     * preset: the builder has its own rules for when a node splits, so the index differs from the one that inserting
+     * one by one builds.
      */
     public boolean isUseStackBasedBuilder() {
         return useStackBasedBuilder;

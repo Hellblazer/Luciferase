@@ -6,8 +6,9 @@
 
 Bulk operations insert many entities in one call. They are available on every `AbstractSpatialIndex` subclass (`Octree`,
 `Tetree`, `SFCArrayIndex`, `Prism`, `PyramidIndex`). This document lists the methods, the configuration object, and the
-presets as they are in the code at HEAD. It does not give timings. Measured numbers are in
-[PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md).
+presets as they are in the code at HEAD. It does not give timings: the performance tests that print them are
+`SpatialIndexCreationPerformanceTest` (bulk against incremental insertion) and `SplitNodeQueryCostHarness` (insert and
+query times on one index), under `mvn test -pl lucien -Pperformance`.
 
 ## Methods
 
@@ -93,7 +94,12 @@ The code has no `balanced()` preset.
 `insertBatch` and `insertAll` build the index that inserting the same entities one by one builds, with a new
 `BulkOperationConfig` and with each preset. A deferred node is split after the load, as far as a split separates its
 entities. Dynamic level selection and the stack-based builder build a different index; no preset turns either on.
-`withAdaptiveSubdivision` on this class is read by nothing.
+
+`withAdaptiveSubdivision` makes the split threshold grow with depth: down to level 10 it is the index's maximum of
+entities per node, and each level deeper than 10 doubles it, up to 1000 (an index whose maximum is higher keeps its
+own).
+It holds for every split the index decides while the configuration is set, in ordinary and bulk inserts alike, and it
+turns on the stack builder's setting of the same name. A balancer splits by its own strategy.
 
 ### Bulk loading mode
 
@@ -160,4 +166,5 @@ document does not give a recommended size, because no measurement backs one.
 
 - [CORE_SPATIAL_INDEX_API.md](CORE_SPATIAL_INDEX_API.md): single-entity insert, update and remove
 - [ENTITY_MANAGEMENT_API.md](ENTITY_MANAGEMENT_API.md): entity lifecycle
-- [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md): measured performance
+- [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md): measured performance of the indexes (it has no bulk
+  loading figures)

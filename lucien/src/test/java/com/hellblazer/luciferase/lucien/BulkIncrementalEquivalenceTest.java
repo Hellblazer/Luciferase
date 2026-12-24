@@ -15,7 +15,9 @@ import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityData;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.octree.OctreeBalancer;
 import com.hellblazer.luciferase.lucien.prism.Prism;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
@@ -73,7 +75,7 @@ class BulkIncrementalEquivalenceTest {
 
     /** The configurations that change how a batch is loaded, and must not change what it builds. */
     enum Config {
-        DEFERRED, PRE_SORTED, PARALLEL_KEYS, HIGH_PERFORMANCE, MEMORY_EFFICIENT;
+        DEFERRED, PRE_SORTED, PARALLEL_KEYS, HIGH_PERFORMANCE, LOW_LATENCY, MEMORY_EFFICIENT;
 
         BulkOperationConfig create() {
             return switch (this) {
@@ -83,6 +85,7 @@ class BulkIncrementalEquivalenceTest {
                 case PARALLEL_KEYS -> new BulkOperationConfig().withParallelProcessing(true)
                                                                .withParallelThreshold(1000);
                 case HIGH_PERFORMANCE -> BulkOperationConfig.highPerformance();
+                case LOW_LATENCY -> BulkOperationConfig.lowLatency();
                 case MEMORY_EFFICIENT -> BulkOperationConfig.memoryEfficient();
             };
         }
@@ -112,8 +115,8 @@ class BulkIncrementalEquivalenceTest {
     }
 
     /**
-     * More nodes go over capacity than the deferred candidate set holds (10000), so some are split during the load. None
-     * may be dropped. Capacity 1, and a level fine enough that over ten thousand cells get two or more of the points.
+     * More nodes go over capacity than the deferred candidate set holds (10000), so some are split during the load.
+     * None may be dropped. Capacity 1, and a level fine enough that over ten thousand cells get two or more of the points.
      */
     @ParameterizedTest
     @CsvSource({ "OCTREE, 16, DEFERRED", "OCTREE, 16, MEMORY_EFFICIENT", "TETREE, 15, DEFERRED",
@@ -146,6 +149,48 @@ class BulkIncrementalEquivalenceTest {
         assertSplitAsFarAsSplittingHelps(batched, positions, 1);
     }
 
+    /** The candidate set is bounded by splitting what it holds during the load, not only at the end of it. */
+    @Test
+    void aDeferredLoadPastTheCandidateCapSplitsDuringTheLoad() {
+        // seen as the base class, whose node map this package can read
+        AbstractSpatialIndex<MortonKey, LongEntityID, String> index = new Octree<>(new SequentialLongIDGenerator(), 1,
+                                                                                   (byte) 21);
+        index.enableBulkLoading();
+        var positions = positions(40_000);
+        for (int i = 0; i < positions.size(); i++) {
+            index.insert(new LongEntityID(i), positions.get(i), (byte) 16, "e" + i);
+        }
+
+        assertTrue(index.getSpatialIndex().keySet().stream().anyMatch(k -> k.getLevel() > 16),
+                   "nodes are split before the load is finalized");
+        index.finalizeBulkLoading();
+    }
+
+    /** A node that left the index between being queued for a split and the split is not split. */
+    @Test
+    void aDeferredSplitOfANodeThatWasMergedAwayIsDropped() {
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 4, (byte) 21);
+        AbstractSpatialIndex<MortonKey, LongEntityID, String> index = octree;
+        var random = new Random(3);
+        index.enableBulkLoading();
+        for (int i = 0; i < 6; i++) {
+            index.insert(new LongEntityID(i), new Point3f(random.nextFloat() * 500, random.nextFloat() * 500,
+                                                          random.nextFloat() * 500), LEVEL, "e");
+        }
+        var cell = index.getSpatialIndex().keySet().iterator().next();
+        var parent = cell.parent();
+        var balancer = new OctreeBalancer<>(octree, octree.getEntityManager(), (byte) 21, 4);
+        assertTrue(balancer.mergeNodes(Set.of(cell), parent), "precondition: merged away while queued");
+
+        index.finalizeBulkLoading();
+
+        assertEquals(Set.of(parent), index.getSpatialIndex().keySet(), "only the parent is left");
+        assertEquals(6, index.getSpatialIndex().get(parent).getEntityCount());
+        for (int i = 0; i < 6; i++) {
+            assertEquals(Set.of(parent), index.getEntityLocations(new LongEntityID(i)), "held once, by the parent");
+        }
+    }
+
     /** Spanning entities are held where their bounds reach, whenever the nodes among them split. */
     @ParameterizedTest
     @EnumSource(value = Kind.class, names = { "OCTREE", "TETREE" })
@@ -155,17 +200,12 @@ class BulkIncrementalEquivalenceTest {
         var positions = positions(LARGE);
         for (int i = 0; i < positions.size(); i++) {
             var p = positions.get(i);
-            // One in twenty is wider than a cell
-            var half = i % 20 == 0 ? 300 + random.nextFloat() * 300 : 0.5f;
-            data.add(new EntityData<>(new LongEntityID(i), p, LEVEL, "e" + i,
-                                      new EntityBounds(new Point3f(Math.max(0, p.x - half), Math.max(0, p.y - half),
-                                                                   Math.max(0, p.z - half)),
-                                                       new Point3f(p.x + half, p.y + half, p.z + half))));
+            // One in twenty is wider than a cell and spans; the rest are points, so that nodes split
+            var bounds = i % 20 == 0 ? cubeAround(p, 300 + random.nextFloat() * 300) : null;
+            data.add(new EntityData<>(new LongEntityID(i), p, LEVEL, "e" + i, bounds));
         }
-        Supplier<AbstractSpatialIndex<?, LongEntityID, String>> create = () -> kind == Kind.OCTREE
-                                                                                ? new Octree<LongEntityID, String>(
-        new SequentialLongIDGenerator(), 10, (byte) 21, EntitySpanningPolicy.withSpanning()) : new Tetree<LongEntityID, String>(
-        new SequentialLongIDGenerator(), 10, (byte) 21, EntitySpanningPolicy.withSpanning());
+        Supplier<AbstractSpatialIndex<?, LongEntityID, String>> create = () -> spanningIndex(
+        kind, EntitySpanningPolicy.withSpanning());
 
         var incremental = create.get();
         for (var d : data) {
@@ -176,15 +216,38 @@ class BulkIncrementalEquivalenceTest {
         batched.insertAll(data);
 
         assertSameIndex(incremental, batched, kind + " insertAll with spanning entities");
+        assertSplit(batched, kind + " insertAll with spanning entities");
 
-        var bounds = data.stream().map(EntityData::bounds).toList();
+        // Here every entity needs bounds, so the policy spans only those wider than a cell
+        var wide = new EntitySpanningPolicy(EntitySpanningPolicy.SpanningStrategy.SPAN_TO_OVERLAPPING, false, 1.0f);
+        var bounds = data.stream()
+                         .map(d -> d.bounds() == null ? cubeAround(d.position(), 0.5f) : d.bounds())
+                         .toList();
         var contents = data.stream().map(EntityData::content).toList();
-        var immediate = create.get();
+        var immediate = spanningIndex(kind, wide);
         immediate.insertBatchWithSpanning(bounds, contents, LEVEL);
-        var deferred = create.get();
+        var deferred = spanningIndex(kind, wide);
         deferred.configureBulkOperations(BulkOperationConfig.highPerformance());
         deferred.insertBatchWithSpanning(bounds, contents, LEVEL);
         assertSameIndex(immediate, deferred, kind + " insertBatchWithSpanning, deferred");
+        assertSplit(deferred, kind + " insertBatchWithSpanning");
+    }
+
+    private static EntityBounds cubeAround(Point3f p, float half) {
+        return new EntityBounds(new Point3f(Math.max(0, p.x - half), Math.max(0, p.y - half),
+                                            Math.max(0, p.z - half)),
+                                new Point3f(p.x + half, p.y + half, p.z + half));
+    }
+
+    private static AbstractSpatialIndex<?, LongEntityID, String> spanningIndex(Kind kind, EntitySpanningPolicy policy) {
+        var generator = new SequentialLongIDGenerator();
+        return kind == Kind.OCTREE ? new Octree<LongEntityID, String>(generator, 10, (byte) 21, policy)
+                                   : new Tetree<LongEntityID, String>(generator, 10, (byte) 21, policy);
+    }
+
+    private static void assertSplit(AbstractSpatialIndex<?, LongEntityID, String> index, String what) {
+        assertTrue(IndexStructure.of(index).values().stream().anyMatch(IndexStructure.Node::split),
+                   what + ": precondition: no node was split");
     }
 
     @ParameterizedTest
@@ -236,10 +299,12 @@ class BulkIncrementalEquivalenceTest {
         for (int i = 0; i < positions.size(); i++) {
             index.insert(new LongEntityID(i), positions.get(i), LEVEL, "e" + i);
         }
-        assertTrue(shape(index).keySet().stream().allMatch(k -> k.getLevel() == LEVEL), "no split while loading");
+        assertTrue(IndexStructure.of(index).keySet().stream().allMatch(k -> k.getLevel() == LEVEL),
+                   "no split while loading");
         index.finalizeBulkLoading();
 
-        assertTrue(shape(index).keySet().stream().anyMatch(k -> k.getLevel() > LEVEL), kind + " split on finalize");
+        assertTrue(IndexStructure.of(index).keySet().stream().anyMatch(k -> k.getLevel() > LEVEL),
+                   kind + " split on finalize");
         assertSplitAsFarAsSplittingHelps(index, positions, 10);
     }
 
@@ -375,16 +440,10 @@ class BulkIncrementalEquivalenceTest {
         return index;
     }
 
-    private static Map<SpatialKey<?>, Set<LongEntityID>> shape(AbstractSpatialIndex<?, LongEntityID, String> index) {
-        var shape = new HashMap<SpatialKey<?>, Set<LongEntityID>>();
-        index.nodes().forEach(node -> shape.put(node.sfcIndex(), new HashSet<>(node.entityIds())));
-        return shape;
-    }
-
     private static void assertSameIndex(AbstractSpatialIndex<?, LongEntityID, String> expected,
                                         AbstractSpatialIndex<?, LongEntityID, String> actual, String what) {
-        var want = shape(expected);
-        var got = shape(actual);
+        var want = IndexStructure.of(expected);
+        var got = IndexStructure.of(actual);
         var keys = new HashSet<>(want.keySet());
         keys.addAll(got.keySet());
         var differing = keys.stream().filter(k -> !java.util.Objects.equals(want.get(k), got.get(k))).count();

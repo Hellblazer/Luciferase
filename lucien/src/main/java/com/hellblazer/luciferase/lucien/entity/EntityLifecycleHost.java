@@ -58,6 +58,12 @@ public interface EntityLifecycleHost<Key extends SpatialKey<Key>, ID extends Ent
     /** Maximum entities per node before subdivision triggers. */
     int maxEntitiesPerNode();
 
+    /**
+     * The entity count a node at {@code level} may hold before it splits: the index's maximum, or with adaptive
+     * subdivision configured, a count that grows with depth.
+     */
+    int splitThreshold(byte level);
+
     /** Maximum subdivision depth allowed by the index. */
     byte maxDepth();
 

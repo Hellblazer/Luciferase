@@ -112,6 +112,14 @@ public class OctreeBalancerRebalanceSubtreeTest {
                                      .toList();
         assertTrue(emptyNodes.isEmpty(),
                    "Empty leaves in the spatial index after rebalance: " + emptyNodes);
+        var childless = spatialIndex.entrySet().stream()
+                                    .filter(e -> e.getValue().hasChildren())
+                                    .filter(e -> spatialIndex.keySet()
+                                                             .stream()
+                                                             .noneMatch(k -> e.getKey().equals(k.parent())))
+                                    .map(e -> e.getKey().toString())
+                                    .toList();
+        assertTrue(childless.isEmpty(), "Split parents with no child: " + childless);
 
         // Count-unit sanity: result is measured in logical operations (1 per SPLIT or MERGE),
         // not in child-node count.  With all 12 entities at the same point the balancer may

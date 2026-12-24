@@ -38,7 +38,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<ID> {
 
     protected final int      maxEntitiesBeforeSplit;
-    protected final List<ID> entityIds;
+    protected final CopyOnWriteArrayList<ID> entityIds;
     protected       byte     childrenMask = 0;
 
     // The entities this node holds because their bounds span its cell (see addSpanningEntity); null while it holds none
@@ -92,15 +92,10 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
         if (entityId == null) {
             throw new IllegalArgumentException("Entity ID cannot be null");
         }
-        entityIds.add(entityId);
+        entityIds.addIfAbsent(entityId);
         return shouldSplit();
     }
 
-    /**
-     * Clear a bit in the children mask when a child is removed
-     *
-     * @param childIndex the child index (0-7)
-     */
     /**
      * Add an entity that is held here because its bounds cover part of this node's cell. A split keeps it here: moving
      * it to the child at its position would take it out of the other cells it covers.
@@ -118,6 +113,11 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
         return spanning != null && spanning.contains(entityId);
     }
 
+    /**
+     * Clear a bit in the children mask when a child is removed
+     *
+     * @param childIndex the child index (0-7)
+     */
     public void clearChildBit(int childIndex) {
         if (childIndex < 0 || childIndex > 7) {
             throw new IllegalArgumentException("Child index must be 0-7");

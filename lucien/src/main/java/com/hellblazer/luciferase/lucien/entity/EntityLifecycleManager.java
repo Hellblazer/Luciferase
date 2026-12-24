@@ -240,7 +240,15 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
         core.lock().readLock().lock();
         try {
-            return lookupAt(callback.calculateSpatialIndex(position, level), position, level);
+            var key = callback.calculateSpatialIndex(position, level);
+            var found = lookupAt(key, position, level);
+            var above = callback.heldAbove(key);
+            if (above.isEmpty()) {
+                return found;
+            }
+            var all = new LinkedHashSet<ID>(found);
+            all.addAll(above);
+            return new ArrayList<>(all);
         } finally {
             core.lock().readLock().unlock();
         }
@@ -362,9 +370,9 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     /**
      * Bulk position+content batch insert. Uses the stack-based tree builder for sufficiently large batches when one is
      * configured, otherwise stores each entity at the key computed for it in preprocessing. With the default
-     * configuration (no pre-sorting, no deferred subdivision) the index built is the one that inserting the entities one
-     * by one in the order given would build. Triggers ghost updates on completion. A batch that throws, in the storing or
-     * in the ghost update after it, stores nothing: what it had stored is taken out again.
+     * configuration (no pre-sorting, no deferred subdivision) the index built is the one that inserting the entities
+     * one by one in the order given would build. Triggers ghost updates on completion. A batch that throws, in the
+     * storing or in the ghost update after it, stores nothing: what it had stored is taken out again.
      */
     public List<ID> insertBatch(List<Point3f> positions, List<Content> contents, byte level) {
         validateBatchInputs(positions, contents);
@@ -827,7 +835,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         core.entityManager().addEntityLocation(entityId, spatialIndex);
 
         // Handle subdivision if needed
-        if (shouldSplit && level < host.maxDepth() && !callback.hasChildren(spatialIndex)) {
+        if (shouldSplit && node.getEntityCount() > host.splitThreshold(level) && level < host.maxDepth()
+        && !callback.hasChildren(spatialIndex)) {
             if (host.bulkLoadingMode()) {
                 // Defer subdivision during bulk loading
                 host.deferSubdivision(spatialIndex, node, node.getEntityCount(), level);

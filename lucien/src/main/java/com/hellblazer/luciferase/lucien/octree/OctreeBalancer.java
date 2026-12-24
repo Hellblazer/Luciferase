@@ -177,7 +177,7 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
                 octree.getSpatialIndex().remove(nodeIndex);
                 octree.getSortedSpatialIndices().remove(nodeIndex);
             }
-            makeLeafIfChildless(parentIndex);
+            octree.pruneNode(parentIndex);
             return true;
         }
 
@@ -205,18 +205,10 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
             }
         }
 
-        makeLeafIfChildless(parentIndex);
+        octree.pruneNode(parentIndex);
 
         // Record merge operation if strategy supports it
         return true;
-    }
-
-    /** A parent whose last child a merge removed is a leaf again. */
-    private void makeLeafIfChildless(MortonKey parentIndex) {
-        var parent = octree.getSpatialIndex().get(parentIndex);
-        if (parent != null && getChildNodesInIndex(parentIndex).isEmpty()) {
-            parent.setHasChildren(false);
-        }
     }
 
     /**

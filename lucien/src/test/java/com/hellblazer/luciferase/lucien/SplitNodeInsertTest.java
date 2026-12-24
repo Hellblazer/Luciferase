@@ -17,10 +17,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 
@@ -113,10 +111,10 @@ class SplitNodeInsertTest {
         for (int i = 0; i < positions.size(); i++) {
             order.add(i);
         }
-        var inOrder = shape(insert(kind, positions, order));
+        var inOrder = IndexStructure.of(insert(kind, positions, order));
         Collections.shuffle(order, random);
 
-        assertEquals(inOrder, shape(insert(kind, positions, order)));
+        assertEquals(inOrder, IndexStructure.of(insert(kind, positions, order)));
     }
 
     @ParameterizedTest
@@ -187,9 +185,9 @@ class SplitNodeInsertTest {
         var split = index.getSpatialIndex().keySet().stream()
                          .filter(k -> k.getLevel() == LEVEL + 1 && index.hasChildren(cast(k))).findFirst()
                          .orElseThrow();
-        var before = shape(index);
+        var before = IndexStructure.of(index);
         assertFalse(balancer.mergeNodes(cast(Set.of(split)), cast(parent)), "a split node is not merged");
-        assertEquals(before, shape(index));
+        assertEquals(before, IndexStructure.of(index));
     }
 
     @ParameterizedTest
@@ -259,6 +257,126 @@ class SplitNodeInsertTest {
         assertTrue(index.getEntityLocations(spanning).contains(cast(parent)), "it still holds the spanning entity");
     }
 
+    /** A merge into a parent that already holds a merged entity lists it once, so removing it removes it. */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aMergeIntoAParentThatAlreadyHoldsAnEntityListsItOnce(Kind kind) {
+        var index = kind.create(EntitySpanningPolicy.withSpanning());
+        var wide = new LongEntityID(1000);
+        var at = p(600, 600, 600);
+        var level = (byte) 12; // cells 512 wide
+        index.insert(wide, at, level, "wide", new EntityBounds(p(300, 300, 300), p(900, 900, 900)));
+        var home = index.calculateSpatialIndex(at, level);
+        assertTrue(index.subdivide(cast(home)), "precondition: the node was split");
+        var children = new HashSet<Object>(index.getSpatialIndex().keySet().stream()
+                                                .filter(k -> home.equals(k.parent()))
+                                                .map(k -> (Object) k).toList());
+
+        assertTrue(balancer(kind, index).mergeNodes(cast(children), cast(home)));
+
+        var held = List.copyOf(index.getSpatialIndex().get(cast(home)).getEntityIds());
+        assertEquals(1, Collections.frequency(held, wide), "listed once: " + held);
+        index.removeEntity(wide);
+        assertFalse(index.lookup(at, level).contains(wide), "a removed entity is not found");
+    }
+
+    /** A split node holds nothing by design; a trim that takes it loses every lookup that passes through it. */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aTrimKeepsSplitNodes(Kind kind) {
+        var index = kind.create();
+        var level = (byte) 12;
+        var random = new Random(3);
+        var positions = new ArrayList<Point3f>();
+        var ids = new ArrayList<LongEntityID>();
+        for (int i = 0; i < 40; i++) {
+            positions.add(p(520 + random.nextFloat() * 480, 520 + random.nextFloat() * 480,
+                            520 + random.nextFloat() * 480));
+            ids.add(index.insert(positions.get(i), level, "e"));
+        }
+
+        index.trimEmptyNodes();
+
+        for (int i = 0; i < ids.size(); i++) {
+            assertTrue(index.lookup(positions.get(i), level).contains(ids.get(i)), "after the trim: " + i);
+        }
+        var later = p(700, 700, 700);
+        var added = index.insert(later, level, "after the trim");
+        assertTrue(index.lookup(later, level).contains(added));
+        for (int i = 0; i < ids.size(); i++) {
+            assertTrue(index.lookup(positions.get(i), level).contains(ids.get(i)), "after an insert: " + i);
+        }
+    }
+
+    /** A split node holds nothing by design: neither the index nor a balancer counts it as a node to clean up. */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aSplitNodeIsNotCountedAsEmpty(Kind kind) {
+        var index = kind.create();
+        for (int i = 0; i < CAPACITY; i++) {
+            index.insert(NEAR[i], LEVEL, "near");
+        }
+        index.insert(FAR[0], LEVEL, "far");
+        assertTrue(index.getSpatialIndex().values().stream().anyMatch(n -> n.hasChildren() && n.isEmpty()),
+                   "precondition: an empty split node");
+
+        assertEquals(0, index.getBalancingStats().emptyNodes(), "index");
+        assertEquals(0, balancer(kind, index).getBalancingStats().emptyNodes(), "balancer");
+    }
+
+    /** A balancer whose strategy would split or merge anything still leaves a split node alone. */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aBalancerDoesNotActOnASplitNode(Kind kind) {
+        var index = kind.create(EntitySpanningPolicy.withSpanning());
+        var spanning = new LongEntityID(1000);
+        index.insert(spanning, p(64, 64, 64), LEVEL, "wide", new EntityBounds(p(2, 2, 2), p(300, 126, 126)));
+        var inNextCell = shifted(128);
+        for (var position : inNextCell) {
+            index.insert(position, LEVEL, "near");
+        }
+        var split = index.calculateSpatialIndex(inNextCell.get(0), LEVEL);
+        assertTrue(index.hasChildren(cast(split)), "precondition: split, holding the spanning entity");
+        var balancer = balancer(kind, index);
+        balancer.setBalancingStrategy(cast(new DefaultBalancingStrategy<LongEntityID>() {
+            @Override
+            public boolean shouldSplit(int entityCount, byte nodeLevel, int maxEntitiesPerNode) {
+                return true;
+            }
+
+            @Override
+            public boolean shouldMerge(int entityCount, byte nodeLevel, int[] siblingEntityCounts) {
+                return true;
+            }
+        }));
+        var before = IndexStructure.of(index);
+
+        assertEquals(TreeBalancer.BalancingAction.NONE, balancer.checkNodeBalance(cast(split)));
+        assertTrue(balancer.splitNode(cast(split), LEVEL).isEmpty(), "no split of a split node");
+        assertEquals(before, IndexStructure.of(index));
+    }
+
+    /**
+     * The stack-based builder marks the cells above what it stores as split and passes their entities down. A spanning
+     * entity stays: its cell is covered, not only the child at its position.
+     */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void theStackBuilderLeavesASpanningEntityInTheCellItCovers(Kind kind) {
+        var index = kind.create(EntitySpanningPolicy.withSpanning());
+        var spanning = new LongEntityID(1000);
+        index.insert(spanning, p(64, 64, 64), LEVEL, "wide", new EntityBounds(p(2, 2, 2), p(300, 126, 126)));
+        var cell = index.calculateSpatialIndex(p(64, 64, 64), LEVEL);
+        assertTrue(index.getEntityLocations(spanning).contains(cast(cell)), "precondition: held at its cell");
+        index.configureBulkOperations(new BulkOperationConfig().withStackBasedBuilder(true)
+                                                               .withStackBuilderThreshold(1));
+
+        index.insertBatch(List.of(NEAR), Collections.nCopies(NEAR.length, "bulk"), LEVEL);
+
+        assertTrue(index.hasChildren(cast(cell)), "precondition: the builder marked the cell as split");
+        assertTrue(index.getSpatialIndex().get(cast(cell)).containsEntity(cast(spanning)), "it stays in the cell");
+    }
+
     private static List<Point3f> shifted(float x) {
         var result = new ArrayList<Point3f>();
         for (int i = 0; i < CAPACITY; i++) {
@@ -275,12 +393,6 @@ class SplitNodeInsertTest {
             index.insert(new LongEntityID(i), positions.get(i), (byte) 12, "e");
         }
         return index;
-    }
-
-    private static Map<Object, Set<LongEntityID>> shape(AbstractSpatialIndex<?, LongEntityID, String> index) {
-        var shape = new HashMap<Object, Set<LongEntityID>>();
-        index.nodes().forEach(node -> shape.put(node.sfcIndex(), new HashSet<>(node.entityIds())));
-        return shape;
     }
 
     private static void assertDeeperThan(AbstractSpatialIndex<?, LongEntityID, String> index, LongEntityID id,
@@ -306,7 +418,8 @@ class SplitNodeInsertTest {
     }
 
     @SuppressWarnings("unchecked")
-    private static TreeBalancer<?, LongEntityID> balancer(Kind kind, AbstractSpatialIndex<?, LongEntityID, String> index) {
+    private static TreeBalancer<?, LongEntityID> balancer(Kind kind,
+                                                          AbstractSpatialIndex<?, LongEntityID, String> index) {
         return switch (kind) {
             case OCTREE -> {
                 var octree = (Octree<LongEntityID, String>) index;

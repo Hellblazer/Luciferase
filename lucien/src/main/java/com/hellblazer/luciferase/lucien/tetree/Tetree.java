@@ -138,89 +138,6 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     // entitiesInRegion is now implemented in AbstractSpatialIndex
 
-    // ===== New Algorithm Integration Methods =====
-
-    /**
-     * Override findAllCollisions to handle tetrahedral cells correctly.
-     *
-     * The base implementation only checks entities within the same node and in neighboring grid cells. For Tetree, we
-     * also need to check all 6 tetrahedra within the same grid cell, as entities very close together can end up in
-     * different tetrahedra of the same cell.
-     */
-    @Override
-    public List<CollisionPair<ID, Content>> findAllCollisions() {
-        // RDR-008 P5: nucleus access (lock, spatial index map) routes through the SpatialIndexCore protected
-        // re-exposure path. Verbatim behavioral preservation — the override still scans the five non-self
-        // characteristic tetrahedra of every populated cell and reports any cross-tet collisions the base
-        // four-phase sweep misses (the same-cell-different-type case is invisible to neighbor traversal).
-        //
-        // The read lock is acquired BEFORE super.findAllCollisions() and held through the cross-tet sweep
-        // (RDR-008 P5 substantive-critic S2): the base sweep acquires the same read lock internally, but
-        // ReentrantReadWriteLock permits re-entrant read acquisitions from the same thread, so we hold the
-        // lock continuously across both sections. Without this, a concurrent writer could mutate the index
-        // in the window between the base sweep releasing the lock and the override re-acquiring it, leading
-        // to semantically inconsistent results (pair-set seeded from stale base data, etc.).
-        //
-        // Pair deduplication uses HashSet<UnorderedPair<ID>> (P5 code-review-expert Important#2 / substantive-
-        // critic S1): the base sweep deduplicates via UnorderedPair (compareTo-based total order). The
-        // pre-P5 override used a String key built from hashCode-ordering of the two IDs, which can disagree
-        // with compareTo when hashCode collides — producing duplicate CollisionPair entries for those pairs.
-        // Switching to UnorderedPair aligns the override with the base's deduplication contract.
-        core.lock().readLock().lock();
-        try {
-            var baseCollisions = super.findAllCollisions();
-            var collisions = new ArrayList<>(baseCollisions);
-            var checkedPairs = new HashSet<UnorderedPair<ID>>();
-
-            // Add all base collision pairs to checked set, keyed by UnorderedPair to match the base sweep's
-            // total-ordered pair deduplication.
-            for (var collision : baseCollisions) {
-                checkedPairs.add(new UnorderedPair<>(collision.entityId1(), collision.entityId2()));
-            }
-
-            // Check entities in different tetrahedra of the same grid cell
-            for (var nodeIndex : core.spatialIndex().keySet()) {
-                var node = core.spatialIndex().get(nodeIndex);
-                if (node == null || node.isEmpty()) {
-                    continue;
-                }
-
-                var currentTet = Tet.tetrahedron(nodeIndex);
-
-                // For each entity in this tetrahedron
-                for (ID entityId : node.getEntityIds()) {
-                    // Check other tetrahedra in the same grid cell
-                    for (byte type = 0; type < 6; type++) {
-                        if (type == currentTet.type()) {
-                            continue; // Skip self
-                        }
-
-                        var sameCellTet = new Tet(currentTet.x(), currentTet.y(), currentTet.z(), currentTet.l(), type);
-                        var sameCellIndex = sameCellTet.tmIndex();
-                        var sameCellNode = core.spatialIndex().get(sameCellIndex);
-
-                        if (sameCellNode != null && !sameCellNode.isEmpty()) {
-                            for (ID otherId : sameCellNode.getEntityIds()) {
-                                var pair = new UnorderedPair<>(entityId, otherId);
-                                if (checkedPairs.add(pair)) {
-                                    // Check if these entities actually collide
-                                    var collision = checkCollision(entityId, otherId);
-                                    if (collision.isPresent()) {
-                                        collisions.add(collision.get());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            return collisions;
-        } finally {
-            core.lock().readLock().unlock();
-        }
-    }
-
     /**
      * Find all face neighbors of the tetrahedron
      *
@@ -250,90 +167,6 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         // For tetrahedral subdivision, find all neighbors (face-adjacent)
         List<Tet> neighborTets = getNeighborFinder().findAllNeighbors(tet);
         return neighborTets.stream().map(Tet::tmIndex).collect(java.util.stream.Collectors.toList());
-    }
-
-    /**
-     * Override collision detection for tetree to use spatial range queries instead of neighbor search. Tetrahedral SFC
-     * means spatially close entities may not be in structurally neighboring nodes.
-     */
-    @Override
-    public List<CollisionPair<ID, Content>> findCollisions(ID entityId) {
-        // RDR-008 P5: nucleus access (lock, entity manager, spatial index map) routes through the
-        // SpatialIndexCore protected re-exposure path. Façade-protected operations (findNodesIntersectingBounds,
-        // spatialRangeQuery) and the public checkCollision delegator stay called by name — they remain on the
-        // façade and are the sanctioned re-entry points for the override.
-        core.lock().readLock().lock();
-        try {
-            List<CollisionPair<ID, Content>> collisions = new ArrayList<>();
-
-            // Get entity position for spatial range query
-            Point3f entityPos = core.entityManager().getEntityPosition(entityId);
-            if (entityPos == null) {
-                return collisions;
-            }
-
-            EntityBounds entityBounds = core.entityManager().getEntityBounds(entityId);
-            float searchRadius = 0.1f; // Standard collision threshold for point entities
-            var checkedEntities = new HashSet<ID>();
-            checkedEntities.add(entityId);
-
-            if (entityBounds != null) {
-                // For bounded entities, use the bounds for collision detection
-                var nodesToCheck = findNodesIntersectingBounds(entityBounds);
-                for (var nodeIndex : nodesToCheck) {
-                    SpatialNodeImpl<ID> node = core.spatialIndex().get(nodeIndex);
-                    if (node == null || node.isEmpty()) {
-                        continue;
-                    }
-
-                    for (ID otherId : node.getEntityIds()) {
-                        if (!checkedEntities.add(otherId)) {
-                            continue;
-                        }
-                        var collision = checkCollision(entityId, otherId);
-                        collision.ifPresent(collisions::add);
-                    }
-                }
-            } else {
-                // For point entities, use spatial range query with collision threshold
-                VolumeBounds searchBounds = new VolumeBounds(entityPos.x - searchRadius, entityPos.y - searchRadius,
-                                                             entityPos.z - searchRadius, entityPos.x + searchRadius,
-                                                             entityPos.y + searchRadius, entityPos.z + searchRadius);
-
-                // Find all nodes within the search bounds
-                spatialRangeQuery(searchBounds, true).forEach(entry -> {
-                    TetreeKey<? extends TetreeKey<?>> nodeIndex = entry.getKey();
-                    SpatialNodeImpl<ID> node = entry.getValue();
-                    if (node == null || node.isEmpty()) {
-                        return;
-                    }
-
-                    for (ID otherId : node.getEntityIds()) {
-                        if (!checkedEntities.add(otherId)) {
-                            continue; // Continue to next entity in this node
-                        }
-                        var collision = checkCollision(entityId, otherId);
-                        collision.ifPresent(collisions::add);
-                    }
-                });
-            }
-
-            // Entities a direct write moved are not in the nodes around their positions, and if this entity is one, its
-            // nodes do not say where to look
-            var moved = core.entityManager().entitiesAwayFromNodes();
-            var others = entityBounds == null && moved.contains(entityId) ? core.entityManager().getAllEntityIds()
-                                                                          : moved;
-            for (ID otherId : others) {
-                if (checkedEntities.add(otherId)) {
-                    checkCollision(entityId, otherId).ifPresent(collisions::add);
-                }
-            }
-
-            Collections.sort(collisions);
-            return collisions;
-        } finally {
-            core.lock().readLock().unlock();
-        }
     }
 
     /**
@@ -1902,6 +1735,14 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             }
         }
         return locate(position, (byte) (level + 1)).tmIndex();
+    }
+
+    /**
+     * For the balancer, after a merge: a node whose last child the merge removed is a leaf again, and goes if it holds
+     * nothing.
+     */
+    void pruneNode(TetreeKey<? extends TetreeKey<?>> key) {
+        removeIfDead(key);
     }
 
     @Override

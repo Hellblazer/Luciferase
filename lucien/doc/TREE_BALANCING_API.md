@@ -54,7 +54,8 @@ methods `imbalanceFactor()`, `underpopulatedPercentage()` and `overpopulatedPerc
 On Octree and Tetree a node that has split stays in the tree as long as it has children, whether or not it holds
 entities. `checkNodeBalance` returns `NONE` for it, `splitNode` returns an empty list for it and for a node whose
 entities all span cells, `mergeNodes` returns false when one of the nodes to merge has split, and `emptyNodes` does not
-count it. A merge that removes the last child of a node makes that node a leaf again.
+count it. A split node whose last descendant goes, by removal, a move or a merge, is removed if it holds nothing and is
+a leaf again if it holds a spanning entity; `trimEmptyNodes` leaves split nodes in place.
 
 `NoOpTreeBalancer` implements the interface with no effect.
 
