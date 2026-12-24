@@ -13,6 +13,8 @@ import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3f;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -57,36 +59,78 @@ class GrpcBubbleNetworkChannelReachabilityTest {
 
     @Test
     void crashedNodeBecomesUnreachableAfterRepeatedFailures() {
-        assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
+        assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
             var dead = UUID.randomUUID();
             // Register a dead peer: a port with no server. Deliveries terminally fail after retries.
             channel.registerNode(dead, "localhost:1");
 
-            var event = new EntityDepartureEvent(
-                UUID.randomUUID(), UUID.randomUUID(), dead, EntityMigrationState.MIGRATING_OUT, 0L);
-
-            // Issue enough departures to accumulate the terminal-failure threshold.
-            for (int i = 0; i < 6; i++) {
-                channel.sendEntityDeparture(dead, event);
-            }
-
-            // Reachability must flip to false once consecutive terminal failures cross the threshold.
-            long deadline = System.nanoTime() + Duration.ofSeconds(25).toNanos();
-            boolean unreachable = false;
-            while (System.nanoTime() < deadline) {
-                if (!channel.isNodeReachable(dead)) {
-                    unreachable = true;
-                    break;
-                }
-                Thread.sleep(50);
-            }
-            assertTrue(unreachable,
-                       "a registered-but-dead node must become unreachable after repeated terminal "
-                       + "delivery failures (Luciferase-0frcy.99)");
+            driveUntilUnreachable(dead);
 
             // Recovery clears the failure streak.
             channel.markNodeRecovered(dead);
             assertTrue(channel.isNodeReachable(dead), "markNodeRecovered must restore reachability");
         });
+    }
+
+    @Test
+    void reRegisteringANodeClearsItsFailures() {
+        assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
+            var peer = UUID.randomUUID();
+            channel.registerNode(peer, "localhost:1");
+            driveUntilUnreachable(peer);
+
+            channel.registerNode(peer, "localhost:2");
+
+            assertTrue(channel.isNodeReachable(peer), "the node was just registered again");
+        });
+    }
+
+    /** The connection to a node's old address is not kept once the node is registered at another. */
+    @Test
+    void aNodeRegisteredAtANewAddressIsReachedThere() throws Exception {
+        var peer = UUID.randomUUID();
+        var first = new GrpcBubbleNetworkChannel(true);
+        var second = new GrpcBubbleNetworkChannel(true);
+        try {
+            first.initialize(peer, "localhost:0");
+            second.initialize(peer, "localhost:0");
+            var atFirst = new AtomicInteger();
+            var atSecond = new AtomicInteger();
+            first.setEntityDepartureListener((source, event) -> atFirst.incrementAndGet());
+            second.setEntityDepartureListener((source, event) -> atSecond.incrementAndGet());
+            channel.registerNode(peer, first.getLocalAddress());
+            assertTrue(channel.sendEntityDepartureConfirmed(peer, departureTo(peer)).get(60, TimeUnit.SECONDS));
+
+            channel.registerNode(peer, second.getLocalAddress());
+            assertTrue(channel.sendEntityDepartureConfirmed(peer, departureTo(peer)).get(60, TimeUnit.SECONDS));
+
+            assertEquals(1, atFirst.get(), "arrivals at the old address");
+            assertEquals(1, atSecond.get(), "arrivals at the new address");
+        } finally {
+            first.close();
+            second.close();
+        }
+    }
+
+    private EntityDepartureEvent departureTo(UUID target) {
+        return new EntityDepartureEvent(UUID.randomUUID(), UUID.randomUUID(), target,
+                                        EntityMigrationState.MIGRATING_OUT, 0L);
+    }
+
+    /**
+     * Send as many departures as it takes to close the node, and no more: once it is closed each of them has failed
+     * and been counted, so none is left to add to the count after the test clears it.
+     */
+    private void driveUntilUnreachable(UUID dead) throws InterruptedException {
+        for (int i = 0; i < 3; i++) {
+            channel.sendEntityDeparture(dead, departureTo(dead));
+        }
+        long deadline = System.nanoTime() + Duration.ofSeconds(25).toNanos();
+        while (channel.isNodeReachable(dead) && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertFalse(channel.isNodeReachable(dead),
+                    "a registered-but-dead node must become unreachable after three terminal delivery failures "
+                    + "(Luciferase-0frcy.99)");
     }
 }

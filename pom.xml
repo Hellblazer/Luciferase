@@ -751,7 +751,7 @@
                              The filename <excludes> are a second line of defence
                              for *Benchmark*/*PerformanceTest classes; every such
                              class with test methods must also carry the tag, which
-                             PerformanceTagGuardTest (lucien, render) enforces. -->
+                             PerformanceTagGuardTest (lucien, render, simulation) enforces. -->
                         <excludedGroups>${test.excluded.groups}</excludedGroups>
                         <excludes>
                             <exclude>**/*Benchmark*.java</exclude>
@@ -1045,7 +1045,7 @@
              -Pperformance-long runs group "performance-long" only, 4 hour timeout.
 
              Every performance class carries @Tag("performance"); the long ones also
-             carry @Tag("performance-long"). PerformanceTagGuardTest (lucien, render)
+             carry @Tag("performance-long"). PerformanceTagGuardTest (lucien, render, simulation)
              fails the build for a performance-named class without the tag.
 
              The timeout is a JUnit one (junit.jupiter.execution.timeout.default, passed

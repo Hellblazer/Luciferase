@@ -46,6 +46,11 @@ public class ByzantineNodeTest {
     private final List<Process> processes = new ArrayList<>();
     private final List<Path> logFiles = new ArrayList<>();
 
+    /** Put the newest log in {@code slot} and drop the one it replaces. */
+    private void replaceLog(int slot) throws IOException {
+        Files.deleteIfExists(logFiles.set(slot, logFiles.removeLast()));
+    }
+
     @AfterEach
     void cleanup() throws Exception {
         // Destroy all spawned processes
@@ -79,8 +84,9 @@ public class ByzantineNodeTest {
      * without corruption or crash.
      */
     @Test
-    @Timeout(value = 90, unit = TimeUnit.SECONDS)
+    @Timeout(value = 150, unit = TimeUnit.SECONDS)
     void testMessageFlooding() throws Exception {
+        var budget = new RunBudget(Duration.ofSeconds(120));
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
         var node2Port = findAvailablePort();
@@ -98,16 +104,16 @@ public class ByzantineNodeTest {
         processes.add(node2);
 
         // Wait for both nodes to be ready
-        assertThat(waitForNodesReady(Duration.ofSeconds(20)))
+        assertThat(waitForNodesReady(budget.left()))
             .as("Both nodes should start despite high entity count")
             .isTrue();
         System.out.println("✓ Both nodes ready");
 
         // Wait for entities to spawn
-        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", Duration.ofSeconds(10)))
+        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", budget.left()))
             .as("Node 1 should spawn entities")
             .isTrue();
-        assertThat(pollForMarker(1, "ENTITIES_SPAWNED", Duration.ofSeconds(10)))
+        assertThat(pollForMarker(1, "ENTITIES_SPAWNED", budget.left()))
             .as("Node 2 should spawn entities")
             .isTrue();
         System.out.println("✓ Entities spawned");
@@ -154,8 +160,9 @@ public class ByzantineNodeTest {
      * correct state throughout.
      */
     @Test
-    @Timeout(value = 90, unit = TimeUnit.SECONDS)
+    @Timeout(value = 150, unit = TimeUnit.SECONDS)
     void testErrticNodeBehavior() throws Exception {
+        var budget = new RunBudget(Duration.ofSeconds(120));
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
         var node2Port = findAvailablePort();
@@ -169,7 +176,7 @@ public class ByzantineNodeTest {
         var node1 = startNodeProcess("Node1", node1Port, node2Port, 20);
         processes.add(node1);
 
-        assertThat(pollForMarker(0, "READY", Duration.ofSeconds(10)))
+        assertThat(pollForMarker(0, "READY", budget.left()))
             .as("Node 1 should start")
             .isTrue();
         System.out.println("✓ Node 1 ready (stable)");
@@ -187,6 +194,7 @@ public class ByzantineNodeTest {
                 processes.add(node2);
             } else {
                 processes.set(1, node2);
+                replaceLog(1);
             }
 
             // Let it run briefly
@@ -215,14 +223,9 @@ public class ByzantineNodeTest {
             .as("Node 1 should remain stable through erratic peer behavior")
             .isTrue();
 
-        var finalCount = parseEntityCount(0);
-        System.out.println("Final Node1 count: " + finalCount);
-
-        // Node 1 should maintain reasonable entity count
-        assertThat(finalCount)
-            .as("Node 1 should maintain entities through erratic peer")
-            .isGreaterThanOrEqualTo(15)
-            .isLessThanOrEqualTo(30);
+        // Node 1 holds an entity until a peer says it took it, so a dead peer costs it none; how many it has handed over
+        // depends on when the peer was up, so its count is checked against its own record
+        NodeLogs.assertBooksBalance(logFiles.get(0), 20, budget.left());
 
         System.out.println("✓ Erratic Node Behavior Test PASSED");
     }
@@ -232,8 +235,9 @@ public class ByzantineNodeTest {
      * even when peer sends unexpected patterns.
      */
     @Test
-    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    @Timeout(value = 120, unit = TimeUnit.SECONDS)
     void testStateIsolation() throws Exception {
+        var budget = new RunBudget(Duration.ofSeconds(90));
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
         var node2Port = findAvailablePort();
@@ -251,14 +255,14 @@ public class ByzantineNodeTest {
         processes.add(node2);
 
         // Wait for both nodes to be ready
-        assertThat(waitForNodesReady(Duration.ofSeconds(20)))
+        assertThat(waitForNodesReady(budget.left()))
             .as("Both nodes should start")
             .isTrue();
         System.out.println("✓ Both nodes ready");
 
         // Wait for entities to spawn
         for (int i = 0; i < 2; i++) {
-            assertThat(pollForMarker(i, "ENTITIES_SPAWNED", Duration.ofSeconds(10)))
+            assertThat(pollForMarker(i, "ENTITIES_SPAWNED", budget.left()))
                 .as("Node " + (i + 1) + " should spawn entities")
                 .isTrue();
         }

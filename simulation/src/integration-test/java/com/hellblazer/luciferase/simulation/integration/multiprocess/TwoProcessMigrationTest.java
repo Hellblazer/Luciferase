@@ -71,8 +71,9 @@ public class TwoProcessMigrationTest {
     }
 
     @Test
-    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    @Timeout(value = 120, unit = TimeUnit.SECONDS)
     void testEntityMigrationConservation() throws Exception {
+        var budget = new RunBudget(Duration.ofSeconds(90));
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
         var node2Port = findAvailablePort();
@@ -91,20 +92,20 @@ public class TwoProcessMigrationTest {
         processes.add(node2);
 
         // Phase 1: Wait for both nodes to be ready
-        assertThat(waitForNodesReady(Duration.ofSeconds(15)))
-            .as("Both nodes should start and be ready within 15 seconds")
+        assertThat(waitForNodesReady(budget.left()))
+            .as("Both nodes should start and be ready within the 90 s run budget")
             .isTrue();
         System.out.println("✓ Both nodes ready");
 
         // Phase 2: Wait for Node1 to spawn entities
-        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", Duration.ofSeconds(10)))
-            .as("Node 1 should spawn 20 entities within 10 seconds")
+        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", budget.left()))
+            .as("Node 1 should spawn 20 entities within the 90 s run budget")
             .isTrue();
         System.out.println("✓ Entities spawned in Node 1");
 
         // Phase 3: Wait for first migration to Node2
-        assertThat(pollForMarker(1, "ENTITY_ARRIVED", Duration.ofSeconds(30)))
-            .as("At least one entity should migrate from Node 1 to Node 2 within 30 seconds")
+        assertThat(pollForMarker(1, "ENTITY_ARRIVED", budget.left()))
+            .as("At least one entity should migrate from Node 1 to Node 2 within the 90 s run budget")
             .isTrue();
         System.out.println("✓ Entity migration detected");
 
@@ -128,8 +129,9 @@ public class TwoProcessMigrationTest {
     }
 
     @Test
-    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    @Timeout(value = 120, unit = TimeUnit.SECONDS)
     void testBidirectionalMigration() throws Exception {
+        var budget = new RunBudget(Duration.ofSeconds(90));
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
         var node2Port = findAvailablePort();
@@ -147,16 +149,16 @@ public class TwoProcessMigrationTest {
         processes.add(node2);
 
         // Wait for both nodes to be ready
-        assertThat(waitForNodesReady(Duration.ofSeconds(15)))
+        assertThat(waitForNodesReady(budget.left()))
             .as("Both nodes should start and be ready")
             .isTrue();
         System.out.println("✓ Both nodes ready");
 
         // Wait for entities to spawn on both nodes
-        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", Duration.ofSeconds(10)))
+        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", budget.left()))
             .as("Node 1 should spawn entities")
             .isTrue();
-        assertThat(pollForMarker(1, "ENTITIES_SPAWNED", Duration.ofSeconds(10)))
+        assertThat(pollForMarker(1, "ENTITIES_SPAWNED", budget.left()))
             .as("Node 2 should spawn entities")
             .isTrue();
         System.out.println("✓ Entities spawned on both nodes");

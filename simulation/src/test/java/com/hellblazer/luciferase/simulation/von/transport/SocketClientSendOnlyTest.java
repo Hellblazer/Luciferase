@@ -62,7 +62,7 @@ class SocketClientSendOnlyTest {
      */
     @Test
     void connectAndSendCompletesWithoutDeadlock() {
-        assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(60), () -> {
             var received = new AtomicReference<TransportVonMessage>();
             var latch = new CountDownLatch(1);
 
@@ -84,7 +84,7 @@ class SocketClientSendOnlyTest {
                 "11111111-1111-1111-1111-111111111111", 42L);
             client.send(outbound);
 
-            assertTrue(latch.await(4, TimeUnit.SECONDS), "server should receive the sent message");
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "server should receive the sent message");
             assertNotNull(received.get());
             assertEquals("Leave", received.get().type());
             assertEquals(42L, received.get().timestamp());

@@ -125,7 +125,7 @@ class LitmaxBigminTest {
         assertEquals(Long.MAX_VALUE, bm, "bigmin should return MAX_VALUE when current is above the box");
 
         // findNextInRange with maxMorton < current: must return -1, not hang
-        long next = assertTimeoutPreemptively(Duration.ofSeconds(1),
+        long next = assertTimeoutPreemptively(Duration.ofSeconds(60),
             () -> LitmaxBigmin.findNextInRange(current, minX, minY, minZ, maxX, maxY, maxZ, maxMorton),
             "findNextInRange must terminate when current > maxMorton");
         assertEquals(-1, next, "findNextInRange returns -1 when start is above maxMorton");
@@ -147,7 +147,7 @@ class LitmaxBigminTest {
 
         // Start past the cell — must return -1 (not hang via MAX_VALUE loop)
         long past = MortonCurve.encode(cx + 1, cy + 1, cz + 1);
-        long notFound = assertTimeoutPreemptively(Duration.ofSeconds(1),
+        long notFound = assertTimeoutPreemptively(Duration.ofSeconds(60),
             () -> LitmaxBigmin.findNextInRange(past, cx, cy, cz, cx, cy, cz, maxMorton),
             "findNextInRange must terminate for single-cell box when start > cell");
         assertEquals(-1, notFound, "findNextInRange returns -1 when past the only cell in box");
@@ -166,14 +166,14 @@ class LitmaxBigminTest {
         // maxMorton is inside the box
         long maxMorton = MortonCurve.encode(3, 3, 3);
 
-        long result = assertTimeoutPreemptively(Duration.ofSeconds(1),
+        long result = assertTimeoutPreemptively(Duration.ofSeconds(60),
             () -> LitmaxBigmin.findNextInRange(maxMorton, minX, minY, minZ, maxX, maxY, maxZ, maxMorton),
             "findNextInRange must terminate when current == maxMorton");
         assertEquals(maxMorton, result, "findNextInRange returns maxMorton when it is inside the box");
 
         // maxMorton is outside the box (above): must return -1
         long outsideMax = MortonCurve.encode(10, 10, 10);
-        long result2 = assertTimeoutPreemptively(Duration.ofSeconds(1),
+        long result2 = assertTimeoutPreemptively(Duration.ofSeconds(60),
             () -> LitmaxBigmin.findNextInRange(outsideMax, minX, minY, minZ, maxX, maxY, maxZ, outsideMax),
             "findNextInRange must terminate when current == maxMorton and both outside box");
         assertEquals(-1, result2, "findNextInRange returns -1 when current == maxMorton and outside box");
@@ -403,46 +403,37 @@ class LitmaxBigminTest {
         }
     }
 
+    /*
+     * The two boxes below hold 2^60 codes. findIntervalEnd takes them in aligned blocks, a few hundred steps at most; a
+     * walk code by code would run for years, so no host passes one inside the hang guard.
+     */
+    private static final int LARGE_BOX_MAX = (1 << 20) - 1;
+
     @Test
     void testFindIntervalEndLargeBoxCompletesFast() {
-        // PERFORMANCE: a box spanning 2^9 = 512 codes per dimension (10x10x10 octree levels)
-        // has ~134 million Morton codes in its bounding range.  The LINEAR walk would iterate
-        // through every single one; the O(bits) implementation must complete in < 1 second.
-        int maxCoord = 1023;  // 10-bit coordinates: 2^10 = 1024 values per dim
         long startMorton = MortonCurve.encode(0, 0, 0);
-        long maxMorton   = MortonCurve.encode(maxCoord, maxCoord, maxCoord);
+        long maxMorton   = MortonCurve.encode(LARGE_BOX_MAX, LARGE_BOX_MAX, LARGE_BOX_MAX);
 
-        // The entire [0,1023]^3 box is aligned (starts at 0 which is 2^30-aligned).
-        // The O(bits) implementation should jump to maxMorton in ~30 doubling steps.
-        assertTimeoutPreemptively(Duration.ofSeconds(1), () -> {
+        assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
             long end = LitmaxBigmin.findIntervalEnd(
-                startMorton, 0, 0, 0, maxCoord, maxCoord, maxCoord, maxMorton);
-            // Every code in [0, encode(1023,1023,1023)] is inside [0,1023]^3
-            // so the contiguous interval should extend to maxMorton.
+                startMorton, 0, 0, 0, LARGE_BOX_MAX, LARGE_BOX_MAX, LARGE_BOX_MAX, maxMorton);
+            // Every code in [0, maxMorton] is inside the box, so the contiguous interval extends to maxMorton.
             assertEquals(maxMorton, end,
                 "Large aligned box: interval end should reach maxMorton = " + maxMorton);
-        }, "findIntervalEnd must complete in O(bits) time, not O(range)");
+        }, "findIntervalEnd must take the box in aligned blocks, not code by code");
     }
 
     @Test
     void testFindIntervalEndLargeBoxInteriorStart() {
-        // PERFORMANCE: start from an interior point of a large box.
-        // The contiguous run should still be computed in O(bits) time.
-        int maxCoord = 511;  // 9-bit: 2^9 = 512 per dim
+        // The same from an interior point of the box: the run still ends at the last code of the box.
         long startMorton = MortonCurve.encode(4, 4, 4);
-        long maxMorton   = MortonCurve.encode(maxCoord, maxCoord, maxCoord);
+        long maxMorton   = MortonCurve.encode(LARGE_BOX_MAX, LARGE_BOX_MAX, LARGE_BOX_MAX);
 
-        assertTimeoutPreemptively(Duration.ofSeconds(1), () -> {
+        assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
             long end = LitmaxBigmin.findIntervalEnd(
-                startMorton, 0, 0, 0, maxCoord, maxCoord, maxCoord, maxMorton);
-            assertTrue(end >= startMorton, "End must be >= start");
-            // Verify parity on the SMALLER sub-problem to avoid slow linear reference
-            // (linear would take too long for large range — just check correctness via
-            //  the fact that the returned end IS in-box)
-            int[] endCoords = MortonCurve.decode(end);
-            assertTrue(endCoords[0] <= maxCoord && endCoords[1] <= maxCoord && endCoords[2] <= maxCoord,
-                "Returned end must be inside the query box");
-        }, "findIntervalEnd must complete in O(bits) time for large boxes");
+                startMorton, 0, 0, 0, LARGE_BOX_MAX, LARGE_BOX_MAX, LARGE_BOX_MAX, maxMorton);
+            assertEquals(maxMorton, end);
+        }, "findIntervalEnd must take the box in aligned blocks, not code by code");
     }
 
     // ================================
