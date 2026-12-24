@@ -79,9 +79,16 @@ The three-argument constructor assigns a random forest ID. The four-argument for
 and a five-argument form also takes the seed of the `K_MEANS` strategy (default 42). A k-means split depends only on the
 entity positions and that seed.
 
-Two trees are merged only when their indexes are of the same kind (`Octree`, `Tetree`, `SFCArrayIndex`,
-`PyramidIndex`, or `Prism` with one world size and depth), and the merged tree gets an index of that kind. Any other
-pair is left alone and logged once. Two children of one split are replaced on their parent by the merged tree.
+A split or a merge moves every entity the source index holds, whether or not it was tracked, with its content, position,
+bounds, level and collision shape; `ForestEntityManager` follows the move. Velocity history (dynamics) is not carried.
+Nothing locks the forest against callers meanwhile, so an entity added to or removed from a tree while that tree is
+being split or merged can be lost or come back.
+
+A child or merged tree gets an index of the source's kind (`Octree`, `Tetree`, `SFCArrayIndex`, `PyramidIndex` or
+`Prism`) with its node capacity, depth, spanning policy and subdivision strategy. A tree with any other index is not
+split: `checkAndAdapt()` throws, and the background checks log it once. Two trees are merged only when they agree on all
+of those (and, for `Prism`, on world size) and hold no entity ID in common; any other pair is left alone and logged once.
+Two children of one split are replaced on their parent by the merged tree.
 
 Runtime controls: `setAdaptationEnabled(boolean)`, `checkAndAdapt()`, `whenAdaptationQuiescent()`,
 `getSubdivisionCount()`, `getMergeCount()`, `getAdaptationStatistics()`, `getLeaves()`, `getTreesAtLevel(int)`,

@@ -140,23 +140,21 @@ class AdaptiveForestSplitStateTest {
         }
     }
 
-    /** An index the forest cannot make children of: the split fails before it has made any. */
+    /** The clock is read while the first child is being described, so this split fails before it has made one. */
     @Test
-    void aSplitThatCannotStartLeavesTheTreeUnmarked() {
+    void aSplitThatFailsBeforeItMakesAChildLeavesTheTreeUnmarked() {
         create(octant().maxEntitiesPerTree(5));
-        var rootId = forest.addTree(new com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex<>(idGenerator),
-                                    TreeMetadata.builder()
-                                                .name("unsplittable")
-                                                .treeType(TreeMetadata.TreeType.OCTREE)
-                                                .build());
-        for (int i = 0; i < 10; i++) {
-            var id = idGenerator.generateID();
-            forest.trackEntityInsertion(rootId, id, new Point3f(1 + i, 1 + i, 1 + i));
-        }
+        var rootId = addRoot("root", 0, 100);
+        insertDiagonal(rootId, 0, 10);
+        var failed = new AtomicBoolean();
+        forest.setClock(failingOnce(failed, () -> true));
 
         adapt(forest);
 
+        assertTrue(failed.get(), "the clock failed");
+        assertEquals(1, forest.getTreeCount());
         assertFalse(forest.getTree(rootId).isSubdivided());
+        assertEquals(10, forest.getTree(rootId).getSpatialIndex().entityCount());
         assertEquals(0, forest.getSubdivisionCount());
     }
 

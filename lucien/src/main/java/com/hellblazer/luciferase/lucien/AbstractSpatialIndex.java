@@ -3086,6 +3086,11 @@ implements SpatialIndex<Key, ID, Content>,
         return maxEntitiesPerNode;
     }
 
+    /** @return how this index places an entity whose bounds cover more than one node */
+    public EntitySpanningPolicy getSpanningPolicy() {
+        return spanningPolicy;
+    }
+
     // ===== Bulk Operations Implementation =====
     // ===== Parallel Operations API =====
     // RDR-008 P6: determineBatchInsertionLevel + determineMortonSortStrategy moved into EntityLifecycleManager.

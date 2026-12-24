@@ -288,7 +288,20 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         this.entityLocations = new ConcurrentHashMap<>();
         this.lock = new ReentrantReadWriteLock();
         
+        forest.addEntityMoveListener(this::relocate);
+
         log.info("Created ForestEntityManager with {} strategy", assignmentStrategy.getClass().getSimpleName());
+    }
+
+    /** The forest moved an entity: a split or a merge took it from the tree this manager had it in. */
+    private void relocate(ID entityId, String fromTreeId, String toTreeId) {
+        lock.writeLock().lock();
+        try {
+            entityLocations.computeIfPresent(entityId, (id, location) -> location.getTreeId().equals(fromTreeId)
+            ? new TreeLocation(toTreeId, location.getPosition()) : location);
+        } finally {
+            lock.writeLock().unlock();
+        }
     }
     
     /**

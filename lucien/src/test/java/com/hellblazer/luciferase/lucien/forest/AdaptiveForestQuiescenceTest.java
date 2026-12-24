@@ -164,7 +164,6 @@ class AdaptiveForestQuiescenceTest {
     @Test
     void anAdaptationThatThrowsStillReachesQuiescence() {
         forest(false);
-        // The octant split knows octrees and tetrees only, and throws for any other index
         var index = new SFCArrayIndex<LongEntityID, String>(idGenerator);
         var treeId = forest.addTree(index);
         for (int i = 0; i < 10; i++) {
@@ -173,6 +172,11 @@ class AdaptiveForestQuiescenceTest {
             index.insert(id, position, (byte) 10, "e" + i);
             forest.trackEntityInsertion(treeId, id, position);
         }
+
+        // The split reads the clock while it describes its first child, so it throws before it has made one
+        forest.setClock(() -> {
+            throw new IllegalStateException("clock failed");
+        });
 
         forest.checkAndAdapt();
         awaitAdaptation(forest);

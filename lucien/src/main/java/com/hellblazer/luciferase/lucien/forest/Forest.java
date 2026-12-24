@@ -68,6 +68,24 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * between addTree/removeTree's two non-atomic mutation steps (Luciferase-7wzml.99).
      */
     private final ConcurrentHashMap<String, TreeNode<Key, ID, Content>> treeMap;
+
+    /** Told when the forest itself moves an entity to another of its trees. */
+    private final List<EntityMoveListener<ID>> entityMoveListeners =
+    new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** Hears of an entity the forest has moved from one of its trees to another, by a split or a merge. */
+    @FunctionalInterface
+    interface EntityMoveListener<ID> {
+        void moved(ID entityId, String fromTreeId, String toTreeId);
+    }
+
+    void addEntityMoveListener(EntityMoveListener<ID> listener) {
+        entityMoveListeners.add(listener);
+    }
+
+    void entityMoved(ID entityId, String fromTreeId, String toTreeId) {
+        entityMoveListeners.forEach(listener -> listener.moved(entityId, fromTreeId, toTreeId));
+    }
     
     /** Tree ID generator */
     private final AtomicInteger treeIdGenerator;

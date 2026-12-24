@@ -4,10 +4,12 @@ package com.hellblazer.luciferase.lucien.forest;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.octree.OctreeSubdivisionStrategy;
 import com.hellblazer.luciferase.lucien.prism.Prism;
 import com.hellblazer.luciferase.lucien.prism.PrismKey;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
@@ -99,6 +101,55 @@ class AdaptiveForestMergeTest {
         AdaptiveForest<MortonKey, LongEntityID, String> forest = merging();
 
         assertNotMerged(forest, new OwnOctree(idGenerator), new OwnOctree(idGenerator), "OwnOctree");
+    }
+
+    @Test
+    void aMergedTreeIsConfiguredLikeItsSources() {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = merging();
+        var merged = merge(forest, configured(7, 15, 9), configured(7, 15, 9));
+
+        var index = (AbstractSpatialIndex<MortonKey, LongEntityID, String>) merged.getSpatialIndex();
+        assertEquals(7, index.getMaxEntitiesPerNode());
+        assertEquals(15, index.getMaxDepth());
+        assertEquals(9, index.getSubdivisionStrategy().getMinEntitiesForSplit());
+    }
+
+    @Test
+    void treesOfDifferentNodeCapacityAreNotMerged() {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = merging();
+
+        assertNotMerged(forest, configured(7, 15, 9), configured(8, 15, 9), "node capacity");
+    }
+
+    @Test
+    void treesOfDifferentDepthAreNotMerged() {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = merging();
+
+        assertNotMerged(forest, configured(7, 15, 9), configured(7, 16, 9), "depth");
+    }
+
+    @Test
+    void treesWithDifferentSubdivisionStrategiesAreNotMerged() {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = merging();
+
+        assertNotMerged(forest, configured(7, 15, 9), configured(7, 15, 10), "subdivision strategy");
+    }
+
+    @Test
+    void treesWithDifferentSpanningPoliciesAreNotMerged() {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = merging();
+
+        assertNotMerged(forest, new Octree<>(idGenerator, 7, (byte) 15),
+                        new Octree<>(idGenerator, 7, (byte) 15, EntitySpanningPolicy.withSpanning()),
+                        "spanning policy");
+    }
+
+    private Octree<LongEntityID, String> configured(int capacity, int depth, int minEntitiesForSplit) {
+        var octree = new Octree<LongEntityID, String>(idGenerator, capacity, (byte) depth);
+        var strategy = OctreeSubdivisionStrategy.<LongEntityID, String>balanced();
+        strategy.withMinEntitiesForSplit(minEntitiesForSplit);
+        octree.configureSubdivisionStrategy(strategy);
+        return octree;
     }
 
     @Test

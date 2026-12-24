@@ -52,6 +52,17 @@ public abstract class SubdivisionStrategy<Key extends SpatialKey<Key>, ID extend
      */
     public abstract SubdivisionResult determineStrategy(SubdivisionContext<Key, ID> context);
 
+    /**
+     * Whether {@code other} divides nodes as this strategy does: it is this one, or one of the same class with the same
+     * settings. A subclass with settings of its own overrides this to compare them too.
+     */
+    public boolean hasSameSettings(SubdivisionStrategy<?, ?, ?> other) {
+        return other == this || other != null && other.getClass() == getClass()
+        && Double.compare(spanningThreshold, other.spanningThreshold) == 0
+        && Double.compare(loadFactor, other.loadFactor) == 0 && minEntitiesForSplit == other.minEntitiesForSplit
+        && adaptiveMode == other.adaptiveMode;
+    }
+
     public double getLoadFactor() {
         return loadFactor;
     }
