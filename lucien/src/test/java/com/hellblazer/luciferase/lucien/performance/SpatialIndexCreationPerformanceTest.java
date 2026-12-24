@@ -41,12 +41,19 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
     private static final byte DEFAULT_LEVEL = 14;
 
     /**
-     * The bulk comparisons warm each path by WARMUP_INSERTS entities, then take SAMPLES timings of each, every one over
-     * enough passes to insert SAMPLE_INSERTS entities.
+     * How the alternated medians of a comparison are taken: each path is warmed by {@code warmupInserts} inserts and at
+     * least {@code warmupPasses} passes, then timed {@code samples} times, each time over enough passes to insert
+     * {@code sampleInserts} entities.
      */
-    private static final int WARMUP_INSERTS = 200_000;
-    private static final int SAMPLE_INSERTS = 50_000;
-    private static final int SAMPLES        = 31;
+    private record Sampling(int warmupPasses, int warmupInserts, int samples, int sampleInserts) {}
+
+    /** For a comparison with a bound on it. */
+    private static final Sampling BOUNDED = new Sampling(3, 200_000, 31, 50_000);
+    /**
+     * For figures that are only printed: the weekly performance run compares a method's whole running time with its
+     * baseline entry, so this one is kept short.
+     */
+    private static final Sampling REPORTED = new Sampling(1, 20_000, 5, 10_000);
 
     // createTestContent is now abstract in parent class
 
@@ -217,11 +224,11 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
             };
 
             var medians = size >= 10000
-                          ? alternatedMedians(size, new String[] { "incremental_insertion_baseline",
+                          ? alternatedMedians(REPORTED, size, new String[] { "incremental_insertion_baseline",
                                                                    "bulk_insertion_basic", "bulk_insertion_optimized",
                                                                    "bulk_insertion_parallel" },
                                               incremental, bulk, optimized, parallel)
-                          : alternatedMedians(size, new String[] { "incremental_insertion_baseline",
+                          : alternatedMedians(REPORTED, size, new String[] { "incremental_insertion_baseline",
                                                                    "bulk_insertion_basic", "bulk_insertion_optimized" },
                                               incremental, bulk, optimized);
             var incrementalMetrics = medians[0];
@@ -261,9 +268,14 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
 
     /**
      * Bulk insertion must not be much slower than a loop of single inserts. Both paths build the same index
-     * (BulkIncrementalEquivalenceTest). A single timing after three warm-up passes does not compare them: at 1,000
-     * entities a pass takes under a millisecond and the code is still being compiled, which read 0.35x to 0.41x on
-     * hellmini where warmed medians read 0.76x (Tetree) and 1.24x (Octree) on the same code (2026-12-23).
+     * (BulkIncrementalEquivalenceTest). The paths are compared by warmed, alternated medians: a single timing of each
+     * compares a pass over 1,000 entities while the code is still being compiled.
+     *
+     * <p>The 0.8 bound is provisional. Commit 733bc64c set it on 2026-12-20 from a ratio of about 1.0x measured on a
+     * loaded laptop at level 14, "pending re-measurement on a quiet host".
+     *
+     * <p>Measured with this method on 2026-12-23 on hellmini (lab-mac-s, one run), the ratio at 1,000, 10,000 and 50,000
+     * entities: Octree 0.96x, 0.96x, 0.99x; Tetree 1.07x, 1.03x, 1.00x.
      */
     @Test
     @DisplayName("Test bulk insertion keeps up with incremental insertion")
@@ -286,7 +298,7 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
             Runnable bulk = () -> createSpatialIndex(DEFAULT_BOUNDS, DEFAULT_MAX_DEPTH).insertBatch(positions, contents,
                                                                                                    DEFAULT_LEVEL);
 
-            var medians = alternatedMedians(size, new String[] { "incremental_insertion", "bulk_insertion" },
+            var medians = alternatedMedians(BOUNDED, size, new String[] { "incremental_insertion", "bulk_insertion" },
                                             incremental, bulk);
             var ratio = medians[0].getElapsedNanos() / (double) medians[1].getElapsedNanos();
             System.out.printf("%s bulk against incremental, %d entities: incremental %.3fms, bulk %.3fms, %.2fx%n",
@@ -299,28 +311,29 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
     }
 
     /**
-     * The median time of one pass of each path. Each path is first warmed by the number of entities it has inserted.
-     * Then the paths are sampled in turn, the first one changing from sample to sample, so that what drifts during the
-     * run falls on all of them. A sample times several passes of a small size: one pass over 1,000 entities takes under
-     * a millisecond, too little to time straight after the collection and pause that precede a sample.
+     * The median time of one pass of each path. Each path is warmed first, then the paths are sampled in turn, the
+     * first one changing from sample to sample, so that what drifts during the run falls on all of them. A sample times
+     * several passes of a small size, since one pass over 1,000 entities takes under a millisecond. The samples are
+     * timed here and not by {@code measure}, which collects the heap and sleeps 100 ms before every call.
      */
-    private PerformanceMetrics[] alternatedMedians(int size, String[] names, Runnable... paths) {
-        for (int i = 0; i < Math.max(WARMUP_ITERATIONS, WARMUP_INSERTS / size); i++) {
+    private PerformanceMetrics[] alternatedMedians(Sampling sampling, int size, String[] names, Runnable... paths) {
+        for (int i = 0; i < Math.max(sampling.warmupPasses(), sampling.warmupInserts() / size); i++) {
             for (var path : paths) {
                 path.run();
             }
         }
 
-        int passes = Math.max(1, SAMPLE_INSERTS / size);
-        var nanos = new long[paths.length][SAMPLES];
-        for (int i = 0; i < SAMPLES; i++) {
+        int passes = Math.max(1, sampling.sampleInserts() / size);
+        var nanos = new long[paths.length][sampling.samples()];
+        collectGarbage();
+        for (int i = 0; i < sampling.samples(); i++) {
             for (int j = 0; j < paths.length; j++) {
                 int next = (i + j) % paths.length;
-                nanos[next][i] = measure(names[next], size, () -> {
-                    for (int pass = 0; pass < passes; pass++) {
-                        paths[next].run();
-                    }
-                }).getElapsedNanos() / passes;
+                long start = System.nanoTime();
+                for (int pass = 0; pass < passes; pass++) {
+                    paths[next].run();
+                }
+                nanos[next][i] = (System.nanoTime() - start) / passes;
             }
         }
 
