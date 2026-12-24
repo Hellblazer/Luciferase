@@ -65,7 +65,8 @@ import java.util.stream.Collectors;
  *   <li>On an {@link AdaptiveForest} the merge strategy picks the candidates and the forest's own merge rules decide
  *       what may be merged: a group a caller passes to {@link #mergeTrees} is allowed or refused as a whole, and a pass
  *       of {@link #checkAndMergeTrees} merges each group they allow, and a part of one they refuse. A plain {@link Forest} refuses
- *       nothing. {@link #removeTree}, which moves a tree's entities into another, is not held to these rules</li>
+ *       nothing. {@link #removeTree}, which moves a tree's entities into another, is held to two of the rules: a target
+ *       with {@link TetrahedralBounds}, or with an index of another kind or settings, is refused</li>
  *   <li>Entity migration during split, merge and removal: every entity the source tree's index holds is moved, with its
  *       content, position, bounds, level and collision shape, and no tree is removed while it still holds one. That
  *       holds only while nothing else writes to the tree: the operations lock no tree against other writers</li>
@@ -526,6 +527,13 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * A split tree or a child of one does not receive entities: naming one as the target makes the method return false,
      * whether or not there is anything to move, and none is chosen when no target is named, so a tree that holds
      * entities is kept, and the method returns false, when every other tree is in a split set.
+     * <p>
+     * On an {@link AdaptiveForest} a target is also held to two of the forest's merge rules: it has no
+     * {@link TetrahedralBounds}, and its index is of the same kind and settings as that of the tree being removed, of a
+     * kind a merge can build. The other merge rules do not hold a removal, which has to put the entities somewhere.
+     * Naming a target that fails makes the method return false, whether or not there is anything to move. When none is
+     * named, the trees that fail are passed over, and the method returns false if none is left. A plain {@link Forest}
+     * refuses no target.
      *
      * @param treeId            the ID of the tree to remove
      * @param targetTreeId      optional target tree for entity migration
@@ -547,6 +555,11 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             log.warn("Tree {} is not removed: target {} is split or is a child of a split", treeId, targetTreeId);
             return false;
         }
+        var refusal = named == null ? null : forest.removalRefusal(tree, named);
+        if (refusal != null) {
+            log.warn("Tree {} is not removed into {}: {}", treeId, targetTreeId, refusal);
+            return false;
+        }
         
         // Migrate entities if any exist
         var held = tree.getSpatialIndex().entityCount();
@@ -563,11 +576,16 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                     return false;
                 }
                 
-                // Choose tree with fewest entities
-                targetTreeId = otherTrees.stream()
-                    .min(Comparator.comparingInt(TreeNode::getEntityCount))
-                    .map(TreeNode::getTreeId)
-                    .orElse(null);
+                // Choose the tree with the fewest entities among those the forest lets take them
+                var able = otherTrees.stream()
+                    .filter(t -> forest.removalRefusal(tree, t) == null)
+                    .min(Comparator.comparingInt(TreeNode::getEntityCount));
+                if (able.isEmpty()) {
+                    log.warn("Tree {} is not removed: none of the {} other trees can take its entities: {}", treeId,
+                             otherTrees.size(), forest.removalRefusal(tree, otherTrees.get(0)));
+                    return false;
+                }
+                targetTreeId = able.get().getTreeId();
             }
             
             log.info("Migrating {} entities from tree {} to {}", held, treeId, targetTreeId);

@@ -194,6 +194,14 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         return Integer.MAX_VALUE;
     }
 
+    /**
+     * Why the target cannot be handed the entities of a tree that a manager is removing, or null if it can. A plain
+     * forest refuses nothing.
+     */
+    String removalRefusal(TreeNode<Key, ID, Content> tree, TreeNode<Key, ID, Content> target) {
+        return null;
+    }
+
     /** Where {@link #release} reports what it could not do. */
     Logger moveLog() {
         return log;

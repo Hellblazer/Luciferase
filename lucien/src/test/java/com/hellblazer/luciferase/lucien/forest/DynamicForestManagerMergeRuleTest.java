@@ -257,14 +257,23 @@ class DynamicForestManagerMergeRuleTest {
         assertEquals(1, warnings().size(), warnings().toString());
     }
 
-    /** The far end of a row is reached only once the middle has joined, whatever order the strategy lists them in. */
+    /**
+     * The far end of a row is reached only once the middle has joined, whatever order the strategy lists them in. The
+     * tree apart keeps the group from being allowed whole.
+     */
     @Test
     void aPassTakesATreeThatAnotherMakesReachable() {
         var first = cube("first", 0, 0, 0, 3);
         var middle = cube("middle", 512, 0, 0, 3);
         var last = cube("last", 1024, 0, 0, 3);
+        var apart = cube("apart", 4096, 0, 0, 1);
 
-        assertMerged(true, 9, first, last, middle);
+        assertTrue(merge(true, first, last, middle, apart));
+
+        assertNull(forest.getTree(middle));
+        assertNull(forest.getTree(last));
+        assertNotNull(forest.getTree(apart));
+        assertEquals(9, forest.getTree(first).getSpatialIndex().entityCount());
     }
 
     /** Three underused quarters of a square beside a busy one: the box around all three covers the busy one. */
@@ -436,6 +445,107 @@ class DynamicForestManagerMergeRuleTest {
 
         assertNull(forest.getTree(source));
         assertEquals(3, forest.getTree(target).getSpatialIndex().entityCount());
+    }
+
+    // ===== Removing a tree =====
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void aTreeIsNotRemovedIntoATargetWithOtherSettings(boolean named) {
+        var source = cube("source", 0, 0, 0, 2);
+        var other = otherSettings(512, 2);
+
+        assertNotRemoved(named, "differ in node capacity", source, other);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void aTreeIsNotRemovedIntoATetrahedralTarget(boolean named) {
+        var source = cube("source", 0, 0, 0, 2);
+        var tet = tetrahedron("tet", 512);
+
+        assertNotRemoved(named, "tetrahedral bounds", source, tet);
+    }
+
+    /** As a split target: naming it is refused with nothing to move, and with none named none is needed. */
+    @Test
+    void anEmptyTreeIsNotRemovedNamingATargetThatFails() {
+        var source = cube("source", 0, 0, 0, 0);
+        var tet = tetrahedron("tet", 512);
+
+        assertFalse(manager.removeTree(source, tet));
+
+        assertNotNull(forest.getTree(source));
+        assertTrue(manager.removeTree(source, null));
+    }
+
+    @Test
+    void theChoiceOfATargetPassesOverTreesThatFail() {
+        var source = cube("source", 0, 0, 0, 2);
+        var other = otherSettings(512, 0);
+        var tet = tetrahedron("tet", 1024);
+        var good = cube("good", 2048, 0, 0, 3);
+        var before = contents();
+        // The choice goes by the counts: the two that fail hold the fewest
+        forest.refreshAllStatistics();
+
+        assertTrue(manager.removeTree(source, null));
+
+        assertNull(forest.getTree(source));
+        assertEquals(5, forest.getTree(good).getSpatialIndex().entityCount());
+        assertEquals(before.get(other), contents().get(other));
+        assertEquals(before.get(tet), contents().get(tet));
+        assertEquals(List.of(), warnings());
+    }
+
+    @Test
+    void aTreeNoOtherCanTakeIsKeptWithOneWarning() {
+        var source = cube("source", 0, 0, 0, 2);
+        otherSettings(512, 1);
+        tetrahedron("tet", 1024);
+        var before = contents();
+
+        assertFalse(manager.removeTree(source, null));
+
+        assertEquals(before, contents());
+        assertEquals(1, warnings().size(), warnings().toString());
+    }
+
+    /** Apart, and more than half the maximum between them: a removal has to put the entities somewhere. */
+    @Test
+    void aRemovalIsNotHeldToTheOtherMergeRules() {
+        var source = cube("source", 0, 0, 0, 8);
+        var apart = cube("apart", 4096, 0, 0, 8);
+
+        assertTrue(manager.removeTree(source, apart), () -> warnings().toString());
+
+        assertEquals(16, forest.getTree(apart).getSpatialIndex().entityCount());
+    }
+
+    @Test
+    void aTetrahedralTreeIsRemovedIntoABox() {
+        var tet = tetrahedron("tet", 512);
+        var box = cube("box", 0, 0, 0, 1);
+
+        assertTrue(manager.removeTree(tet, box), () -> warnings().toString());
+
+        assertEquals(2, forest.getTree(box).getSpatialIndex().entityCount());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void aPlainForestRemovesIntoAnyTarget(boolean named) {
+        manager.shutdown();
+        ((AdaptiveForest<?, ?, ?>) forest).shutdown();
+        use(new Forest<>(ForestConfig.defaultConfig()));
+        var source = cube("source", 0, 0, 0, 2);
+        var other = otherSettings(512, 2);
+        assertTrue(manager.removeTree(source, named ? other : null));
+        var tet = tetrahedron("tet", 1024);
+
+        assertTrue(manager.removeTree(other, named ? tet : null));
+
+        assertEquals(5, forest.getTree(tet).getSpatialIndex().entityCount());
     }
 
     // ===== A forest that changes under a merge =====
@@ -724,6 +834,22 @@ class DynamicForestManagerMergeRuleTest {
                    .filter(event -> event.getLevel() == Level.WARN)
                    .map(ILoggingEvent::getFormattedMessage)
                    .toList();
+    }
+
+    /** A tree whose index splits its nodes at another size than the rest. */
+    private String otherSettings(float x, int count) {
+        return hold(add(new Octree<>(idGenerator, 7, (byte) 21), "other", cubic(x, 0, 0)), x, 0, 0, count);
+    }
+
+    /** Removal is refused, by name or by the manager's own choice among the trees there are. */
+    private void assertNotRemoved(boolean named, String reason, String source, String target) {
+        var before = contents();
+
+        assertFalse(manager.removeTree(source, named ? target : null), "refused");
+
+        assertEquals(before, contents(), "a refused removal changes nothing");
+        assertEquals(1, warnings().size(), warnings().toString());
+        assertTrue(warnings().get(0).contains(reason), warnings().get(0));
     }
 
     /** As {@link #cube}, of any edge. */

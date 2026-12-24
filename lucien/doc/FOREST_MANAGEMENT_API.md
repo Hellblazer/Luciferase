@@ -229,7 +229,10 @@ TreeNode<MortonKey, LongEntityID, String> cell = grid.getTreeAt(x, y, z);
   `EntityCountSplitStrategy`; the built-in merge strategy is `UnderutilizedMergeStrategy`.
 - `getOperationStatistics()` reports the recorded splits and merges.
 - `removeTree(treeId, targetTreeId)` moves the tree's entities and removes it. `removeEmptyTrees()` removes the trees
-  that hold nothing.
+  that hold nothing. On an adaptive forest the target may not have `TetrahedralBounds`, and its index must be of the
+  same kind and settings as that of the tree being removed, of a kind a merge can build. Overlap, adjacency, size and
+  the box around the two do not hold a removal. Naming a target that fails returns false with a warning and changes
+  nothing; when no target is named, the trees that fail are passed over, and the method returns false if none is left.
 
 A split, a merge and a removal move every entity the source tree's index holds, whether or not a `ForestEntityManager`
 knows it, with the copy `AdaptiveForest` uses: content, position, bounds, level, spanned nodes and collision shape. The

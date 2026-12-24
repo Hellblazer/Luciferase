@@ -122,7 +122,7 @@ The parent is restored, not replaced: it has the same tree ID, index, settings a
 
 ### Removal and `DynamicForestManager`
 
-`removeTree` returns false, and logs why, for a tree that is split: its children would have no parent to merge into. To remove a split tree, remove its children first; when the last has gone it is a leaf again and can be removed. `DynamicForestManager.removeTree` moves what a child holds to a tree outside every split set, and if there is none it keeps a child that holds entities and returns false; this `removeTree` discards it. A child can be removed, and its set is then incomplete.
+`removeTree` returns false, and logs why, for a tree that is split: its children would have no parent to merge into. To remove a split tree, remove its children first; when the last has gone it is a leaf again and can be removed. `DynamicForestManager.removeTree` moves what a child holds to a tree outside every split set, and if there is none it keeps a child that holds entities and returns false; this `removeTree` discards it. A child can be removed, and its set is then incomplete. The manager also refuses a target with `TetrahedralBounds`, or with an index of another kind or settings than the removed tree's, and passes such trees over when it chooses the target itself; so a non-empty tree stays where every other tree has tetrahedral bounds.
 
 `DynamicForestManager` neither merges nor splits a split tree or a child of one, whatever its strategies pick, does not move another tree's entities into either, and `removeEmptyTrees()` leaves both. So only the forest's set merge above puts a set together, and only the forest's split subdivides a child.
 

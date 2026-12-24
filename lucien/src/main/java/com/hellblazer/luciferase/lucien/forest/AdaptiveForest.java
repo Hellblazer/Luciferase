@@ -2022,11 +2022,25 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             if (!densityRegions.containsKey(tree.getTreeId()) || tree.getParentTreeId() != null || tree.isSubdivided()) {
                 return "tree " + tree.getTreeId() + " is split or is a child of a split";
             }
-            if (tree.getTreeBounds() instanceof TetrahedralBounds) {
-                return "tree " + tree.getTreeId() + " has tetrahedral bounds";
+            var tetrahedron = tetrahedronRefusal(tree);
+            if (tetrahedron != null) {
+                return tetrahedron;
             }
         }
         return null;
+    }
+
+    private String tetrahedronRefusal(TreeNode<Key, ID, Content> tree) {
+        return tree.getTreeBounds() instanceof TetrahedralBounds ? "tree " + tree.getTreeId() + " has tetrahedral bounds"
+                                                                 : null;
+    }
+
+    /** Two of the merge rules also hold a removal: no tetrahedral target, and indexes of one kind and settings. */
+    @Override
+    String removalRefusal(TreeNode<Key, ID, Content> tree, TreeNode<Key, ID, Content> target) {
+        var tetrahedron = tetrahedronRefusal(target);
+        return tetrahedron != null ? tetrahedron
+                                   : settingsRefusal(target.getSpatialIndex(), tree.getSpatialIndex());
     }
 
     /**
