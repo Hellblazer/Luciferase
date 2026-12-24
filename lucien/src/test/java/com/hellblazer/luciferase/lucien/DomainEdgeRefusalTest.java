@@ -133,7 +133,8 @@ class DomainEdgeRefusalTest {
             var index = kind.create(policy);
             var position = new Point3f(10, 10, 10);
             var moved = new Point3f(20, 20, 20);
-            index.insert(ID, position, LEVEL, "a", cube(0, 3000));
+            // Over the spanning threshold and no more than two cells wide: memory-efficient files the centre alone
+            index.insert(ID, position, LEVEL, "a", cube(0, 128));
             assertFoundAtPosition(index, position, LEVEL);
 
             index.updateEntity(ID, moved, LEVEL);
