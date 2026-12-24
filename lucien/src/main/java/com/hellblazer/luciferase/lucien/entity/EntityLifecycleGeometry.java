@@ -62,9 +62,9 @@ public interface EntityLifecycleGeometry<Key extends SpatialKey<Key>, ID extends
     float getCellSizeAtLevel(byte level);
 
     /**
-     * Hook for subclasses to handle entity spanning. Overridden by all five concrete spatial indices
-     * (Octree, Tetree, Prism, PyramidIndex, SFCArrayIndex). The default implementation falls back to a single-node insertion
-     * via the entity manager's current position.
+     * Hook for subclasses to handle entity spanning. Overridden by Octree, Tetree, PyramidIndex and SFCArrayIndex.
+     * The default implementation, which Prism uses, falls back to a single-node insertion via the entity manager's
+     * current position.
      */
     void insertWithSpanning(ID entityId, EntityBounds bounds, byte level);
 
@@ -87,6 +87,9 @@ public interface EntityLifecycleGeometry<Key extends SpatialKey<Key>, ID extends
 
     /** The entities at exactly {@code position} in the nodes on the way from the root to it. */
     java.util.List<ID> atPositionFromRoot(Point3f position);
+
+    /** Move the entities a split node holds spanned at a deeper level into the children that hold them. */
+    void spanIntoChildren(Key key);
 
     // ===== Subclass-overrideable subdivision / node-tracking hooks =====
 

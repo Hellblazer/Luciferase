@@ -5,11 +5,14 @@ import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
@@ -41,16 +44,34 @@ class TetreeForestFacePointTest {
         }
     }
 
-    private static final int COUNT = 150;
+    /** A box for an entity at a position: beside it, or off its centre under the memory-efficient strategy. */
+    enum Boxed {
+        OFFSET, MEMORY;
+
+        EntitySpanningPolicy policy() {
+            return this == OFFSET ? EntitySpanningPolicy.withSpanning() : EntitySpanningPolicy.memoryOptimized();
+        }
+
+        EntityBounds around(Point3f p) {
+            float low = this == OFFSET ? 3000 : -100, high = this == OFFSET ? 3300 : 100_000;
+            return new EntityBounds(new Point3f(p.x + low, p.y + low, p.z + low),
+                                    new Point3f(p.x + high, p.y + high, p.z + high));
+        }
+    }
+
+    private static final int COUNT   = 150;
+    /** The first ID of the bounded entities, above those of the points that split the trees. */
+    private static final int BOUNDED = 1000;
 
     private final Random                                                                       random = new Random(7);
     private final SequentialLongIDGenerator                                                    ids    = new SequentialLongIDGenerator();
     private final Forest<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String>              forest = new Forest<>();
     private       ForestEntityManager<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String> entities;
     private       boolean                                                                      migrating;
+    private       EntitySpanningPolicy                                                         policy = new EntitySpanningPolicy();
 
-    private static Tetree<LongEntityID, String> index() {
-        return new Tetree<>(new SequentialLongIDGenerator(), 4, (byte) 21);
+    private Tetree<LongEntityID, String> index() {
+        return new Tetree<>(new SequentialLongIDGenerator(), 4, (byte) 21, policy);
     }
 
     private List<Point3f> points(Face face) {
@@ -159,7 +180,7 @@ class TetreeForestFacePointTest {
 
     private DynamicForestManager<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String> dynamic() {
         entities = new ForestEntityManager<>(forest, ids);
-        return new DynamicForestManager<>(forest, entities, TetreeForestFacePointTest::index);
+        return new DynamicForestManager<>(forest, entities, this::index);
     }
 
     @ParameterizedTest
@@ -223,5 +244,220 @@ class TetreeForestFacePointTest {
         new ForestLoadBalancer.MigrationPlan<>(0, 1, all, 0.5), trees, (id, out) -> out.set(positions.get(id)));
 
         assertAllFound(id -> target, points);
+    }
+
+    private static void assertReachedFromRoot(AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String> tree,
+                                              LongEntityID id, Point3f p, int[] missed) {
+        missed[0] += tree.lookup(p, (byte) 0).contains(id) ? 0 : 1;
+        missed[1] += tree.isReachedFromRoot(id) ? 0 : 1;
+    }
+
+    private static void assertNoneMissed(int[] missed) {
+        assertEquals("lookup=0 reached=0", "lookup=" + missed[0] + " reached=" + missed[1], "missed");
+    }
+
+    /** The reviewer's case: a box beside a point on the face y = z of a split tree. */
+    @Test
+    void anOffsetBoxAtAFacePointIsInsertedWhereTheRootReachesIt() {
+        policy = EntitySpanningPolicy.withSpanning();
+        var tree = index();
+        var spread = new Random(3);
+        for (int i = 0; i < 12; i++) {
+            tree.insert(new LongEntityID(i), new Point3f(spread.nextInt(1 << 21), spread.nextInt(1 << 21),
+                                                         spread.nextInt(1 << 21)), (byte) 0, "e" + i);
+        }
+        var p = new Point3f(1_703_936, 262_144, 1_048_576);
+        var id = new LongEntityID(BOUNDED);
+
+        tree.insertFromRoot(id, p, (byte) 21, "b", Boxed.OFFSET.around(p));
+
+        var missed = new int[2];
+        assertReachedFromRoot(tree, id, p, missed);
+        assertNoneMissed(missed);
+    }
+
+    /** An insert at the level the tree is split to around the position, on every face. */
+    @ParameterizedTest
+    @EnumSource
+    void aBoundedEntityInsertedAtAFacePointIsReachedFromTheRoot(Boxed boxed) {
+        policy = boxed.policy();
+        var missed = new int[2];
+        for (var face : Face.values()) {
+            var tree = index();
+            fill(tree, points(face));
+            var points = points(face);
+            for (int i = 0; i < COUNT; i++) {
+                var id = new LongEntityID(BOUNDED + i);
+                var p = points.get(i);
+                tree.insert(id, p, tree.levelFromRoot(p, (byte) 21), "b", boxed.around(p));
+                assertReachedFromRoot(tree, id, p, missed);
+            }
+        }
+        assertNoneMissed(missed);
+    }
+
+    /**
+     * A box over the cap is in one node, which has to be on the way from the root as well: inserted alone, and by the
+     * batch, which files each entity at the centre of its box.
+     */
+    @Test
+    void aBoxOverTheCapAtAFacePointIsReachedFromTheRoot() {
+        policy = EntitySpanningPolicy.withSpanning();
+        var huge = new EntityBounds(new Point3f(0, 0, 0), new Point3f((1 << 21) + 10, (1 << 21) + 10, (1 << 21) + 10));
+        var missed = new int[2];
+        for (var face : Face.values()) {
+            for (var p : points(face).subList(0, 20)) {
+                var tree = index();
+                long next = 0;
+                for (int i = 0; i < 20; i++) {
+                    for (var sign : new int[] { 1, -1 }) {
+                        var offset = sign * (1 << i);
+                        for (var near : List.of(new Point3f(p.x + offset, p.y, p.z), new Point3f(p.x, p.y + offset, p.z),
+                                                new Point3f(p.x, p.y, p.z + offset))) {
+                            if (near.x >= 0 && near.y >= 0 && near.z >= 0 && near.x < 1 << 21 && near.y < 1 << 21
+                            && near.z < 1 << 21) {
+                                tree.insert(new LongEntityID(next++), near, (byte) 0, "near");
+                            }
+                        }
+                    }
+                }
+                var across = p.x > 1 << 20 ? 5 : 2_000_000;
+                tree.insert(new LongEntityID(next), new Point3f(across, across, across), (byte) 0, "across");
+                var level = tree.levelFromRoot(p, (byte) 21);
+                assertTrue(level >= 7, "fixture: split deep enough to be over the cap, not " + level);
+                var id = new LongEntityID(BOUNDED);
+
+                tree.insert(id, p, level, "b", huge);
+                var centred = new EntityBounds(new Point3f(p.x - 4_194_304, p.y - 4_194_304, p.z - 4_194_304),
+                                               new Point3f(p.x + 4_194_304, p.y + 4_194_304, p.z + 4_194_304));
+                var batched = tree.insertBatchWithSpanning(List.of(centred), List.of("c"), level).get(0);
+
+                assertReachedFromRoot(tree, id, p, missed);
+                assertReachedFromRoot(tree, batched, p, missed);
+            }
+        }
+        assertNoneMissed(missed);
+    }
+
+    /** Points that split the tree, then bounded entities filed from the root among them. */
+    private List<Point3f> fillBounded(AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String> tree,
+                                      Boxed boxed, Face face) {
+        fill(tree, points(face));
+        var points = points(face);
+        for (int i = 0; i < COUNT; i++) {
+            var p = points.get(i);
+            tree.insertFromRoot(new LongEntityID(BOUNDED + i), p, (byte) 21, "b", boxed.around(p));
+        }
+        return points;
+    }
+
+    private void assertBoundedReachedInForest(List<Point3f> points) {
+        var missed = new int[2];
+        for (int i = 0; i < COUNT; i++) {
+            var id = new LongEntityID(BOUNDED + i);
+            var holders = forest.getAllTrees()
+                                .stream()
+                                .filter(tree -> tree.getSpatialIndex().containsEntity(id))
+                                .toList();
+            assertEquals(1, holders.size(), "one tree holds " + id);
+            assertReachedFromRoot((AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String>) holders.get(
+            0).getSpatialIndex(), id, points.get(i), missed);
+        }
+        assertNoneMissed(missed);
+    }
+
+    enum Move {
+        SPLIT, MERGE, REMOVAL
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "OFFSET, SPLIT", "OFFSET, MERGE", "OFFSET, REMOVAL", "MEMORY, SPLIT", "MEMORY, MERGE",
+                 "MEMORY, REMOVAL" })
+    void boundedEntitiesAreReachedAfterAMove(Boxed boxed, Move move) {
+        policy = boxed.policy();
+        for (var face : Face.values()) {
+            var manager = dynamic();
+            var source = tree("source-" + face);
+            var points = fillBounded(forest.getTree(source).getSpatialIndex(), boxed, face);
+            switch (move) {
+                case SPLIT -> assertTrue(manager.splitTree(forest.getTree(source)));
+                case MERGE -> {
+                    var target = tree("target-" + face);
+                    assertTrue(manager.mergeTrees(
+                    new DynamicForestManager.MergeGroup(List.of(target, source), target)));
+                }
+                case REMOVAL -> assertTrue(manager.removeTree(source, tree("target-" + face)));
+            }
+
+            assertBoundedReachedInForest(points);
+            forest.getAllTrees().forEach(tree -> tree.getSpatialIndex().getEntityManager().clear());
+            forest.getAllTrees().stream().map(TreeNode::getTreeId).toList().forEach(forest::removeTree);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void boundedEntitiesAreReachedAfterAMigration(Boxed boxed) {
+        policy = boxed.policy();
+        var trees = twoTrees();
+        var first = forest.getTree(trees[0]).getSpatialIndex();
+        var second = forest.getTree(trees[1]).getSpatialIndex();
+        for (var face : Face.values()) {
+            var from = points(face);
+            var to = points(face);
+            // The points that split both trees go in under IDs below BOUNDED
+            fill(first, points(face));
+            fill(second, points(face));
+            migrating = false;
+            for (int i = 0; i < COUNT; i++) {
+                var id = new LongEntityID(BOUNDED + i);
+                var p = from.get(i);
+                entities.insert(id, "b", p, boxed.around(p));
+                first.updateEntity(id, p, ((AbstractSpatialIndex<?, ?, ?>) first).levelFromRoot(p, (byte) 21));
+            }
+            migrating = true;
+
+            for (int i = 0; i < COUNT; i++) {
+                assertTrue(entities.updatePosition(new LongEntityID(BOUNDED + i), to.get(i)));
+            }
+
+            assertBoundedReachedInForest(to);
+            for (int i = 0; i < COUNT; i++) {
+                assertTrue(entities.remove(new LongEntityID(BOUNDED + i)));
+                first.removeEntity(new LongEntityID(i));
+                second.removeEntity(new LongEntityID(i));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void boundedEntitiesAreReachedAfterABalancerMigration(Boxed boxed) {
+        policy = boxed.policy();
+        for (var face : Face.values()) {
+            var source = index();
+            var target = index();
+            var points = fillBounded(source, boxed, face);
+            fill(target, points(face).stream().toList());
+            var positions = new HashMap<LongEntityID, Point3f>();
+            for (int i = 0; i < COUNT; i++) {
+                positions.put(new LongEntityID(BOUNDED + i), points.get(i));
+            }
+            var trees = new HashMap<Integer, SpatialIndex<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String>>();
+            trees.put(0, source);
+            trees.put(1, target);
+            // The points of the source go first, so that neither tree is left to hold an ID twice
+            for (int i = 0; i < COUNT; i++) {
+                source.removeEntity(new LongEntityID(i));
+            }
+
+            new ForestLoadBalancer<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String>().executeMigration(
+            new ForestLoadBalancer.MigrationPlan<>(0, 1, positions.keySet(), 0.5), trees,
+            (id, out) -> out.set(positions.get(id)));
+
+            var missed = new int[2];
+            positions.forEach((id, p) -> assertReachedFromRoot(target, id, p, missed));
+            assertNoneMissed(missed);
+        }
     }
 }

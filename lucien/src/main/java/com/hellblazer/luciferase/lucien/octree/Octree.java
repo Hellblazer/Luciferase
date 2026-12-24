@@ -517,6 +517,7 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
                 }
             }
         }
+        spanIntoChildren(parentMorton, parentLevel, parentNode);
 
         // The forced path refines by one level only
         if (!forceGeometric) {
@@ -699,6 +700,20 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
     private MortonKey calculateMortonCode(Point3f position, byte level) {
         // Use the level-aware morton index calculation from Constants
         return new MortonKey(Constants.calculateMortonIndex(position, level), level);
+    }
+
+    @Override
+    protected java.util.Collection<MortonKey> childrenMeeting(MortonKey key, byte level, EntityBounds bounds) {
+        var cube = (Spatial.Cube) getNodeBounds(key);
+        var inCell = within(bounds, new Point3f(cube.originX(), cube.originY(), cube.originZ()),
+                            new Point3f(cube.originX() + cube.extent(), cube.originY() + cube.extent(),
+                                        cube.originZ() + cube.extent()));
+        if (inCell == null) {
+            return List.of();
+        }
+        return findIntersectingNodes(inCell, (byte) (level + 1)).stream()
+                                                               .filter(cell -> key.equals(cell.parent()))
+                                                               .toList();
     }
 
     /**

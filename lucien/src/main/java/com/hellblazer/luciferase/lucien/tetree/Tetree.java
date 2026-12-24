@@ -1702,6 +1702,8 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             }
         }
 
+        spanIntoChildren(parentTetIndex, parentLevel, parentNode);
+
         // Also set the specific child bits for the children that were created
         for (int i = 0; i < children.length; i++) {
             if (spatialIndex.containsKey(children[i].tmIndex())) {
@@ -1798,6 +1800,24 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         }
     }
     
+    @Override
+    protected java.util.Collection<TetreeKey<? extends TetreeKey<?>>> childrenMeeting(
+    TetreeKey<? extends TetreeKey<?>> key, byte level, EntityBounds bounds) {
+        var min = new Point3f(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE);
+        var max = new Point3f(-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE);
+        for (var vertex : Tet.tetrahedron(key).coordinates()) {
+            min.set(Math.min(min.x, vertex.x), Math.min(min.y, vertex.y), Math.min(min.z, vertex.z));
+            max.set(Math.max(max.x, vertex.x), Math.max(max.y, vertex.y), Math.max(max.z, vertex.z));
+        }
+        var inCell = within(bounds, min, max);
+        if (inCell == null) {
+            return List.of();
+        }
+        return findIntersectingTetrahedra(inCell, (byte) (level + 1)).stream()
+                                                                    .filter(cell -> key.equals(cell.parent()))
+                                                                    .toList();
+    }
+
     /**
      * Find all tetrahedra at the given level that intersect with the bounds
      */

@@ -40,6 +40,8 @@ class ForestEntityManagerListenerFailureTest {
     /** An Octree that takes no insert while {@link #refusing}. */
     private final class RefusingOctree extends Octree<LongEntityID, String> {
         private boolean refusing;
+        /** Takes the insert and then throws, as an index that fails after it has written. */
+        private boolean failingAfter;
 
         private RefusingOctree() {
             super(idGenerator);
@@ -51,6 +53,9 @@ class ForestEntityManagerListenerFailureTest {
                 throw new IllegalStateException("refused " + entityId);
             }
             super.insert(entityId, position, level, content, bounds);
+            if (failingAfter) {
+                throw new IllegalStateException("failed after " + entityId);
+            }
         }
     }
 
@@ -212,6 +217,30 @@ class ForestEntityManagerListenerFailureTest {
         assertSame(failure, assertThrows(AssertionError.class, () -> manager.updatePosition(id, AT)));
 
         assertHeldAndTrackedIn(second, AT);
+    }
+
+    /** The write throws, and so does the listener it told: the first is thrown and carries the second. */
+    @Test
+    void aMigrationThatFailsAfterAListenerDidCarriesBothFailures() {
+        manager.insertInto(first, id, "a", AT, null);
+        failOn(second);
+        ((RefusingOctree) forest.getTree(second).getSpatialIndex()).failingAfter = true;
+        migrateTo = second;
+
+        var thrown = assertThrows(IllegalStateException.class, () -> manager.updatePosition(id, AT));
+
+        assertEquals(List.of(failure), java.util.Arrays.asList(thrown.getSuppressed()));
+    }
+
+    /** Within a tree as between two: a record of an entity the tree no longer holds is dropped. */
+    @Test
+    void anUpdateOfAnEntityItsTreeNoLongerHoldsDropsTheRecord() {
+        manager.insertInto(first, id, "a", AT, null);
+        forest.getTree(first).getSpatialIndex().removeEntity(id);
+
+        assertFalse(manager.updatePosition(id, LATER));
+
+        assertNull(manager.getEntityLocation(id));
     }
 
     /** Each clears the trees and then tells the other to forget: neither may do that holding its own lock. */

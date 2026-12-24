@@ -3,16 +3,21 @@ package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.Spatial;
+import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -31,6 +36,20 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
     private final SequentialLongIDGenerator                  ids    = new SequentialLongIDGenerator();
     private final Forest<K, LongEntityID, String>            forest = new Forest<>();
     private       ForestEntityManager<K, LongEntityID, String> entities;
+    /** The spanning policy of the trees a test makes. */
+    private       EntitySpanningPolicy                         policy = EntitySpanningPolicy.withSpanning();
+
+    enum Spanning {
+        ALWAYS, ADAPTIVE, MEMORY;
+
+        EntitySpanningPolicy policy() {
+            return switch (this) {
+                case ALWAYS -> EntitySpanningPolicy.withSpanning();
+                case ADAPTIVE -> EntitySpanningPolicy.adaptive();
+                case MEMORY -> EntitySpanningPolicy.memoryOptimized();
+            };
+        }
+    }
 
     abstract AbstractSpatialIndex<K, LongEntityID, String> index(int maxEntitiesPerNode, byte maxDepth,
                                                                  EntitySpanningPolicy policy);
@@ -43,7 +62,7 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
 
     private String tree(String name, byte depth) {
         var box = new EntityBounds(new Point3f(0, 0, 0), new Point3f((1 << 21) - 1, (1 << 21) - 1, (1 << 21) - 1));
-        var id = forest.addTree(index(4, depth, EntitySpanningPolicy.withSpanning()), TreeMetadata.builder()
+        var id = forest.addTree(index(4, depth, policy), TreeMetadata.builder()
                                                                                         .name(name)
                                                                                         .treeType(type())
                                                                                         .property("initialBounds",
@@ -165,7 +184,7 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
 
     private DynamicForestManager<K, LongEntityID, String> dynamic() {
         entities = new ForestEntityManager<>(forest, ids);
-        return new DynamicForestManager<>(forest, entities, () -> index(4, (byte) 21, EntitySpanningPolicy.withSpanning()));
+        return new DynamicForestManager<>(forest, entities, () -> index(4, (byte) 21, policy));
     }
 
     private void assertAllReached(List<Point3f> positions) {
@@ -273,17 +292,25 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
     }
 
     private static final LongEntityID WIDE = new LongEntityID(99);
-    private static final Point3f      FAR  = new Point3f(4990, 590, 590);
+    private static final Point3f      FAR  = new Point3f(19_990, 590, 590);
 
     private static EntityBounds wideBox() {
-        return new EntityBounds(new Point3f(100, 100, 100), new Point3f(5000, 600, 600));
+        // Over two cells of the probe's level wide, so that the memory-efficient strategy spans it too
+        return new EntityBounds(new Point3f(100, 100, 100), new Point3f(20_000, 600, 600));
     }
 
     /** Filed in more than one cell, of a level below the root, and found at the far end of its box. */
     private void assertSpansDeep(AbstractSpatialIndex<K, LongEntityID, String> tree, Point3f far) {
         assertTrue(tree.getEntitySpanCount(WIDE) > 1, "spans");
         var level = levels(tree, WIDE).get(0);
-        assertTrue(level > 2, "in cells well below the root: " + levels(tree, WIDE));
+        var spannedAt = tree.getEntityManager().getSpanLevel(WIDE);
+        assertTrue(spannedAt > 2, "recorded as spanned well below the root: " + spannedAt);
+        assertTrue(levels(tree, WIDE).stream().anyMatch(l -> l > 2),
+                   "in cells well below the root: " + levels(tree, WIDE));
+        assertTrue(tree.getEntityLocations(WIDE)
+                       .stream()
+                       .noneMatch(key -> key.getLevel() < spannedAt && tree.hasChildren(key)),
+                   "none left in a node split above that level: " + levels(tree, WIDE));
         assertTrue(tree.lookup(far, level).contains(WIDE), "far corner");
     }
 
@@ -324,12 +351,15 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
             at(source).removeEntity(new LongEntityID(i));
         }
         assertTrue(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, source), target)));
-        assertEquals(1, at(target).getEntitySpanCount(WIDE), "fixture: one node in the unsplit tree");
+        assertEquals(1, at(target).getEntitySpanCount(WIDE),
+                     "fixture: one node in the unsplit tree, not " + at(target).getEntityLocations(WIDE));
         return target;
     }
 
-    @Test
-    void aSpanningEntityCopiedIntoAnUnsplitTreeSpansAgainWhenCopiedIntoASplitOne() {
+    @ParameterizedTest
+    @EnumSource
+    void aSpanningEntityCopiedIntoAnUnsplitTreeSpansAgainWhenCopiedIntoASplitOne(Spanning spanning) {
+        policy = spanning.policy();
         var manager = dynamic();
         var unsplit = wideInAnUnsplitTree(manager);
         var deep = tree("deep");
@@ -341,8 +371,10 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
     }
 
     /** The wide entity is merged first, into an empty target, which only the merge of the next source splits. */
-    @Test
-    void aSpanningEntityThatArrivesBeforeTheTreeIsSplitSpansAgainOnceItIs() {
+    @ParameterizedTest
+    @EnumSource
+    void aSpanningEntityThatArrivesBeforeTheTreeIsSplitSpansAgainOnceItIs(Spanning spanning) {
+        policy = spanning.policy();
         var manager = dynamic();
         var unsplit = wideInAnUnsplitTree(manager);
         var deep = tree("deep");
@@ -354,8 +386,10 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
         assertSpansDeep(at(target), FAR);
     }
 
-    @Test
-    void theFarCornerStillFindsASpanningEntityOnceTheUnsplitTreeItWasCopiedIntoIsSplit() {
+    @ParameterizedTest
+    @EnumSource
+    void theFarCornerStillFindsASpanningEntityOnceTheUnsplitTreeItWasCopiedIntoIsSplit(Spanning spanning) {
+        policy = spanning.policy();
         var manager = dynamic();
         var unsplit = wideInAnUnsplitTree(manager);
         splitAround(at(unsplit), new Point3f(101, 101, 101));
@@ -389,6 +423,80 @@ abstract class ForestReachabilityContract<K extends SpatialKey<K>> {
         var depth = tree.levelFromRoot(at, (byte) 21);
         assertTrue(depth >= Math.min(9, tree.getMaxDepth()), "fixture: split deep, not " + depth);
     }
+
+    /** A split inside the index, with no move of the forest's, spans again what an unsplit tree filed at its root. */
+    @ParameterizedTest
+    @EnumSource
+    void aSplitOfTheIndexSpansAgainWhatItFiledCoarser(Spanning spanning) {
+        policy = spanning.policy();
+        var unsplit = wideInAnUnsplitTree(dynamic());
+
+        splitAround(at(unsplit), new Point3f(101, 101, 101));
+
+        assertSpansDeep(at(unsplit), FAR);
+    }
+
+    /**
+     * The tree is split deep in a far part of the box and not around the position, so the entity arrives coarse and
+     * the nodes already split there have to pass it down, one below the next.
+     */
+    @ParameterizedTest
+    @EnumSource
+    void anArrivingSpanGoesDownWhereItsBoxReachesASplitPart(Spanning spanning) {
+        policy = spanning.policy();
+        var tree = at(tree("only"));
+        splitAround(tree, FAR);
+        var position = new Point3f(101, 101, 101);
+        var spannedAt = (byte) 11;
+        var walked = tree.levelFromRoot(position, spannedAt);
+        assertTrue(walked + 1 < tree.levelFromRoot(FAR, spannedAt), "fixture: split further at the far corner");
+
+        tree.insertFromRoot(WIDE, position, spannedAt, "wide", wideBox());
+
+        assertTrue(tree.lookup(FAR, (byte) 0).contains(WIDE), "far corner");
+        assertTrue(tree.getEntityLocations(WIDE)
+                       .stream()
+                       .noneMatch(key -> key.getLevel() < spannedAt && tree.hasChildren(key)),
+                   "none left in a split node: " + levels(tree, WIDE));
+    }
+
+    /** What the balancer moved is known to the forest's later moves: the entity carries the level it was spanned at. */
+    @ParameterizedTest
+    @EnumSource
+    void aSpanTheBalancerMovedIsSpannedAgainByAForestMerge(Spanning spanning) {
+        policy = spanning.policy();
+        var manager = dynamic();
+        var source = tree("source");
+        var mid = tree("mid");
+        cluster(at(source));
+        addWide(at(source));
+        var trees = new HashMap<Integer, SpatialIndex<K, LongEntityID, String>>();
+        trees.put(0, at(source));
+        trees.put(1, at(mid));
+        new ForestLoadBalancer<K, LongEntityID, String>().executeMigration(
+        new ForestLoadBalancer.MigrationPlan<>(0, 1, Set.of(WIDE), 0.5), trees,
+        (id, out) -> out.set(101, 101, 101));
+        assertEquals(1, at(mid).getEntitySpanCount(WIDE), "fixture: one node in the unsplit tree");
+        var deep = tree("deep");
+        splitAround(at(deep), new Point3f(101, 101, 101));
+
+        assertTrue(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(deep, mid), deep)));
+
+        assertSpansDeep(at(deep), FAR);
+    }
+
+    /** A point entity is not spanned because its tree is split: only what was spanned carries a level. */
+    @Test
+    void aBoxThatFitsOneCellIsNotSpannedByASplitWithoutASpanningPolicy() {
+        policy = new EntitySpanningPolicy();
+        var tree = at(tree("only"));
+        tree.insert(WIDE, new Point3f(101, 101, 101), (byte) 0, "wide", wideBox());
+
+        splitAround(tree, new Point3f(101, 101, 101));
+
+        assertEquals(1, tree.getEntitySpanCount(WIDE));
+    }
+
 
     @Test
     void aSpanningMigrationKeepsItsSpan() {

@@ -47,6 +47,8 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     // each setter happens-before semantics relative to the corresponding
     // getter without paying for a full Lock. (locations was the harder case
     // and is covered by ConcurrentHashMap.newKeySet above.)
+    // The level the entity was spanned at, -1 for one that was not (see EntityManager.getSpanLevel)
+    private volatile byte           spanLevel = -1;
     private volatile Point3f        position;
     private volatile long           positionVersion;
     private volatile EntityBounds   bounds;
@@ -81,6 +83,14 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
         // racy under any concurrent insert/move sequence.
         this.locations = ConcurrentHashMap.newKeySet();
         this.bounds = bounds;
+    }
+
+    byte getSpanLevel() {
+        return spanLevel;
+    }
+
+    void setSpanLevel(byte level) {
+        spanLevel = level;
     }
 
     /**

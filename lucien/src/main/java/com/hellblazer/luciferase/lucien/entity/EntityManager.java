@@ -221,6 +221,24 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     public interface ListenerFailureHold extends AutoCloseable {
         @Override
         void close();
+
+        /**
+         * Close at the end of a block that threw {@code thrown}, or nothing for null: a failure held is added to it as
+         * suppressed, unless it is that very one, which try-with-resources refuses to suppress; with nothing thrown it
+         * is thrown.
+         */
+        default void closeAfter(Throwable thrown) {
+            try {
+                close();
+            } catch (RuntimeException | Error held) {
+                if (thrown == null) {
+                    throw held;
+                }
+                if (held != thrown) {
+                    thrown.addSuppressed(held);
+                }
+            }
+        }
     }
 
     private static final class Hold implements ListenerFailureHold {
@@ -529,6 +547,36 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             entity.removeLocation(spatialIndex);
             changed(entityId);
         }
+    }
+
+    /**
+     * The level the entity was spanned at, or -1 for one that was not. A tree that is not split that deep around it
+     * holds it coarser; a split spans it again, and a move to another tree takes the level along
+     * ({@link #getFilingLevel}).
+     */
+    public byte getSpanLevel(ID entityId) {
+        var entity = entities.get(entityId);
+        return entity != null ? entity.getSpanLevel() : -1;
+    }
+
+    /** Record the level the entity was spanned at; -1 for one that is not spanned. */
+    public void setSpanLevel(ID entityId, byte level) {
+        var entity = entities.get(entityId);
+        if (entity != null) {
+            entity.setSpanLevel(level);
+        }
+    }
+
+    /**
+     * The deepest level to file the entity at when it moves: the one it was spanned at, else the coarsest it is held
+     * at, or the root for an entity in no node.
+     */
+    public byte getFilingLevel(ID entityId) {
+        var spanned = getSpanLevel(entityId);
+        if (spanned >= 0) {
+            return spanned;
+        }
+        return (byte) getEntityLocations(entityId).stream().mapToInt(SpatialKey::getLevel).min().orElse(0);
     }
 
     /**

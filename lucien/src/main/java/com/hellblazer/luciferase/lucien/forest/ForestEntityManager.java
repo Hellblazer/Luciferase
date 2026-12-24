@@ -410,9 +410,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             }
             // An index finishes a write whose change listener fails and then throws. Held here, that failure comes after
             // the entity is tracked, and anything insert itself throws is a write that did not finish
-            // Closed in a finally of its own: try-with-resources would add the failure held here to one the body threw,
-            // and fail with "Self-suppression not permitted" where both are one instance
             var held = spatialIndex.getEntityManager().holdListenerFailures();
+            Throwable thrown = null;
             try {
                 var inserted = false;
                 try {
@@ -424,12 +423,14 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     }
                 }
                 // Track the location
-                forest.forgetSpan(entityId);
                 entityLocations.put(entityId, new TreeLocation(treeId, position));
                 // Update tree bounds, with point bounds for an entity without any
                 treeNode.expandGlobalBounds(bounds != null ? bounds : new EntityBounds(position, position));
+            } catch (Throwable e) {
+                thrown = e;
+                throw e;
             } finally {
-                held.close();
+                held.closeAfter(thrown);
             }
             
             log.debug("Inserted entity {} into tree {}", entityId, treeId);
@@ -450,7 +451,6 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         lock.writeLock().lock();
         try {
             var location = entityLocations.remove(entityId);
-            forest.forgetSpan(entityId);
             if (location == null) {
                 log.debug("Entity {} not found in forest", entityId);
                 return false;
@@ -487,10 +487,10 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     /**
      * Update an entity's position, potentially migrating it to a different tree. Either way the entity is filed where
      * an insert from the root leads, so that a lookup from the root finds it: an entity of one node goes down through
-     * every split node, whatever level it was held at before. A spanning entity spans the cells of the level the forest
-     * first saw it spanning at, or of the level the tree is split to around the new position where that is coarser; in a
-     * tree not split at all it is held in the root node. A later move, split or merge that finds the tree split deeper
-     * spans it again. A migration puts the entity into the
+     * every split node, whatever level it was held at before. A spanned entity spans the cells of the level it was
+     * spanned at, or of the level the tree is split to around the new position where that is coarser; in a tree not split
+     * at all it is held in the root node, and the tree spans it again as it splits
+     * ({@link com.hellblazer.luciferase.lucien.entity.EntityManager#getSpanLevel}). A migration puts the entity into the
      * new tree before it takes it out of the old one, so a tree that does not take it leaves it where it was, and the
      * method throws. It takes the collision shape along and moves shape and bounds by as much as the position, as an
      * update within a tree does. When a change listener of either index fails, the index finishes its write: the method
@@ -541,7 +541,11 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             } else {
                 // Update position within current tree
                 var spatialIndex = currentTree.getSpatialIndex();
-                var level = (byte) Math.min(forest.spanLevels.levelToFile(spatialIndex, entityId),
+                if (!spatialIndex.containsEntity(entityId)) {
+                    dropStaleRecord(entityId, currentTreeId);
+                    return false;
+                }
+                var level = (byte) Math.min(spatialIndex.getEntityManager().getFilingLevel(entityId),
                                             spatialIndex.getMaxDepth());
                 var updated = false;
                 try {
@@ -577,9 +581,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         // A record of an entity its tree no longer holds: there is nothing to move, and an insert would file one with
         // no content
         if (!currentIndex.containsEntity(entityId)) {
-            log.warn("Entity {} is no longer in tree {}: its record is dropped", entityId, from.getTreeId());
-            entityLocations.remove(entityId);
-            forest.forgetSpan(entityId);
+            dropStaleRecord(entityId, from.getTreeId());
             return false;
         }
         // An insert would keep the entity the new tree holds under this ID, and the move would then drop this one
@@ -595,17 +597,16 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         }
         var bounds = translate(currentIndex.getEntityBounds(entityId), delta);
         var shape = currentIndex.getCollisionShape(entityId);
-        var level = (byte) Math.min(forest.spanLevels.levelToFile(currentIndex, entityId), newIndex.getMaxDepth());
 
         // Into the new tree first: the old one gives the entity up only once the new one holds it. A listener failure of
         // the new tree is held until the move is made, so anything insert itself throws is a write that did not finish
-        // Closed in a finally of its own: try-with-resources would add the failure held here to one the body threw,
-        // and fail with "Self-suppression not permitted" where both are one instance
         var held = newIndex.getEntityManager().holdListenerFailures();
+        Throwable thrown = null;
         try {
             var inserted = false;
             try {
-                newIndex.insertFromRoot(entityId, newPosition, level, content, bounds);
+                Forest.insertMoved(currentIndex.getEntityManager(), newIndex, entityId, newPosition, content, bounds,
+                                   true);
                 inserted = true;
             } finally {
                 if (!inserted) {
@@ -632,10 +633,19 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     forest.entityReleased(from.getTreeId(), entityId);
                 }
             }
+        } catch (Throwable e) {
+            thrown = e;
+            throw e;
         } finally {
-            held.close();
+            held.closeAfter(thrown);
         }
         return true;
+    }
+
+    /** A record of an entity its tree no longer holds is dropped. The caller holds the write lock. */
+    private void dropStaleRecord(ID entityId, String treeId) {
+        log.warn("Entity {} is no longer in tree {}: its record is dropped", entityId, treeId);
+        entityLocations.remove(entityId);
     }
 
     private static EntityBounds translate(EntityBounds bounds, Vector3f delta) {
@@ -798,7 +808,6 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     .filter(entityId -> !index.containsEntity(entityId))
                     .forEach(entityId -> forest.entityReleased(tree.getTreeId(), entityId));
                 forget(tree.getTreeId());
-                held.stream().filter(entityId -> !index.containsEntity(entityId)).forEach(forest::forgetSpan);
                 emptied.add(tree.getTreeId());
             }
         } finally {

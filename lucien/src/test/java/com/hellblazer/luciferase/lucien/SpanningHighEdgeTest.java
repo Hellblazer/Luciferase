@@ -157,6 +157,73 @@ class SpanningHighEdgeTest {
                    "frustum cull");
     }
 
+    /** A region query pairs, and a plane meets, a box over the cap far from the one cell that holds it. */
+    @ParameterizedTest
+    @EnumSource(names = { "OCTREE", "SFC", "TETREE" })
+    void aCollisionRegionAndAPlaneFindABoxOverTheCap(DomainIndexKind kind) {
+        var index = kind.create(EntitySpanningPolicy.withSpanning());
+        index.insert(ID, new Point3f(EDGE - 5, 105, 100), (byte) 21, "a", slabPastTheEdge(pastTheCap(kind)));
+        var x = EDGE - 400;
+        var other = new LongEntityID(2);
+        index.insert(other, new Point3f(x + 2, 302, 100.25f), (byte) 21, "o");
+
+        assertEquals(1, index.findCollisionsInRegion(new Spatial.Cube(x, 300, 98, 5)).size(), "collision region");
+        assertTrue(index.planeIntersectAll(Plane3D.parallelToYZ(x), 0.5f)
+                        .stream()
+                        .anyMatch(met -> ID.equals(met.entityId())), "plane");
+        assertTrue(index.planeIntersectWithinDistance(Plane3D.parallelToYZ(x), 0.5f)
+                        .stream()
+                        .anyMatch(met -> ID.equals(met.entityId())), "within a distance of the plane");
+    }
+
+    /**
+     * The memory-efficient strategy files a box in the cell of its centre: the entity, off that cell, is found where
+     * its box reaches and neither cell does.
+     */
+    @ParameterizedTest
+    @EnumSource(names = { "OCTREE", "SFC", "TETREE" })
+    void aCollisionRegionAndAPlaneFindAnOffCentreMemoryEfficientBox(DomainIndexKind kind) {
+        var index = kind.create(EntitySpanningPolicy.memoryOptimized());
+        // Cells of level 5 are 65,536 wide: the box's centre is in the second, the position in the third
+        index.insert(ID, new Point3f(188_000, 300, 300), (byte) 5, "a",
+                     new EntityBounds(new Point3f(60_000, 100, 100), new Point3f(190_000, 600, 600)));
+        assertEquals(2, index.getEntitySpanCount(ID), "fixture: the centre and the position");
+        var other = new LongEntityID(2);
+        index.insert(other, new Point3f(61_002, 302, 300), (byte) 21, "o");
+
+        assertEquals(1, index.findCollisionsInRegion(new Spatial.Cube(61_000, 300, 298, 5)).size(), "collision region");
+        assertTrue(index.planeIntersectAll(Plane3D.parallelToYZ(61_000), 0.5f)
+                        .stream()
+                        .anyMatch(met -> ID.equals(met.entityId())), "plane");
+    }
+
+    /** Over the cap and filed already, at its centre: the position cell is the second, and there is no third. */
+    @ParameterizedTest
+    @EnumSource(names = { "OCTREE", "TETREE" })
+    void aBoxOverTheCapFiledAtItsCentreGetsNoSecondNodeWhereThePositionCellIsSplit(DomainIndexKind kind) {
+        var index = kind.create(EntitySpanningPolicy.memoryOptimized());
+        var position = new Point3f(EDGE - 5, 105, 100);
+        long next = 100;
+        for (int i = 0; i < 21; i++) {
+            for (var near : List.of(new Point3f(position.x - (1 << i), position.y, position.z),
+                                    new Point3f(position.x, position.y + (1 << i), position.z),
+                                    new Point3f(position.x, position.y, position.z + (1 << i)))) {
+                if (near.x >= 0 && near.y < EDGE && near.z < EDGE) {
+                    index.insert(new LongEntityID(next++), near, (byte) 0, "near");
+                }
+            }
+        }
+        index.insert(new LongEntityID(next), new Point3f(5, 5, 5), (byte) 0, "across");
+        byte level = 10;
+        var split = index.levelFromRoot(position, (byte) 21);
+        assertTrue(split > level, "fixture: the cell of the position is split, not at " + split);
+
+        index.insert(ID, position, level, "a", slabPastTheEdge(pastTheCap(kind) * Constants.lengthAtLevel(level)));
+
+        assertEquals(2, index.getEntitySpanCount(ID), "the centre and the position, at "
+        + index.getEntityLocations(ID).stream().map(key -> (int) key.getLevel()).toList());
+    }
+
     @Test
     void theCapIsOnBoxesThatReachPastTheDomainOnly() {
         assertFalse(AbstractSpatialIndex.exceedsSpanningCap(cube(10, EDGE - 10), (byte) 21, 1), "inside");
