@@ -8,6 +8,7 @@ import com.hellblazer.delos.cryptography.DigestAlgorithm;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 
 import java.util.*;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -65,6 +66,41 @@ final class World {
     private final Map<Digest, Set<Long>> closed = new HashMap<>();
 
     private record Shown(long height, Digest creator) {
+    }
+
+    /**
+     * Set by a test that uses identifiers again: the log's moves and removals are then checked to act on the life of the
+     * identifier that they were made for. A life is marked by the x of its state's position.
+     */
+    boolean                           livesKeptApart;
+    /** The mark of the life an identifier was last made again with; none for one never made again. */
+    private final Map<String, Double> lives = new HashMap<>();
+    /** Removals that nodes' behaviours asked for: node, identifier and the mark of the entity asked about. */
+    private final Set<String>         asked = new HashSet<>();
+
+    static double mark(EntityState state) {
+        return state.position().x;
+    }
+
+    /** The identifier is about to be made again, with a state of this mark. */
+    void madeAgain(String entityId, double mark) {
+        lives.put(entityId, mark);
+    }
+
+    /** Whether the identifier has been made again since the entity of this mark was. */
+    boolean madeAgainSince(String entityId, double mark) {
+        var latest = lives.get(entityId);
+        return latest != null && latest != mark;
+    }
+
+    void asked(Digest node, String entityId, double mark) {
+        asked.add(node + "|" + entityId + "|" + mark);
+    }
+
+    /** Whether the log has removed the node's entity of this identifier and dropped the tombstone since. */
+    boolean forgotten(String entityId, Digest node) {
+        replay();
+        return ended.getOrDefault(entityId, Set.of()).contains(node) && whole.ownership().creator(entityId).isEmpty();
     }
 
     static Digest digest(String name) {
@@ -228,7 +264,13 @@ final class World {
 
     private void replay(Batch batch, long height) {
         var buried = List.copyOf(whole.ownership().tombstones().keySet());
+        var marks = new HashMap<String, Double>();
+        Stream.concat(batch.moves().stream().map(Move::entityId), batch.removals().stream().map(Removal::entityId))
+              .forEach(id -> whole.ownership().owned(id).ifPresent(e -> marks.put(id, mark(e.state()))));
         var result = whole.apply(batch, height);
+        if (livesKeptApart) {
+            sameLife(batch, result, marks);
+        }
         result.moved().forEach(m -> {
             everMoved.add(m.move().entityId());
             shown.putIfAbsent(m.move().entityId(), new Shown(height, m.now().creator()));
@@ -237,6 +279,28 @@ final class World {
               .forEach(r -> ended.computeIfAbsent(r.entityId(), id -> new HashSet<>())
                                  .addAll(creators.getOrDefault(r.entityId(), Set.of())));
         buried.stream().filter(id -> !whole.ownership().tombstones().containsKey(id)).forEach(shown::remove);
+    }
+
+    /**
+     * A move takes the life that the map holds, or, the first of an identifier, the one made last; a removal takes a
+     * life whose removal its node was asked for. Not of an identifier that two nodes have made.
+     */
+    private void sameLife(Batch batch, ApplyResult result, Map<String, Double> before) {
+        for (var moved : result.moved()) {
+            var id = moved.move().entityId();
+            var expected = before.containsKey(id) ? before.get(id) : lives.get(id);
+            if (!repeated(id) && expected != null) {
+                assertEquals(expected, mark(moved.move().state()),
+                             () -> "a move of another life of " + id + " took effect: " + batch);
+            }
+        }
+        for (var removed : result.removed()) {
+            var id = removed.entityId();
+            if (!repeated(id)) {
+                assertTrue(asked.contains(batch.id().node() + "|" + id + "|" + before.get(id)),
+                           () -> "a removal of another life of " + id + " took effect: " + batch);
+            }
+        }
     }
 
     /** The height of the first block with the batch, or 0 if the log does not hold it. */
