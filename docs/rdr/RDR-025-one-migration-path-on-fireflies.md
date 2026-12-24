@@ -965,7 +965,7 @@ does.
 | Source stops after its batch is queued | The batch is decided and the target takes the entities, unless the source is back and has opened a new run first. Then the source keeps those that the map gives it; those it had created are lost with its memory |
 | Target stops before the decision | The source moves the entities to itself through the log, if that batch comes first |
 | Target stops after the decision, or stops with entities it already owned | The map names a node that is not there. The snapshots are in every node's map. The entities are reported, and wait for the node or for an operator (D10) |
-| One member of four is silent | Decisions take about ten seconds (E2 has the cause), and Fireflies removing the member does not end this (inferred from E2's silent member; not timed after the removal). Three are then left in the view, the path stops proposing (D9), and no fourth member is admitted. For the 60 seconds measured the committee of four stayed seated and went on deciding, losing some submissions (E3). Batches already submitted are submitted again until they are decided; their entities stay frozen until then and are reported |
+| One member of four is silent | Decisions take about ten seconds (E2 has the cause), and Fireflies removing the member does not end this (inferred from E2's silent member; not timed after the removal). Three are then left in the view, the path stops proposing (D9), and no fourth member is admitted. For the 60 seconds measured the committee of four stayed seated and went on deciding, losing some submissions. In one short-epoch run CHOAM then failed on all three (E3), which is the lost-log case below. Batches already submitted are submitted again until they are decided; their entities stay frozen until then and are reported |
 | Fewer than three of a committee of four, or a network split that leaves no side with three | No decisions. Nothing new is proposed. Entities stay with their sources and run, except those already in an undecided batch or frozen for placement, which stay frozen, and those of a node whose run is closed and whose new run is not decided, which it has stopped. They are counted and reported. A healed split goes on with the same log; two of four that stopped and came back with empty block stores do not (E3) |
 | The smaller side of a split | The same, for as long as it is cut off |
 | A node cannot apply a batch: applying it fails, or its `format` is unknown to the node | The node logs the reason, stops running every entity and exits. The node's executor does this itself: `CHOAM.execute` logs what the processor throws and goes on (`CHOAM.java:742-759`), so a failure left to CHOAM leaves the node running on different maps. Fireflies removes it from the view, it is reported absent, and an operator can reassign its entities (D10). If every node fails on the same batch, all of them exit and the world ends. One node on a build with a new `format` that joins makes every older node exit, when they meet its opening batch. A restart does not bring back a node that exited: it replays the same batch, unless a checkpoint covers it (inferred, not run). Recovery is a repaired build or, for a change of `format`, a new world |
@@ -1033,8 +1033,9 @@ future work in an RDR of its own, and nothing here prepares for it.
 
 If all nodes stop, the log is lost too (D5). The whole world is then gone from
 memory as well, and a new log for a new world is consistent. Restarting from
-stored blocks waits for the fix in Delos. Until then a node deletes its block
-store when it starts.
+stored blocks waits for the fix in Delos, which the release phase 3 takes
+contains. Whether a phase 3 node then keeps its block store, and how a resumed
+map meets entities lost with memory, is not decided.
 
 Whether a start forms a new world or joins one is an input of the deployment,
 and so are whether the world has a log and whether this node is a padding
@@ -1104,9 +1105,9 @@ same batch (inferred, not run); its entities wait for another one. On Delos
 0.5.1 no member is admitted to a view that has fallen to three (E3), so in a
 cluster of four this wait does not end. A cluster therefore runs with five or
 more members. A test that only needs a transfer may start four, the least a log
-allows; a runnable example starts five, because examples are copied into
-deployments. Five members tolerates the loss of one. Losing two leaves three,
-which admits nobody (E3); this follows from E3 and was not run.
+allows; a runnable example starts five. Five members tolerates the loss of one.
+Losing two leaves three, which admits nobody (E3); this follows from E3 and was
+not run.
 
 #### The operator's entry point
 
@@ -1162,11 +1163,12 @@ The check needs four members in two places. The first is CHOAM's own membership
 second is the current Fireflies view. A running CHOAM replaces its membership
 when it processes a block that changes the committee
 (`support/ReconfigurationCoordinator.java:105-110`), and a cluster that falls
-from four to three may never get one (E3); the view shows the loss as soon as
-Fireflies has removed the member. The check applies to a larger cluster that
-shrinks below four as well. It stops new moves to another node. A node still
-submits an undecided batch again, and still submits a withdrawal or a removal,
-in case the log decides them.
+from four to three does not get a working one: in phase 1 its committee of four
+stayed seated, or in one run the change to three failed and CHOAM shut down
+(E3); the view shows the loss as soon as Fireflies has removed the member. The
+check applies to a larger cluster that shrinks below four as well. It stops new
+moves to another node. A node still submits an undecided batch again, and still
+submits a withdrawal or a removal, in case the log decides them.
 
 A world is started with a log or without one, by the deployment's input (see
 "Restart"), and stays that way. When a fourth member joins a cluster that runs
@@ -1563,8 +1565,8 @@ under "Prerequisites".
   the owner, with R10 for his decision.
 - [ ] Before phase 3: a Delos release that contains Delos PRs 124, 125 and 119
   and the restart fix (a cluster that stopped completely resumes its log, D5),
-  and A3 measured again on it and holding (owner, 2026-12-24; see "Assumption
-  Verification").
+  and A3 measured again on it (owner, 2026-12-24). This RDR proposes that phase
+  3 starts only if it holds (see "Assumption Verification").
 - [x] PR 444 is merged. The first draft recommended that, and D4 does not
   change the reasoning: it repaired the state machine, which stays.
 
@@ -1715,8 +1717,9 @@ Named here so that nobody looks for them in a phase: splits and merges on CHOAM,
 with how far a collapse may go and the test of a split under a placement entry
 (D14), durable storage of entities (D6), and changes of bubble placement, apart
 from an operator's reassignment, with automatic reassignment (D10, D12), each
-designed on its own; in Delos, restart from stored blocks (D5), the accessor for
-the view identifier and the repair of `deregister` (D13).
+designed on its own; in Delos, the accessor for the view identifier and the
+repair of `deregister` (D13). Restart from stored blocks (D5) is not among
+these: phase 3 waits for it (see "Prerequisites").
 
 ### Day 2 Operations
 
@@ -2068,16 +2071,17 @@ with `Session.submit(Message, Duration)`. hellmini is a lab Mac.
   They returned only when CHOAM reconfigured to a committee without it. With
   default epochs (33 levels, 12 epochs) no run had recovered at the end of its
   window: 12 runs on hellmini after 70 to 93 seconds and 4 on the laptop after
-  120 seconds. Two removal runs on qwent that the test marked as back to normal
-  are outside this count: decisions were already slow before the stop, so its
-  criterion was vacuous. With epochs of 20 levels and 2 epochs, on the laptop,
-  both runs of five members and one of two of seven members had recovered after
-  70 to 80 seconds. The other stopped deciding after 70 seconds with
-  "Reconfigure joins: 3 is not BFT" (`Producer.java:382`), with Java assertions
-  on; with them off, none of four runs of seven recovered within 120 seconds.
-  On hellmini, one run per case with a window of 120 seconds, none of four
-  recovered. `6314bfe9` also did not recover with default epochs. None of this
-  was measured with the gossip retry turned off.
+  120 seconds. The seven removal runs on qwent are outside this count. The test
+  marked two of them as back to normal, but decisions were already slow before
+  the stop, so its criterion was vacuous. With epochs of 20 levels and 2
+  epochs, on the laptop, both runs of five members and one of two of seven
+  members had recovered after 70 to 80 seconds. The other stopped deciding
+  after 70 seconds with "Reconfigure joins: 3 is not BFT"
+  (`Producer.java:382`), with Java assertions on; with them off, none of four
+  runs of seven recovered within 120 seconds. On hellmini, one run per case
+  with a window of 120 seconds, none of four recovered. `6314bfe9` also did not
+  recover with default epochs. None of this was measured with the gossip retry
+  turned off.
 - **E3. Four members falling to three or two.** Remove one member of a running
   cluster of four from the Fireflies view. Show the state of CHOAM on the other
   three, what happens to batches already submitted, and whether the same log
@@ -2094,15 +2098,17 @@ with `Session.submit(Message, Duration)`. hellmini is a lab Mac.
   decided 76 to 115 of 150 submissions per 10 seconds. With epochs of 20 levels
   and 2 epochs single windows fell to 10 of 150, and one such run, with Java
   assertions on, logged "Winner committee: 3 is not BFT". In another, with
-  assertions off, a committee of three was seated about 90 seconds after the
-  stop. A fourth member is not admitted again, with the old identity or a new
-  one. Fireflies admits nobody into a view that has fallen below its ring
-  count: `ViewManagement.java:786-794` lets only a member that bootstrapped the
-  view vote then. A view of up to seven members has four rings when the
-  Fireflies bias, the setting that raises the ring count, is 3, as in the
-  tests; at bias 2 four members form a committee of three and no genesis. A
-  view that falls from five to four, or from seven to six, admits a member
-  again. On `6314bfe9` the fourth was not admitted in four trials of four.
+  assertions off, a reconfiguration to a committee of three failed on all three
+  survivors about 90 seconds after the stop ("Reconfiguration to associate
+  failed: 3"), CHOAM shut down on each, and the log ended. A fourth member is
+  not admitted again, with the old identity or a new one. Fireflies admits
+  nobody into a view that has fallen below its ring count:
+  `ViewManagement.java:786-794` lets only a member that bootstrapped the view
+  vote then. A view of up to seven members has four rings when the Fireflies
+  bias, the setting that raises the ring count, is 3, as in the tests; at bias
+  2 four members form a committee of three and no genesis. A view that falls
+  from five to four, or from seven to six, admits a member again. On `6314bfe9`
+  the fourth was not admitted in four trials of four.
 
   Two of four stopped and started again with empty block stores do not go on,
   with their identities read from disk or with new ones. A split into two and
@@ -2159,8 +2165,9 @@ with `Session.submit(Message, Duration)`. hellmini is a lab Mac.
   decided and applied by it. On `6314bfe9` no unit failed to verify, but the
   member stayed in committee synchronization, so that run shows nothing either
   way. An earlier version of the test, on hellmini (5 trials), had the returned
-  member apply none of the 20 submitted through it, within 30 seconds or 30
-  blocks later; the difference is not explained.
+  member apply none of the 20 submitted through it within 30 seconds, nor any
+  of a further 20 submitted after a wait for 30 blocks that did not come; the
+  difference is not explained.
 - **E6. The order of view changes.** Show whether `rotateViewKeys` has to be
   called with the first view before `start()`, and what happens when two view
   changes arrive close together or in the wrong order, which Fireflies permits
@@ -2319,11 +2326,12 @@ the RDR is revised; for a node that cannot rejoin, A4 says what phase 3 then
 waits for. For A3 the owner decided on 2026-12-24 that phase 3 waits for a
 Delos release that contains Delos PRs 124, 125 and 119, and the restart fix
 that he had already put in that release, and that A3 is measured again on that
-release before phase 3 starts. A3 holds if, after Fireflies removes the dead
-member, decision times return to E1's figures, or if they do not rise to about
-ten seconds at all. If they do neither, the RDR is revised. For A2 phase 1
-supplies the length of the pause, and phase 3 the picture. A5 limits the claims
-and is not tested.
+release before phase 3 starts. The owner has not ruled on what counts as
+holding, and the question is being put to him. This RDR proposes that A3 holds
+if, after Fireflies removes the dead member, decision times return to E1's
+figures, or if they do not rise to about ten seconds at all, and that the RDR
+is revised if they do neither. For A2 phase 1 supplies the length of the pause,
+and phase 3 the picture. A5 limits the claims and is not tested.
 
 #### API Verification
 
