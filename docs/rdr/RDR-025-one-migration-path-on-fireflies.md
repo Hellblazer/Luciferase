@@ -627,11 +627,13 @@ gives to the target. Once the new run is open, the old batch has no effect. A
 reassignment is submitted by another node, whose run stays open, so rule 1 does
 not stop it; the check of `source_run` in rule 2 does, once the lost node has
 opened a new run. If a late opening of an older run closes the run of a live
-node, that node sees it in the log and opens a new run. It goes on running what
-it ran, since its first batch has been applied. The moves and removals of its
-unapplied batches stay frozen and go into a batch of the new run. A move that
-cannot be proposed then is given up and the entity runs again, a withdrawal is
-dropped, and a reassignment's contents are computed again.
+node, that node sees it in the log, stops running every entity, as it would
+have after a crash, and opens a new run. It runs entities again once the batch
+that opens the new run has been applied, by the run rule and from its own
+memory, which it has kept. The moves and removals of its unapplied batches are
+proposed again in a batch of the new run. A move that cannot be proposed then
+is given up and the entity runs again, a withdrawal is dropped, and a
+reassignment's contents are computed again.
 
 #### Entity identifiers
 
@@ -1809,8 +1811,10 @@ or a time.
   node first. **Verify**: each time the command ends and reports what it did not
   reassign. Repeated for a lost node that never opened a run.
 - **Scenario**: a late opening of an older run closes the run of a node that has
-  a move and a removal undecided. **Verify**: both are proposed again in the new
-  run and decided, and the batches of the closed run are no longer submitted.
+  a move and a removal undecided. **Verify**: the node runs no entity from the
+  moment it sees its run closed until the batch that opens the new run is
+  applied; both are proposed again in the new run and decided, and the batches
+  of the closed run are no longer submitted.
 - **Scenario**: two nodes create an entity with the same identifier, and each
   proposes a move of it. Both orders, and with a tombstone in place of the first
   entity. **Verify**: one entity is run under that identifier, and the other is
@@ -2174,4 +2178,4 @@ be cut: D7 puts drift outside every phase.
 - 2026-12-23: Gate round 2 — PASSED (0 Critical, 3 Significant, 0 ship-blocker(s)); blob `a089f1840267`; critique `Luciferase_rdr/025-gate-critique-2026-12-23-r2`.
 - 2026-12-23: Gate round 3 — PASSED (0 Critical, 4 Significant, 0 ship-blocker(s)); blob `58232c214285`; critique `Luciferase_rdr/025-gate-critique-2026-12-23-r3`.
 - 2026-12-23: Accepted by the owner ("accept RDR-025, phase 3 waits for the Delos release"). That sentence also rules the A4 gate: if phase 1 finds either joiner failure on the Delos version in use, phase 3 waits for a Delos release that repairs it. Round 3 residuals dispositioned by `675c921d`, `50c6e33d`, `8cb2d837` and `4704bd41`; fix checks `Luciferase_rdr/025-fix-check-29b09516ee81` and `Luciferase_rdr/025-fix-check-0b6cdffa9f9f`.
-- 2026-12-24: Amended after acceptance to match phase 2 as reviewed (PR 454, `Luciferase-ut59r`) and the owner's four decisions of 2026-12-23 ("go with your recommendations on the four phase 2 decisions"): the snapshot's content, its kind and the 4096-byte limit; the empty batch for a waiting tombstone; the accepted limit for a repeated identifier after its tombstone is dropped; a move to itself for an entity held in a bubble placed elsewhere. Also stated, as built and reviewed: a live node whose run is closed keeps running and carries its unapplied moves and removals into the new run; a removal asked for at the undecided limit is held; a reassignment leaves out an entity whose bubble returns to the lost node after the first batch.
+- 2026-12-24: Amended after acceptance to match phase 2 as reviewed (PR 454, `Luciferase-ut59r`) and the owner's four decisions of 2026-12-23 ("go with your recommendations on the four phase 2 decisions"): the snapshot's content, its kind and the 4096-byte limit; the empty batch for a waiting tombstone; the accepted limit for a repeated identifier after its tombstone is dropped; a move to itself for an entity held in a bubble placed elsewhere. Also stated, with the owner's decisions of 2026-12-24: a live node whose run is closed stops running its entities until its new run is open, and proposes its unapplied moves and removals again ("alternative is correct", "propose them again, as the RDR said"; PR 454 as merged keeps the node running, and a follow-up change builds this); a removal asked for at the undecided limit is held and its entity stays frozen (accepted as built); a reassignment leaves out an entity whose bubble returns to the lost node after the first batch (accepted as built); the run rule goes by the bubble that holds the entity (accepted as built).
