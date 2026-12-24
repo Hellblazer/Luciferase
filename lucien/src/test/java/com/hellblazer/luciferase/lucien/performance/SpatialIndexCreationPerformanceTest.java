@@ -254,22 +254,8 @@ extends AbstractSpatialIndexPerformanceTest<Key, ID, Content> {
                 / incrementalMetrics.getOperationsPerSecond();
                 System.out.printf("  Parallel:    %.2f ops/sec (%.2fx improvement)%n",
                                   parallelMetrics.getOperationsPerSecond(), parallelSpeedup);
-
-                // Assert parallel provides best performance for large datasets
-                assertTrue(parallelSpeedup > 2.0,
-                           String.format("Parallel insertion should provide 2x+ speedup. Actual: %.2fx",
-                                         parallelSpeedup));
             }
-
-            // Assert optimizations provide meaningful improvements. Bulk against incremental is bounded by
-            // testBulkKeepsUpWithIncremental. The optimized (2.0x) and parallel (2.0x) bounds have nothing behind them:
-            // until 2026-12-20 the ratios here were inverted, so they asked for these paths to be the slower ones.
-            // Pre-allocation creates the nodes an insert creates anyway and computes the sample's keys a second time,
-            // and both paths then do the work of a single insert for each entity. On hellmini (2026-12-23) the
-            // optimized path ran at 0.75x to 1.01x the incremental rate, and the parallel path at 0.61x to 1.08x.
-            assertTrue(optimizedSpeedup > 2.0,
-                       String.format("Optimized bulk insertion should provide 2x+ speedup. Actual: %.2fx",
-                                     optimizedSpeedup));
+            // No 2.0x bounds (owner's decision of 2026-12-23): the comparison was set with the ratio inverted.
         }
     }
 
