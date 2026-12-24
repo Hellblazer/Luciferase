@@ -1839,12 +1839,30 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * Insert where an insert at level 0 leads, but no deeper than {@code deepest} for a spanning entity: the level is
-     * read and the entity filed under one hold of the write lock. An entity of one node goes on down through split
-     * nodes, past {@code deepest}, as any insert does.
+     * Insert so that a lookup from the root finds the entity, under one hold of the write lock. A box that spans at the
+     * level the tree is split to around {@code position}, {@code deepest} at most, is spanned over the cells of that
+     * level. Anything else is inserted at level 0, which goes down through every split node, past {@code deepest} where
+     * the tree is split further, into the cell a node subdivision would pick.
      */
     public void insertFromRoot(ID entityId, Point3f position, byte deepest, Content content, EntityBounds bounds) {
-        entityLifecycle.insertFromRoot(entityId, position, deepest, content, bounds);
+        lock.writeLock().lock();
+        try {
+            validateEntityPosition(position);
+            var level = keyFromRoot(position, deepest).getLevel();
+            var spans = entityLifecycle.wouldSpan(bounds, level);
+            var held = entityManager.holdListenerFailures();
+            try {
+                // Through insert, so that what a subclass does about an insert it also does about this one
+                insert(entityId, position, spans ? level : 0, content, spans ? bounds : null);
+                if (!spans && bounds != null) {
+                    entityManager.setEntityBounds(entityId, bounds);
+                }
+            } finally {
+                held.close();
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
     }
 
     /**

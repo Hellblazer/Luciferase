@@ -326,25 +326,6 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         }
     }
 
-    /** Insert where an insert from the root leads, spanning at the level of the cell reached. */
-    public void insertFromRoot(ID entityId, Point3f position, byte deepest, Content content, EntityBounds bounds) {
-        core.lock().writeLock().lock();
-        try {
-            try (var held = core.entityManager().holdListenerFailures()) {
-                callback.validateEntityPosition(position);
-                var key = callback.keyFromRoot(position, deepest);
-
-                core.entityManager().fileEntity(entityId, content, position, bounds);
-
-                place(entityId, key, position, bounds, key.getLevel());
-
-                core.spatialVersion().incrementAndGet();
-            }
-        } finally {
-            core.lock().writeLock().unlock();
-        }
-    }
-
     /**
      * Bulk insert with full {@link EntityData} records (handles both bounded and unbounded). Routes through
      * single-insert for small batches; for batches at/above {@link com.hellblazer.luciferase.lucien.BulkOperationConfig#getBatchSize()}
@@ -839,6 +820,11 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         var node = core.spatialIndex().computeIfAbsent(key, k -> host.nodePool().acquire());
         node.addSpanningEntity(entityId);
         core.entityManager().addEntityLocation(entityId, key);
+    }
+
+    /** Whether an entity with these bounds, none for {@code null}, would be spanned over cells of {@code level}. */
+    public boolean wouldSpan(EntityBounds bounds, byte level) {
+        return shouldSpanEntity(bounds, level);
     }
 
     /**
