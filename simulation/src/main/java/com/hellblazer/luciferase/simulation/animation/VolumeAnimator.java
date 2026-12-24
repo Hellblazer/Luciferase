@@ -59,10 +59,11 @@ import java.util.concurrent.locks.LockSupport;
  * {@link #start()} binds it only while it posts the first frame and then puts the caller's binding
  * back, so the frames run on this animator's controller whatever the thread is bound to, and several
  * animators can be made and started on one thread. {@link #close()} should be called on the thread
- * that constructed the animator: only that thread can clear its own binding, which close() does,
- * whichever controller it is then bound to. Calling {@code close()} from a different thread stops
- * the RealTimeController but leaves the constructing thread bound to it until that thread
- * terminates. A WARN log is emitted in this case.
+ * that constructed the animator: only that thread can clear its binding, which close() does if the
+ * thread is still bound to this animator's controller. A binding made on the thread since, by
+ * another animator or by the caller, is left alone. Calling {@code close()} from a different
+ * thread stops the RealTimeController but leaves the constructing thread bound to it until that
+ * thread terminates. A WARN log is emitted in this case.
  *
  * @author hal.hildebrand
  */
@@ -126,7 +127,8 @@ public class VolumeAnimator implements AutoCloseable {
 
     /**
      * Start the frame loop and the controller. Does nothing if it is running. Each start begins a chain of frames of
-     * its own: a frame left queued by an earlier {@link AnimationFrame#stop()} does nothing when it falls due.
+     * its own: a frame left queued by an earlier {@link AnimationFrame#stop()} does nothing when it falls due. A frame
+     * that threw posts no next one, so a start() after it begins a new chain.
      *
      * @throws IllegalStateException after {@link #close()}: a Prime-Mover controller started again after a stop can lose
      *                               events and run two at once
@@ -136,7 +138,10 @@ public class VolumeAnimator implements AutoCloseable {
             throw new IllegalStateException("VolumeAnimator has been closed");
         }
         if (frame.running) {
-            return;
+            if (!chain.hasFailed()) {
+                return;
+            }
+            log.warn("A frame of the last start() threw: starting a new chain");
         }
         idleStart.run();
         var run = new EventChain(controller::getTotalEvents, wallClock);
@@ -162,8 +167,8 @@ public class VolumeAnimator implements AutoCloseable {
     }
 
     /**
-     * Stop the RealTimeController scheduling thread and clear the thread-local
-     * Kairos controller binding for the calling thread.
+     * Stop the RealTimeController scheduling thread and clear the calling thread's
+     * Kairos controller binding, if it is to this animator's controller.
      * <p>
      * The controller is stopped once no frame is queued on it or being evaluated, since Prime-Mover, stopped while it
      * evaluates an event, throws on that event's thread ({@link EventChain}). This waits up to two seconds per
@@ -193,7 +198,7 @@ public class VolumeAnimator implements AutoCloseable {
             log.warn("VolumeAnimator.close() called from thread '{}' but Kairos was bound on thread '{}'; "
                      + "the Kairos binding on the original thread cannot be cleared from here.",
                      Thread.currentThread().getName(), bt.getName());
-        } else {
+        } else if (Kairos.queryController() == controller) {
             Kairos.setController(null);
         }
     }

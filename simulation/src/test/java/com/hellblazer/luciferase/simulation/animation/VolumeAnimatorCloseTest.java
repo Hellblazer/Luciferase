@@ -286,6 +286,54 @@ class VolumeAnimatorCloseTest {
         }
     }
 
+    /** A frame that throws posts no next one: the next start() begins a new chain instead of doing nothing. */
+    @Test
+    void startAfterAFrameThrewDrawsFramesAgain() throws Exception {
+        var thrower = new AtomicReference<Thread>();
+        var testThread = Thread.currentThread();
+        try (var animator = new VolumeAnimator("va-threw-" + System.nanoTime())) {
+            animator.setClock(new Clock() {
+                @Override
+                public long currentTimeMillis() {
+                    return Clock.system().currentTimeMillis();
+                }
+
+                @Override
+                public long nanoTime() {
+                    if (Thread.currentThread() != testThread && thrower.compareAndSet(null, Thread.currentThread())) {
+                        throw new IllegalStateException("the frame fails");
+                    }
+                    return Clock.system().nanoTime();
+                }
+            });
+            animator.start();
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+            while (thrower.get() == null || thrower.get().isAlive()) {
+                assertTrue(System.nanoTime() < deadline, "no frame threw");
+                Thread.sleep(2);
+            }
+            var frames = animator.getFrame().getFrameCount();
+
+            animator.start();
+
+            awaitFrames(animator.getFrame(), frames + 3);
+        }
+    }
+
+    /** close() unbinds its own controller only: a binding another animator has made on the thread since stays. */
+    @Test
+    void closeLeavesAnotherAnimatorsBinding() {
+        var first = new VolumeAnimator("va-closing-" + System.nanoTime());
+        try (var second = new VolumeAnimator("va-bound-" + System.nanoTime())) {
+            var binding = Kairos.queryController();
+
+            first.close();
+
+            assertSame(binding, Kairos.queryController(), "the second animator's binding was cleared");
+        }
+        assertNull(Kairos.queryController(), "the second animator unbinds its own when it closes");
+    }
+
     private static void awaitFrames(VolumeAnimator.AnimationFrame frame, long frames) throws InterruptedException {
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         while (frame.getFrameCount() < frames) {

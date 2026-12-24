@@ -328,13 +328,15 @@ public class SimulationBubble {
     }
 
     /**
-     * Check if the simulation is running.
+     * Whether the simulation is running: true from {@link #start()} until {@link #stop()} or {@link #shutdown()}. A tick
+     * that throws ends the run, so this is false from then on, until {@link #start()} begins another.
      *
      * @return true if running
      */
     @NonEvent
     public boolean isRunning() {
-        return running;
+        var run = chain;
+        return running && run != null && !run.hasFailed();
     }
 
     /**
