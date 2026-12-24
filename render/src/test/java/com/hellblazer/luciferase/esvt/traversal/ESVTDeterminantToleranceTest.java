@@ -66,8 +66,13 @@ class ESVTDeterminantToleranceTest {
         }
     }
 
+    /**
+     * Exactly degenerate triangles give a determinant of zero. Three points on one line up to the rounding of their
+     * coordinates give one that is that rounding, here up to about 1e-2, far over any fixed threshold that keeps small
+     * triangles.
+     */
     @Test
-    @DisplayName("a degenerate triangle is rejected")
+    @DisplayName("a degenerate triangle is rejected, exactly or up to rounding")
     void degenerateTrianglesAreRejected() {
         var down = new Vector3f(0, 0, -1);
         var origin = new Point3f(0.25f, 0, 1);
@@ -79,17 +84,7 @@ class ESVTDeterminantToleranceTest {
         // no direction
         assertFalse(intersector.intersectTriangle(new Point3f(0.25f, 0.25f, 0), new Vector3f(), zero,
                                                   new Point3f(1, 0, 0), new Point3f(0, 1, 0), result));
-    }
-
-    /**
-     * Three points on one line up to the rounding of their coordinates: the determinant is not zero, it is that rounding,
-     * here up to about 1e-2, far over any fixed threshold that keeps small triangles.
-     */
-    @Test
-    @DisplayName("a triangle that is collinear up to rounding is rejected")
-    void sliversOfRoundingAreRejected() {
         var random = new Random(9);
-        var v0 = new Point3f(0, 0, 0);
         var v1 = new Point3f(100.1f, 200.2f, 300.3f);
         var v2 = new Point3f(v1.x * 3.1f, v1.y * 3.1f, v1.z * 3.1f);
         int hits = 0;
@@ -97,13 +92,13 @@ class ESVTDeterminantToleranceTest {
             var direction = new Vector3f(random.nextFloat() - 0.5f, random.nextFloat() - 0.5f, random.nextFloat() - 0.5f);
             direction.normalize();
             float along = random.nextFloat();
-            var origin = new Point3f(v1.x * along - 10 * direction.x, v1.y * along - 10 * direction.y,
-                                     v1.z * along - 10 * direction.z);
-            if (intersector.intersectTriangle(origin, direction, v0, v1, v2, result)) {
+            var from = new Point3f(v1.x * along - 10 * direction.x, v1.y * along - 10 * direction.y,
+                                   v1.z * along - 10 * direction.z);
+            if (intersector.intersectTriangle(from, direction, zero, v1, v2, result)) {
                 hits++;
             }
         }
-        assertEquals(0, hits, "hits on a sliver of rounding");
+        assertEquals(0, hits, "hits on a triangle that is collinear up to rounding");
     }
 
     /** Rays inside the tilted plane of a triangle, whose determinant is nothing but the rounding of the direction. */
