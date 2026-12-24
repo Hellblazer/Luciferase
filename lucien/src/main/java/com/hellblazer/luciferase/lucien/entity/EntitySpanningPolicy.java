@@ -73,6 +73,21 @@ public class EntitySpanningPolicy {
         this.memoryEfficiencyRatio = Math.max(0.0f, Math.min(1.0f, memoryEfficiencyRatio));
     }
 
+    @Override
+    public boolean equals(Object other) {
+        return other == this || other instanceof EntitySpanningPolicy policy && strategy == policy.strategy
+        && requireBounds == policy.requireBounds && Float.compare(minSpanThreshold, policy.minSpanThreshold) == 0
+        && optimization == policy.optimization && maxSpanNodes == policy.maxSpanNodes
+        && adaptiveThreshold == policy.adaptiveThreshold
+        && Float.compare(memoryEfficiencyRatio, policy.memoryEfficiencyRatio) == 0;
+    }
+
+    @Override
+    public int hashCode() {
+        return java.util.Objects.hash(strategy, requireBounds, minSpanThreshold, optimization, maxSpanNodes,
+                                      adaptiveThreshold, memoryEfficiencyRatio);
+    }
+
     /**
      * Create an adaptive spanning policy that adjusts based on usage patterns
      */

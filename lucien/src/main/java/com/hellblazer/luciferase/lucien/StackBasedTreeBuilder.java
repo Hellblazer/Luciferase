@@ -66,6 +66,11 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
         this.clock = java.util.Objects.requireNonNull(clock, "clock cannot be null");
     }
 
+    /** The configuration this builder was built with. */
+    BuildConfig getConfig() {
+        return config;
+    }
+
     public static BuildConfig defaultConfig() {
         return new BuildConfig();
     }
@@ -639,7 +644,7 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
     /**
      * Build configuration
      */
-    public static class BuildConfig {
+    public static class BuildConfig implements Cloneable {
         private BuildStrategy strategy                  = BuildStrategy.TOP_DOWN;
         private int           maxStackDepth             = 20000;  // Increased for large datasets
         private int           minEntitiesForSubdivision = 4;
@@ -648,6 +653,15 @@ public class StackBasedTreeBuilder<Key extends SpatialKey<Key>, ID extends Entit
         private boolean       useNodePool               = true;
         private boolean       trackInsertedIds          = true;
         private boolean       useAdaptiveSubdivision    = false;
+
+        /** A configuration with these settings, changed independently of this one. */
+        public BuildConfig copy() {
+            try {
+                return (BuildConfig) clone();
+            } catch (CloneNotSupportedException e) {
+                throw new AssertionError(e);
+            }
+        }
 
         public int getMaxStackDepth() {
             return maxStackDepth;

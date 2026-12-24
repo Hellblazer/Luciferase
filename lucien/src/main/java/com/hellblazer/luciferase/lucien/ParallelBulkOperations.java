@@ -81,6 +81,11 @@ implements AutoCloseable {
         }
     }
 
+    /** The configuration these operations were built with. */
+    ParallelConfig getConfig() {
+        return config;
+    }
+
     /**
      * Create default parallel configuration
      */
@@ -565,13 +570,22 @@ implements AutoCloseable {
     /**
      * Configuration for parallel processing
      */
-    public static class ParallelConfig {
+    public static class ParallelConfig implements Cloneable {
         private int     threadCount            = Runtime.getRuntime().availableProcessors();
         private int     batchSize              = 1000;
         private int     taskThreshold          = 100; // Minimum entities per task
         private boolean useWorkStealing        = true;
         private boolean enableNUMAOptimization = false;
         private long    lockTimeoutMs          = 5000;
+
+        /** A configuration with these settings, changed independently of this one. */
+        public ParallelConfig copy() {
+            try {
+                return (ParallelConfig) clone();
+            } catch (CloneNotSupportedException e) {
+                throw new AssertionError(e);
+            }
+        }
 
         public int getBatchSize() {
             return batchSize;
