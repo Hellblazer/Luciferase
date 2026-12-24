@@ -323,7 +323,7 @@ implements SpatialIndex<Key, ID, Content>,
         }
 
         lock.writeLock().lock();
-        try {
+        try (var held = entityManager.holdListenerFailures()) {
             // Clear existing tree if needed
             if (!spatialIndex.isEmpty()) {
                 spatialIndex.clear();
@@ -634,7 +634,7 @@ implements SpatialIndex<Key, ID, Content>,
     @Override
     public void finalizeBulkLoading() {
         lock.writeLock().lock();
-        try {
+        try (var held = entityManager.holdListenerFailures()) {
             this.bulkLoadingMode = false;
 
             // Process whatever was deferred while loading, whatever the configuration says now: a split not made here
@@ -1447,7 +1447,7 @@ implements SpatialIndex<Key, ID, Content>,
         // treeBalancer is never null: structures with no tree to balance (e.g. SFCArrayIndex) supply a
         // NoOpTreeBalancer (Luciferase-7sv7), which returns a benign no-op result here.
         lock.writeLock().lock();
-        try {
+        try (var held = entityManager.holdListenerFailures()) {
             return treeBalancer.rebalanceTree();
         } finally {
             lock.writeLock().unlock();

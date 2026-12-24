@@ -307,28 +307,30 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     public void insert(ID entityId, Point3f position, byte level, Content content, EntityBounds bounds) {
         core.lock().writeLock().lock();
         try {
-            // Validate spatial constraints
-            callback.validateSpatialConstraints(position);
+            try (var held = core.entityManager().holdListenerFailures()) {
+                // Validate spatial constraints
+                callback.validateSpatialConstraints(position);
 
-            // Create or update entity
-            core.entityManager().fileEntity(entityId, content, position, bounds);
+                // Create or update entity
+                core.entityManager().fileEntity(entityId, content, position, bounds);
 
-            // If spanning is enabled and entity has bounds, check for spanning
-            if (host.spanningPolicy().isSpanningEnabled() && bounds != null) {
-                // Use advanced spanning logic
-                if (shouldSpanEntity(bounds, level)) {
-                    insertWithAdvancedSpanning(entityId, bounds, level);
-                    recordIfAwayFromNodes(entityId, position);
+                // If spanning is enabled and entity has bounds, check for spanning
+                if (host.spanningPolicy().isSpanningEnabled() && bounds != null) {
+                    // Use advanced spanning logic
+                    if (shouldSpanEntity(bounds, level)) {
+                        insertWithAdvancedSpanning(entityId, bounds, level);
+                        recordIfAwayFromNodes(entityId, position);
+                    } else {
+                        // Standard single-node insertion even with bounds
+                        insertAtPosition(entityId, position, level);
+                    }
                 } else {
-                    // Standard single-node insertion even with bounds
+                    // Standard single-node insertion
                     insertAtPosition(entityId, position, level);
                 }
-            } else {
-                // Standard single-node insertion
-                insertAtPosition(entityId, position, level);
-            }
 
-            core.spatialVersion().incrementAndGet();
+                core.spatialVersion().incrementAndGet();
+            }
         } finally {
             core.lock().writeLock().unlock();
         }
@@ -392,7 +394,10 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 try {
                     // Check if we should use stack-based builder for this bulk operation
                     if (shouldUseStackBasedBuilder(positions.size())) {
-                        var ids = performStackBasedBulkInsert(positions, contents, effectiveLevel, insertedIds::add);
+                        List<ID> ids;
+                        try (var held = core.entityManager().holdListenerFailures()) {
+                            ids = performStackBasedBulkInsert(positions, contents, effectiveLevel, insertedIds::add);
+                        }
                         stored = true;
                         return ids;
                     }
@@ -533,21 +538,23 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                                              (entityBounds.getMinY() + entityBounds.getMaxY()) / 2,
                                              (entityBounds.getMinZ() + entityBounds.getMaxZ()) / 2);
 
-                    // Generate ID and store entity
-                    var entityId = core.entityManager().generateEntityId();
-                    insertedIds.add(entityId);
-                    core.entityManager().fileEntity(entityId, content, center, entityBounds);
+                    try (var held = core.entityManager().holdListenerFailures()) {
+                        // Generate ID and store entity
+                        var entityId = core.entityManager().generateEntityId();
+                        insertedIds.add(entityId);
+                        core.entityManager().fileEntity(entityId, content, center, entityBounds);
 
-                    // Handle spanning if configured
-                    var entitySize = Math.max(entityBounds.getMaxX() - entityBounds.getMinX(),
-                                              Math.max(entityBounds.getMaxY() - entityBounds.getMinY(),
-                                                       entityBounds.getMaxZ() - entityBounds.getMinZ()));
-                    var nodeSize = callback.getCellSizeAtLevel(level);
-                    if (host.spanningPolicy().shouldSpan(entitySize, nodeSize)) {
-                        callback.insertWithSpanning(entityId, entityBounds, level);
-                        recordIfAwayFromNodes(entityId, center);
-                    } else {
-                        insertAtPosition(entityId, center, level);
+                        // Handle spanning if configured
+                        var entitySize = Math.max(entityBounds.getMaxX() - entityBounds.getMinX(),
+                                                  Math.max(entityBounds.getMaxY() - entityBounds.getMinY(),
+                                                           entityBounds.getMaxZ() - entityBounds.getMinZ()));
+                        var nodeSize = callback.getCellSizeAtLevel(level);
+                        if (host.spanningPolicy().shouldSpan(entitySize, nodeSize)) {
+                            callback.insertWithSpanning(entityId, entityBounds, level);
+                            recordIfAwayFromNodes(entityId, center);
+                        } else {
+                            insertAtPosition(entityId, center, level);
+                        }
                     }
                 }
             } finally {
@@ -585,37 +592,39 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     public boolean removeEntity(ID entityId) {
         core.lock().writeLock().lock();
         try {
-            // Get all locations where this entity appears
-            var locations = core.entityManager().getEntityLocations(entityId);
+            try (var held = core.entityManager().holdListenerFailures()) {
+                // Get all locations where this entity appears
+                var locations = core.entityManager().getEntityLocations(entityId);
 
-            // Remove from entity storage
-            var removed = core.entityManager().removeEntity(entityId);
-            if (removed == null) {
-                return false;
-            }
+                // Remove from entity storage
+                var removed = core.entityManager().removeEntity(entityId);
+                if (removed == null) {
+                    return false;
+                }
 
-            // Invalidate cache
-            core.entityCache().remove(entityId);
+                // Invalidate cache
+                core.entityCache().remove(entityId);
 
-            if (!locations.isEmpty()) {
-                // Remove from each node
-                for (var spatialIndex : locations) {
-                    var node = core.spatialIndex().get(spatialIndex);
-                    if (node != null) {
-                        node.removeEntity(entityId);
+                if (!locations.isEmpty()) {
+                    // Remove from each node
+                    for (var spatialIndex : locations) {
+                        var node = core.spatialIndex().get(spatialIndex);
+                        if (node != null) {
+                            node.removeEntity(entityId);
 
-                        // Remove empty nodes
-                        callback.cleanupEmptyNode(spatialIndex, node);
+                            // Remove empty nodes
+                            callback.cleanupEmptyNode(spatialIndex, node);
+                        }
                     }
                 }
+
+                // Check for auto-balancing after removal
+                host.checkAutoBalance();
+
+                core.spatialVersion().incrementAndGet();
+
+                return true;
             }
-
-            // Check for auto-balancing after removal
-            host.checkAutoBalance();
-
-            core.spatialVersion().incrementAndGet();
-
-            return true;
         } finally {
             core.lock().writeLock().unlock();
         }
@@ -661,72 +670,74 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     private void updateEntity(ID entityId, Point3f newPosition, byte level, boolean fresh) {
         core.lock().writeLock().lock();
         try {
-            callback.validateSpatialConstraints(newPosition);
+            try (var held = core.entityManager().holdListenerFailures()) {
+                callback.validateSpatialConstraints(newPosition);
 
-            // RDR-008 P1: DSOC may defer this move behind a still-valid temporal bounding volume. Read the
-            // controller via the host at each call so a concurrent enableDSOC publication is observed.
-            var dsoc = host.dsocController();
-            if (fresh && dsoc != null && dsoc.tryDeferUpdate(entityId, newPosition, level)) {
-                return; // Skip normal update
-            }
-
-            // Get the old position to calculate movement delta
-            var oldPosition = core.entityManager().getEntityPosition(entityId);
-            if (oldPosition == null) {
-                throw new IllegalArgumentException("Entity not found: " + entityId);
-            }
-
-            // Calculate movement delta
-            var delta = new Vector3f();
-            delta.sub(newPosition, oldPosition);
-
-            // Update entity position
-            core.entityManager().moveWithNodes(entityId, newPosition, fresh);
-
-            // Invalidate cache
-            core.entityCache().remove(entityId);
-
-            // Update collision shape position if present
-            var shape = core.entityManager().getEntityCollisionShape(entityId);
-            if (shape != null) {
-                shape.translate(delta);
-                // Update bounds from the translated collision shape
-                core.entityManager().setEntityCollisionShape(entityId, shape);
-            } else {
-                // Update entity bounds if no collision shape
-                var oldBounds = core.entityManager().getEntityBounds(entityId);
-                if (oldBounds != null) {
-                    // Translate the bounds
-                    var newMin = new Point3f(oldBounds.getMinX() + delta.x, oldBounds.getMinY() + delta.y,
-                                             oldBounds.getMinZ() + delta.z);
-                    var newMax = new Point3f(oldBounds.getMaxX() + delta.x, oldBounds.getMaxY() + delta.y,
-                                             oldBounds.getMaxZ() + delta.z);
-                    var newBounds = new EntityBounds(newMin, newMax);
-                    core.entityManager().setEntityBounds(entityId, newBounds);
+                // RDR-008 P1: DSOC may defer this move behind a still-valid temporal bounding volume. Read the
+                // controller via the host at each call so a concurrent enableDSOC publication is observed.
+                var dsoc = host.dsocController();
+                if (fresh && dsoc != null && dsoc.tryDeferUpdate(entityId, newPosition, level)) {
+                    return; // Skip normal update
                 }
-            }
 
-            // Remove from all current locations
-            var oldLocations = core.entityManager().getEntityLocations(entityId);
-            for (var spatialIndex : oldLocations) {
-                var node = core.spatialIndex().get(spatialIndex);
-                if (node != null) {
-                    node.removeEntity(entityId);
-
-                    // Remove empty nodes
-                    callback.cleanupEmptyNode(spatialIndex, node);
+                // Get the old position to calculate movement delta
+                var oldPosition = core.entityManager().getEntityPosition(entityId);
+                if (oldPosition == null) {
+                    throw new IllegalArgumentException("Entity not found: " + entityId);
                 }
-            }
-            core.entityManager().clearEntityLocations(entityId);
 
-            // Re-insert at new position
-            insertAtPosition(entityId, newPosition, level);
+                // Calculate movement delta
+                var delta = new Vector3f();
+                delta.sub(newPosition, oldPosition);
 
-            core.spatialVersion().incrementAndGet();
+                // Update entity position
+                core.entityManager().moveWithNodes(entityId, newPosition, fresh);
 
-            // Update visibility state if DSOC is enabled (RDR-008 P1).
-            if (dsoc != null) {
-                dsoc.markVisibleOnUpdate(entityId);
+                // Invalidate cache
+                core.entityCache().remove(entityId);
+
+                // Update collision shape position if present
+                var shape = core.entityManager().getEntityCollisionShape(entityId);
+                if (shape != null) {
+                    shape.translate(delta);
+                    // Update bounds from the translated collision shape
+                    core.entityManager().setEntityCollisionShape(entityId, shape);
+                } else {
+                    // Update entity bounds if no collision shape
+                    var oldBounds = core.entityManager().getEntityBounds(entityId);
+                    if (oldBounds != null) {
+                        // Translate the bounds
+                        var newMin = new Point3f(oldBounds.getMinX() + delta.x, oldBounds.getMinY() + delta.y,
+                                                 oldBounds.getMinZ() + delta.z);
+                        var newMax = new Point3f(oldBounds.getMaxX() + delta.x, oldBounds.getMaxY() + delta.y,
+                                                 oldBounds.getMaxZ() + delta.z);
+                        var newBounds = new EntityBounds(newMin, newMax);
+                        core.entityManager().setEntityBounds(entityId, newBounds);
+                    }
+                }
+
+                // Remove from all current locations
+                var oldLocations = core.entityManager().getEntityLocations(entityId);
+                for (var spatialIndex : oldLocations) {
+                    var node = core.spatialIndex().get(spatialIndex);
+                    if (node != null) {
+                        node.removeEntity(entityId);
+
+                        // Remove empty nodes
+                        callback.cleanupEmptyNode(spatialIndex, node);
+                    }
+                }
+                core.entityManager().clearEntityLocations(entityId);
+
+                // Re-insert at new position
+                insertAtPosition(entityId, newPosition, level);
+
+                core.spatialVersion().incrementAndGet();
+
+                // Update visibility state if DSOC is enabled (RDR-008 P1).
+                if (dsoc != null) {
+                    dsoc.markVisibleOnUpdate(entityId);
+                }
             }
         } finally {
             core.lock().writeLock().unlock();
@@ -992,9 +1003,11 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         var ids = core.entityManager().generateEntityIds(entities.size());
         insertedIds.addAll(ids);
         for (var entity : entities) {
-            var entityId = ids.get(entity.originalIndex);
-            core.entityManager().fileEntity(entityId, entity.content, entity.position, null);
-            insertAtKey(entityId, entity.sfcIndex, entity.position, level);
+            try (var held = core.entityManager().holdListenerFailures()) {
+                var entityId = ids.get(entity.originalIndex);
+                core.entityManager().fileEntity(entityId, entity.content, entity.position, null);
+                insertAtKey(entityId, entity.sfcIndex, entity.position, level);
+            }
         }
     }
 
