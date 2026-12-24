@@ -86,8 +86,10 @@ import java.util.stream.Collectors;
  * Phase 3 is to take the identifier of each new entity from {@link CreatedEntities} and from nowhere else. The node
  * calls {@link CreatedEntities#forget} on the thread that decides, with its copy of the maps and its outbox: when it
  * deletes an entity of its own that never moved; after it has passed a report to the outbox, for each removal effect of
- * an entity that it created, whichever node held it; and after a restore, for each identifier of its own that the
- * restored maps hold a tombstone for. Without the last two the identifiers it holds grow without bound.
+ * an entity that it created, whichever node held the entity; and after a restore, for each identifier it holds that has
+ * a tombstone in the restored maps. {@code forget} returns false for an identifier the node does not hold as created,
+ * one that it created before a restart included, so the node need not ask first. Without the last two calls the
+ * identifiers held grow without bound.
  * <p>
  * Phase 3 must not queue a report without its effects or a restore without both maps, or pass an old removal request to
  * a later tick.

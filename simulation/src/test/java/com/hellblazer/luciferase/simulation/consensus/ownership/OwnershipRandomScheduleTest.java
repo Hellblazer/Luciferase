@@ -4,6 +4,7 @@
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -27,7 +28,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * what it holds and an identifier made again is sent to it, and the others may go on until nothing is left to do. The
  * search fails if a move or removal of one life takes effect on another in a schedule it reaches. It reassigns only
  * stopped hosts and gives each life its own mark, and no seed reaches either case that {@link SubmitRule} leaves open.
- * An identifier is made again only past the minter, as a caller that breaks the minting rule would.
+ * The first two searches name their entities themselves ({@link TestNode#createPastTheMinter}), "e0", "e1" and so on,
+ * and an identifier is made again as a caller that breaks the minting rule would make it.
  * <p>
  * A third search has the same disturbances and no such caller: every entity comes from its node's
  * {@link CreatedEntities}. Where the second would make a forgotten identifier again, this one creates through the
@@ -56,6 +58,7 @@ class OwnershipRandomScheduleTest {
     /** The third search: the second's disturbances, and nothing made past the minter. */
     private boolean minting;
     private long afterForgetting;
+    private int next;
     private long madeAgain;
     private long overtaken;
     private long forALaterLife;
@@ -91,8 +94,9 @@ class OwnershipRandomScheduleTest {
         var ids = new ArrayList<String>();
         var removed = new HashSet<String>();
         var again = new HashSet<String>();
+        next = 0;
         for (int i = 0; i < 6; i++) {
-            ids.add(hosts.get(i % 3).create(cell(i % 3 + 1)));
+            ids.add(newEntity(hosts.get(i % 3), cell(i % 3 + 1)));
         }
         for (int step = 1; step <= STEPS; step++) {
             var host = hosts.get(random.nextInt(3));
@@ -156,7 +160,7 @@ class OwnershipRandomScheduleTest {
                 }
             } else if (choice >= 122) {
                 if (opened && host.running().size() + 1 < 8) {
-                    ids.add(host.create(cell(hosts.indexOf(host) + 1)));
+                    ids.add(newEntity(host, cell(hosts.indexOf(host) + 1)));
                 }
             } else if (choice < 40) {
                 host.tick();
@@ -267,6 +271,7 @@ class OwnershipRandomScheduleTest {
         if (minting) {
             assertEquals(ids.size(), new HashSet<>(ids).size(), () -> "an identifier given twice: " + ids);
             assertTrue(ids.stream().noneMatch(world::repeated), "one identifier made by two nodes");
+            assertNoDeadIdentifierIsKept();
         }
         maps.ownership().entities().forEach((id, entry) -> {
             if (!world.repeated(id)) {
@@ -452,6 +457,31 @@ class OwnershipRandomScheduleTest {
         }
     }
 
+    /** A new entity of the host's: under the node's own path in the third search, else under the search's next name. */
+    private String newEntity(TestNode host, TetreeKey<?> cell) {
+        if (minting) {
+            return host.create(cell);
+        }
+        var id = "e" + next++;
+        host.createPastTheMinter(id, cell);
+        return id;
+    }
+
+    /**
+     * A node holds as created only what is still in the world: an entity that moved and was not removed, or one that
+     * never moved and that it still has.
+     */
+    private void assertNoDeadIdentifierIsKept() {
+        for (var node : world.nodes.values()) {
+            var ownership = node.maps.ownership();
+            for (var id : node.creations.snapshot().ids()) {
+                assertTrue(ownership.owned(id).isPresent()
+                           || ownership.creator(id).isEmpty() && node.store.containsKey(id),
+                           () -> node + " keeps " + id + ", which has left the world");
+            }
+        }
+    }
+
     private String runSeeds(int seeds) {
         for (long seed = 1; seed <= seeds; seed++) {
             try {
@@ -487,7 +517,7 @@ class OwnershipRandomScheduleTest {
     }
 
     @Test
-    void theMinterGivesNoIdentifierTwiceThroughRestartsAndLiveRestores() {
+    void creatingAndForgettingThroughTheNodesOwnPathIsNeverRefusedInTheSchedulesSearched() {
         minting = true;
         var counts = runSeeds(200) + " afterForgetting " + afterForgetting + " closings " + closings + " liveRestores "
                      + liveRestores;

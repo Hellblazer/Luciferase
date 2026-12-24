@@ -177,9 +177,7 @@ final class TestNode implements OwnershipLog.Subscriber {
 
     /** An entity of this node's that has been removed, by whichever node held it: it need not be remembered. */
     private void forgetRemoved(String entityId) {
-        if (creations.contains(entityId) && maps.ownership().tombstone(entityId)
-                                                .map(t -> t.creator().equals(self))
-                                                .orElse(false)) {
+        if (maps.ownership().tombstone(entityId).map(t -> t.creator().equals(self)).orElse(false)) {
             creations.forget(entityId, maps, outbox);
         }
     }
@@ -264,9 +262,7 @@ final class TestNode implements OwnershipLog.Subscriber {
         boolean runs = running().contains(entityId);
         if (runs && maps.ownership().creator(entityId).isEmpty()) {
             store.remove(entityId);
-            if (creations.contains(entityId)) {
-                creations.forget(entityId, maps, outbox);
-            }
+            creations.forget(entityId, maps, outbox);
             return;
         }
         if (runs) {

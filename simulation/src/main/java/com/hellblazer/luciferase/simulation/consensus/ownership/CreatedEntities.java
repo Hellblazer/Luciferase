@@ -51,7 +51,10 @@ public final class CreatedEntities {
         this(Clock.system());
     }
 
-    /** @param clock gives the time field of the identifiers; that they differ does not rest on it */
+    /**
+     * @param clock gives the time field of the identifiers; that they differ does not rest on it. {@link #create}
+     * throws {@link IllegalStateException} while it reads below 0 or from 2^48 on
+     */
     public CreatedEntities(Clock clock) {
         this(new RandomEntityIdMinter(clock));
     }
@@ -66,7 +69,8 @@ public final class CreatedEntities {
      *             applied under, since {@link OwnershipMaps} is not thread-safe
      * @return the identifier of a new entity of this node
      * @throws IllegalStateException    the minter gave an identifier that the ownership map holds, a tombstone
-     *                                  included, or that this node has for another of its entities. Nothing is created
+     *                                  included, or that this node has for another of its entities; or the clock reads
+     *                                  no version 7 time. Nothing is created
      * @throws IllegalArgumentException the minter gave an identifier that cannot go on the log
      */
     public String create(OwnershipMaps maps) {
@@ -89,12 +93,16 @@ public final class CreatedEntities {
      *
      * @param maps   as in {@link #create}
      * @param outbox the node's
-     * @throws IllegalArgumentException the identifier is not one of an entity created here
-     * @throws IllegalStateException    the map gives the entity an owner, or something of it waits for the log
+     * @return false, and nothing changes, for an identifier this object does not hold: one forgotten already, one of
+     *         another node's, or one the node created before a restart
+     * @throws IllegalStateException    the map gives the entity an owner; or a move or removal of it at the version the
+     *                                  map has for it (0 where the map has no entry) waits for the log, in a batch that
+     *                                  the map does not record as applied or held for the next one. One at another
+     *                                  version does not stop it
      */
-    public void forget(String entityId, OwnershipMaps maps, Outbox outbox) {
+    public boolean forget(String entityId, OwnershipMaps maps, Outbox outbox) {
         if (!ids.contains(entityId)) {
-            throw new IllegalArgumentException("not an entity created here: " + entityId);
+            return false;
         }
         if (maps.ownership().owned(entityId).isPresent()) {
             throw new IllegalStateException("the entity is still in the world: " + entityId);
@@ -103,6 +111,7 @@ public final class CreatedEntities {
             throw new IllegalStateException("a move or removal of the entity waits for the log: " + entityId);
         }
         ids.remove(entityId);
+        return true;
     }
 
     /** Whether this node created the entity and has not forgotten it. */

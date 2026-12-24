@@ -7,6 +7,7 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -52,8 +53,8 @@ class CreatedEntitiesTest {
     }
 
     /**
-     * A restarted node builds a new object. Nothing public takes a minter, a seed or an identifier, only a clock, so no
-     * caller can make the new one give what the old one gave.
+     * A restarted node builds a new object. No public constructor takes a minter, a seed or an identifier, only a
+     * clock, so no caller can make the new one give what the old one gave.
      */
     @Test
     void nothingPublicCanMakeAnIdentifierAgainAfterARebuild() {
@@ -64,6 +65,15 @@ class CreatedEntitiesTest {
                                       .filter(m -> Modifier.isStatic(m.getModifiers()))
                                       .toList(), "a public factory");
         assertEquals(0, CreatedEntities.Snapshot.class.getConstructors().length, "a hand-filled set");
+        assertEquals(List.of(), Arrays.stream(CreatedEntities.Snapshot.class.getMethods())
+                                      .filter(m -> Modifier.isStatic(m.getModifiers()))
+                                      .toList(), "a public factory of sets");
+        // A new public method is to be looked at here: none may take an identifier into the set.
+        assertEquals(Set.of("contains", "create", "forget", "snapshot"),
+                     Arrays.stream(CreatedEntities.class.getDeclaredMethods())
+                           .filter(m -> Modifier.isPublic(m.getModifiers()))
+                           .map(Method::getName)
+                           .collect(Collectors.toSet()));
         assertFalse(Modifier.isPublic(EntityIdMinter.class.getModifiers()), "a caller's minter");
         assertFalse(Modifier.isPublic(RandomEntityIdMinter.class.getModifiers()), "a caller's seed");
 
@@ -79,13 +89,44 @@ class CreatedEntitiesTest {
         }
     }
 
-    /** The layout of RFC 9562 section 5.7, with every random bit clear and then set. */
+    /**
+     * What the uniqueness argument of {@link RandomEntityIdMinter} takes from the library: it draws when the clock
+     * reads another millisecond, an earlier one included, keeps the top random bit clear, and otherwise adds one.
+     */
     @Test
-    void anIdentifierIsAVersion7UuidOfTheClocksTimeAndTheRandomBits() {
+    void theGeneratorDrawsWhenTheClockReadsAnotherMillisecondAndAddsOneUntilThen() {
+        var fill = new byte[1];
+        var source = new Random() {
+            @Override
+            public void nextBytes(byte[] bytes) {
+                Arrays.fill(bytes, fill[0]);
+            }
+        };
         var clock = new TestClock(0x0123_4567_89abL);
+        var minter = new RandomEntityIdMinter(clock, source);
 
-        assertEquals("01234567-89ab-7000-8000-000000000000", new RandomEntityIdMinter(clock, bits(0L)).mint());
-        assertEquals("01234567-89ab-7fff-bfff-ffffffffffff", new RandomEntityIdMinter(clock, bits(-1L)).mint());
+        assertEquals("01234567-89ab-7000-8000-000000000000", minter.mint());
+        assertEquals("01234567-89ab-7000-8000-000000000001", minter.mint());
+
+        clock.setTime(0x0123_4567_89aaL);
+        fill[0] = -1;
+        assertEquals("01234567-89aa-77ff-bfff-ffffffffffff", minter.mint(), "after the clock went back");
+        assertEquals("01234567-89aa-7800-8000-000000000000", minter.mint());
+
+        clock.setTime(0x0123_4567_89abL);
+        assertEquals("01234567-89ab-77ff-bfff-ffffffffffff", minter.mint(), "back at a millisecond already used");
+    }
+
+    @Test
+    void identifiersOfOneMillisecondAreDistinctAndSortInTheOrderTheyWereMade() {
+        var minter = new RandomEntityIdMinter(new TestClock(NOW));
+        var previous = minter.mint();
+        for (int i = 0; i < 10_000; i++) {
+            var id = minter.mint();
+            var before = previous;
+            assertTrue(before.compareTo(id) < 0, () -> before + " was minted before " + id);
+            previous = id;
+        }
     }
 
     @Test
@@ -104,20 +145,30 @@ class CreatedEntitiesTest {
         }
     }
 
-    /**
-     * Two nodes whose clocks agree and stand still, one of which then goes back: the 74 random bits alone keep their
-     * identifiers apart.
-     */
+    /** Two nodes whose clocks agree and stand still: each drew its own start. */
     @Test
     void twoMintersOnOneFrozenClockNeverGiveOneIdentifier() {
         var clock = new TestClock(NOW);
         var one = new RandomEntityIdMinter(clock);
         var other = new RandomEntityIdMinter(clock);
         var all = new HashSet<String>();
-        for (long time : new long[] { NOW, NOW - 1_000, NOW }) {
-            clock.setTime(time);
-            for (int i = 0; i < 10_000; i++) {
-                for (var minter : List.of(one, other)) {
+        for (int i = 0; i < 30_000; i++) {
+            for (var minter : List.of(one, other)) {
+                var id = minter.mint();
+                assertTrue(all.add(id), () -> "given twice: " + id);
+            }
+        }
+    }
+
+    @Test
+    void aClockThatGoesBackAndForthGivesNoIdentifierTwice() {
+        var clock = new TestClock(NOW);
+        var minter = new RandomEntityIdMinter(clock);
+        var all = new HashSet<String>();
+        for (int round = 0; round < 1_000; round++) {
+            for (long time : new long[] { NOW, NOW - 1_000, NOW, NOW - 1 }) {
+                clock.setTime(time);
+                for (int i = 0; i < 5; i++) {
                     var id = minter.mint();
                     assertTrue(all.add(id), () -> "given twice: " + id);
                 }
@@ -138,15 +189,6 @@ class CreatedEntitiesTest {
             assertTrue(before.compareTo(id) < 0, () -> before + " was minted before " + id);
             previous = id;
         }
-    }
-
-    private static Random bits(long every) {
-        return new Random() {
-            @Override
-            public long nextLong() {
-                return every;
-            }
-        };
     }
 
     @Test
@@ -188,11 +230,31 @@ class CreatedEntitiesTest {
     }
 
     @Test
-    void forgettingAnEntityNotCreatedHereIsRefused() {
+    void forgettingSaysWhetherTheIdentifierWasHeld() {
         var created = new CreatedEntities(seeded(7));
+        var maps = new OwnershipMaps();
+        var id = created.create(maps);
 
-        assertThrows(IllegalArgumentException.class,
-                     () -> created.forget("e", new OwnershipMaps(), Outbox.start(1)));
+        assertFalse(created.forget("another", maps, Outbox.start(1)));
+        assertTrue(created.forget(id, maps, Outbox.start(1)));
+        assertFalse(created.forget(id, maps, Outbox.start(1)));
+    }
+
+    /** The removal reaches a creator that no longer holds the identifier: nothing is refused on the apply path. */
+    @Test
+    void theRemovalOfAnEntityCreatedBeforeARestartIsNoRefusal() {
+        var world = World.open();
+        var id = world.moveToB();
+        world.a().crash();
+        world.a().restart();
+        world.settle();
+        assertFalse(world.a().creations.contains(id));
+
+        world.b().remove(id);
+        world.settle();
+
+        assertNull(world.a().failure);
+        assertTrue(world.a().maps.ownership().owned(id).isEmpty(), "not removed");
     }
 
     @Test
@@ -254,6 +316,41 @@ class CreatedEntitiesTest {
 
         assertTrue(a.maps.ownership().tombstone(id).isPresent(), "no tombstone in the checkpoint");
         assertFalse(a.creations.contains(id));
+    }
+
+    /**
+     * The library's generator takes a first reading of -1 without a draw, so two of them on such a clock would give the
+     * same identifiers. No reading outside version 7's 48 unsigned bits is taken.
+     */
+    @Test
+    void aClockThatReadsNoVersion7TimeMintsNothing() {
+        var maps = new OwnershipMaps();
+        for (long time : new long[] { -1, Long.MIN_VALUE, 1L << 48 }) {
+            var clock = new TestClock(time);
+            for (var created : List.of(new CreatedEntities(clock), new CreatedEntities(clock))) {
+                var refused = assertThrows(IllegalStateException.class, () -> created.create(maps), "at " + time);
+                assertTrue(refused.getMessage().contains(time + " ms"), refused::getMessage);
+                assertEquals(Set.of(), created.snapshot().ids());
+            }
+        }
+    }
+
+    @Test
+    void twoNodesOnAClockAtTheStartOrEndOfTheRangeGiveDifferentIdentifiers() {
+        var maps = new OwnershipMaps();
+        var all = new HashSet<String>();
+        for (long time : new long[] { 0, 1, (1L << 48) - 1 }) {
+            var clock = new TestClock(time);
+            var one = new CreatedEntities(clock);
+            var other = new CreatedEntities(clock);
+            for (int i = 0; i < 100; i++) {
+                for (var created : List.of(one, other)) {
+                    var id = created.create(maps);
+                    assertEquals(time, UUID.fromString(id).getMostSignificantBits() >>> 16);
+                    assertTrue(all.add(id), () -> "given twice: " + id);
+                }
+            }
+        }
     }
 
     @Test
