@@ -1844,6 +1844,58 @@ class OwnershipScenarioTest {
     }
 
     /**
+     * The first case that {@link SubmitRule} leaves open, on the side of the withdrawal: reached only by an identifier
+     * used twice, here forced past the minter. C's move to A and C's withdrawal of it are both on their way, and the
+     * move is decided first, so the withdrawal has lost and stays undecided. A removes the entity, makes the identifier
+     * again and moves it to C, which gives it the version that the withdrawal names. The withdrawal, decided then,
+     * writes the earlier entity's snapshot over the later one, and no refusal is counted.
+     */
+    @Test
+    void limitAWithdrawalOutlivedByItsMoveTakesTheNextLifeBackToTheEarlierState() {
+        var world = World.open();
+        entity = world.a().create(cell(1));
+        world.a().cross(entity, BUBBLE_C);
+        world.settle();
+        var first = world.a().maps.ownership().owned(entity).orElseThrow();
+        world.c().cross(entity, BUBBLE_A);
+        world.c().tick();
+        var move = world.only(C);
+        world.queued.add(move);
+        world.c().view.remove(A);
+        world.c().view.add(World.digest("fifth"));
+        world.c().tick();
+        var withdrawal = world.log.pendingFrom(C).stream().filter(s -> s != move).findFirst().orElseThrow();
+        assertEquals(List.of(C), withdrawal.batch.moves().stream().map(Move::target).toList(), "no withdrawal");
+        world.queued.add(withdrawal);
+
+        world.queued.remove(move);
+        world.decide(move);
+        world.settle();
+        assertEquals(List.of(world.a()), world.runners(entity));
+        world.a().remove(entity);
+        world.settle();
+        assertTrue(world.a().maps.ownership().creator(entity).isEmpty(), "the tombstone is still there");
+        world.a().createPastTheMinter(entity, cell(1), TestNode.state(99));
+        world.a().cross(entity, BUBBLE_C);
+        world.settle();
+        assertEquals(C, owner(world.a(), entity));
+        assertEquals(1, world.a().maps.ownership().version(entity));
+        assertEquals(TestNode.state(99), world.c().store.get(entity).state());
+
+        world.queued.remove(withdrawal);
+        world.decide(withdrawal);
+        world.settle();
+        var later = world.a().maps.ownership().owned(entity).orElseThrow();
+        assertEquals(C, later.owner());
+        assertEquals(2, later.version(), "the limit: the withdrawal takes effect on the later entity");
+        assertEquals(first.state(), later.state(), "the limit: with the earlier entity's snapshot, not its own");
+        assertEquals(first.state(), world.c().store.get(entity).state(), "the limit: in the running entity too");
+        assertEquals(List.of(world.c()), world.runners(entity));
+        assertEquals(SubmitRule.Refusals.NONE, world.c().refusals);
+        world.assertMapsEqual();
+    }
+
+    /**
      * A first move names version 0, which every identifier that no map holds has. A's move of the entity it made is
      * applied unseen, B removes the entity, and A takes a checkpoint, releases the tombstone with the batch that opens
      * its new run and makes the identifier again before it decides.

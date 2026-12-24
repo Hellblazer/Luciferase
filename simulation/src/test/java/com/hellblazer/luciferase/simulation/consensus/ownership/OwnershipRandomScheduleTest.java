@@ -27,7 +27,12 @@ import static org.junit.jupiter.api.Assertions.*;
  * behind: it gets no block until it wakes, by catching up or by a checkpoint. While it is behind, the removals go for
  * what it holds and an identifier made again is sent to it, and the others may go on until nothing is left to do. The
  * search fails if a move or removal of one life takes effect on another in a schedule it reaches. It reassigns only
- * stopped hosts and gives each life its own mark, and no seed reaches either case that {@link SubmitRule} leaves open.
+ * stopped hosts and gives each life its own mark, and with its names no seed reaches either case that {@link
+ * SubmitRule} leaves open. That holds for those names only: with minted ones, which sort in another order, seed 170
+ * reaches the first case ({@code
+ * OwnershipScenarioTest.limitAWithdrawalOutlivedByItsMoveTakesTheNextLifeBackToTheEarlierState}). No search runs minted
+ * names with an identifier made again.
+ * <p>
  * The first two searches name their entities themselves ({@link TestNode#createPastTheMinter}), "e0", "e1" and so on,
  * and an identifier is made again as a caller that breaks the minting rule would make it.
  * <p>

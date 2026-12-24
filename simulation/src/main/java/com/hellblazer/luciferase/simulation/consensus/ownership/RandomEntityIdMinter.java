@@ -38,7 +38,7 @@ import java.util.Random;
  * </ul>
  * Identifiers sort by time, as strings too, as far as the clocks agree. Those that one generator makes while its clock
  * reads one millisecond sort in the order they were made, and each tells what the next will be. An identifier also
- * shows when it was minted.
+ * shows when it was minted. It is therefore not a secret: no caller may rely on one being unguessable.
  * <p>
  * The generator is safe for concurrent use; {@link CreatedEntities}, which has one of its own, does not need it to be.
  * <p>
