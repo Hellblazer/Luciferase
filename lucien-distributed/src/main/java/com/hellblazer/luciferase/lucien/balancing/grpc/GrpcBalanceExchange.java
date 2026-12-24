@@ -81,8 +81,15 @@ public class GrpcBalanceExchange<Key extends SpatialKey<Key>, ID extends EntityI
         for (var key : boundaryKeys) {
             protoKeys.add(ProtobufConverters.spatialKeyToProtobuf(key));
         }
-        return client.requestRefinementAsync(targetRank, treeId, roundNumber, treeLevel, protoKeys)
-                     .thenApply(this::toDomainResponse);
+        var call = client.requestRefinementAsync(targetRank, treeId, roundNumber, treeLevel, protoKeys);
+        var response = call.thenApply(this::toDomainResponse);
+        // Cancelling a dependent future does not cancel the one it came from
+        response.whenComplete((r, t) -> {
+            if (response.isCancelled()) {
+                call.cancel(true);
+            }
+        });
+        return response;
     }
 
     private RefinementResponse<Key, ID, Content> toDomainResponse(

@@ -26,6 +26,7 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.balancing.proto.*;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.SpatialKey;
 import io.grpc.ChannelCredentials;
+import io.grpc.Context;
 import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -268,13 +269,23 @@ public class BalanceCoordinatorClient {
      * @param roundNumber the balance round number
      * @param treeLevel the tree level requiring refinement
      * @param boundaryKeys specific boundary keys to refine (optional)
-     * @return CompletableFuture with the refinement response
+     * @return CompletableFuture with the refinement response. Cancelling it cancels the call to the remote process;
+     *         the call has no deadline of its own, so a caller that stops waiting cancels
      */
     public CompletableFuture<RefinementResponse> requestRefinementAsync(
             int targetRank, long treeId, int roundNumber, int treeLevel, List<SpatialKey> boundaryKeys) {
-        return CompletableFuture.supplyAsync(() ->
-            requestRefinement(targetRank, treeId, roundNumber, treeLevel, boundaryKeys),
-            virtualExecutor);
+        var call = Context.current().withCancellation();
+        var response = CompletableFuture.supplyAsync(() -> {
+            var previous = call.attach();
+            try {
+                return requestRefinement(targetRank, treeId, roundNumber, treeLevel, boundaryKeys);
+            } finally {
+                call.detach(previous);
+            }
+        }, virtualExecutor);
+        // Also releases the context of a call that completed
+        response.whenComplete((r, t) -> call.cancel(null));
+        return response;
     }
 
     /**

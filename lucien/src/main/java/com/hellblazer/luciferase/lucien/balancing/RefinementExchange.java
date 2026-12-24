@@ -38,7 +38,8 @@ import java.util.concurrent.CompletableFuture;
 public interface RefinementExchange<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
     /**
-     * Request refinement from a remote partition asynchronously.
+     * Request refinement from a remote partition asynchronously. A caller that stops waiting cancels the returned
+     * future; an implementation releases the call to the remote partition when that happens.
      *
      * @param targetRank the rank of the target partition
      * @param treeId the tree ID to request refinement for

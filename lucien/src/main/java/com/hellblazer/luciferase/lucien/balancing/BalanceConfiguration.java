@@ -104,7 +104,8 @@ public final class BalanceConfiguration {
     }
 
     /**
-     * Get the timeout per round.
+     * Get the timeout per round: the longest a refinement round waits for its neighbours' responses, all of them
+     * together.
      *
      * @return the timeout duration
      */

@@ -27,8 +27,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -48,6 +56,11 @@ import java.util.stream.Stream;
  *   <li>Synchronizes all partitions via barrier</li>
  *   <li>Checks convergence (no more refinements needed)</li>
  * </ol>
+ *
+ * <p>A round waits no longer than {@link BalanceConfiguration#timeoutPerRound()} for its neighbours, in all. A request
+ * still unanswered then is cancelled, counted in {@link BalanceMetrics#requestsUnanswered()} and logged; the round
+ * proceeds with the responses it has, and the next round finds the violations again and asks again. A partition that
+ * sent a request is not locally balanced that round, so a silent neighbour never yields a convergence claim.
  *
  * <p>Based on the p4est parallel AMR algorithm (Burstedde et al., SIAM 2011).
  *
@@ -145,13 +158,13 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     /**
      * Execute O(log P) refinement rounds for cross-partition balance.
      *
-     * <p>The algorithm performs ceil(log₂(P)) rounds where P is the total partition count,
-     * or terminates early if:
+     * <p>Rounds are run until:
      * <ul>
      *   <li>Convergence is detected (no more refinements needed)</li>
      *   <li>Maximum rounds configured is reached</li>
-     *   <li>Timeout per round is exceeded</li>
+     *   <li>The thread is interrupted while waiting for responses; the result is a failure and the interrupt is kept</li>
      * </ul>
+     * The result is also a failure when the rounds run out while a neighbour did not answer in the last of them.
      *
      * @param forest the forest to balance
      * @param initiatorRank the rank of the partition initiating balance
@@ -182,11 +195,17 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
 
             var totalRefinements = 0;
             var converged = false;
+            var unanswered = List.<Integer>of();
 
             for (int round = 1; round <= config.maxRounds(); round++) {
-                var roundResult = executeRefinementRound(round);
+                var roundResult = executeRefinementRound(round, metrics);
                 totalRefinements += roundResult.refinementsApplied();
                 metrics.recordRound(java.time.Duration.ofMillis(roundResult.roundTimeMillis()));
+                unanswered = roundResult.unanswered();
+                if (roundResult.interrupted()) {
+                    return new BalanceResult(false, metrics.snapshot(), totalRefinements,
+                                             "Interrupted waiting for refinement responses at round " + round);
+                }
 
                 // Synchronize after each round
                 try {
@@ -220,6 +239,14 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             log.info("Cross-partition balance complete: refinements={}, converged={}, time={}ms",
                     totalRefinements, converged, elapsed);
 
+            if (!converged && !unanswered.isEmpty()) {
+                var message = String.format(
+                    "Balance did not converge in %d rounds: rank(s) %s did not answer within %s in the last of them",
+                    config.maxRounds(), unanswered, config.timeoutPerRound());
+                log.warn(message);
+                return new BalanceResult(false, metrics.snapshot(), totalRefinements, message);
+            }
+
             return BalanceResult.success(metrics.snapshot(), totalRefinements);
 
         } catch (Exception e) {
@@ -242,9 +269,10 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
      * </ol>
      *
      * @param roundNumber the current round number
+     * @param metrics where requests sent and requests unanswered are counted
      * @return the result of this refinement round
      */
-    private RefinementRoundResult executeRefinementRound(int roundNumber) {
+    private RefinementRoundResult executeRefinementRound(int roundNumber, BalanceMetrics metrics) {
         log.debug("Executing refinement round {}", roundNumber);
         var startTime = clock.nanoTime();
 
@@ -254,7 +282,7 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             if (balanceChecker == null || forest == null || ghostLayer == null) {
                 log.warn("Forest context not set; round {} has no violations to process", roundNumber);
                 var elapsed0 = Math.max(1L, (clock.nanoTime() - startTime) / 1_000_000L);
-                return new RefinementRoundResult(0, true, elapsed0);
+                return new RefinementRoundResult(0, true, elapsed0, List.of(), false);
             }
 
             // Phase 1: detect 2:1 violations. "Locally balanced" iff none remain (the Allreduce-LAND input). Every
@@ -286,21 +314,23 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
                 }
             }
 
-            // Phase 3: send each request to its target (ghost-owner) rank carrying REAL boundary keys (this replaces
-            // the prior inline send that shipped empty key lists), collect responses.
-            var responses = new ArrayList<RefinementResponse<Key, ID, Content>>();
+            // Phase 3: send each request to its target (ghost-owner) rank carrying REAL boundary keys, all of them
+            // before waiting on any, so that a silent rank uses none of another's time.
+            var pending = new LinkedHashMap<Integer, CompletableFuture<RefinementResponse<Key, ID, Content>>>();
             for (var entry : requestsByRank.entrySet()) {
                 var targetRank = entry.getKey();
                 var req = entry.getValue();
                 try {
-                    var response = exchange.requestRefinementAsync(
-                        targetRank, req.requesterTreeId(), req.roundNumber(), req.treeLevel(),
-                        req.boundaryKeys()).get();
-                    responses.add(response);
+                    pending.put(targetRank, exchange.requestRefinementAsync(
+                        targetRank, req.requesterTreeId(), req.roundNumber(), req.treeLevel(), req.boundaryKeys()));
+                    metrics.recordRefinementRequested();
                 } catch (Exception e) {
                     log.warn("Round {}: request to rank {} failed: {}", roundNumber, targetRank, e.getMessage());
                 }
             }
+            var answers = awaitResponses(roundNumber, pending);
+            answers.unanswered().forEach(rank -> metrics.recordRequestUnanswered());
+            var responses = answers.responses();
 
             // Phase 4: apply returned domain ghost elements (the remote's refined children become finer local
             // ghosts). This stays ghost-only — the LOCAL SpatialIndex refinement is Phase 5.
@@ -322,14 +352,61 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             // refinementsApplied counts ACTUAL local subdivisions this round (review MEDIUM-1) — not the violation
             // count — so totalRefinements / converged() reflect work done, and a round that drains keys but cannot
             // subdivide any of them (see applyLocalRefinements warn) is distinguishable from real progress.
-            return new RefinementRoundResult(localSubdivides, locallyBalanced, elapsedMs);
+            return new RefinementRoundResult(localSubdivides, locallyBalanced, elapsedMs, answers.unanswered(),
+                                             answers.interrupted());
 
         } catch (Exception e) {
             log.error("Error in refinement round {}", roundNumber, e);
             var elapsedMs = Math.max(1L, (clock.nanoTime() - startTime) / 1_000_000L);
             // On error, do not claim convergence — let the loop continue up to maxRounds.
-            return new RefinementRoundResult(0, false, elapsedMs);
+            return new RefinementRoundResult(0, false, elapsedMs, List.of(), false);
         }
+    }
+
+    /**
+     * Wait for the responses of a round, no longer than {@link BalanceConfiguration#timeoutPerRound()} in all. A
+     * request still unanswered then is cancelled, which releases the transport's call, and its rank is reported; a
+     * failed request is only logged.
+     *
+     * @param roundNumber current round (logging only)
+     * @param pending the requests sent, by target rank
+     * @return the responses, the ranks that did not answer in time, and whether the wait was interrupted
+     */
+    private Answers<Key, ID, Content> awaitResponses(
+        int roundNumber, Map<Integer, CompletableFuture<RefinementResponse<Key, ID, Content>>> pending) {
+        var interrupted = false;
+        try {
+            CompletableFuture.allOf(pending.values().toArray(CompletableFuture<?>[]::new))
+                             .get(TimeUnit.NANOSECONDS.convert(config.timeoutPerRound()), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException | ExecutionException | CancellationException e) {
+            // each request is examined below
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            interrupted = true;
+        }
+
+        var responses = new ArrayList<RefinementResponse<Key, ID, Content>>();
+        var unanswered = new ArrayList<Integer>();
+        for (var entry : pending.entrySet()) {
+            var rank = entry.getKey();
+            var future = entry.getValue();
+            if (!future.isDone() && future.cancel(true)) {
+                if (interrupted) {
+                    log.warn("Round {}: interrupted; request to rank {} cancelled", roundNumber, rank);
+                } else {
+                    unanswered.add(rank);
+                    log.warn("Round {}: rank {} did not answer within {}; request cancelled", roundNumber, rank,
+                             config.timeoutPerRound());
+                }
+                continue;
+            }
+            try {
+                responses.add(future.join());
+            } catch (CompletionException | CancellationException e) {
+                log.warn("Round {}: request to rank {} failed: {}", roundNumber, rank, e.getMessage());
+            }
+        }
+        return new Answers<>(responses, List.copyOf(unanswered), interrupted);
     }
 
     /**
@@ -597,5 +674,10 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     /**
      * Result of a single refinement round.
      */
-    private record RefinementRoundResult(int refinementsApplied, boolean locallyBalanced, long roundTimeMillis) {}
+    private record RefinementRoundResult(int refinementsApplied, boolean locallyBalanced, long roundTimeMillis,
+                                         List<Integer> unanswered, boolean interrupted) {}
+
+    /** What the requests of a round brought back. */
+    private record Answers<Key extends SpatialKey<Key>, ID extends EntityID, Content>(
+        List<RefinementResponse<Key, ID, Content>> responses, List<Integer> unanswered, boolean interrupted) {}
 }

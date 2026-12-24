@@ -45,6 +45,7 @@ public final class BalanceMetrics {
     // Refinement tracking
     private final AtomicInteger refinementsRequested = new AtomicInteger(0);
     private final AtomicInteger refinementsApplied = new AtomicInteger(0);
+    private final AtomicInteger requestsUnanswered = new AtomicInteger(0);
 
     /**
      * Create a new balance metrics tracker.
@@ -83,6 +84,22 @@ public final class BalanceMetrics {
      */
     public void recordRefinementApplied() {
         refinementsApplied.incrementAndGet();
+    }
+
+    /**
+     * Record a refinement request that no response came to in the time its round allows.
+     */
+    public void recordRequestUnanswered() {
+        requestsUnanswered.incrementAndGet();
+    }
+
+    /**
+     * Get the number of refinement requests that went unanswered.
+     *
+     * @return the unanswered request count
+     */
+    public int requestsUnanswered() {
+        return requestsUnanswered.get();
     }
 
     /**
@@ -179,6 +196,7 @@ public final class BalanceMetrics {
         maxRoundTimeNanos.set(0);
         refinementsRequested.set(0);
         refinementsApplied.set(0);
+        requestsUnanswered.set(0);
     }
 
     /**
@@ -196,16 +214,18 @@ public final class BalanceMetrics {
             maxRoundTime(),
             averageRoundTime(),
             refinementsRequested.get(),
-            refinementsApplied.get()
+            refinementsApplied.get(),
+            requestsUnanswered.get()
         );
     }
 
     @Override
     public String toString() {
         return String.format(
-            "BalanceMetrics[rounds=%d, totalTime=%s, avgTime=%s, minTime=%s, maxTime=%s, requested=%d, applied=%d]",
+            "BalanceMetrics[rounds=%d, totalTime=%s, avgTime=%s, minTime=%s, maxTime=%s, requested=%d, applied=%d, "
+            + "unanswered=%d]",
             roundCount(), totalTime(), averageRoundTime(), minRoundTime(), maxRoundTime(),
-            refinementsRequested(), refinementsApplied()
+            refinementsRequested(), refinementsApplied(), requestsUnanswered()
         );
     }
 
@@ -219,6 +239,7 @@ public final class BalanceMetrics {
      * @param averageRoundTime the average round time
      * @param refinementsRequested the number of refinements requested
      * @param refinementsApplied the number of refinements applied
+     * @param requestsUnanswered the number of refinement requests that went unanswered
      */
     public record Snapshot(
         int roundCount,
@@ -227,8 +248,16 @@ public final class BalanceMetrics {
         Duration maxRoundTime,
         Duration averageRoundTime,
         int refinementsRequested,
-        int refinementsApplied
+        int refinementsApplied,
+        int requestsUnanswered
     ) {
+        /** A snapshot with no unanswered requests. */
+        public Snapshot(int roundCount, Duration totalTime, Duration minRoundTime, Duration maxRoundTime,
+                        Duration averageRoundTime, int refinementsRequested, int refinementsApplied) {
+            this(roundCount, totalTime, minRoundTime, maxRoundTime, averageRoundTime, refinementsRequested,
+                 refinementsApplied, 0);
+        }
+
         /**
          * Get the refinement application rate.
          *
