@@ -50,7 +50,7 @@ final class RejoinScenario implements AutoCloseable {
     private       DiskIdentity disk;
     private       DiskIdentity reloaded;
     private       long         next = 1;
-    private       long         checkpointsAtStop;
+    private       long         checkpointAtStop;
 
     private RejoinScenario(Path dir, ChoamSettings settings) {
         identityFiles = dir.resolve("identity");
@@ -107,7 +107,8 @@ final class RejoinScenario implements AutoCloseable {
     /** The height of the latest checkpoint block the survivor has accepted, 0 for the genesis block. */
     long checkpointHeight() {
         var checkpoint = survivor().choam().getCheckpointManager().currentCheckpoint();
-        return checkpoint == null ? 0 : checkpoint.height().longValue();
+        // before the first checkpoint CHOAM holds a placeholder block with no height
+        return checkpoint == null || checkpoint.height() == null ? 0 : checkpoint.height().longValue();
     }
 
     /** Submit through the running nodes in turn and wait until all of them have applied everything. */
@@ -124,7 +125,7 @@ final class RejoinScenario implements AutoCloseable {
 
     /** Stop the member and wait until the others have been told it left. */
     void stopMember() {
-        checkpointsAtStop = survivor().ledger().checkpointHeights().size();
+        checkpointAtStop = checkpointHeight();
         cluster.stop(index);
         disk.close();
         disk = null;
@@ -133,9 +134,10 @@ final class RejoinScenario implements AutoCloseable {
         }
     }
 
-    /** The checkpoints the survivor has written since the member left. */
-    long checkpointsSinceStop() {
-        return survivor().ledger().checkpointHeights().size() - checkpointsAtStop;
+    /** The survivor's latest checkpoint block when the member was stopped, and now. */
+    String checkpoints() {
+        return "checkpoint block at %d when it stopped, at %d when it started again".formatted(checkpointAtStop,
+                                                                                             checkpointHeight());
     }
 
     /** Wait until the others have accepted a checkpoint block above this height. */
@@ -162,8 +164,8 @@ final class RejoinScenario implements AutoCloseable {
         }
         var block = new HashedCertifiedBlock(DigestAlgorithm.DEFAULT,
                                              survivor().choam().getBlockStore().getCertifiedBlock(ULong.valueOf(at)));
-        log.info("The others are at: {}; checkpoints since the member left: {}; anchor: {} at: {} previous checkpoint: {}",
-                 height(survivor()), checkpointsSinceStop(), block.block.getBodyCase(), at,
+        log.info("The others are at: {}; {}; anchor: {} at: {} previous checkpoint: {}", height(survivor()),
+                 checkpoints(), block.block.getBodyCase(), at,
                  block.block.getHeader().getLastCheckpoint());
         if (!node.choam().blockChainState().addPending(block)) {
             throw new AssertionError("The anchor was not queued");

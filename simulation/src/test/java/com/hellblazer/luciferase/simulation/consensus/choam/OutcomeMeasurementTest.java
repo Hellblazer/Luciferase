@@ -25,6 +25,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import java.util.stream.LongStream;
 
 import static com.hellblazer.luciferase.simulation.consensus.choam.RejoinScenario.height;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -67,7 +69,8 @@ class OutcomeMeasurementTest {
 
     private String rejoin(Path dir, int behind) throws Exception {
         var settings = behind == 0 ? ChoamSettings.standard() : CHECKPOINTING;
-        try (var scenario = RejoinScenario.running(dir, settings)) {
+        try (var bootstrap = new LogWatch("com.hellblazer.delos.choam");
+             var scenario = RejoinScenario.running(dir, settings)) {
             var cluster = scenario.cluster();
             scenario.load(10);
             try {
@@ -78,8 +81,9 @@ class OutcomeMeasurementTest {
                     checkpoint = scenario.awaitCheckpointAbove(checkpoint);
                 }
             } catch (AssertionError e) {
-                return "the group stopped after the member was stopped";
+                return "the group stopped after the member was stopped: " + e.getMessage().split(":", 2)[0];
             }
+            var passed = scenario.checkpoints();
             var node = scenario.restart(RejoinScenario.Anchor.NATURAL);
             var survivor = scenario.survivor();
             var others = height(survivor);
@@ -99,8 +103,17 @@ class OutcomeMeasurementTest {
                 state = "the member did not catch up";
             }
             var own = caughtUp && cluster.firstDecided(node, Duration.ofSeconds(10)) >= 0;
+            if (node.failure().isDone()) {
+                state += bootstrap.containing("does not validate").isEmpty() ? " (no view chain message)"
+                                                                             : " (view chain did not validate)";
+                bootstrap.containing(" | ")
+                         .stream()
+                         .distinct()
+                         .limit(3)
+                         .forEach(line -> log.info("A4 the member failed, CHOAM said: {}", line));
+            }
             return state + (caughtUp ? own ? ", its own submission decided" : ", its own submission not decided in 10 s"
-                                     : "");
+                                     : "") + " [" + passed + "]";
         }
     }
 
@@ -171,7 +184,50 @@ class OutcomeMeasurementTest {
         write("outcomes-a4-silent.txt");
     }
 
-    /** E3: one of four leaves the view, then comes back. */
+    /**
+     * A4 and E3: one of five running members is stopped, as in a rejoin. Whether the other four go on deciding, and what
+     * CHOAM logs when they do not. Surefire enables assertions; {@code -DenableAssertions=false} runs without them.
+     */
+    @Test
+    void stoppingARunningMember(@TempDir Path dir) throws Exception {
+        var counts = new TreeMap<String, Integer>();
+        for (int trial = 1; trial <= trials; trial++) {
+            try (var choam = new LogWatch("com.hellblazer.delos.choam");
+                 var scenario = RejoinScenario.running(dir.resolve("trial-" + trial), ChoamSettings.standard())) {
+                scenario.load(10);
+                var outcome = "the four go on";
+                try {
+                    scenario.stopMember();
+                    scenario.load(8);
+                    var survivor = scenario.survivor();
+                    var at = height(survivor);
+                    if (scenario.cluster().firstDecided(survivor, WAIT) < 0) {
+                        outcome = "the four stopped later";
+                    }
+                } catch (AssertionError e) {
+                    // which of the two: Fireflies did not remove the member, or CHOAM did not apply the load
+                    outcome = "the four stopped: " + e.getMessage().split(":", 2)[0];
+                }
+                var said = new TreeMap<String, Integer>();
+                for (var line : choam.containing(" | ")) {
+                    said.merge(line.substring(0, Math.min(200, line.length())).replaceAll("\\[[0-9a-f]{12}\\]", "[x]"), 1,
+                               Integer::sum);
+                }
+                counts.merge(outcome, 1, Integer::sum);
+                record("STOP trial %d, assertions=%s: %s; CHOAM's errors: %s".formatted(trial, getClass()
+                .desiredAssertionStatus(), outcome, said));
+            }
+        }
+        summary("STOP", counts);
+        write("outcomes-stop.txt");
+    }
+
+    /**
+     * E3: one of four leaves the view, under load, and comes back 60 seconds later: how many of the batches the other
+     * three submit are decided in each 10 seconds, what CHOAM logs as an error, whether Fireflies admits the fourth
+     * again, and whether the group then decides and holds one log. Run without assertions too
+     * ({@code -DenableAssertions=false}): CHOAM checks the size of a view with one.
+     */
     @Test
     void fourFallingToThree(@TempDir Path dir) throws Exception {
         var counts = new TreeMap<String, Integer>();
@@ -179,40 +235,78 @@ class OutcomeMeasurementTest {
             var files = dir.resolve(trial + "-identity");
             var disk = DiskIdentity.create(files, new SecureRandom());
             DiskIdentity reloaded = null;
-            try (var cluster = ChoamCluster.builder(dir.resolve("trial-" + trial)).diskMember(disk).start()) {
+            // trials 3 and 4 of every four end an epoch within the 60 seconds, so CHOAM has to reconfigure
+            var shortEpochs = (trial - 1) / 2 % 2 == 1;
+            var settings = shortEpochs ? ChoamSettings.standard().withEpochs(20, 2) : ChoamSettings.standard();
+            try (var choam = new LogWatch("com.hellblazer.delos.choam");
+                 var cluster = ChoamCluster.builder(dir.resolve("trial-" + trial))
+                                           .settings(settings)
+                                           .diskMember(disk)
+                                           .start()) {
                 var gone = cluster.nodeOf(disk.member().getId()).index();
-                var survivor = cluster.node((gone + 1) % 4);
-                var ids = new ArrayList<Long>();
-                for (long id = 0; id < 10; id++) {
-                    ids.add(id);
+                var three = cluster.nodes().stream().filter(n -> n.index() != gone).toList();
+                var survivor = three.getFirst();
+                var perWindow = new ArrayList<String>();
+                var lastWindowDecided = 0;
+                boolean removed;
+                int reconfiguredBefore;
+                try (var load = new LoadDriver(cluster, () -> three, Duration.ofMillis(200), 64, 10_000)) {
+                    Thread.sleep(3_000);
+                    reconfiguredBefore = choam.containing("Reconfigured to view").size();
+                    cluster.stop(gone);
+                    disk.close();
+                    disk = null;
+                    var start = System.nanoTime();
+                    removed = cluster.awaitViews(WAIT);
+                    Thread.sleep(Math.max(0, 60_000 - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)));
+                    load.stop();
+                    cluster.awaitApplied(three, load.submissions().keySet(), Duration.ofSeconds(20));
+                    for (int window = 0; window < 6; window++) {
+                        var figures = load.figures(three, start + TimeUnit.SECONDS.toNanos(10L * window),
+                                                   start + TimeUnit.SECONDS.toNanos(10L * window + 10));
+                        perWindow.add(figures.decided() + "/" + figures.submitted());
+                        lastWindowDecided = figures.decided();
+                    }
                 }
-                assertTrue(cluster.submitUntilApplied(List.of(survivor), cluster.nodes(), ids, WAIT), cluster.states());
+                var reconfigured = choam.containing("Reconfigured to view").size() - reconfiguredBefore;
+                var errors = new TreeMap<String, Integer>();
+                for (var line : choam.containing(" | ")) {
+                    errors.merge(line.substring(0, Math.min(160, line.length())).replaceAll("\\[[0-9a-f]{12}\\]", "[x]"), 1,
+                                 Integer::sum);
+                }
 
-                cluster.stop(gone);
-                disk.close();
-                disk = null;
-                var removed = cluster.awaitViews(WAIT);
-                var three = cluster.firstDecided(survivor, Duration.ofSeconds(10)) >= 0;
-                var at = height(survivor);
-                var moving = Utils.waitForCondition(20_000, 100, () -> height(survivor) >= at + 30);
-                var later = cluster.firstDecided(survivor, Duration.ofSeconds(10)) >= 0;
-
+                // odd trials bring the same identity back from disk, even trials a new one
+                var same = trial % 2 == 1;
                 reloaded = DiskIdentity.load(files, new SecureRandom());
+                var fourth = same ? reloaded.member() : cluster.newIdentity();
+                var id = fourth.getId();
+                var node = cluster.rejoin(gone, fourth, false);
+                var admitted = Utils.waitForCondition(45_000, 100, () -> ChoamCluster.members(survivor.view()
+                                                                                                      .getContext())
+                                                                                     .contains(id));
                 String back;
-                try {
-                    var node = cluster.restart(gone, reloaded.member(), false);
+                if (admitted) {
+                    node.choam().start();
                     var decided = cluster.firstDecided(survivor, WAIT) >= 0;
                     var follows = decided && cluster.awaitSameState(cluster.running(), Duration.ofSeconds(10));
-                    back = "fourth back: group decides=%s, returned member has the same log=%s".formatted(decided,
-                                                                                                         follows);
-                    log.info("E3 returned member: {}", node.choam().logState());
-                } catch (AssertionError e) {
-                    back = "fourth back: it was given no view";
+                    back = "fourth back: admitted, group decides=%s, returned member has the same log=%s".formatted(
+                    decided, follows);
+                } else {
+                    back = "fourth back: not admitted to the view in 45 s, view sizes %s".formatted(three.stream()
+                                                                                                        .map(n -> ChoamCluster.members(
+                                                                                                        n.view()
+                                                                                                         .getContext())
+                                                                                                                             .size())
+                                                                                                        .toList());
                 }
-                var outcome = "removed=%s, three decide at once=%s, 30 more blocks=%s, decide after that=%s; %s".formatted(
-                removed, three, moving, later, back);
+                var outcome = "removed=%s, three still deciding 50-60 s after=%s; %s, identity=%s".formatted(
+                removed, lastWindowDecided > 0, back, same ? "the same" : "new");
                 counts.merge(outcome, 1, Integer::sum);
-                record("E3 4->3 trial %d: %s".formatted(trial, outcome));
+                record(("E3 4->3 trial %d, assertions=%s, short epochs=%s: %s; decided/submitted per 10 s after the stop %s; "
+                + "reconfigurations logged after the stop %d; CHOAM errors %s").formatted(trial,
+                                                                                        getClass().desiredAssertionStatus(),
+                                                                                        shortEpochs, outcome, perWindow,
+                                                                                        reconfigured, errors));
             } finally {
                 if (disk != null) {
                     disk.close();
@@ -226,10 +320,15 @@ class OutcomeMeasurementTest {
         write("outcomes-e3.txt");
     }
 
-    /** E5: what follows the unit that does not verify. */
+    /**
+     * E5: what follows the unit that does not verify: whether the others decide the batches submitted to the member that
+     * came back, whether it applies them itself, and whether they reject its prevotes.
+     */
     @Test
     void afterTheSignatureMessage(@TempDir Path dir) throws Exception {
         for (int trial = 1; trial <= trials; trial++) {
+            // every other trial stops the member before the group has decided anything
+            var loaded = trial % 2 == 1;
             try (var creator = new LogWatch("com.hellblazer.delos.ethereal.Creator");
                  var adder = new LogWatch("com.hellblazer.delos.ethereal.Adder");
                  var cluster = ChoamCluster.builder(dir.resolve("trial-" + trial)).members(5).start()) {
@@ -239,37 +338,69 @@ class OutcomeMeasurementTest {
                                     .findFirst()
                                     .orElseThrow();
                 var survivor = cluster.nodes().stream().filter(n -> n != victim).findFirst().orElseThrow();
+                var warm = LongStream.range(0, loaded ? 10 : 0).boxed().toList();
+                assertTrue(cluster.submitUntilApplied(List.of(survivor), cluster.nodes(), warm, WAIT), cluster.states());
                 cluster.stop(victim.index());
                 cluster.awaitViews(WAIT);
                 var node = cluster.restart(victim.index(), victim.member(), false);
                 var seen = Utils.waitForCondition((int) WAIT.toMillis(), 20,
                                                   () -> !creator.containing("failed signature verification").isEmpty());
-                var throughOther = submitted(cluster, survivor, 1_000, 20);
-                var throughReturned = submitted(cluster, node, 2_000, 20);
-                var rejected = adder.containing("Invalid prevote signature").size();
-                var at = height(survivor);
-                Utils.waitForCondition(20_000, 100, () -> height(survivor) >= at + 30);
-                var rejectedLater = adder.containing("Invalid prevote signature").size();
-                var finalThrough = submitted(cluster, node, 3_000, 20);
-                record(("E5 trial %d: message=%s; applied within 30 s: through another member %d of 20, through the "
-                + "returned member %d of 20, and 30 blocks later %d of 20; rejected prevotes %d, then %d more; "
-                + "height %d to %d; messages in all %d").formatted(trial, seen, throughOther, throughReturned,
-                                                                   finalThrough, rejected, rejectedLater - rejected, at,
-                                                                   height(survivor), creator.containing(
+                var pid = "";
+                if (seen) {
+                    var message = creator.containing("failed signature verification").getFirst();
+                    var matcher = Pattern.compile("\\((\\d+)\\)\\. This indicates").matcher(message);
+                    pid = matcher.find() ? matcher.group(1) : "";
+                }
+                var throughOther = submit(survivor, 1_000, 20);
+                var throughReturned = submit(node, 2_000, 20);
+                var both = new ArrayList<>(throughOther);
+                both.addAll(throughReturned);
+                cluster.awaitApplied(cluster.running(), both, Duration.ofSeconds(20));
+                var rejected = rejections(adder, pid);
+                record(("E5 trial %d, loaded before the stop=%s: message=%s by member %s of the committee; decided within 20 s (applied by a member "
+                + "that stayed): %d of 20 submitted through a member that stayed, %d of 20 submitted through the returned "
+                + "member; the returned member applied %d of those 40; heights: stayed %d, returned %d; its prevotes "
+                + "rejected %d times; messages in all %d").formatted(trial, loaded, seen, pid.isEmpty() ? "?" : pid,
+                                                                     applied(survivor, throughOther),
+                                                                     applied(survivor, throughReturned),
+                                                                     applied(node, both), height(survivor), height(node),
+                                                                     rejected, creator.containing(
                 "failed signature verification").size()));
+                // and again after 30 seconds with nothing submitted
+                Thread.sleep(30_000);
+                var rejectedSoFar = rejections(adder, pid);
+                var later = submit(node, 3_000, 20);
+                cluster.awaitApplied(cluster.running(), later, Duration.ofSeconds(20));
+                record(("E5 trial %d, 30 s later: %d of 20 submitted through the returned member decided, it applied %d; "
+                + "its prevotes rejected %d more times while they were decided; returned member: %s").formatted(trial,
+                                                                                                              applied(
+                                                                                                              survivor,
+                                                                                                              later),
+                                                                                                              applied(
+                                                                                                              node,
+                                                                                                              later),
+                                                                                                              rejections(
+                                                                                                              adder, pid)
+                                                                                                              - rejectedSoFar,
+                                                                                                              node.choam()
+                                                                                                                  .logState()));
             }
         }
         write("outcomes-e5.txt");
     }
 
-    private int submitted(ChoamCluster cluster, ChoamCluster.Node via, long first, int count) {
-        var ids = new ArrayList<Long>();
-        for (long id = first; id < first + count; id++) {
-            via.submit(id, 64, Duration.ofSeconds(30));
-            ids.add(id);
-        }
-        cluster.awaitApplied(List.of(via), ids, Duration.ofSeconds(30));
-        return (int) ids.stream().filter(via.ledger()::contains).count();
+    private static int rejections(LogWatch adder, String source) {
+        return source.isEmpty() ? -1 : adder.containing("Invalid prevote signature from source: " + source + " ").size();
+    }
+
+    private List<Long> submit(ChoamCluster.Node via, long first, int count) {
+        var ids = LongStream.range(first, first + count).boxed().toList();
+        ids.forEach(id -> via.submit(id, 64, Duration.ofSeconds(30)));
+        return ids;
+    }
+
+    private static long applied(ChoamCluster.Node node, List<Long> ids) {
+        return ids.stream().filter(node.ledger()::contains).count();
     }
 
     private void summary(String what, Map<String, Integer> counts) {

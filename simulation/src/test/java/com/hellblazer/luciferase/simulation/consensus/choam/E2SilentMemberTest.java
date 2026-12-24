@@ -83,6 +83,65 @@ class E2SilentMemberTest {
         write("e2-removal.txt");
     }
 
+    /**
+     * A3: a committee member of five or seven stops, under load, and the run goes on long enough for CHOAM to end an
+     * epoch and reconfigure. What is decided in each 10 seconds after the stop, how long it took, how many
+     * reconfigurations happened, and whether the last one still seats the member that stopped.
+     */
+    @Test
+    void whatReturnsAfterTheNextReconfiguration(@TempDir Path dir) throws Exception {
+        for (var members : new int[] { 5, 7 }) {
+            for (var shortEpochs : new boolean[] { false, true }) {
+                var settings = shortEpochs ? ChoamSettings.standard().withEpochs(20, 2) : ChoamSettings.standard();
+                for (int run = 1; run <= runs; run++) {
+                    window(dir.resolve(members + "-" + shortEpochs + "-" + run), members, settings, shortEpochs, run);
+                }
+            }
+        }
+        write("e2-reconfiguration.txt");
+    }
+
+    private void window(Path dir, int members, ChoamSettings settings, boolean shortEpochs, int run) throws Exception {
+        try (var choam = new LogWatch("com.hellblazer.delos.choam.CHOAM");
+             var coordinator = new LogWatch("com.hellblazer.delos.choam.support.ReconfigurationCoordinator");
+             var cluster = ChoamCluster.builder(dir).members(members).settings(settings).start()) {
+            var victim = cluster.nodes()
+                                .stream()
+                                .filter(n -> n.choam().logState().contains("committee: Associate"))
+                                .findFirst()
+                                .orElseThrow();
+            var observers = cluster.nodes().stream().filter(n -> n != victim).toList();
+            try (var load = new LoadDriver(cluster, () -> observers, INTERVAL, PAYLOAD, 0)) {
+                Thread.sleep(2_000);
+                var from = System.nanoTime();
+                Thread.sleep(10_000);
+                var stopped = System.nanoTime();
+                var before = coordinator.containing("Reconfigured to view").size();
+                cluster.stop(victim.index());
+                Thread.sleep(120_000);
+                load.stop();
+                cluster.awaitApplied(observers, load.submissions().keySet(), Duration.ofSeconds(30));
+                var windows = new ArrayList<String>();
+                for (int i = 0; i < 12; i++) {
+                    var figures = load.figures(observers, stopped + Duration.ofSeconds(10L * i).toNanos(),
+                                               stopped + Duration.ofSeconds(10L * i + 10).toNanos());
+                    windows.add("%d/%d@%.0fms".formatted(figures.decided(), figures.submitted(), figures.median()));
+                }
+                var reconfigurations = coordinator.containing("Reconfigured to view");
+                var after = reconfigurations.subList(before, reconfigurations.size());
+                var seated = after.isEmpty() ? "no reconfiguration"
+                                             : String.valueOf(after.getLast()
+                                                                   .contains(victim.member().getId().toString()));
+                record(("E2 reconfiguration members=%d shortEpochs=%s run %d: before {%s} decided/submitted@median per "
+                + "10 s after the stop %s; reconfiguration lines after the stop %d; the last still seats the stopped "
+                + "member: %s; CHOAM lines on a view that is not BFT: %d").formatted(members, shortEpochs, run,
+                                                                               load.figures(observers, from, stopped),
+                                                                               windows, after.size(), seated,
+                                                                               choam.containing("not BFT").size()));
+            }
+        }
+    }
+
     private void removal(Path dir, int members, ChoamSettings settings, int run) throws Exception {
         try (var cluster = ChoamCluster.builder(dir).members(members).settings(settings).start()) {
             var victim = cluster.nodes()
