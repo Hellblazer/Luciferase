@@ -36,7 +36,7 @@ Status, created, accepted and closed dates are copied from each RDR file's front
 | [RDR-021](RDR-021-wire-partition-fault-tolerance-node-bootstrap.md) | Wire Partition Fault Tolerance into the Production Node Bootstrap | implemented | 2026-06-09 | 2026-06-09 | 2026-06-09 |
 | [RDR-022](RDR-022-wire-bubble-ownership-resolver-node-bootstrap.md) | Wire Bubble Ownership Resolution into the Production Node Bootstrap | implemented | 2026-06-10 | 2026-06-10 | 2026-06-10 |
 | [RDR-023](RDR-023-grpc-mtls-handshake-shaded-netty.md) | Real gRPC mTLS Handshake over Shaded-Only Netty — Verify and Fix the Unproven TLS Transport | implemented | 2026-06-13 | 2026-06-13 | 2026-06-13 |
-| [RDR-024](RDR-024-entity-ghost-layer-and-live-bubble-extent.md) | Entity Ghost Layer and Live Bubble Extent for the Bubble Grid | Accepted | 2026-12-19 | | |
+| [RDR-024](RDR-024-entity-ghost-layer-and-live-bubble-extent.md) | Entity Ghost Layer and Live Bubble Extent for the Bubble Grid | Closed | 2026-12-19 | | |
 | [RDR-025](RDR-025-one-migration-path-on-fireflies.md) | One Migration Path: Entity Ownership Transfer on the Fireflies Layer | Accepted | 2026-12-23 | - | - |
 
 ## Post-Mortems

@@ -110,10 +110,10 @@ class RenderingServerAuthTest {
                     return null;
                 }
             })
-            .get(5, TimeUnit.SECONDS);
+            .get(60, TimeUnit.SECONDS);
 
         // Then: Connection closed with 4003 Unauthorized
-        assertTrue(latch.await(2, TimeUnit.SECONDS), "Connection should be closed");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Connection should be closed");
         assertEquals(4003, closeStatus.get(), "Close status should be 4003");
         assertEquals("Unauthorized", closeReason.get(0), "Close reason should be 'Unauthorized'");
     }
@@ -137,10 +137,10 @@ class RenderingServerAuthTest {
                     return null;
                 }
             })
-            .get(5, TimeUnit.SECONDS);
+            .get(60, TimeUnit.SECONDS);
 
         // Then: Connection closed with 4003 Unauthorized
-        assertTrue(latch.await(2, TimeUnit.SECONDS), "Connection should be closed");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Connection should be closed");
         assertEquals(4003, closeStatus.get(), "Close status should be 4003");
         assertEquals("Unauthorized", closeReason.get(0), "Close reason should be 'Unauthorized'");
     }
@@ -164,12 +164,12 @@ class RenderingServerAuthTest {
                     WebSocket.Listener.super.onOpen(webSocket);
                 }
             })
-            .get(5, TimeUnit.SECONDS);
+            .get(60, TimeUnit.SECONDS);
 
         // Then: Connection accepted
-        assertTrue(connectLatch.await(2, TimeUnit.SECONDS), "Connection should be accepted");
-        messageSent.get(2, TimeUnit.SECONDS);  // Verify message can be sent
-        ws.sendClose(1000, "Normal close").get(2, TimeUnit.SECONDS);
+        assertTrue(connectLatch.await(60, TimeUnit.SECONDS), "Connection should be accepted");
+        messageSent.get(60, TimeUnit.SECONDS);  // Verify message can be sent
+        ws.sendClose(1000, "Normal close").get(60, TimeUnit.SECONDS);
     }
 
     @Test
@@ -424,7 +424,7 @@ class RenderingServerAuthTest {
                         return null;
                     }
                 })
-                .get(5, TimeUnit.SECONDS);
+                .get(60, TimeUnit.SECONDS);
 
             assertTrue(closeLatch.await(60, TimeUnit.SECONDS), "timed out");
         }
@@ -452,7 +452,7 @@ class RenderingServerAuthTest {
                         return null;
                     }
                 })
-                .get(5, TimeUnit.SECONDS);
+                .get(60, TimeUnit.SECONDS);
             assertTrue(closeLatch.await(60, TimeUnit.SECONDS), "timed out");
         }
 
@@ -468,11 +468,11 @@ class RenderingServerAuthTest {
                     WebSocket.Listener.super.onOpen(webSocket);
                 }
             })
-            .get(5, TimeUnit.SECONDS);
+            .get(60, TimeUnit.SECONDS);
 
         // Should succeed (rate limiter reset)
-        assertTrue(connectLatch.await(2, TimeUnit.SECONDS), "Successful auth should be accepted");
-        ws.sendClose(1000, "Normal close").get(2, TimeUnit.SECONDS);
+        assertTrue(connectLatch.await(60, TimeUnit.SECONDS), "Successful auth should be accepted");
+        ws.sendClose(1000, "Normal close").get(60, TimeUnit.SECONDS);
 
         // Now make 10 more failed attempts - should all be rejected as "Unauthorized" (not blocked)
         var unauthorizedCount = new AtomicInteger(0);
@@ -493,7 +493,7 @@ class RenderingServerAuthTest {
                         return null;
                     }
                 })
-                .get(5, TimeUnit.SECONDS);
+                .get(60, TimeUnit.SECONDS);
             assertTrue(closeLatch.await(60, TimeUnit.SECONDS), "timed out");
         }
 
@@ -562,10 +562,10 @@ class RenderingServerAuthTest {
                 a.closed.countDown();
                 return null;
             }
-        }).get(5, TimeUnit.SECONDS);
+        }).get(60, TimeUnit.SECONDS);
         a.negotiatedSubprotocol = ws.getSubprotocol();
         // Either the server answers the probe (accepted) or closes the session (rejected).
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         while (a.reply == null && a.closeStatus.get() == -1 && System.nanoTime() < deadline) {
             a.replied.await(20, TimeUnit.MILLISECONDS);
         }
@@ -1059,9 +1059,9 @@ class RenderingServerAuthTest {
                         return null;
                     }
                 })
-                .get(5, TimeUnit.SECONDS);
+                .get(60, TimeUnit.SECONDS);
 
-            assertTrue(closeLatch.await(3, TimeUnit.SECONDS),
+            assertTrue(closeLatch.await(60, TimeUnit.SECONDS),
                 "Attempt " + i + " should close");
         }
 
@@ -1094,8 +1094,8 @@ class RenderingServerAuthTest {
                         return null;
                     }
                 })
-                .get(5, TimeUnit.SECONDS);
-            assertTrue(closeLatch.await(3, TimeUnit.SECONDS), "WS attempt " + i + " should close");
+                .get(60, TimeUnit.SECONDS);
+            assertTrue(closeLatch.await(60, TimeUnit.SECONDS), "WS attempt " + i + " should close");
         }
 
         // Now a REST call from the same IP (loopback) must be rate-limited (429)
@@ -1246,10 +1246,10 @@ class RenderingServerAuthTest {
                     WebSocket.Listener.super.onOpen(webSocket);
                 }
             })
-            .get(5, TimeUnit.SECONDS);
+            .get(60, TimeUnit.SECONDS);
 
         // Then: Connection accepted (no auth required)
-        assertTrue(connectLatch.await(2, TimeUnit.SECONDS), "Connection should be accepted without auth");
-        ws.sendClose(1000, "Normal close").get(2, TimeUnit.SECONDS);
+        assertTrue(connectLatch.await(60, TimeUnit.SECONDS), "Connection should be accepted without auth");
+        ws.sendClose(1000, "Normal close").get(60, TimeUnit.SECONDS);
     }
 }

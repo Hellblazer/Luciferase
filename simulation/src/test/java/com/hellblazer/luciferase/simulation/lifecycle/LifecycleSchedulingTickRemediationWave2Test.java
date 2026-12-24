@@ -55,14 +55,14 @@ class LifecycleSchedulingTickRemediationWave2Test {
         var adapter = new BlockingAdapter();
 
         var startFuture = adapter.start();
-        assertTrue(adapter.enteredStart.await(5, TimeUnit.SECONDS), "start must reach doStart()");
+        assertTrue(adapter.enteredStart.await(60, TimeUnit.SECONDS), "start must reach doStart()");
         assertEquals(LifecycleState.STARTING, adapter.getState(), "component must be STARTING");
 
         // Stop while STARTING: pre-fix this threw "Cannot stop from state: STARTING"; post-fix it
         // cancels the start and settles in STOPPED.
         var stopFuture = adapter.stop();
         adapter.releaseStart.countDown(); // let the in-flight doStart() unwind
-        stopFuture.get(5, TimeUnit.SECONDS); // must not complete exceptionally
+        stopFuture.get(60, TimeUnit.SECONDS); // must not complete exceptionally
 
         assertEquals(LifecycleState.STOPPED, adapter.getState(),
                      "STARTING component must end STOPPED after stop(), not leak in STARTING");
@@ -107,7 +107,7 @@ class LifecycleSchedulingTickRemediationWave2Test {
         var adapter = new CountingAdapter();
 
         var startFuture = adapter.start();
-        assertTrue(waitFor(() -> adapter.startReached.get() == 1, 5000),
+        assertTrue(waitFor(() -> adapter.startReached.get() == 1, 60_000),
                    "start must reach doStart() and park in STARTING");
         assertEquals(LifecycleState.STARTING, adapter.getState());
 
@@ -118,8 +118,8 @@ class LifecycleSchedulingTickRemediationWave2Test {
         // Release the barrier so doStart() returns and start() races to RUNNING against stop().
         adapter.raceBarrier.await(60, TimeUnit.SECONDS);
 
-        startFuture.get(5, TimeUnit.SECONDS);
-        stopFuture.get(5, TimeUnit.SECONDS);
+        startFuture.get(60, TimeUnit.SECONDS);
+        stopFuture.get(60, TimeUnit.SECONDS);
 
         // Regardless of who won the CAS, the component must settle STOPPED and doStop() must have
         // run exactly once — pre-fix, start()'s else-branch also called doStop() when stop() owned

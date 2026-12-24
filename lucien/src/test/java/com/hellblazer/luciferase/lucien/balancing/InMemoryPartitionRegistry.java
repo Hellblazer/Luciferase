@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.balancing;
 
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
+import com.hellblazer.luciferase.lucien.balancing.fault.FaultAwarePartitionRegistry;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -24,7 +25,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
+import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * In-memory partition registry for multi-partition testing.
@@ -41,7 +45,7 @@ import java.util.concurrent.CyclicBarrier;
  *
  * @author hal.hildebrand
  */
-public class InMemoryPartitionRegistry {
+public class InMemoryPartitionRegistry implements FaultAwarePartitionRegistry.PartitionRegistry {
 
     private static final Logger log = LoggerFactory.getLogger(InMemoryPartitionRegistry.class);
 
@@ -82,6 +86,33 @@ public class InMemoryPartitionRegistry {
             log.error("Barrier wait failed", e);
             throw new InterruptedException("Barrier synchronization failed: " + e.getMessage());
         }
+    }
+
+    /**
+     * Wait at the barrier for at most {@code timeout}. A wait that times out breaks the barrier for the other parties
+     * and for later rounds, until {@link #resetBarrier()}.
+     *
+     * @return true if all partitions arrived, false if this wait timed out
+     * @throws BrokenBarrierException if another party's timeout or interrupt broke the barrier
+     */
+    @Override
+    public boolean barrier(long timeout, TimeUnit unit) throws InterruptedException, BrokenBarrierException {
+        try {
+            coordinationBarrier.await(timeout, unit);
+            return true;
+        } catch (TimeoutException e) {
+            return false;
+        }
+    }
+
+    /** The number of parties waiting at the barrier now. */
+    public int waiting() {
+        return coordinationBarrier.getNumberWaiting();
+    }
+
+    /** Make the barrier usable again after a timeout. */
+    public void resetBarrier() {
+        coordinationBarrier.reset();
     }
 
     /**

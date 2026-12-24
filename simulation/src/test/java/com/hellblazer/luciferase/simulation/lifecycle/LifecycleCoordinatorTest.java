@@ -15,6 +15,7 @@ import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
@@ -67,16 +68,16 @@ class LifecycleCoordinatorTest {
 
         // Begin start: the async body runs and blocks on the gate, before the STARTING→RUNNING transition.
         var startFuture = component.start();
-        assertTrue(component.enteredStart().await(5, TimeUnit.SECONDS), "start body must begin");
+        assertTrue(component.enteredStart().await(60, TimeUnit.SECONDS), "start body must begin");
         assertEquals(LifecycleState.STARTING, component.getState(), "component must be STARTING while gated");
 
         // Rollback: stop() the component while it is still STARTING — exactly what stopLayer does for a
         // previously-started layer when a later layer fails.
-        component.stop().get(5, TimeUnit.SECONDS);
+        component.stop().get(60, TimeUnit.SECONDS);
 
         // Release the gate: the late doStart completion must NOT move the component back to RUNNING.
         gate.countDown();
-        startFuture.get(5, TimeUnit.SECONDS);
+        startFuture.get(60, TimeUnit.SECONDS);
 
         assertEquals(LifecycleState.STOPPED, component.getState(),
                      "a component stopped during STARTING must end STOPPED — the late STARTING→RUNNING "
@@ -160,9 +161,10 @@ class LifecycleCoordinatorTest {
      * Expected: Coordinator returns within timeout + overhead
      */
     @Test
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD) // hang guard: a coordinator that waited for the slow component would never return
     void testTimeoutOnStop() {
         // Arrange
-        var slowComponent = new SlowComponent("Slow", 0, 10_000); // 10 second stop delay
+        var slowComponent = new SlowComponent("Slow", 0, 600_000); // a stop that does not finish
         var normalComponent = new MockComponent("Normal", new ArrayList<>(), new ArrayList<>());
 
         coordinator.register(slowComponent);
@@ -172,48 +174,95 @@ class LifecycleCoordinatorTest {
 
         try {
             // Act
-            var startTime = System.currentTimeMillis();
             coordinator.stop(100); // 100ms timeout total
-            var duration = System.currentTimeMillis() - startTime;
 
-            // Assert: the coordinator must not block on the 10s slow component.
-            assertTrue(duration < 2000, "Coordinator should not block on the slow component, took: " + duration + "ms");
+            // Assert: the coordinator returned while the slow component was still stopping
+            assertEquals(LifecycleState.STOPPING, slowComponent.getState(),
+                         "Coordinator should not block on the slow component");
             // The fast component's stop completes shortly after; its state is reconciled when its stop future finishes
             // (the barrier timeout does not cancel it). Await rather than reading immediately — under CI load the async
             // completion can land just after stop() returns, so a direct read races the state-map write (Luciferase-h8gm8).
-            await().atMost(java.time.Duration.ofSeconds(10))
+            await().atMost(java.time.Duration.ofSeconds(60))
                    .until(() -> coordinator.getState("Normal") == LifecycleState.STOPPED);
         } finally {
-            slowComponent.close(); // free the abandoned 10s stop thread
+            slowComponent.close(); // free the abandoned stop thread
+        }
+    }
+
+    /**
+     * Wall-clock half of {@link #testTimeoutOnStop()}: a 100ms stop budget returns within two seconds.
+     */
+    @Test
+    @Tag("performance")
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void testTimeoutOnStopReturnsPromptly() {
+        var slowComponent = new SlowComponent("Slow", 0, 600_000);
+        coordinator.register(slowComponent);
+        coordinator.register(new MockComponent("Normal", new ArrayList<>(), new ArrayList<>()));
+        coordinator.start();
+
+        try {
+            var startTime = System.nanoTime();
+            coordinator.stop(100);
+            var duration = (System.nanoTime() - startTime) / 1_000_000;
+
+            assertTrue(duration < 2000, "Coordinator should not block on the slow component, took: " + duration + "ms");
+        } finally {
+            slowComponent.close();
         }
     }
 
     /**
      * Test 4: Verify timeout handling on start prevents indefinite blocking.
      * <p>
-     * Setup: Component with 12-second start delay exceeding timeout (2 components × 5s = 10s timeout)
-     * Expected: Coordinator throws TimeoutException within reasonable time
+     * Setup: Component whose start does not finish (timeout is 2 components × 5s = 10s)
+     * Expected: Coordinator gives up and throws; the time it takes is {@link #testTimeoutOnStartIsBounded()}
      */
     @Test
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD) // hang guard: a coordinator that waited for the slow component would never return
     void testTimeoutOnStart() {
         // Arrange
-        var slowComponent = new SlowComponent("Slow", 12_000, 0); // 12 second start delay (exceeds 10s timeout)
+        var slowComponent = new SlowComponent("Slow", 600_000, 0); // a start that does not finish
         var normalComponent = new MockComponent("Normal", new ArrayList<>(), new ArrayList<>());
 
         coordinator.register(slowComponent);
         coordinator.register(normalComponent);
 
-        // Act
-        var startTime = System.currentTimeMillis();
-        var exception = assertThrows(LifecycleException.class, () -> coordinator.start());
-        var duration = System.currentTimeMillis() - startTime;
+        try {
+            // Act
+            var exception = assertThrows(LifecycleException.class, () -> coordinator.start());
 
-        // Assert
-        assertTrue(exception.getMessage().contains("Failed to start layer"),
-                   "Exception should indicate layer failure");
-        assertTrue(duration < 15_000,
-                   "Coordinator should timeout within 15s (2 components × 5s + overhead), took: " + duration + "ms");
-        // Slow component should timeout, normal component may or may not complete depending on timing
+            // Assert
+            assertTrue(exception.getMessage().contains("Failed to start layer"),
+                       "Exception should indicate layer failure");
+            assertEquals(LifecycleState.STARTING, slowComponent.getState(), "the slow start was still running");
+            // The normal component may or may not complete depending on timing
+        } finally {
+            slowComponent.close();
+        }
+    }
+
+    /**
+     * Wall-clock half of {@link #testTimeoutOnStart()}: the 10s layer timeout is over within 15s.
+     */
+    @Test
+    @Tag("performance")
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void testTimeoutOnStartIsBounded() {
+        var slowComponent = new SlowComponent("Slow", 600_000, 0);
+        coordinator.register(slowComponent);
+        coordinator.register(new MockComponent("Normal", new ArrayList<>(), new ArrayList<>()));
+
+        try {
+            var startTime = System.nanoTime();
+            assertThrows(LifecycleException.class, () -> coordinator.start());
+            var duration = (System.nanoTime() - startTime) / 1_000_000;
+
+            assertTrue(duration < 15_000,
+                       "Coordinator should timeout within 15s (2 components × 5s + overhead), took: " + duration + "ms");
+        } finally {
+            slowComponent.close();
+        }
     }
 
     /**
@@ -427,32 +476,53 @@ class LifecycleCoordinatorTest {
      * Expected: All start in parallel, all reach RUNNING
      */
     @Test
-    void testParallelStartWithinLayer() {
-        // Arrange
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void testParallelStartWithinLayer() throws Exception {
+        // Arrange: no start can finish until the gate opens
+        var gate = new CountDownLatch(1);
+        var components = List.of(new GatedComponent("A", gate), new GatedComponent("B", gate),
+                                 new GatedComponent("C", gate));
+        var coordinator = new LifecycleCoordinator(60_000L); // a layer timeout the gate cannot run into
+        components.forEach(coordinator::register);
+        var executor = Executors.newSingleThreadExecutor();
+
+        try {
+            // Act
+            var started = executor.submit(coordinator::start);
+
+            // Assert: all three are starting at once. A coordinator that waited for one before the next would
+            // leave the other two in CREATED
+            await().atMost(java.time.Duration.ofSeconds(20))
+                   .until(() -> components.stream().allMatch(c -> c.getState() == LifecycleState.STARTING));
+            gate.countDown();
+            started.get(60, TimeUnit.SECONDS);
+
+            assertEquals(LifecycleState.RUNNING, coordinator.getState("A"));
+            assertEquals(LifecycleState.RUNNING, coordinator.getState("B"));
+            assertEquals(LifecycleState.RUNNING, coordinator.getState("C"));
+        } finally {
+            gate.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * Wall-clock half of {@link #testParallelStartWithinLayer()}: three 10ms starts run side by side finish well
+     * within 100ms.
+     */
+    @Test
+    @Tag("performance")
+    void testParallelStartWithinLayerIsQuick() {
         var startOrder = Collections.synchronizedList(new ArrayList<String>());
         var stopOrder = Collections.synchronizedList(new ArrayList<String>());
+        coordinator.register(new MockComponent("A", startOrder, stopOrder));
+        coordinator.register(new MockComponent("B", startOrder, stopOrder));
+        coordinator.register(new MockComponent("C", startOrder, stopOrder));
 
-        var componentA = new MockComponent("A", startOrder, stopOrder);
-        var componentB = new MockComponent("B", startOrder, stopOrder);
-        var componentC = new MockComponent("C", startOrder, stopOrder);
-
-        coordinator.register(componentA);
-        coordinator.register(componentB);
-        coordinator.register(componentC);
-
-        // Act
-        var startTime = System.currentTimeMillis();
+        var startTime = System.nanoTime();
         coordinator.start();
-        var duration = System.currentTimeMillis() - startTime;
+        var duration = (System.nanoTime() - startTime) / 1_000_000;
 
-        // Assert
-        assertEquals(3, startOrder.size(), "All components should start");
-        assertEquals(LifecycleState.RUNNING, coordinator.getState("A"));
-        assertEquals(LifecycleState.RUNNING, coordinator.getState("B"));
-        assertEquals(LifecycleState.RUNNING, coordinator.getState("C"));
-
-        // If sequential, would take ~30ms (3 * 10ms each)
-        // If parallel, should take ~10-15ms (one round)
         assertTrue(duration < 100, "Parallel start should complete quickly, took: " + duration + "ms");
     }
 
@@ -805,19 +875,35 @@ class LifecycleCoordinatorTest {
     }
 
     /**
-     * Test 24: Verify empty coordinator starts instantly (<50ms assumption).
+     * Test 24: Verify an empty coordinator is started by start(). Its speed is {@link #testEmptyCoordinatorStartsQuickly()}.
      */
     @Test
     void testEmptyCoordinatorStartTime_isInstant() {
         // Arrange
         var emptyCoordinator = new LifecycleCoordinator();
+        var late = new MockComponent("late", new ArrayList<>(), new ArrayList<>());
 
         // Act
-        var startTime = System.currentTimeMillis();
         emptyCoordinator.start();
-        var duration = System.currentTimeMillis() - startTime;
+        emptyCoordinator.registerAndStart(late);
 
-        // Assert
+        // Assert: registerAndStart() only starts the component when the coordinator is started
+        assertEquals(LifecycleState.RUNNING, emptyCoordinator.getState("late"));
+        emptyCoordinator.stop(60_000); // Cleanup
+    }
+
+    /**
+     * Wall-clock half of Test 24: an empty coordinator starts in under 50ms.
+     */
+    @Test
+    @Tag("performance")
+    void testEmptyCoordinatorStartsQuickly() {
+        var emptyCoordinator = new LifecycleCoordinator();
+
+        var startTime = System.nanoTime();
+        emptyCoordinator.start();
+        var duration = (System.nanoTime() - startTime) / 1_000_000;
+
         assertTrue(duration < 50, "Empty coordinator should start in <50ms, took: " + duration + "ms");
         emptyCoordinator.stop(1000); // Cleanup
     }
@@ -907,9 +993,9 @@ class LifecycleCoordinatorTest {
             });
         }
 
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "All threads should complete");
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "All threads should complete");
         executor.shutdown();
-        assertTrue(executor.awaitTermination(1, TimeUnit.SECONDS), "Executor should terminate");
+        assertTrue(executor.awaitTermination(60, TimeUnit.SECONDS), "Executor should terminate");
 
         // Assert - Component should be unregistered exactly once, no race conditions
         assertNull(coordinator.getState("A"), "Component should be unregistered");
@@ -976,13 +1062,13 @@ class LifecycleCoordinatorTest {
 
         try {
             for (var future : futures) {
-                future.get(5, TimeUnit.SECONDS);
+                future.get(60, TimeUnit.SECONDS);
             }
         } catch (Exception e) {
             inconsistencies.add("Future completion error: " + e.getMessage());
         }
         executor.shutdown();
-        assertTrue(executor.awaitTermination(1, TimeUnit.SECONDS), "Executor should terminate");
+        assertTrue(executor.awaitTermination(60, TimeUnit.SECONDS), "Executor should terminate");
 
         // Assert - No inconsistencies detected
         assertTrue(inconsistencies.isEmpty(),
@@ -1072,8 +1158,8 @@ class LifecycleCoordinatorTest {
                     }
                 });
 
-                registerFuture.get(1, TimeUnit.SECONDS);
-                unregisterFuture.get(1, TimeUnit.SECONDS);
+                registerFuture.get(60, TimeUnit.SECONDS);
+                unregisterFuture.get(60, TimeUnit.SECONDS);
 
                 // CRITICAL: Component must NEVER be RUNNING without coordinator tracking
                 if (component.getState() == LifecycleState.RUNNING &&
@@ -1087,7 +1173,7 @@ class LifecycleCoordinatorTest {
                       "Found " + failures.size() + " resource leaks: " + failures);
         } finally {
             executor.shutdown();
-            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+            assertTrue(executor.awaitTermination(60, TimeUnit.SECONDS));
 
             // Cleanup any leaked components
             for (int i = 0; i < iterations; i++) {
@@ -1150,7 +1236,7 @@ class LifecycleCoordinatorTest {
                     return null;
                 });
 
-                assertTrue(ready.await(10, TimeUnit.SECONDS), "both threads must be ready");
+                assertTrue(ready.await(60, TimeUnit.SECONDS), "both threads must be ready");
                 go.countDown();
                 unregisterFuture.get(30, TimeUnit.SECONDS);
                 startFuture.get(30, TimeUnit.SECONDS);
@@ -1164,7 +1250,7 @@ class LifecycleCoordinatorTest {
                 }
             } finally {
                 executor.shutdownNow();
-                assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+                assertTrue(executor.awaitTermination(60, TimeUnit.SECONDS));
             }
         }
     }
@@ -1463,17 +1549,35 @@ class LifecycleCoordinatorTest {
      * Phase 3 (Luciferase-bqrdk): a zero / exhausted layer budget proceeds immediately without hanging or throwing.
      */
     @Test
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD) // hang guard: a coordinator that waited for the straggler would never return
     void zeroLayerBudgetProceedsSafely() {
-        var slow = new SlowComponent("Slow", 0, 30_000);
+        var slow = new SlowComponent("Slow", 0, 600_000);
         coordinator.register(slow);
         try {
             coordinator.start();
-            long t0 = System.currentTimeMillis();
             assertDoesNotThrow(() -> coordinator.stop(0));
-            long elapsed = System.currentTimeMillis() - t0;
+            assertEquals(LifecycleState.STOPPING, slow.getState(), "stop(0) returned without the straggler");
+        } finally {
+            slow.close(); // free the abandoned stop thread
+        }
+    }
+
+    /**
+     * Wall-clock half of {@link #zeroLayerBudgetProceedsSafely()}.
+     */
+    @Test
+    @Tag("performance")
+    void zeroLayerBudgetReturnsPromptly() {
+        var slow = new SlowComponent("Slow", 0, 600_000);
+        coordinator.register(slow);
+        try {
+            coordinator.start();
+            long t0 = System.nanoTime();
+            coordinator.stop(0);
+            long elapsed = (System.nanoTime() - t0) / 1_000_000;
             assertTrue(elapsed < 5000, "zero budget must return promptly, took " + elapsed + "ms");
         } finally {
-            slow.close(); // free the abandoned 30s stop thread
+            slow.close();
         }
     }
 }

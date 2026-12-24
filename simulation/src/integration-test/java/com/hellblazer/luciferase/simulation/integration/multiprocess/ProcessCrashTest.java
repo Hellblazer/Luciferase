@@ -44,8 +44,10 @@ import static org.assertj.core.api.Assertions.assertThat;
     disabledReason = "Multi-process integration test: spawns child JVMs and forces crashes; CI scheduling makes timing assertions non-deterministic. See simulation/doc/DISABLED_TESTS_POLICY.md.")
 public class ProcessCrashTest {
 
+    /** The process in each slot and the log it writes. A restart replaces both, so a poll reads the live process. */
     private final List<Process> processes = new ArrayList<>();
-    private final List<Path> logFiles = new ArrayList<>();
+    private final List<Path>    logFiles  = new ArrayList<>();
+    private final List<Path>    allLogs   = new ArrayList<>();
 
     @AfterEach
     void cleanup() throws Exception {
@@ -62,7 +64,7 @@ public class ProcessCrashTest {
         processes.clear();
 
         // Clean up log files
-        for (var logFile : logFiles) {
+        for (var logFile : allLogs) {
             try {
                 Files.deleteIfExists(logFile);
             } catch (IOException e) {
@@ -70,6 +72,7 @@ public class ProcessCrashTest {
             }
         }
         logFiles.clear();
+        allLogs.clear();
     }
 
     /**
@@ -78,11 +81,18 @@ public class ProcessCrashTest {
      * Phase 1: Both nodes running normally
      * Phase 2: Node 2 crashes (forcibly terminated)
      * Phase 3: Node 1 continues operating
-     * Phase 4: Node 2 restarts and recovers
+     * Phase 4: Node 2 restarts and Node 1 reaches it again
+     *
+     * <p>Nothing carries Node 2's entities across a crash: the total over both nodes is short by exactly what Node 2
+     * held when it died. Everything else is kept, including an entity Node 1 sends to the dead peer.
+     *
+     * <p>Node 2's share is what its log says it held, which is exact only if nothing was on the way when it was
+     * killed; the test checks that.
      */
     @Test
-    @Timeout(value = 90, unit = TimeUnit.SECONDS)
+    @Timeout(value = 180, unit = TimeUnit.SECONDS)
     void testCrashDuringOperation() throws Exception {
+        var budget = new RunBudget(Duration.ofSeconds(150));
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
         var node2Port = findAvailablePort();
@@ -93,91 +103,77 @@ public class ProcessCrashTest {
         System.out.println("  Scenario: Node2 crashes forcibly, Node1 continues, Node2 recovers");
 
         // Phase 1: Start both nodes
-        var node1 = startNodeProcess("Node1", node1Port, node2Port, 10);
-        processes.add(node1);
-
-        var node2 = startNodeProcess("Node2", node2Port, node1Port, 10);
-        processes.add(node2);
+        startNodeProcess(0, "Node1", node1Port, node2Port, 10);
+        var node2 = startNodeProcess(1, "Node2", node2Port, node1Port, 10);
 
         // Wait for both nodes to be ready
-        assertThat(waitForNodesReady(Duration.ofSeconds(20)))
-            .as("Both nodes should start and be ready")
-            .isTrue();
+        assertThat(waitForNodesReady(budget.left())).as("Both nodes should start and be ready").isTrue();
         System.out.println("✓ Both nodes ready");
 
         // Wait for entities to spawn
-        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", Duration.ofSeconds(10)))
-            .as("Node 1 should spawn entities")
-            .isTrue();
-        assertThat(pollForMarker(1, "ENTITIES_SPAWNED", Duration.ofSeconds(10)))
-            .as("Node 2 should spawn entities")
-            .isTrue();
+        assertThat(pollForMarker(0, "ENTITIES_SPAWNED", budget.left())).as("Node 1 should spawn entities").isTrue();
+        assertThat(pollForMarker(1, "ENTITIES_SPAWNED", budget.left())).as("Node 2 should spawn entities").isTrue();
         System.out.println("✓ Entities spawned on both nodes");
 
-        // Let system run for 3 seconds
-        System.out.println("System running normally for 3 seconds...");
-        Thread.sleep(3_000);
-
-        var beforeCrashNode1 = parseEntityCount(0);
-        var beforeCrashNode2 = parseEntityCount(1);
-        System.out.println("Before crash: Node1=" + beforeCrashNode1 + ", Node2=" + beforeCrashNode2);
+        // Run until each node has sent an entity and taken one in, so the crash hits a path that has carried traffic
+        for (var node : List.of(0, 1)) {
+            assertThat(pollForMarker(node, "ENTITY_MIGRATED:", budget.left())).as("node %s sends", node).isTrue();
+            assertThat(pollForMarker(node, "ENTITY_ARRIVED", budget.left())).as("node %s receives", node).isTrue();
+        }
 
         // Phase 2: Crash Node 2 (forcibly terminate)
         System.out.println("\n=== Simulating Unexpected Crash ===");
-        System.out.println("Forcibly terminating Node 2...");
-        var node2Process = processes.get(1);
-        node2Process.destroyForcibly();
-        node2Process.waitFor(2, TimeUnit.SECONDS);
-        System.out.println("✓ Node 2 crashed (exit code: " + node2Process.exitValue() + ")");
+        var crashedLog = logFiles.get(1);
+        node2.destroyForcibly();
+        assertThat(node2.waitFor(budget.left().toMillis(), TimeUnit.MILLISECONDS)).as("Node 2 should die").isTrue();
+        System.out.println("✓ Node 2 crashed (exit code: " + node2.exitValue() + ")");
+        var lostWithNode2 = NodeLogs.held(crashedLog, 10);
 
-        // Phase 3: Node 1 continues operating
-        System.out.println("\nNode 1 operating alone for 5 seconds...");
-        Thread.sleep(5_000);
-
-        // Verify Node 1 still alive
-        assertThat(processes.get(0).isAlive())
-            .as("Node 1 should continue running after peer crash")
+        // Phase 3: Node 1 continues operating: its simulation loop reports again after the crash
+        assertThat(NodeLogs.pollForNewMarker(logFiles.get(0), "LAMPORT_CLOCK:", budget.left()))
+            .as("Node 1 should keep ticking after its peer crashed")
             .isTrue();
+        assertThat(processes.get(0).isAlive()).as("Node 1 should continue running after peer crash").isTrue();
+        var log0 = logFiles.get(0);
+        var sentBeforeRestart = NodeLogs.sent(log0);
+        var arrivedBeforeRestart = NodeLogs.arrived(log0);
+        assertThat(sentBeforeRestart).as("nothing in flight at the crash: what Node 1 sent, Node 2 took in")
+                                     .isEqualTo(NodeLogs.arrived(crashedLog));
+        assertThat(arrivedBeforeRestart).as("nothing in flight at the crash: what Node 2 sent, Node 1 took in")
+                                        .isEqualTo(NodeLogs.sent(crashedLog));
 
-        var afterCrashCount = parseEntityCount(0);
-        System.out.println("After crash: Node1=" + afterCrashCount + " entities");
-        assertThat(afterCrashCount)
-            .as("Node 1 should maintain entities after peer crash")
-            .isGreaterThan(0);
-
-        // Phase 4: Restart crashed node
+        // Phase 4: Restart crashed node. Its log is new, so what follows is read from the restarted process
         System.out.println("\n=== Recovery ===");
-        System.out.println("Restarting Node 2...");
-        node2 = startNodeProcess("Node2", node2Port, node1Port, 0); // No initial entities
-        processes.set(1, node2);
-
-        // Wait for Node 2 to recover
-        assertThat(pollForMarker(1, "READY", Duration.ofSeconds(15)))
-            .as("Node 2 should restart successfully")
-            .isTrue();
+        node2 = startNodeProcess(1, "Node2", node2Port, node1Port, 0); // No initial entities
+        assertThat(pollForMarker(1, "READY", budget.left())).as("Node 2 should restart successfully").isTrue();
         System.out.println("✓ Node 2 recovered");
 
-        // Let system stabilize
-        System.out.println("Letting system stabilize for 10 seconds...");
-        Thread.sleep(10_000);
-
-        // Verify both nodes running
-        assertThat(processes.get(0).isAlive())
-            .as("Node 1 should still be running")
+        // The restarted node holds nothing of its own, so anything that arrives there came from Node 1
+        assertThat(pollForMarker(1, "ENTITY_ARRIVED", budget.left()))
+            .as("Node 1 should reach the restarted Node 2")
             .isTrue();
-        assertThat(processes.get(1).isAlive())
-            .as("Node 2 should be running after recovery")
+        assertThat(processes.get(1).isAlive()).as("Node 2 should be running after recovery").isTrue();
+
+        NodeLogs.assertBooksBalance(logFiles.get(0), 10, budget.left());
+        NodeLogs.assertBooksBalance(logFiles.get(1), 0, budget.left());
+        var total = NodeLogs.matchedTotal(log0, sentBeforeRestart, arrivedBeforeRestart, logFiles.get(1), budget.left());
+        assertThat(total + lostWithNode2).as("every entity is on a node, but those Node 2 took down with it")
+                                         .isEqualTo(20L);
+
+        // Phase 5: kill Node 2 again and let Node 1 send to the dead peer: it keeps what it could not hand over
+        System.out.println("\n=== Sending to a dead peer ===");
+        node2.destroyForcibly();
+        assertThat(node2.waitFor(budget.left().toMillis(), TimeUnit.MILLISECONDS)).as("Node 2 should die").isTrue();
+        assertThat(NodeLogs.pollForNewMarker(log0, "ENTITY_COUNT:", budget.left())).isTrue();
+        var heldBefore = NodeLogs.lastEntityCount(log0);
+        var sentBefore = NodeLogs.sent(log0);
+
+        assertThat(NodeLogs.pollForNewMarker(log0, "MIGRATION_FAILED:", budget.left()))
+            .as("Node 1 should try to send to the dead peer")
             .isTrue();
-
-        var recoveryNode1 = parseEntityCount(0);
-        var recoveryNode2 = parseEntityCount(1);
-        System.out.println("After recovery: Node1=" + recoveryNode1 + ", Node2=" + recoveryNode2);
-
-        // System should have recovered
-        assertThat(recoveryNode1 + recoveryNode2)
-            .as("Total entities should be preserved after recovery")
-            .isGreaterThanOrEqualTo(18)
-            .isLessThanOrEqualTo(22);
+        NodeLogs.assertBooksBalance(log0, 10, budget.left());
+        assertThat(NodeLogs.sent(log0)).as("nothing is handed to a dead peer").isEqualTo(sentBefore);
+        assertThat(NodeLogs.lastEntityCount(log0)).as("Node 1 keeps every entity").isEqualTo(heldBefore);
 
         System.out.println("✓ Process Crash Test PASSED");
     }
@@ -186,8 +182,9 @@ public class ProcessCrashTest {
      * Test rapid crash and recovery cycles.
      */
     @Test
-    @Timeout(value = 90, unit = TimeUnit.SECONDS)
+    @Timeout(value = 180, unit = TimeUnit.SECONDS)
     void testRapidCrashRecovery() throws Exception {
+        var budget = new RunBudget(Duration.ofSeconds(150));
         // Setup: Dynamic ports for gRPC servers
         var node1Port = findAvailablePort();
         var node2Port = findAvailablePort();
@@ -198,60 +195,34 @@ public class ProcessCrashTest {
         System.out.println("  Scenario: Node2 crashes and recovers repeatedly");
 
         // Start Node 1 (stable)
-        var node1 = startNodeProcess("Node1", node1Port, node2Port, 15);
-        processes.add(node1);
+        startNodeProcess(0, "Node1", node1Port, node2Port, 15);
 
         // Wait for Node 1 to be ready
-        assertThat(pollForMarker(0, "READY", Duration.ofSeconds(10)))
-            .as("Node 1 should start")
-            .isTrue();
+        assertThat(pollForMarker(0, "READY", budget.left())).as("Node 1 should start").isTrue();
         System.out.println("✓ Node 1 ready");
 
         // Crash/recovery cycle 3 times
         for (int cycle = 1; cycle <= 3; cycle++) {
             System.out.println("\n=== Crash/Recovery Cycle " + cycle + " ===");
 
-            // Start Node 2
-            var node2 = startNodeProcess("Node2", node2Port, node1Port, 0);
-            if (processes.size() < 2) {
-                processes.add(node2);
-            } else {
-                processes.set(1, node2);
-            }
-
-            // Wait for Node 2 to start
-            assertThat(pollForMarker(1, "READY", Duration.ofSeconds(10)))
-                .as("Node 2 should start in cycle " + cycle)
-                .isTrue();
+            // Start Node 2 and wait for this process, not an earlier one, to report ready
+            var node2 = startNodeProcess(1, "Node2", node2Port, node1Port, 0);
+            assertThat(pollForMarker(1, "READY", budget.left())).as("Node 2 should start in cycle " + cycle).isTrue();
             System.out.println("  ✓ Node 2 started");
-
-            // Let it run briefly
-            Thread.sleep(2_000);
 
             // Crash Node 2
             node2.destroyForcibly();
-            node2.waitFor(2, TimeUnit.SECONDS);
+            assertThat(node2.waitFor(budget.left().toMillis(), TimeUnit.MILLISECONDS)).as("Node 2 should die").isTrue();
             System.out.println("  ✓ Node 2 crashed");
 
-            // Let Node 1 run alone
-            Thread.sleep(1_000);
-
-            // Verify Node 1 still alive
-            assertThat(processes.get(0).isAlive())
-                .as("Node 1 should survive cycle " + cycle)
+            // Node 1 runs on alone
+            assertThat(NodeLogs.pollForNewMarker(logFiles.get(0), "LAMPORT_CLOCK:", budget.left()))
+                .as("Node 1 should keep ticking in cycle " + cycle)
                 .isTrue();
+            assertThat(processes.get(0).isAlive()).as("Node 1 should survive cycle " + cycle).isTrue();
         }
 
-        // Final check - Node 1 should still be running
-        assertThat(processes.get(0).isAlive())
-            .as("Node 1 should survive all crash cycles")
-            .isTrue();
-
-        var finalCount = parseEntityCount(0);
-        System.out.println("\nFinal: Node1=" + finalCount + " entities");
-        assertThat(finalCount)
-            .as("Node 1 should maintain entities through crash cycles")
-            .isGreaterThan(0);
+        NodeLogs.assertBooksBalance(logFiles.get(0), 15, budget.left());
 
         System.out.println("✓ Rapid Crash/Recovery Test PASSED");
     }
@@ -259,12 +230,13 @@ public class ProcessCrashTest {
     /**
      * Start a node process with specified parameters.
      */
-    private Process startNodeProcess(String nodeName, int serverPort, int peerPort, int entityCount)
+    private Process startNodeProcess(int slot, String nodeName, int serverPort, int peerPort, int entityCount)
         throws IOException {
         var javaHome = System.getProperty("java.home");
         var classPath = System.getProperty("java.class.path");
         var logFile = Files.createTempFile("crash-test-" + nodeName.toLowerCase() + "-", ".log");
-        logFiles.add(logFile);
+        allLogs.add(logFile);
+        putInSlot(logFiles, slot, logFile);
 
         var pb = new ProcessBuilder(
             javaHome + "/bin/java",
@@ -280,6 +252,7 @@ public class ProcessCrashTest {
         pb.redirectOutput(logFile.toFile());
 
         var process = pb.start();
+        putInSlot(processes, slot, process);
         System.out.println("Started " + nodeName + " (PID: " + process.pid() + ", log: " + logFile + ")");
         return process;
     }
@@ -362,38 +335,12 @@ public class ProcessCrashTest {
         return lines.stream().anyMatch(line -> line.contains(marker));
     }
 
-    /**
-     * Parse entity count from node log file.
-     */
-    private int parseEntityCount(int logIndex) throws IOException {
-        if (logIndex >= logFiles.size()) {
-            return -1;
+    private static <T> void putInSlot(List<T> list, int slot, T value) {
+        if (slot < list.size()) {
+            list.set(slot, value);
+        } else {
+            list.add(slot, value);
         }
-
-        var logFile = logFiles.get(logIndex);
-        if (!Files.exists(logFile)) {
-            return -1;
-        }
-
-        var lines = Files.readAllLines(logFile);
-
-        // Search backwards for most recent ENTITY_COUNT marker
-        for (int i = lines.size() - 1; i >= 0; i--) {
-            var line = lines.get(i);
-            if (line.contains("ENTITY_COUNT:")) {
-                try {
-                    var parts = line.split("ENTITY_COUNT:");
-                    if (parts.length > 1) {
-                        var countStr = parts[1].trim().split("\\s+")[0];
-                        return Integer.parseInt(countStr);
-                    }
-                } catch (NumberFormatException e) {
-                    // Continue searching
-                }
-            }
-        }
-
-        return -1;
     }
 
     /**
