@@ -40,8 +40,29 @@ import javax.vecmath.Vector3f;
  */
 public final class MollerTrumboreIntersection {
 
-    /** Small epsilon for floating-point comparisons */
+    /** The least distance along the ray of a triangle hit: a hit at or before the origin is none. */
     private static final float EPSILON = 1e-7f;
+
+    /**
+     * The determinant test of a triangle hit: a triangle is rejected when {@code |a|}, the determinant, is at most this
+     * times the largest component of each of its two edges from v0 and of the ray's direction, {@code 2^-19}. It asks
+     * about the angle between the ray and the face, so it is the same test for a triangle of any size and a direction of
+     * any length; the absolute {@code |a| < 1e-7} it replaces rejected every face of a leaf from depth 12 on, where the
+     * determinant of a head-on ray is {@code 2^-24}.
+     * <p>
+     * The figure is the float error of the determinant. It is a triple product of two cross-product terms, three products
+     * and two sums, at most five roundings on a path, so its error is at most {@code 5u} ({@code u = 2^-24}) of the sum of
+     * the magnitudes of the six triple products, which is at most {@code 6 m1 m2 md} with the three largest components:
+     * {@code 30u}. {@code 2^-19} is {@code 32u}, so a determinant that is zero in exact arithmetic is rejected however it
+     * rounds. A ray it rejects is within {@code 2^-19} radians of the face, for every face of a tree (their two edges
+     * span at least the product of their largest components).
+     * <p>
+     * No square and no square root: the product is of three magnitudes, {@code 2^-61} for a leaf of depth 21, far above
+     * the least normal float ({@code 2^-126}), where a test on {@code a * a} against the squared edge lengths would be at
+     * {@code 2^-124}. Only multiplications and comparisons are used, which the CPU reader, the OpenCL kernel and the GLSL
+     * shader round alike; the same constant, with the same value and order of factors, is in the other two.
+     */
+    static final float DETERMINANT_TOLERANCE = 0x1p-19f;
 
     /**
      * Slack on the barycentric bounds of a triangle hit. A ray that lies in a plane two root tetrahedra share crosses
@@ -127,6 +148,7 @@ public final class MollerTrumboreIntersection {
     private final Vector3f h = new Vector3f();
     private final Vector3f s = new Vector3f();
     private final Vector3f q = new Vector3f();
+    private final float[]  slabT = new float[2];
 
     private MollerTrumboreIntersection() {
         // Utility class - use static methods or create instance for thread-local use
@@ -165,8 +187,10 @@ public final class MollerTrumboreIntersection {
         // a = edge1 · h (determinant)
         float a = edge1.dot(h);
 
-        // If determinant is near zero, ray is parallel to triangle
-        if (a > -EPSILON && a < EPSILON) {
+        // If determinant is near zero, ray is parallel to triangle (DETERMINANT_TOLERANCE; "at most", so that a
+        // degenerate triangle or a ray with no direction, where both sides are 0, is rejected)
+        float leastA = DETERMINANT_TOLERANCE * maxAbs(edge1) * maxAbs(edge2) * maxAbs(rayDir);
+        if (Math.abs(a) <= leastA) {
             return false;
         }
 
@@ -205,6 +229,10 @@ public final class MollerTrumboreIntersection {
         }
 
         return false;
+    }
+
+    private static float maxAbs(Vector3f v) {
+        return Math.max(Math.abs(v.x), Math.max(Math.abs(v.y), Math.abs(v.z)));
     }
 
     /**
@@ -330,11 +358,12 @@ public final class MollerTrumboreIntersection {
             return true;
         }
 
-        // Origin inside the tetrahedron: the ray leaves it through one face, so there is one forward hit. One
-        // forward hit is also what a ray gives that grazes a face of a tetrahedron it does not start in (for
-        // example a ray lying in the plane two root tetrahedra share); that is a miss, so the origin must be
-        // inside. The OpenCL kernel and the GLSL shader apply the same rule (Luciferase-r8jrw).
-        if (hitCount == 1 && exitFace >= 0 && maxT > 0 && containsPoint(rayOrigin, v0, v1, v2, v3)) {
+        // Origin inside the tetrahedron: the ray leaves it at one distance, so there is one forward hit, or two or three
+        // at that distance when it leaves through an edge or a vertex. The same is what a ray gives that grazes a
+        // tetrahedron it does not start in (for example a ray lying in the plane two root tetrahedra share); that is a
+        // miss, so the origin must be inside. The OpenCL kernel and the GLSL shader apply the same rule
+        // (Luciferase-r8jrw).
+        if (hitCount >= 1 && exitFace >= 0 && maxT > 0 && containsPoint(rayOrigin, v0, v1, v2, v3)) {
             result.hit = true;
             result.tEntry = 0;
             result.tExit = maxT;
@@ -422,39 +451,28 @@ public final class MollerTrumboreIntersection {
      * This is used for root intersection in ESVT traversal because the
      * Tetree uses cubic octant subdivision, covering the full [0,1]³ cube.
      *
+     * <p>A zero component is taken as it is: the ray is parallel to that axis' two faces, so it is between them for its
+     * whole length or never, by its origin (the faces included). The direction is not nudged, so a ray given in a grid
+     * plane stays in it.
+     *
      * @param rayOrigin Ray origin point
-     * @param rayDir Ray direction (should be normalized, non-zero)
+     * @param rayDir Ray direction (should be normalized)
      * @param result Result object to fill
      * @return true if ray intersects the unit cube
      */
     public boolean intersectUnitCube(Point3f rayOrigin, Vector3f rayDir, AABBResult result) {
         result.reset();
 
-        // Add epsilon to avoid division by zero
-        float dirX = (Math.abs(rayDir.x) < EPSILON) ? (rayDir.x >= 0 ? EPSILON : -EPSILON) : rayDir.x;
-        float dirY = (Math.abs(rayDir.y) < EPSILON) ? (rayDir.y >= 0 ? EPSILON : -EPSILON) : rayDir.y;
-        float dirZ = (Math.abs(rayDir.z) < EPSILON) ? (rayDir.z >= 0 ? EPSILON : -EPSILON) : rayDir.z;
-
-        // Compute inverse direction
-        float invDirX = 1.0f / dirX;
-        float invDirY = 1.0f / dirY;
-        float invDirZ = 1.0f / dirZ;
-
         // Compute t values for each slab (unit cube bounds: min=0, max=1)
-        float tx1 = (0.0f - rayOrigin.x) * invDirX;
-        float tx2 = (1.0f - rayOrigin.x) * invDirX;
-        float ty1 = (0.0f - rayOrigin.y) * invDirY;
-        float ty2 = (1.0f - rayOrigin.y) * invDirY;
-        float tz1 = (0.0f - rayOrigin.z) * invDirZ;
-        float tz2 = (1.0f - rayOrigin.z) * invDirZ;
-
-        // Find entry/exit for each axis
-        float txMin = Math.min(tx1, tx2);
-        float txMax = Math.max(tx1, tx2);
-        float tyMin = Math.min(ty1, ty2);
-        float tyMax = Math.max(ty1, ty2);
-        float tzMin = Math.min(tz1, tz2);
-        float tzMax = Math.max(tz1, tz2);
+        slab(rayOrigin.x, rayDir.x, slabT);
+        float txMin = slabT[0];
+        float txMax = slabT[1];
+        slab(rayOrigin.y, rayDir.y, slabT);
+        float tyMin = slabT[0];
+        float tyMax = slabT[1];
+        slab(rayOrigin.z, rayDir.z, slabT);
+        float tzMin = slabT[0];
+        float tzMax = slabT[1];
 
         // Find overall entry/exit and track entry face
         float tEntry = txMin;
@@ -488,6 +506,25 @@ public final class MollerTrumboreIntersection {
         }
 
         return false;
+    }
+
+    /**
+     * The distances at which the ray enters and leaves the space between the planes 0 and 1 of one axis. A component
+     * under the least normal float is a parallel ray (its reciprocal would overflow): everywhere between them, or
+     * nowhere. The kernel and the shader have the same function.
+     */
+    private static void slab(float origin, float dir, float[] out) {
+        if (dir < Float.MIN_NORMAL && dir > -Float.MIN_NORMAL) {
+            boolean between = origin >= 0.0f && origin <= 1.0f;
+            out[0] = between ? Float.NEGATIVE_INFINITY : Float.POSITIVE_INFINITY;
+            out[1] = between ? Float.POSITIVE_INFINITY : Float.NEGATIVE_INFINITY;
+            return;
+        }
+        float inverse = 1.0f / dir;
+        float t1 = (0.0f - origin) * inverse;
+        float t2 = (1.0f - origin) * inverse;
+        out[0] = Math.min(t1, t2);
+        out[1] = Math.max(t1, t2);
     }
 
     /**

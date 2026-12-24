@@ -68,8 +68,8 @@ names a result by it. A field out of its range fails that action.
 | | `minHits` | | one ray in 100, rounded up | 1 to the number of rays |
 | `assert` | `check`, `of` | yes | | see the checks below; `of` is the `id` of an earlier action |
 
-A scene's `depth` is accepted up to 21. Two things limit what a deep one is good for: see "Errors parity cannot see",
-and the builder's budget of 3000000 leaves, past which the `scene` action fails.
+A scene's `depth` is accepted up to 21. Two things limit what a deep one is good for: the rays lost at depth 20 and 21
+(see "Errors parity cannot see"), and the builder's budget of 3000000 leaves, past which the `scene` action fails.
 
 A `direction` whose squared length is within 1e-6 of 1 is taken bit for bit, any other is normalised; so a mismatch's `input`
 pasted into `pairs` replays the same ray.
@@ -84,16 +84,22 @@ CPU reader (it then compared too little to say anything; `minHits` cannot be 0).
 
 ### Errors parity cannot see
 
-Parity says the two readers agree. It cannot see an error they share, and two are known (measured on an Apple M4 Max):
+Parity says the two readers agree. It cannot see an error they share. Three are known (the figures are the CPU reader's
+against brute force over the leaf tetrahedra, or against the ray's target):
 
-- **Small leaves are not hit.** The triangle test rejects a determinant under 1e-7, an absolute threshold (the same in
-  the CPU reader, the OpenCL kernel and the GLSL shader). Rays aimed at leaf centroids, CPU reader and device alike:
-  2000 of 2000 hit at depth 10, 1986 of 2000 at depth 11, 0 of 2000 at depths 12 and 13. Depth is the scene's `depth`;
-  a hit's `level` is one more. At depth 12 and up a parity action fails on `minHits`, since nothing hits; at depth 11 it
-  can pass while both readers miss the same leaves. `raycast`, `render` and `hit` are wrong in the same way.
-- **A zero direction component is replaced by 2^-21**, so a ray given in an axis plane leaves it. Plain spheres, depth 5,
-  grazing rays: 1832 of 30000 differ from exact arithmetic over the leaf tetrahedra on the ray as given (541 missed,
-  1084 farther).
+- **The two deepest levels lose some rays.** The distance along a ray is a float, which 2 units from the origin steps by
+  2.4e-7, half the edge of a depth-21 leaf, and a cell whose entry and exit round to one distance is not hit. Rays at leaf
+  centroids, mostly from 2 away: all hit to depth 19; 13 of 5000 miss at depth 20 and 174 of 5000 at depth 21. Depth is
+  the scene's `depth`; a hit's `level` is one more.
+- **A face within 1e-7 ahead of the origin is not counted.** A triangle hit at `t <= 1e-7` (in units of the direction's
+  length) is dropped, so a ray that starts that close before a cell's entry face can pass the cell by. Rays at leaf
+  centroids from 16 leaf edges away: 1 of 5000 missed at depth 16, 37 of 5000 at depth 21, none of 5000 at depths 5, 8
+  and 10.
+- **A hit can be slightly outside its leaf.** The triangle test takes a point up to about 4e-7 past an edge (0.84 of a
+  depth-21 leaf edge), and more on a face met at a slant from a distance: of 18000 rays aimed at leaf vertices on trees
+  of depth 5 and 8, 17 report a point over 1e-6 and under 4e-5 outside every leaf.
+
+A ray that only grazes a leaf, at a vertex, along an edge or in a face, may or may not report it.
 
 | `check` | `of` a | Fields | Passes when |
 | --- | --- | --- | --- |

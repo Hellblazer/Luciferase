@@ -4,7 +4,9 @@ package com.hellblazer.luciferase.esvt.inspect;
 import com.hellblazer.luciferase.esvt.builder.ESVTBuilder;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.gpu.ESVTOpenCLRenderer;
+import com.hellblazer.luciferase.esvt.traversal.AxisRays;
 import com.hellblazer.luciferase.esvt.traversal.ESVTTraversalSink;
+import com.hellblazer.luciferase.esvt.traversal.ScatteredLeafTree;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -124,6 +126,48 @@ class InspectionParityDeviceTest {
             }
         }
         return rays;
+    }
+
+    /**
+     * Leaves at every depth of the format, where the kernel's triangle test must keep what the CPU reader's keeps. Depth
+     * 20 and 21 lose a few rays to the float distance in both (ESVTDeepLeafTest), so there only the agreement is asked.
+     */
+    @Test
+    void theKernelHitsLeavesAtEveryDepth() {
+        var failures = new ArrayList<String>();
+        for (int depth = 5; depth <= 21; depth++) {
+            var tree = ScatteredLeafTree.of(depth, 200, 100 + depth);
+            var result = compare("leaf centroids depth " + depth, tree.data(), tree.centroidRays(depth), 1, failures);
+            if (depth <= 19 && result.deviceHits() != tree.leaves().size()) {
+                failures.add("depth " + depth + ": " + result.deviceHits() + " of " + tree.leaves().size()
+                             + " centroid rays hit on the device");
+            }
+        }
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    /** Rays with a zero direction component, which neither reader may rewrite. */
+    @Test
+    void theKernelAnswersRaysWithZeroComponentsAsTheCpuReaderDoes() {
+        var failures = new ArrayList<String>();
+        var shallow = scene("spheres", 11, 32, 5, 4, false);
+        var fine = scene("scatter", 5, 256, 8, 3000, false);
+        for (var data : List.of(shallow, fine)) {
+            var name = " depth " + data.maxDepth();
+            compare("axis on the lattice" + name, data, AxisRays.alongAxes(2, 20_000, 1 << Math.min(6, data.maxDepth())),
+                    1000, failures);
+            compare("axis" + name, data, AxisRays.alongAxes(3, 20_000, 0), 1000, failures);
+            compare("sloped in plane" + name, data, AxisRays.inGridPlanes(4, 20_000), 1000, failures);
+        }
+        // negative zeros, which the grazing rays never carry
+        var rays = InspectionRays.grazing(6, 20_000);
+        for (int i = 0; i < rays.length; i++) {
+            if (i % 6 >= 3 && rays[i] == 0f) {
+                rays[i] = -0f;
+            }
+        }
+        compare("grazing with negative zeros", shallow, rays, 1000, failures);
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
     }
 
     @Test

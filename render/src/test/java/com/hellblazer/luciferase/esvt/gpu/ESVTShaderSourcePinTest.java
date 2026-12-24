@@ -530,4 +530,35 @@ class ESVTShaderSourcePinTest {
             assertFalse(builtIn.matcher(written).find(), "a built-in cross or dot in " + helper);
         }
     }
+
+    /**
+     * The three readers reject a triangle by the same relative test on the determinant, with the same tolerance and the
+     * factors in the same order, so that the CPU reader and the kernel round it alike; no absolute threshold on the
+     * determinant is left.
+     */
+    @Test
+    void determinantTest_isTheSameRelativeTestInAllThreeReaders() throws Exception {
+        var field = com.hellblazer.luciferase.esvt.traversal.MollerTrumboreIntersection.class
+                                                                                      .getDeclaredField("DETERMINANT_TOLERANCE");
+        field.setAccessible(true);
+        float cpu = field.getFloat(null);
+        assertEquals(0x1p-19f, cpu, 0f, "the CPU value");
+        var kernel = java.util.regex.Pattern.compile("#define DETERMINANT_TOLERANCE ([0-9.eE+-]+)f").matcher(clSource);
+        assertTrue(kernel.find(), "the kernel defines DETERMINANT_TOLERANCE");
+        assertEquals(cpu, Float.parseFloat(kernel.group(1)), 0f, "the kernel value");
+        var shader = java.util.regex.Pattern.compile("const float DETERMINANT_TOLERANCE = ([0-9.eE+-]+);")
+                                            .matcher(compSource);
+        assertTrue(shader.find(), "the shader declares DETERMINANT_TOLERANCE");
+        assertEquals(cpu, Float.parseFloat(shader.group(1)), 0f, "the shader value");
+
+        var floor = "float leastA = DETERMINANT_TOLERANCE * maxAbs(edge1) * maxAbs(edge2) * maxAbs(rayDir);";
+        for (var source : new String[] { clSource, compSource }) {
+            var squashed = source.replaceAll("\\s+", " ");
+            assertTrue(squashed.contains(floor), floor);
+            assertFalse(squashed.contains("absA < EPSILON"), "an absolute threshold on the determinant");
+            assertFalse(squashed.contains("abs(a) < EPSILON"), "an absolute threshold on the determinant");
+        }
+        assertTrue(clSource.replaceAll("\\s+", " ").contains("if (absA <= leastA)"));
+        assertTrue(compSource.replaceAll("\\s+", " ").contains("if (abs(a) <= leastA)"));
+    }
 }

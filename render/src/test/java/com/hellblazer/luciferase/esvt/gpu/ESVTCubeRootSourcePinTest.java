@@ -168,15 +168,15 @@ class ESVTCubeRootSourcePinTest {
     }
 
     @Test
-    void aSingleForwardHitIsAHitOnlyFromInsideTheTetrahedron() {
+    void aSingleForwardDistanceIsAHitOnlyFromInsideTheTetrahedron() {
         // A ray that grazes one face of a tetrahedron it does not start in (a ray in the plane two root tetrahedra
-        // share) gives one forward hit. Taking that as "the origin is inside" made a hit at t = 0, the camera.
+        // share) gives one forward distance. Taking that as "the origin is inside" made a hit at t = 0, the camera.
         // The kernel and the shader take it as a hit only when the origin is inside, and both count the hits.
         // MollerTrumboreIntersectionTest checks the CPU reader's rule by running it. Whitespace is collapsed so a
         // line break or an indent change does not break the pin.
-        assertTrue(squash(clSource).contains("hitCount == 1 && maxFace >= 0 && tMax > 0.0f && pointInTetrahedron("));
+        assertTrue(squash(clSource).contains("hitCount >= 1 && maxFace >= 0 && tMax > 0.0f && pointInTetrahedron("));
         var shader = squash(compSource);
-        assertTrue(shader.contains("hitCount == 1 && result.exitFace >= 0 && result.tExit > 0.0 && pointInTetrahedron("));
+        assertTrue(shader.contains("hitCount >= 1 && result.exitFace >= 0 && result.tExit > 0.0 && pointInTetrahedron("));
         assertEquals(4, shader.split("hitCount\\+\\+;", -1).length - 1, "one count for each face of the tetrahedron");
     }
 
@@ -228,7 +228,7 @@ class ESVTCubeRootSourcePinTest {
     @Test
     void theReoriginIsTheSameInTheCpuReaderTheKernelAndTheShader() throws Exception {
         // A ray whose entry into the unit cube is over REORIGIN_DISTANCE away starts REORIGIN_MARGIN before it, computed
-        // with one rounding (fma) along the direction as given, and the distance reported adds the shift back. A camera
+        // with one rounding (fma) along the direction, which no reader rewrites, and the distance reported adds the shift back. A camera
         // 100 away otherwise loses the leaves and the slabs of a depth-9 tree to float error.
         for (var name : new String[] { "REORIGIN_DISTANCE", "REORIGIN_MARGIN" }) {
             var field = com.hellblazer.luciferase.esvt.traversal.ESVTTraversal.class.getDeclaredField(name);
@@ -249,16 +249,16 @@ class ESVTCubeRootSourcePinTest {
         assertEquals(0.25f, margin.getFloat(null), 0f);
 
         var cl = squash(clSource);
-        assertTrue(cl.contains("float3 givenDir = rayDir;"), "the kernel keeps the direction as given");
+        assertTrue(cl.contains("float givenLength = length(rayDir);"), "the kernel measures the direction");
         assertTrue(cl.contains("if (rootHit_tEntry * givenLength > REORIGIN_DISTANCE)"));
         assertTrue(cl.contains("tShift = rootHit_tEntry - REORIGIN_MARGIN / givenLength;"));
-        assertTrue(cl.contains("rayOrigin = fma((float3)(tShift), givenDir, rayOrigin);"));
+        assertTrue(cl.contains("rayOrigin = fma((float3)(tShift), rayDir, rayOrigin);"));
         assertTrue(cl.contains("bestT + tShift"), "the kernel adds the shift back to the distance");
         var comp = squash(compSource);
-        assertTrue(comp.contains("vec3 givenDir = ray.direction;"), "the shader keeps the direction as given");
+        assertTrue(comp.contains("float givenLength = length(ray.direction);"), "the shader measures the direction");
         assertTrue(comp.contains("if (rootHit.tEntry * givenLength > REORIGIN_DISTANCE)"));
         assertTrue(comp.contains("tShift = rootHit.tEntry - REORIGIN_MARGIN / givenLength;"));
-        assertTrue(comp.contains("rayOrigin = fma(vec3(tShift), givenDir, rayOrigin);"));
+        assertTrue(comp.contains("rayOrigin = fma(vec3(tShift), ray.direction, rayOrigin);"));
         assertTrue(comp.contains("rayTmin = ray.tmin - tShift;"));
         assertTrue(comp.contains("(childHit.tEntry + tShift) * ray.dir_sz + ray.orig_sz"),
                    "the footprint test uses the distance from the camera");
