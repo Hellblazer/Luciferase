@@ -167,9 +167,10 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     /**
      * Call {@code listener} after every change to an entity, its position, bounds, collision shape or locations, with
      * the id of the entity, or {@code null} when all of them were cleared. It is called on the writing thread and must
-     * not write to this manager. A listener that throws during a write of the index does not stop the write: the
-     * failure reaches the caller once the write is complete, and the listeners after it are told as usual. During a
-     * write made directly through this manager it propagates at once.
+     * not write to this manager. A listener that throws during an insert, update, removal, batch store, bulk-load
+     * finalisation, rebalance or tree build does not stop that write: the failure reaches the caller once the write is
+     * complete, and the listeners after it are told as usual. During {@code clear()}, during the index's
+     * {@code subdivide(Key)}, and during a write made directly through this manager, it propagates at once.
      */
     public void addChangeListener(Consumer<ID> listener) {
         changeListeners.add(Objects.requireNonNull(listener, "listener cannot be null"));

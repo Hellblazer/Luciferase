@@ -113,6 +113,7 @@ A set merges when all of this holds:
 
 - every child the split made is still in the forest (a set that has lost a child to `removeTree` never merges);
 - every child is a leaf, so a child that has split again waits for its own set to merge;
+- no entity ID is held by two of the children, since the parent could hold it only once (reported once);
 - with N the entities the set holds: N is under `minEntitiesPerTree`, N is at most `maxEntitiesPerTree / 2`, and N divided by the parent's volume is under a tenth of `densityThreshold`.
 
 The first and last conditions are the ones a single tree meets to count as underused. The second keeps the parent well under the split threshold when `minEntitiesPerTree` is over it, and the third keeps it well under the splitting density, so a parent is not split again as soon as it is restored. The analysis takes the deepest sets first, so a tree split twice can collapse in one pass.

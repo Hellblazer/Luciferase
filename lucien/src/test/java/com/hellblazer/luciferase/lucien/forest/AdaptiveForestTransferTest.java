@@ -445,7 +445,10 @@ class AdaptiveForestTransferTest {
                              .filter(i -> i.containsEntity(id))
                              .findFirst()
                              .orElseThrow();
-            assertEquals(shape, shapeOf(index, id), "entity " + id);
+            var after = shapeOf(index, id);
+            assertEquals(shape.nodes, after.nodes, "nodes of entity " + id);
+            assertEquals(shape.bounds, after.bounds, "bounds of entity " + id);
+            assertEquals(shape.collisionShape, after.collisionShape, "collision shape of entity " + id);
         });
     }
 

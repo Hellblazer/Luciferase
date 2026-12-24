@@ -88,7 +88,7 @@ tree is being split or merged can be lost, can come back, or can have the update
 thread of the forest's own, and its periodic analysis runs there every ten seconds, so a caller that uses the forest
 from one thread is exposed too while automatic subdivision or merging is on.
 
-`ForestEntityManager.insert` and `updatePosition` never put an entity into a split tree: they go to the leaf below it
+`ForestEntityManager.insert` and `updatePosition` never put an entity into a split tree, except while that tree is being split: they go to the leaf below it
 whose bounds contain the position, or failing that the nearest. When a tree is removed, the manager forgets the entities
 it still had in it.
 
@@ -117,7 +117,8 @@ with one that `equals` it.
 The children of a split merge only as a complete set, back into the tree they were split from, which keeps its ID,
 index, bounds and settings and is a leaf again. The set merges when every child the split made is still there and is a
 leaf, and the entities it holds, N, are under `minEntitiesPerTree`, at most `maxEntitiesPerTree / 2`, and under a tenth
-of `densityThreshold` per unit of the parent's volume. Listeners get one `TreesMerged` event that names the parent as
+of `densityThreshold` per unit of the parent's volume. A set that holds one entity ID in two of its children is not
+merged, reported once. Listeners get one `TreesMerged` event that names the parent as
 `mergedId` and the whole set as `sourceIds`. A merge that fails leaves the children as they were and the parent split.
 
 Trees that are not children of a split can merge two at a time, and this is the only pairwise merge. The new tree takes

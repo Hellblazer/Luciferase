@@ -304,6 +304,25 @@ class AdaptiveForestSiblingMergeTest {
         assertEquals(Set.of(rootId), bridge.getAllAssignments().keySet());
     }
 
+    /** The parent was in the forest all along, so a merge back into it does not move it to another server. */
+    @Test
+    void aMergeLeavesTheParentOnItsServer() {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT);
+        var bridge = new ForestToTumblerBridge();
+        forest.addEventListener(bridge);
+        var rootId = cube(forest, new Octree<>(idGenerator));
+        var server = bridge.getServerAssignment(rootId);
+        assertNotNull(server);
+        fill(forest, rootId, octantPoints(0, 0, 0, EDGE));
+        adapt(forest);
+        empty(forest, 5);
+
+        forest.performDensityAnalysis();
+
+        assertEquals(1, forest.getMergeCount());
+        assertEquals(server, bridge.getServerAssignment(rootId));
+    }
+
     @Test
     void theEntityManagerFollowsAMerge() {
         AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT);
