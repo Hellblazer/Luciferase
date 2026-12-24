@@ -234,6 +234,28 @@ class EntityListenerFailureTest {
                                          () -> index.getEntityManager().updateEntityPosition(SECOND, A)));
     }
 
+    /** An Error is not to be lost among the suppressed of a RuntimeException that came before it. */
+    @Test
+    void anErrorThatFollowsARuntimeExceptionIsTheOneThrown() {
+        var first = new IllegalStateException("first listener");
+        var second = new IllegalStateException("second listener");
+        var error = new AssertionError("third listener");
+        var index = index(Kind.OCTREE, 8);
+        for (Throwable thrown : List.of(first, second, error)) {
+            index.getEntityManager().addChangeListener(id -> {
+                if (thrown instanceof Error e) {
+                    throw e;
+                }
+                throw (RuntimeException) thrown;
+            });
+        }
+
+        assertSame(error, assertThrows(AssertionError.class, () -> index.insert(FIRST, A, LEVEL, "a")));
+
+        assertEquals(List.of(first, second), List.of(error.getSuppressed()));
+        assertEquals(1, index.entityCount());
+    }
+
     /**
      * Run {@code prepare} on two indexes, then {@code write} on both, with a listener that fails for every change to
      * {@code failOn} on one of them.

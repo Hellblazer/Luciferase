@@ -531,11 +531,9 @@ public class DynamicForestManagerTest {
             );
             
             // Add one entity to each
-            var tree = forest.getTree(treeId).getSpatialIndex();
             var id = new LongEntityID(i);
             var pos = new Point3f(i * 100 + 50, 50, 50);
-            tree.insert(id, pos, (byte)10, "Entity " + i);
-            entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos));
+            entityManager.insertInto(treeId, id, "Entity " + i, pos, new EntityBounds(pos, pos));
         }
         
         // Refresh all statistics

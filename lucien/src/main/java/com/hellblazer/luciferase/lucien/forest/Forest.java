@@ -96,6 +96,78 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
 
     /**
+     * Copy an entity into a tree as it is held in {@code source}: content, position, bounds, level and collision shape.
+     * The source keeps it, so that a split or a merge that fails has lost nothing.
+     */
+    void copyEntity(AbstractSpatialIndex<Key, ID, Content> source, ID entityId, Point3f position,
+                            TreeNode<Key, ID, Content> target) {
+        var index = target.getSpatialIndex();
+        var content = source.getEntity(entityId);
+        var bounds = source.getEntityBounds(entityId);
+        // The coarsest level it is stored at, or the root for an entity in no node
+        var stored = source.getEntityLocations(entityId).stream().mapToInt(key -> key.getLevel()).min().orElse(0);
+        var level = (byte) Math.min(stored, index.getMaxDepth());
+
+        if (source.getEntitySpanCount(entityId) > 1) {
+            index.insert(entityId, position, level, content, bounds);
+        } else {
+            // One node in the source, so one node here: bounds given to insert could spread it over several
+            index.insert(entityId, position, level, content);
+            if (bounds != null) {
+                index.getEntityManager().setEntityBounds(entityId, bounds);
+            }
+        }
+        var shape = source.getCollisionShape(entityId);
+        if (shape != null) {
+            index.setCollisionShape(entityId, shape);
+            // Setting a shape gives the entity the shape's box, and the source may have been given other bounds since
+            if (bounds != null) {
+                index.getEntityManager().setEntityBounds(entityId, bounds);
+            }
+        }
+
+        // Forest queries choose trees by their bounds, so these have to reach what the tree holds
+        if (bounds != null) {
+            target.expandGlobalBounds(bounds);
+        } else if (target.getGlobalBounds() == null || distanceSquared(target.getGlobalBounds(), position) > 0) {
+            target.expandGlobalBounds(new EntityBounds(position, position));
+        }
+        entityCopied(target.getTreeId(), entityId, position);
+    }
+
+    /**
+     * Take out of its old tree an entity that has been copied into another. The copy stands whatever happens here: by
+     * now it may be the only one, so a failure is logged and not passed on to undo the split or the merge.
+     */
+    void release(TreeNode<Key, ID, Content> from, ID entityId, String toTreeId) {
+        try {
+            entityMoved(entityId, from.getTreeId(), toTreeId);
+        } catch (Throwable e) {
+            moveLog().error("Entity {} is now in tree {}, but a listener to the move failed", entityId, toTreeId, e);
+        }
+        try {
+            from.getSpatialIndex().removeEntity(entityId);
+        } catch (Throwable e) {
+            moveLog().error("Entity {} is now in tree {}, but removing it from tree {} failed", entityId, toTreeId,
+                      from.getTreeId(), e);
+        }
+        entityReleased(from.getTreeId(), entityId);
+    }
+
+    /** Where {@link #release} reports what it could not do. */
+    Logger moveLog() {
+        return log;
+    }
+
+    /** Told of each entity {@link #copyEntity} has put into a tree. */
+    void entityCopied(String treeId, ID entityId, Point3f position) {
+    }
+
+    /** Told of each entity taken out of a tree that no longer holds it, by {@link #release} or by taking a copy back. */
+    void entityReleased(String treeId, ID entityId) {
+    }
+
+    /**
      * The tree that takes an entity at {@code position} which is meant for {@code treeId}: that tree, unless it has been
      * split. A split tree holds no entities, so below it the child whose bounds contain the position takes it, and
      * failing that the nearest child.
@@ -277,12 +349,22 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
     
     /**
-     * Remove a tree from the forest.
+     * Remove a tree from the forest, with whatever it holds.
+     * <p>
+     * A tree that has been split is not removed while it has children: they would have no parent to merge back into.
+     * The call logs why and returns false. Removing a child is allowed; the set it belonged to is then incomplete, and
+     * an {@link AdaptiveForest} does not merge it back.
      *
      * @param treeId the ID of the tree to remove
-     * @return true if the tree was removed, false if not found
+     * @return true if the tree was removed, false if not found or if it is split
      */
     public boolean removeTree(String treeId) {
+        var current = treeMap.get(treeId);
+        if (current != null && current.isSubdivided()) {
+            log.warn("Tree {} is not removed: it is split, and its {} children belong to it", treeId,
+                     current.getChildTreeIds().size());
+            return false;
+        }
         var treeNode = treeMap.remove(treeId);
         if (treeNode != null) {
             // treeMap.remove is the single atomic retraction; no dual-structure step needed.

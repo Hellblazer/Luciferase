@@ -367,9 +367,10 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     }
 
     /**
-     * Insert an entity into a named tree, whatever the assignment strategy would choose. A split or a merge uses this
-     * to move entities to the tree it has decided on: {@link #insert} would hand them to the strategy, which spreads
-     * them over every tree in the forest, including the ones the operation is about to remove.
+     * Insert an entity into a named tree, whatever the assignment strategy would choose.
+     * <p>
+     * An index finishes an insert whose change listener fails and then throws. This method then throws too, and the
+     * entity is tracked in the tree, as it is held there.
      *
      * @param treeId   the tree to insert into
      * @param entityId the entity ID
@@ -394,18 +395,18 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             
             // Insert into the selected tree
             var spatialIndex = treeNode.getSpatialIndex();
-            spatialIndex.insert(entityId, position, (byte)0, content, bounds);
-            
-            // Track the location
-            entityLocations.put(entityId, new TreeLocation(treeId, position));
-            
-            // Update tree bounds
-            if (bounds != null) {
-                treeNode.expandGlobalBounds(bounds);
-            } else {
-                // Create bounds from position (point bounds)
-                var pointBounds = new EntityBounds(position, position);
-                treeNode.expandGlobalBounds(pointBounds);
+            var heldBefore = spatialIndex.containsEntity(entityId);
+            var inserted = false;
+            try {
+                spatialIndex.insert(entityId, position, (byte)0, content, bounds);
+                inserted = true;
+            } finally {
+                if (inserted || !heldBefore && spatialIndex.containsEntity(entityId)) {
+                    // Track the location
+                    entityLocations.put(entityId, new TreeLocation(treeId, position));
+                    // Update tree bounds, with point bounds for an entity without any
+                    treeNode.expandGlobalBounds(bounds != null ? bounds : new EntityBounds(position, position));
+                }
             }
             
             log.debug("Inserted entity {} into tree {}", entityId, treeId);
@@ -455,7 +456,10 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     }
     
     /**
-     * Update an entity's position, potentially migrating it to a different tree.
+     * Update an entity's position, potentially migrating it to a different tree. A migration puts the entity into the
+     * new tree before it takes it out of the old one, so a tree that does not take it leaves it where it was, and the
+     * method throws. When a change listener of either index fails, the index finishes its write: the method throws, and
+     * the entity is tracked where it then is.
      *
      * @param entityId    the entity ID
      * @param newPosition the new position
@@ -497,19 +501,22 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 var content = currentIndex.getEntity(entityId);
                 var bounds = currentIndex.getEntityBounds(entityId);
                 
-                // Remove from current tree
-                currentIndex.removeEntity(entityId);
-                
-                // Insert into new tree
+                // Into the new tree first: the old one gives the entity up only once the new one holds it
                 var newIndex = newTree.getSpatialIndex();
-                newIndex.insert(entityId, newPosition, (byte)0, content, bounds);
-                
-                // Update location tracking
-                entityLocations.put(entityId, new TreeLocation(newTreeId, newPosition));
-                
-                // Update tree bounds
-                if (bounds != null) {
-                    newTree.expandGlobalBounds(bounds);
+                var heldBefore = newIndex.containsEntity(entityId);
+                var inserted = false;
+                try {
+                    newIndex.insert(entityId, newPosition, (byte)0, content, bounds);
+                    inserted = true;
+                } finally {
+                    if (inserted || !heldBefore && newIndex.containsEntity(entityId)) {
+                        // Update location tracking and tree bounds
+                        entityLocations.put(entityId, new TreeLocation(newTreeId, newPosition));
+                        if (bounds != null) {
+                            newTree.expandGlobalBounds(bounds);
+                        }
+                        currentIndex.removeEntity(entityId);
+                    }
                 }
                 
                 log.info("Migrated entity {} from tree {} to tree {}", entityId, currentTreeId, newTreeId);
@@ -517,10 +524,16 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             } else {
                 // Update position within current tree
                 var spatialIndex = currentTree.getSpatialIndex();
-                spatialIndex.updateEntity(entityId, newPosition, (byte)0);
-                
-                // Update location tracking
-                entityLocations.put(entityId, new TreeLocation(currentTreeId, newPosition));
+                var updated = false;
+                try {
+                    spatialIndex.updateEntity(entityId, newPosition, (byte)0);
+                    updated = true;
+                } finally {
+                    // Update location tracking, also when the index moved the entity and then threw
+                    if (updated || newPosition.equals(spatialIndex.getEntityPosition(entityId))) {
+                        entityLocations.put(entityId, new TreeLocation(currentTreeId, newPosition));
+                    }
+                }
                 
                 log.debug("Updated position for entity {} in tree {}", entityId, currentTreeId);
             }
