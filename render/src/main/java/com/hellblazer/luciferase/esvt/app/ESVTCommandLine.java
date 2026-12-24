@@ -111,6 +111,12 @@ public class ESVTCommandLine {
         public String cameraPathFile;
         public String reportFile;
 
+        // Scripted inspection (inspect --spec)
+        /** The inspection spec; when set, {@code inspect} runs it instead of reading a file. */
+        public String specFile;
+        public String specReport;
+        public String framePng;
+
         // Build options
         /** Depth of the leaves; {@link #AUTO_DEPTH} (the default) lets {@code esvt build} choose it from the grid. */
         public int maxDepth = AUTO_DEPTH;
@@ -152,7 +158,8 @@ public class ESVTCommandLine {
         public boolean isValid() {
             return switch (mode) {
                 case BUILD -> inputFile != null && outputFile != null;
-                case INSPECT, OPTIMIZE, BENCHMARK, INTERACTIVE -> inputFile != null;
+                case INSPECT -> specFile != null ? specReport != null : inputFile != null;
+                case OPTIMIZE, BENCHMARK, INTERACTIVE -> inputFile != null;
                 case HELP -> true;
             };
         }
@@ -169,6 +176,13 @@ public class ESVTCommandLine {
                 }
                 if (inputFile != null && !Files.exists(Path.of(inputFile))) {
                     errors.add("Input file does not exist: " + inputFile);
+                }
+            } else if (mode == Mode.INSPECT && specFile != null) {
+                if (specReport == null) {
+                    errors.add("inspect --spec requires --out file");
+                }
+                if (!Files.exists(Path.of(specFile))) {
+                    errors.add("Spec file does not exist: " + specFile);
                 }
             } else if (mode != Mode.HELP) {
                 if (inputFile == null) {
@@ -240,6 +254,21 @@ public class ESVTCommandLine {
                 case "-o", "--output" -> {
                     if (i + 1 < args.length) {
                         config.outputFile = args[++i];
+                    }
+                }
+                case "--spec" -> {
+                    if (i + 1 < args.length) {
+                        config.specFile = args[++i];
+                    }
+                }
+                case "--out" -> {
+                    if (i + 1 < args.length) {
+                        config.specReport = args[++i];
+                    }
+                }
+                case "--png" -> {
+                    if (i + 1 < args.length) {
+                        config.framePng = args[++i];
                     }
                 }
                 case "--camera-path" -> {
@@ -404,6 +433,11 @@ public class ESVTCommandLine {
         out.println("  --analyze              Analyze performance characteristics (default)");
         out.println("  --no-analyze           Skip performance analysis");
         out.println();
+        out.println("Scripted Inspection (no input file; see render/doc/ESVT_INSPECTION_SCHEMA.md):");
+        out.println("  --spec <file.json>     Scene, camera and actions to run");
+        out.println("  --out <report.json>    The report; exit 1 when an action or assertion fails");
+        out.println("  --png <frame.png>      Also write the camera's frame");
+        out.println();
         out.println("Examples:");
         out.println("  esvt build -i model.obj -o model.esvt");
         out.println("  esvt build -i model.obj -o model.esvt -d 6 -g 40");
@@ -430,6 +464,21 @@ public class ESVTCommandLine {
         return true;
     }
 
+    /** Run the parsed mode and return the exit code {@link #main} ends with. */
+    static int dispatch(Config config) throws Exception {
+        return switch (config.mode) {
+            case BUILD -> ESVTBuildMode.run(config);
+            case INSPECT -> config.specFile != null ? ESVTScriptedInspectMode.run(config) : ESVTInspectMode.run(config);
+            case OPTIMIZE -> ESVTOptimizeMode.run(config);
+            case BENCHMARK -> ESVTBenchmarkMode.run(config);
+            case INTERACTIVE -> ESVTInteractiveMode.run(config);
+            case HELP -> {
+                printUsage(System.out);
+                yield 0;
+            }
+        };
+    }
+
     /**
      * Main entry point for CLI.
      */
@@ -451,19 +500,7 @@ public class ESVTCommandLine {
         }
 
         try {
-            var exitCode = switch (config.mode) {
-                case BUILD -> ESVTBuildMode.run(config);
-                case INSPECT -> ESVTInspectMode.run(config);
-                case OPTIMIZE -> ESVTOptimizeMode.run(config);
-                case BENCHMARK -> ESVTBenchmarkMode.run(config);
-                case INTERACTIVE -> ESVTInteractiveMode.run(config);
-                case HELP -> {
-                    printUsage(System.out);
-                    yield 0;
-                }
-            };
-
-            System.exit(exitCode);
+            System.exit(dispatch(config));
 
         } catch (Exception e) {
             log.error("Error executing ESVT {}: {}", config.mode, e.getMessage(), e);

@@ -111,6 +111,22 @@ public final class ESVTOpenCLRenderer extends AbstractOpenCLRenderer<ESVTNodeUni
         return cpuNormalBuffer;
     }
 
+    /** A copy of the last results: x, y, z and distance for each ray. */
+    public float[] hitResults() {
+        return copy(cpuResultBuffer);
+    }
+
+    /** A copy of the last normals: nx, ny, nz and the hit flag (1 for a hit) for each ray. */
+    public float[] hitNormals() {
+        return copy(cpuNormalBuffer);
+    }
+
+    private float[] copy(FloatBuffer buffer) {
+        var values = new float[rayCount * 4];
+        buffer.duplicate().rewind().get(values);
+        return values;
+    }
+
     @Override
     protected String getRendererName() {
         return "ESVTOpenCLRenderer";

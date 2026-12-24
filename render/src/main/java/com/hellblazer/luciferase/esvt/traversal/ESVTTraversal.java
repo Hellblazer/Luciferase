@@ -102,6 +102,9 @@ public final class ESVTTraversal {
     // Receives the node and far-pointer reads when set (layout measurement); null in normal use
     private ESVTAccessTrace trace;
 
+    // Receives every decision of later casts when set (explained raycast); null in normal use
+    private ESVTTraversalSink sink;
+
     /**
      * Create a new traversal instance.
      * Each instance has its own scratch space for thread safety.
@@ -154,6 +157,41 @@ public final class ESVTTraversal {
      */
     public void setAccessTrace(ESVTAccessTrace trace) {
         this.trace = trace;
+    }
+
+    /**
+     * Report every decision of later casts to {@code sink}; null stops it. The sink only observes: a cast returns the
+     * same result with or without one.
+     */
+    public void setTraversalSink(ESVTTraversalSink sink) {
+        this.sink = sink;
+    }
+
+    private static int level(int scale) {
+        return MAX_DEPTH - 1 - scale;
+    }
+
+    /** A step about the ray or the tree as a whole, or about one node. Call only with a sink set. */
+    private void emit(ESVTTraversalSink.Event event, int nodeIdx, ESVTNodeUnified node, int scale) {
+        sink.step(new ESVTTraversalSink.Step(event, nodeIdx, level(scale), node == null ? 0 : node.getChildMask(),
+                                             node == null ? 0 : node.getLeafMask(), -1, -1,
+                                             node == null ? -1 : node.getTetType(), null, null));
+    }
+
+    /**
+     * A step about one child slot of a node. Call only with a sink set. Reads no more than the traversal may: the child's
+     * index is resolved only for a child that exists and whose far pointer is in the table, and is -1 otherwise.
+     */
+    private void emitChild(ESVTTraversalSink.Event event, int nodeIdx, ESVTNodeUnified node, int scale, int slot,
+                           ESVTNodeUnified[] nodes, int[] farPointers, Float tEntry, Float tExit) {
+        int childNodeIdx = -1;
+        if (node.hasChild(slot)
+            && (!node.isFar() || (farPointers != null && node.getChildPtr() < farPointers.length))) {
+            childNodeIdx = node.getChildIndex(slot, nodeIdx, farPointers);
+        }
+        int childType = childNodeIdx >= 0 && childNodeIdx < nodes.length ? nodes[childNodeIdx].getTetType() : -1;
+        sink.step(new ESVTTraversalSink.Step(event, nodeIdx, level(scale), node.getChildMask(), node.getLeafMask(), slot,
+                                             childNodeIdx, childType, tEntry, tExit));
     }
 
     private ESVTNodeUnified read(ESVTNodeUnified[] nodes, int index) {
@@ -215,6 +253,9 @@ public final class ESVTTraversal {
         stack.reset();
 
         if (nodes == null || nodes.length == 0 || rootIdx < 0 || rootIdx >= nodes.length) {
+            if (sink != null) {
+                emit(ESVTTraversalSink.Event.TREE_EMPTY, -1, null, MAX_DEPTH - 1);
+            }
             return result;
         }
 
@@ -224,6 +265,9 @@ public final class ESVTTraversal {
         // Get root node and type
         var rootNode = read(nodes, rootIdx);
         if (!rootNode.isValid()) {
+            if (sink != null) {
+                emit(ESVTTraversalSink.Event.ROOT_INVALID, rootIdx, rootNode, MAX_DEPTH - 1);
+            }
             return result;
         }
         byte rootType = rootNode.getTetType();
@@ -244,6 +288,9 @@ public final class ESVTTraversal {
         // The test admits any ray that crosses the unit cube. A cube root covers all of it with its six
         // children; a single-root tree draws only the part inside its root simplex.
         if (!intersector.intersectUnitCube(rayOrigin, rayDir, aabbResult)) {
+            if (sink != null) {
+                emit(ESVTTraversalSink.Event.RAY_MISSED_CUBE, rootIdx, rootNode, MAX_DEPTH - 1);
+            }
             return result;
         }
 
@@ -261,7 +308,15 @@ public final class ESVTTraversal {
                                     Math.fma(tShift, givenDir.z, rayOrigin.z));
             // the cube's entry and exit again, from the new origin: the first pair carries the float error of the
             // camera distance (6e-5 at 1000)
+            if (sink != null) {
+                sink.step(new ESVTTraversalSink.Step(ESVTTraversalSink.Event.RAY_REORIGINED, rootIdx, 0,
+                                                     rootNode.getChildMask(), rootNode.getLeafMask(), -1, -1, rootType,
+                                                     tShift, null));
+            }
             if (!intersector.intersectUnitCube(rayOrigin, rayDir, aabbResult)) {
+                if (sink != null) {
+                    emit(ESVTTraversalSink.Event.RAY_MISSED_CUBE, rootIdx, rootNode, MAX_DEPTH - 1);
+                }
                 return result;
             }
         }
@@ -303,6 +358,9 @@ public final class ESVTTraversal {
             var currentNode = read(nodes, parentIdx);
             if (!currentNode.isValid()) {
                 // Invalid node — pop
+                if (sink != null) {
+                    emit(ESVTTraversalSink.Event.NODE_SKIPPED_NO_CHILDREN, parentIdx, currentNode, scale);
+                }
                 if (scale >= MAX_DEPTH - 1) break;
                 scale++;
                 if (!stack.hasEntry(scale)) break;
@@ -319,6 +377,10 @@ public final class ESVTTraversal {
             }
 
             boolean descended = false;
+            if (sink != null) {
+                emit(sortedPos == 0 ? ESVTTraversalSink.Event.NODE_ENTERED : ESVTTraversalSink.Event.NODE_RESUMED,
+                     parentIdx, currentNode, scale);
+            }
 
             // Determine the packed sorted order for this level.
             // If sortedPos == 0 we are entering this node fresh: collect + sort.
@@ -331,6 +393,10 @@ public final class ESVTTraversal {
                 int nCandidates = 0;
                 for (int childIdx = 0; childIdx < 8; childIdx++) {
                     if (!currentNode.hasChild(childIdx)) {
+                        if (sink != null) {
+                            emitChild(ESVTTraversalSink.Event.CHILD_SKIPPED_EMPTY, parentIdx, currentNode, scale,
+                                      childIdx, nodes, farPointers, null, null);
+                        }
                         continue;
                     }
                     // getChildVerticesFromParent: Morton→Bey internally (INDEX_TO_BEY_NUMBER)
@@ -338,6 +404,10 @@ public final class ESVTTraversal {
                     if (!intersector.intersectTetrahedron(rayOrigin, rayDir,
                             scratchVerts[0], scratchVerts[1], scratchVerts[2], scratchVerts[3],
                             tetResult)) {
+                        if (sink != null) {
+                            emitChild(ESVTTraversalSink.Event.CHILD_SKIPPED_TETRAHEDRON_MISS, parentIdx, currentNode,
+                                      scale, childIdx, nodes, farPointers, null, null);
+                        }
                         continue;
                     }
                     candidateTEntry[nCandidates] = tetResult.tEntry;
@@ -375,6 +445,12 @@ public final class ESVTTraversal {
                     // front-to-back: prune — next ordered child's tEntry >= bestT → BREAK
                     // (sorted ⇒ all remaining also >= bestT, cannot improve result)
                     if (childTEntry >= bestT) {
+                        if (sink != null) {
+                            for (int rest = si; rest < childCount; rest++) {
+                                emitChild(ESVTTraversalSink.Event.CHILD_SKIPPED_PRUNED, parentIdx, currentNode, scale,
+                                          candidateIdx[rest], nodes, farPointers, candidateTEntry[rest] + tShift, null);
+                            }
+                        }
                         break; // prune: next tEntry >= bestT, break
                     }
 
@@ -400,6 +476,11 @@ public final class ESVTTraversal {
                         if (currentNode.isChildLeaf(childIdx) && contours != null && childNode != null && childNode.hasContour()) {
                             if (!refineWithContour(childNode, contours, childEntryFace, childTEntry,
                                                    tetResult.tExit, rayOrigin, rayDir)) {
+                                if (sink != null) {
+                                    emitChild(ESVTTraversalSink.Event.CHILD_SKIPPED_CONTOUR_MISS, parentIdx,
+                                              currentNode, scale, childIdx, nodes, farPointers, childTEntry + tShift,
+                                              tetResult.tExit + tShift);
+                                }
                                 continue; // the slab misses the ray inside this leaf
                             }
                             refinedT = contourT;
@@ -407,6 +488,12 @@ public final class ESVTTraversal {
                         }
 
                         // Global min-t: only update bestResult if this hit is closer.
+                        if (sink != null) {
+                            emitChild(refinedT < bestT ? ESVTTraversalSink.Event.CHILD_HIT
+                                                       : ESVTTraversalSink.Event.CHILD_SKIPPED_NOT_CLOSER,
+                                      parentIdx, currentNode, scale, childIdx, nodes, farPointers, refinedT + tShift,
+                                      tetResult.tExit + tShift);
+                        }
                         if (refinedT < bestT) {
                             bestT = refinedT;
                             byte childType = childNode != null ? childNode.getTetType() : 0;
@@ -432,6 +519,11 @@ public final class ESVTTraversal {
                             "child pointer out of bounds: " + childNodeIdx
                             + " (node " + parentIdx + ", child " + childIdx
                             + ", nodes.length " + nodes.length + ")");
+                    }
+
+                    if (sink != null) {
+                        emitChild(ESVTTraversalSink.Event.CHILD_ENTERED, parentIdx, currentNode, scale, childIdx, nodes,
+                                  farPointers, childTEntry + tShift, tetResult.tExit + tShift);
                     }
 
                     // Push current state; store packed sorted order + next resume position
@@ -485,6 +577,14 @@ public final class ESVTTraversal {
 
                     // front-to-back: prune — next ordered child's tEntry >= bestT → BREAK
                     if (childTEntry >= bestT) {
+                        if (sink != null) {
+                            // the later children of the order are not intersected again, so have no entry distance here
+                            for (int rest = si; rest < childCount; rest++) {
+                                emitChild(ESVTTraversalSink.Event.CHILD_SKIPPED_PRUNED, parentIdx, currentNode, scale,
+                                          ESVTStack.sortedChildAt(packedOrder, rest), nodes, farPointers,
+                                          rest == si ? childTEntry + tShift : null, null);
+                            }
+                        }
                         break; // prune: next tEntry >= bestT, break
                     }
 
@@ -500,12 +600,23 @@ public final class ESVTTraversal {
                         if (currentNode.isChildLeaf(childIdx) && contours != null && childNode != null && childNode.hasContour()) {
                             if (!refineWithContour(childNode, contours, childEntryFace, childTEntry,
                                                    tetResult.tExit, rayOrigin, rayDir)) {
+                                if (sink != null) {
+                                    emitChild(ESVTTraversalSink.Event.CHILD_SKIPPED_CONTOUR_MISS, parentIdx,
+                                              currentNode, scale, childIdx, nodes, farPointers, childTEntry + tShift,
+                                              tetResult.tExit + tShift);
+                                }
                                 continue; // the slab misses the ray inside this leaf
                             }
                             refinedT = contourT;
                             refinedNormal = contourNormalHit;
                         }
 
+                        if (sink != null) {
+                            emitChild(refinedT < bestT ? ESVTTraversalSink.Event.CHILD_HIT
+                                                       : ESVTTraversalSink.Event.CHILD_SKIPPED_NOT_CLOSER,
+                                      parentIdx, currentNode, scale, childIdx, nodes, farPointers, refinedT + tShift,
+                                      tetResult.tExit + tShift);
+                        }
                         if (refinedT < bestT) {
                             bestT = refinedT;
                             byte childType = childNode != null ? childNode.getTetType() : 0;
@@ -530,6 +641,11 @@ public final class ESVTTraversal {
                             "child pointer out of bounds: " + childNodeIdx
                             + " (node " + parentIdx + ", child " + childIdx
                             + ", nodes.length " + nodes.length + ")");
+                    }
+
+                    if (sink != null) {
+                        emitChild(ESVTTraversalSink.Event.CHILD_ENTERED, parentIdx, currentNode, scale, childIdx, nodes,
+                                  farPointers, childTEntry + tShift, tetResult.tExit + tShift);
                     }
 
                     // Push: store resume at si+1
@@ -589,6 +705,9 @@ public final class ESVTTraversal {
 
         // Return global best hit after stack exhaustion (bestT preserved across all pop/resume)
         bestResult.iterations = iterations;
+        if (sink != null && iterations >= MAX_ITERATIONS) {
+            emit(ESVTTraversalSink.Event.ITERATION_LIMIT, -1, null, scale);
+        }
         if (bestResult.hit) {
             bestResult.t += tShift;
         }
