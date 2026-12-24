@@ -3198,7 +3198,7 @@ implements SpatialIndex<Key, ID, Content>,
             entityLifecycle.insertAtPosition(entityId, position, level);
         }
         // One node holds a box of any number of cells: the queries that go by boxes look at it directly
-        entityManager.markAwayFromNodes(entityId);
+        entityManager.markFoundByBounds(entityId, level);
     }
 
     /**

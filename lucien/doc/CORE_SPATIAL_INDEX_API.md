@@ -218,13 +218,22 @@ the other, and the warning is logged.
 The queries that find a box over the limit far from the cells that hold it are `entitiesInRegion`,
 `findCollisionsInRegion`, `findCollisions`, `findAllCollisions`, `planeIntersectAll`, `planeIntersectWithinDistance`,
 `planeIntersectPositiveSide`, `planeIntersectNegativeSide`, `rayIntersectAll`, `rayIntersectFirst`,
-`rayIntersectWithin`, `frustumCullVisible(frustum, cameraPosition)` and `frustumCullIntersecting`. `bounding(volume)`
-answers with cells, `frustumCullVisible(frustum)` tests each entity's position and not its box, and `kNearestNeighbors`
-measures to the position, as they do for every entity. `lookup` does not find it by its box: it answers from the cells
-on the way to the point, so it returns an entity over the limit only at points of the cells it is filed in.
+`rayIntersectWithin`, `frustumCullVisible(frustum, cameraPosition)` and `frustumCullIntersecting`.
 
-A `PyramidIndex` spans a box over the leaves of its two root pyramids, which leave part of the cube out. A spanned box
-has no cell there, so `lookup` and `planeIntersectAll` miss it in that part.
+`lookup(point, level)` also returns it for a point inside its bounds, at the levels a box in cells answers at: a level
+whose key at the point is the key of the level the box was filed at (that level itself, and on a `PyramidIndex` any
+level whose element there is the same tetrahedron), and on an `Octree` or a `Tetree` also finer levels, and a coarser
+one from which the lookup goes down that far through split nodes. An index with no entity away from its nodes pays one
+emptiness check for this; otherwise `lookup` tests each such entity.
+
+`bounding(volume)` answers with nodes, and a box over the limit has only the one at its position (and its centre's):
+`bounding(volume)` returns only those nodes, and `getEntitySpanCount`, `getEntityLocations` and `nodeCount` report
+them. `frustumCullVisible(frustum)` tests each entity's position and not its box, and `kNearestNeighbors` measures to
+the position, as they do for every entity.
+
+A `PyramidIndex` spans a box over the leaves of its two root pyramids, which leave out the points whose z lies between x
+and y. A box that reaches there is looked at by its bounds as a box over the limit is, so `lookup`, the plane queries
+and the others above find it there. Those queries test such a box one by one.
 
 An entity with bounds that was never spanned (a policy that does not span) is held in one node and looked at through
 it. `entitiesInRegion` and `findCollisionsInRegion` of a `Tetree` or a `PyramidIndex` do not return one whose box meets

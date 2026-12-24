@@ -396,7 +396,8 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
      * {@link Constants#MAX_SPANNING_CELLS}, a post-descent element count exceeding the same cap, and an empty leaf set
      * (bounds entirely in the uncovered third — no root pyramid owns them) all fall back to single-node
      * insertion at the entity position; the two over the cap also mark the entity so that the queries that go by boxes
-     * look at it directly. Spanning does not trigger subdivision.
+     * look at it directly. A box that {@linkplain #reachesBetweenTheRoots reaches between the two roots} is marked
+     * that way too, whatever leaves it has. Spanning does not trigger subdivision.
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
@@ -420,6 +421,11 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
         || Constants.lastCell(bounds.getMaxZ(), cellSize) < Constants.firstCell(bounds.getMinZ(), cellSize)) {
             super.insertWithSpanning(entityId, bounds, level);
             return;
+        }
+
+        if (reachesBetweenTheRoots(bounds)) {
+            // The box has no cell there: the queries that go by boxes look at it directly
+            entityManager.markFoundByBounds(entityId, level);
         }
 
         // Element-level coverage (Luciferase-401t): descend the pyramid SFC from both roots, pruning any
@@ -455,6 +461,18 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
             node.addEntity(entityId);
             entityManager.addEntityLocation(entityId, key);
         }
+    }
+
+    /**
+     * Whether the part of the box inside the domain holds points where neither root pyramid is. The roots hold the
+     * points whose z is the least or the greatest of the three, so those left out have z between x and y.
+     */
+    private static boolean reachesBetweenTheRoots(EntityBounds bounds) {
+        float top = Constants.MAX_COORD;
+        float minX = Math.max(bounds.getMinX(), 0), maxX = Math.min(bounds.getMaxX(), top);
+        float minY = Math.max(bounds.getMinY(), 0), maxY = Math.min(bounds.getMaxY(), top);
+        float minZ = Math.max(bounds.getMinZ(), 0), maxZ = Math.min(bounds.getMaxZ(), top);
+        return maxZ > minX && minZ < maxY && minX < maxY || maxZ > minY && minZ < maxX && minY < maxX;
     }
 
     /**

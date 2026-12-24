@@ -11,6 +11,7 @@ import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ForestEntityManager;
 import com.hellblazer.luciferase.lucien.forest.ForestLoadBalancer;
 import com.hellblazer.luciferase.lucien.forest.TreeMetadata;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
@@ -24,6 +25,7 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -44,7 +46,7 @@ class SpanningCapTest {
     private static final Point3f      AT    = new Point3f(1_000_001, 1_000_003, 1_000_007);
 
     enum Kind {
-        OCTREE(200), SFC(200), TETREE(112);
+        OCTREE(200), SFC(200), TETREE(112), PYRAMID(200);
 
         /**
          * The box's side in units of 1024, chosen so that the cells of level 9, 4096 wide, are under the cap and those
@@ -58,12 +60,17 @@ class SpanningCapTest {
 
         @SuppressWarnings("unchecked")
         <K extends SpatialKey<K>> AbstractSpatialIndex<K, LongEntityID, String> index() {
+            return index(EntitySpanningPolicy.withSpanning());
+        }
+
+        @SuppressWarnings("unchecked")
+        <K extends SpatialKey<K>> AbstractSpatialIndex<K, LongEntityID, String> index(EntitySpanningPolicy policy) {
             var ids = new SequentialLongIDGenerator();
-            var policy = EntitySpanningPolicy.withSpanning();
             return (AbstractSpatialIndex<K, LongEntityID, String>) switch (this) {
                 case OCTREE -> new Octree<LongEntityID, String>(ids, 4, (byte) 21, policy);
                 case SFC -> new SFCArrayIndex<LongEntityID, String>(ids, 4, (byte) 21, policy);
                 case TETREE -> new Tetree<LongEntityID, String>(ids, 4, (byte) 21, policy);
+                case PYRAMID -> new PyramidIndex<LongEntityID, String>(ids, 4, (byte) 21, policy);
             };
         }
 
@@ -114,6 +121,11 @@ class SpanningCapTest {
         assertTrue(nodes == 1 || nodes == 2, () -> nodes + " nodes, at levels " + levels(tree, id));
     }
 
+    /** The coarsest level the entity is held at. */
+    private static byte heldAt(AbstractSpatialIndex<?, LongEntityID, String> tree, LongEntityID id) {
+        return (byte) tree.getEntityLocations(id).stream().mapToInt(key -> key.getLevel()).min().orElseThrow();
+    }
+
     /** By its box far from its position, and by its position. */
     private static void assertFound(AbstractSpatialIndex<?, LongEntityID, String> tree, Kind kind, LongEntityID id) {
         var cube = kind.corner();
@@ -134,6 +146,11 @@ class SpanningCapTest {
                                                : tree.getEntityLocations(id).iterator().next().getLevel();
         assertTrue(tree.lookup(AT, level).contains(id),
                    "lookup at its position, level " + level + ", held " + tree.getEntityLocations(id));
+        // A PyramidIndex key of the level a box was filed at can be a tet of a shallower one
+        var filedAt = kind == Kind.PYRAMID ? tree.getEntityManager().getSpanLevel(id) : heldAt(tree, id);
+        assertTrue(tree.lookup(kind.inCorner(), filedAt).contains(id)
+                   || tree.lookup(kind.inCorner(), heldAt(tree, id)).contains(id),
+                   "lookup at a point of its box, held " + tree.getEntityLocations(id));
         assertTrue(tree.kNearestNeighbors(AT, 1, Float.MAX_VALUE).contains(id), "nearest neighbours");
         assertFoundByTheOtherQueries(tree, kind, id);
     }
@@ -237,6 +254,92 @@ class SpanningCapTest {
                    "findCollisionsInRegion");
     }
 
+    /**
+     * The two root pyramids hold the points whose z is the least or the greatest of the three; where z lies between x
+     * and y there is no cell. A thin box from {@link #AT} along x runs through such a part.
+     */
+    @Test
+    void aSpannedPyramidBoxIsFoundWhereNeitherRootHasACell() {
+        var index = pyramid();
+        var spanAt = (byte) 11;
+        var box = new EntityBounds(new Point3f(AT.x - 500, AT.y - 500, AT.z - 500),
+                                   new Point3f(1_200_000, AT.y + 500, AT.z + 500));
+        index.insert(ID, AT, spanAt, "a", box);
+        assertTrue(index.getEntitySpanCount(ID) > 1, "fixture: spanned");
+        var at = new Point3f(1_100_000, AT.y, AT.z);
+
+        assertFoundThere(index, at, spanAt, "as inserted");
+        var shifted = new Point3f(AT.x, AT.y, AT.z + 100);
+        index.updateEntity(ID, shifted, spanAt);
+        assertEquals(spanAt, index.getEntityManager().getSpanLevel(ID), "spanned at the level asked for");
+        assertFoundThere(index, new Point3f(at.x, at.y, at.z + 100), spanAt, "as updated");
+
+        var copy = pyramid();
+        copy.insertAsHeld(ID, shifted, spanAt, index.getEntityManager().getSpanLevel(ID), "a",
+                          index.getEntityBounds(ID));
+        assertFoundThere(copy, new Point3f(at.x, at.y, at.z + 100), spanAt, "as copied");
+
+        index.removeEntity(ID);
+        assertFalse(index.lookup(new Point3f(at.x, at.y, at.z + 100), spanAt).contains(ID), "removed");
+    }
+
+    private static <K extends SpatialKey<K>> void assertFoundThere(AbstractSpatialIndex<K, LongEntityID, String> index,
+                                                                   Point3f point, byte level, String what) {
+        assertTrue(index.lookup(point, level).contains(ID), "lookup, " + what);
+        assertTrue(index.planeIntersectAll(Plane3D.parallelToYZ(point.x))
+                        .stream()
+                        .anyMatch(met -> ID.equals(met.entityId())), "planeIntersectAll, " + what);
+    }
+
+    @Test
+    void aPyramidBoxWhollyBetweenTheRootsIsFoundByItsBox() {
+        var index = pyramid();
+        var at = new Point3f(1_500_000, 1_000_000, 1_250_000);
+        index.insert(ID, at, (byte) 11, "a", new EntityBounds(at, 3_000));
+
+        assertFoundThere(index, new Point3f(at.x + 2_500, at.y, at.z), (byte) 11, "wholly between");
+    }
+
+    /** A box clear of that part is in its cells and is not checked one by one. */
+    @Test
+    void aPyramidBoxClearOfThatPartStaysInItsCells() {
+        var index = pyramid();
+        var at = new Point3f(1_000_000, 1_000_000, 5_000);
+        index.insert(ID, at, (byte) 11, "a", new EntityBounds(at, 3_000));
+
+        assertTrue(index.getEntitySpanCount(ID) > 1, "fixture: spanned");
+        assertFalse(index.getEntityManager().entitiesAwayFromNodes().contains(ID));
+    }
+
+    /** The default policy does not span, and a plane that misses the box's one node does not return it. */
+    @ParameterizedTest
+    @EnumSource
+    void aPlaneThatMissesTheNodeOfAnUnspannedBoxDoesNotReturnIt(Kind kind) {
+        var index = kind.index(new EntitySpanningPolicy());
+        index.insert(ID, AT, LEVEL, "a", new EntityBounds(AT, 100_000));
+
+        assertTrue(index.planeIntersectAll(Plane3D.parallelToYZ(AT.x + 0.5f))
+                        .stream()
+                        .anyMatch(met -> ID.equals(met.entityId())), "through its node");
+        assertFalse(index.planeIntersectAll(Plane3D.parallelToYZ(AT.x + 50_000))
+                         .stream()
+                         .anyMatch(met -> ID.equals(met.entityId())), "through the box alone");
+    }
+
+    /** Held at a level deeper than the one recorded: the policy decides at the level asked for. */
+    @Test
+    void anInsertAsHeldDeeperThanTheSpanLevelRecordsTheLevelItSpansAt() {
+        var spanning = Kind.OCTREE.<MortonKey>index();
+        spanning.insertAsHeld(ID, AT, LEVEL, (byte) 8, "a", new EntityBounds(AT, 40));
+        assertEquals(LEVEL, spanning.getEntityManager().getSpanLevel(ID));
+        assertTrue(spanning.getEntitySpanCount(ID) > 1, "spanned");
+
+        var single = Kind.OCTREE.<MortonKey>index(new EntitySpanningPolicy());
+        single.insertAsHeld(ID, AT, LEVEL, (byte) 8, "a", new EntityBounds(AT, 40));
+        assertEquals(8, single.getEntityManager().getSpanLevel(ID));
+        assertEquals(1, single.getEntitySpanCount(ID), "not spanned");
+    }
+
     /** No cell is met, so nothing is over the cap; the loops over the two other axes must not run for that. */
     @ParameterizedTest
     @EnumSource
@@ -283,15 +386,122 @@ class SpanningCapTest {
         assertFound(index, kind, id);
     }
 
+    @ParameterizedTest
+    @EnumSource
+    void aLookupAtAPointOfABoxOverTheCapReturnsIt(Kind kind) {
+        lookupByBounds(kind);
+    }
+
+    private static <K extends SpatialKey<K>> void lookupByBounds(Kind kind) {
+        AbstractSpatialIndex<K, LongEntityID, String> index = kind.index();
+        var box = kind.box();
+        index.insert(ID, AT, LEVEL, "a", box);
+        var corner = kind.inCorner();
+
+        assertTrue(index.lookup(corner, LEVEL).contains(ID), "a point of the box");
+        assertFalse(index.lookup(new Point3f(box.getMaxX() + 1, AT.y, AT.z), LEVEL).contains(ID), "just outside");
+        assertFalse(index.lookup(new Point3f(AT.x, AT.y, box.getMinZ() - 1), LEVEL).contains(ID), "just below");
+        // As for any entity in an unsplit tree: a level coarser than it is held at names a cell that does not exist
+        assertFalse(index.lookup(corner, (byte) 5).contains(ID), "a coarser level");
+
+        index.updateEntity(ID, new Point3f(AT.x + 5_000, AT.y, AT.z), LEVEL);
+        assertEquals(LEVEL, index.getEntityManager().getSpanLevel(ID), "filed at the level asked for");
+        assertFalse(index.lookup(corner, LEVEL).contains(ID), "the box has moved off the point");
+        assertTrue(index.lookup(new Point3f(box.getMaxX() + 4_000, AT.y, AT.z), LEVEL).contains(ID), "and onto it");
+
+        index.removeEntity(ID);
+        assertFalse(index.lookup(new Point3f(box.getMaxX() + 4_000, AT.y, AT.z), LEVEL).contains(ID), "removed");
+    }
+
+    /**
+     * At each level a box over the cap answers as a box in its cells does: both are held at level 10, one under the cap
+     * and one over it.
+     */
+    @ParameterizedTest
+    @EnumSource
+    void aBoxOverTheCapAnswersALookupAtTheLevelsASpannedOneDoes(Kind kind) {
+        levelsOfALookup(kind);
+    }
+
+    private static <K extends SpatialKey<K>> void levelsOfALookup(Kind kind) {
+        var heldAt = (byte) 10;
+        // Where z is the greatest of the three by far, so that no part of either box is between the pyramid roots
+        var at = new Point3f(500_001, 600_003, 1_500_007);
+        var point = new Point3f(at.x + 30_000, at.y + 10_000, at.z + 40_000);
+        var under = kind.<K>index();
+        under.insert(ID, at, heldAt, "a", new EntityBounds(at, 50_000));
+        assertFalse(under.getEntityManager().entitiesAwayFromNodes().contains(ID), "fixture: in its cells");
+        var over = kind.<K>index();
+        over.insert(ID, at, heldAt, "a", new EntityBounds(at, 150_000));
+        assertTrue(over.getEntityManager().entitiesAwayFromNodes().contains(ID), "fixture: over the cap");
+
+        for (var level : new byte[] { 0, 5, 9, 10, 11, 15, 21 }) {
+            assertEquals(under.lookup(point, level).contains(ID), over.lookup(point, level).contains(ID),
+                         "level " + level);
+        }
+        assertTrue(over.lookup(point, heldAt).contains(ID), "the level it is held at");
+
+        // Split the node above the box's level, which a lookup from that level then goes down through
+        for (var index : List.of(under, over)) {
+            splitAt(index, point, (byte) (heldAt - 1));
+        }
+        for (byte level = 5; level <= heldAt; level++) {
+            assertEquals(under.lookup(point, level).contains(ID), over.lookup(point, level).contains(ID),
+                         "with the node above split, level " + level);
+        }
+        assertEquals(kind == Kind.OCTREE || kind == Kind.TETREE, over.lookup(point, (byte) (heldAt - 1)).contains(ID),
+                     "from the split node");
+    }
+
+    /** Put points into the cell of {@code point} at {@code level} until a hierarchy splits it. */
+    private static <K extends SpatialKey<K>> void splitAt(AbstractSpatialIndex<K, LongEntityID, String> index,
+                                                          Point3f point, byte level) {
+        var cell = index.calculateSpatialIndex(point, level);
+        var random = new Random(1);
+        for (int added = 0; added < 8; ) {
+            var near = new Point3f(point.x + random.nextInt(6_000) - 3_000, point.y + random.nextInt(6_000) - 3_000,
+                                   point.z + random.nextInt(6_000) - 3_000);
+            if (index.calculateSpatialIndex(near, level).equals(cell)) {
+                index.insert(new LongEntityID(2000 + added++), near, level, "p");
+            }
+        }
+    }
+
+    /**
+     * A box that is over the cap at one level and not at a coarser one: filed again there, it is in its cells and is no
+     * longer looked up by its bounds, whatever is written to it afterwards.
+     */
     @Test
-    void aPyramidBoxOverTheCapIsFoundByItsBox() {
-        var index = new PyramidIndex<LongEntityID, String>(new SequentialLongIDGenerator(), 4, (byte) 21,
-                                                           EntitySpanningPolicy.withSpanning());
+    void aBoxFiledInItsCellsAgainIsNoLongerLookedUpByItsBounds() {
+        var box = Kind.SFC.box();
+        var point = Kind.SFC.inCorner();
+        var moved = Kind.SFC.<MortonKey>index();
+        moved.insert(ID, AT, LEVEL, "a", box);
+        var reinserted = Kind.SFC.<MortonKey>index();
+        reinserted.insert(ID, AT, LEVEL, "a", box);
 
-        index.insert(ID, AT, LEVEL, "a", Kind.OCTREE.box());
+        moved.updateEntity(ID, AT, (byte) 5);
+        reinserted.insert(ID, AT, (byte) 5, "a", box);
 
-        assertOneNode(index, ID);
-        assertFound(index, Kind.OCTREE, ID);
+        for (var index : List.of(moved, reinserted)) {
+            index.getEntityManager().updateEntityPosition(ID, new Point3f(AT.x + 7, AT.y, AT.z));
+            assertTrue(index.getEntityManager().entitiesAwayFromNodes().contains(ID), "fixture: away");
+            assertFalse(index.lookup(point, LEVEL).contains(ID), "not by its bounds at the level it was over the cap");
+        }
+    }
+
+    /** A box the policy never spanned is not looked for by its box, away from its nodes or not. */
+    @ParameterizedTest
+    @EnumSource
+    void aLookupDoesNotFindAnUnspannedBoxByItsBox(Kind kind) {
+        var index = kind.index(new EntitySpanningPolicy());
+        index.insert(ID, AT, LEVEL, "a", new EntityBounds(AT, 100_000));
+        var point = new Point3f(AT.x + 50_000, AT.y, AT.z);
+        assertFalse(index.lookup(point, LEVEL).contains(ID), "in its node");
+
+        index.getEntityManager().updateEntityPosition(ID, new Point3f(AT.x + 7, AT.y, AT.z));
+        assertTrue(index.getEntityManager().entitiesAwayFromNodes().contains(ID), "fixture: away");
+        assertFalse(index.lookup(point, LEVEL).contains(ID), "written directly");
     }
 
     /** As a copy of it arrives: coarse in an unsplit tree, then spanned again as the tree splits. */
@@ -422,8 +632,11 @@ class SpanningCapTest {
         var box = new EntityBounds(new Point3f(0, 0, 0), new Point3f((1 << 21) - 1, (1 << 21) - 1, (1 << 21) - 1));
         var id = forest.addTree(kind.<K>index(), TreeMetadata.builder()
                                                             .name(kind.name())
-                                                            .treeType(kind == Kind.TETREE ? TreeMetadata.TreeType.TETREE
-                                                                                          : TreeMetadata.TreeType.OCTREE)
+                                                            .treeType(switch (kind) {
+                                                                case TETREE -> TreeMetadata.TreeType.TETREE;
+                                                                case PYRAMID -> TreeMetadata.TreeType.PYRAMID;
+                                                                default -> TreeMetadata.TreeType.OCTREE;
+                                                            })
                                                             .property("initialBounds", new CubicBounds(box))
                                                             .build());
         forest.getTree(id).expandGlobalBounds(box);

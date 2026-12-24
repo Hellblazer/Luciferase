@@ -248,12 +248,14 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             var found = lookupAt(key, position, level);
             var above = callback.heldAbove(key);
             var here = callback.atPositionFromRoot(position);
-            if (above.isEmpty() && found.containsAll(here)) {
+            var boxes = boxesAt(key, position, level);
+            if (above.isEmpty() && boxes.isEmpty() && found.containsAll(here)) {
                 return found;
             }
             var all = new LinkedHashSet<ID>(found);
             all.addAll(above);
             all.addAll(here);
+            all.addAll(boxes);
             return new ArrayList<>(all);
         } finally {
             core.lock().readLock().unlock();
@@ -279,6 +281,42 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         var found = new LinkedHashSet<ID>(node.getEntityIds());
         found.addAll(below);
         return new ArrayList<>(found);
+    }
+
+    /**
+     * The boxes that are looked for by their bounds and hold {@code position}: one with more cells than the limit is in
+     * one node, and a PyramidIndex box has no cell where neither root pyramid is. Such a box answers at the levels one
+     * in its cells does: a level whose key at the point is the key of the level it was filed at, and, where nodes have
+     * parents, finer levels and a coarser one from which the lookup goes down to it. The caller holds the lock.
+     */
+    private List<ID> boxesAt(Key key, Point3f position, byte level) {
+        var away = core.entityManager().entitiesAwayFromNodes();
+        if (away.isEmpty()) {
+            return List.of();
+        }
+        var found = new ArrayList<ID>();
+        var hierarchy = callback.hasNodeHierarchy();
+        var reached = hierarchy ? reachedLevel(key, position, level) : level;
+        for (var entityId : away) {
+            var filed = core.entityManager().getBoundsLevel(entityId);
+            var bounds = filed < 0 ? null : core.entityManager().getEntityBounds(entityId);
+            if (bounds != null && bounds.intersectsCube(position.x, position.y, position.z, 0) && (hierarchy ?
+            reached >= filed : key.equals(callback.calculateSpatialIndex(position, filed)))) {
+                found.add(entityId);
+            }
+        }
+        return found;
+    }
+
+    /** The level of the node that {@link #lookupAt} ends at. */
+    private byte reachedLevel(Key key, Point3f position, byte level) {
+        var node = core.spatialIndex().get(key);
+        while (node != null && level < host.maxDepth() && (callback.hasChildren(key) || node.isEmpty())) {
+            key = callback.subdivisionChildOf(key, level, position);
+            level++;
+            node = core.spatialIndex().get(key);
+        }
+        return level;
     }
 
     // ===== Insertion =====
@@ -768,7 +806,9 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 if (fromRoot) {
                     key = callback.keyFromRoot(newPosition, level);
                 }
-                place(entityId, key, newPosition, core.entityManager().getEntityBounds(entityId), key.getLevel());
+                // At the level asked for: a PyramidIndex key for it can be a tet of a shallower level
+                place(entityId, key, newPosition, core.entityManager().getEntityBounds(entityId),
+                      fromRoot ? key.getLevel() : level);
 
                 core.spatialVersion().incrementAndGet();
 

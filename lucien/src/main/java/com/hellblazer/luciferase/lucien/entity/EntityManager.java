@@ -155,6 +155,25 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         changed(entityId);
     }
 
+    /**
+     * {@link #markAwayFromNodes} for a box filed at {@code level} of which some part has no cell, so that a point of it
+     * is looked up by its bounds too ({@link #getBoundsLevel}). The index filing the entity again or moving it ends
+     * this.
+     */
+    public void markFoundByBounds(ID entityId, byte level) {
+        var entity = entities.get(entityId);
+        if (entity != null) {
+            entity.setBoundsLevel(level);
+        }
+        markAwayFromNodes(entityId);
+    }
+
+    /** The level given to {@link #markFoundByBounds}, or -1. */
+    byte getBoundsLevel(ID entityId) {
+        var entity = entities.get(entityId);
+        return entity != null ? entity.getBoundsLevel() : -1;
+    }
+
     /** Adds the record under the lock a removal takes, so a write that races one leaves no id without an entity. */
     private void recordAway(ID entityId) {
         synchronized (awayFromNodes) {
@@ -340,6 +359,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             synchronized (entity) {
                 if (filed) {
                     awayFromNodes.remove(entityId);
+                    entity.setBoundsLevel((byte) -1);
                 } else if (!entity.getPosition().equals(position)) {
                     recordAway(entityId);
                 }
@@ -648,6 +668,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
                 recordAway(entityId);
             } else {
                 awayFromNodes.remove(entityId);
+                entity.setBoundsLevel((byte) -1);
             }
             entity.setPosition(newPosition);
         }
