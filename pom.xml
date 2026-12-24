@@ -186,6 +186,11 @@
                 <version>${delos.version}</version>
             </dependency>
             <dependency>
+                <groupId>com.hellblazer.delos</groupId>
+                <artifactId>protocols</artifactId>
+                <version>${delos.version}</version>
+            </dependency>
+            <dependency>
                 <!-- Creates the tables of Delos's UniKERLDirect from its change log, for an identity kept on disk
                      (RDR-025 phase 1). The version is the one Delos 0.5.1 manages. -->
                 <groupId>org.liquibase</groupId>
