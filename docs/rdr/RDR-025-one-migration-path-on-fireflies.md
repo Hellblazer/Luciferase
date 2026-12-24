@@ -298,9 +298,10 @@ back. How many are enough was not measured then: no run brought back two
 stopped members of four. Phase 1 found that two of four do not come back (E3).
 D5 names two defects: a stopped cluster does not resume its log, and a node
 cannot restart from its stored blocks. The *restart fix* under "Prerequisites"
-is for the first. Whether the release that phase 3 takes also repairs the
-second, and whether a phase 3 node then restarts from its blocks, is not
-decided.
+is for the first. A phase 3 node does not rely on the second: one that restarts
+while others run joins with an empty block store (see "Restart"). Whether the
+release that phase 3 takes also repairs the second, and whether such a node
+could then keep its store, is not decided.
 
 What was not established about CHOAM: what it does when the view of a running
 cluster falls to three members, or when two of four stop and come back; what
@@ -1057,7 +1058,7 @@ does.
 | The smaller side of a split | The same, for as long as it is cut off |
 | A node cannot apply a batch: applying it fails, or its `format` is unknown to the node | The node logs the reason, stops running every entity and exits. The node's executor does this itself: `CHOAM.execute` logs what the processor throws and goes on (`CHOAM.java:742-759`), so a failure left to CHOAM leaves the node running on different maps. Fireflies removes it from the view, it is reported absent, and an operator can reassign its entities (D10). If every node fails on the same batch, all of them exit and the world ends. One node on a build with a new `format` that joins makes every older node exit, when they meet its opening batch. A restart does not bring back a node that exited: it replays the same batch, unless a checkpoint covers it (inferred, not run). Recovery is a repaired build or, for a change of `format`, a new world |
 | Two processes are started on one identity directory | They would be one member twice: each opening batch closes the other's run, so each stops when it applies the other's, opens again and closes the other in turn; between the two applications both can run the same entities. The process holds a lock on a lock file in the directory while it runs (`FileChannel.tryLock`), and a second one on it does not start. A copy of the directory on another machine is not caught. Its sign is a node whose run is closed again and again, which is reported |
-| The log is lost while some nodes still run, because too few members stayed up; two of four stopped is too few (E3) | Transfers end for this cluster. Each node goes on running what its last map gives it; a node whose last map has its run closed runs nothing. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. With the release phase 3 takes, stopping every node may resume the old log from the kept stores instead. Which the deployment does is not decided. A restarted node never forms a genesis by itself |
+| The log is lost while some nodes still run, because too few members stayed up; two of four stopped is too few (E3) | Transfers end for this cluster. Each node goes on running what its last map gives it; a node whose last map has its run closed runs nothing. A new log with an empty map would contradict those maps, so it may start only when every node restarts, as a new world. A node told to form a new world refuses to start with a block store, so the stores are removed first. With the release phase 3 takes, the deployment may instead stop every node and start each one to resume; that kept stores recover a lost log is not shown, and which of the two it does is not decided. A restarted node never forms a genesis by itself |
 
 #### Restart
 
@@ -1082,16 +1083,16 @@ digest and wait for an operator (D10), who can name the new member as the
 receiving node.
 
 A node that restarts while others run starts with an empty map, joins the view
-and lets CHOAM bring it the log or a checkpoint. On CHOAM 0.5.1 its block store
-has to be empty. What a phase 3 node does with its store then is not decided. A
-restarting node must not act on a half-replayed log. So its first act is to
-submit the batch that opens its new run. When its map records that batch as
-applied, the map contains everything decided before it restarted, and neither a
-batch from before the crash nor a reassignment that names its old run can take
-effect any more. It then builds the bubbles that the placement map gives it and
-the entities that the ownership map gives it, from their snapshots, and starts
-to run those that the run rule allows. Both maps come back the same way, from
-the log or from the checkpoint.
+and lets CHOAM bring it the log or a checkpoint. It is started to join, with an
+empty block store: that follows from the three start modes below, and CHOAM
+0.5.1 requires it in any case. A restarting node must not act on a
+half-replayed log. So its first act is to submit the batch that opens its new
+run. When its map records that batch as applied, the map contains everything
+decided before it restarted, and neither a batch from before the crash nor a
+reassignment that names its old run can take effect any more. It then builds
+the bubbles that the placement map gives it and the entities that the ownership
+map gives it, from their snapshots, and starts to run those that the run rule
+allows. Both maps come back the same way, from the log or from the checkpoint.
 
 A running member can be given a checkpoint too: CHOAM's stall recovery
 synchronizes again and restores one into it (`RecoveryCoordinator`). A
@@ -1132,20 +1133,27 @@ the snapshots they hold, by the rule that a checkpoint restore uses. What is
 lost for good is every entity that no applied move has put in the map, newborns
 and entities whose first move is still undecided included (D6). An entity that
 has moved comes back with its state at the last applied move and nothing later,
-and a removed one stays removed. Whether a node that restarts while others run
-also keeps its store is not decided.
+and a removed one stays removed. A node that restarts while others run does not
+keep its store: it joins with an empty one.
 
-Whether a start forms a new world or joins one is an input of the deployment,
-and so are whether the world has a log and whether this node is a padding
-member. A node does not work any of it out from what it finds. For a new world,
-every genesis member is started with that input and the list of genesis members
-with the padding members marked, and CHOAM's `generateGenesis` is set from it.
-On CHOAM 0.5.1 every other start is a join, a restart included, and after a
-full stop the deployment starts the nodes as a new world. With the release that
-phase 3 takes, a phase 3 node resumes the log from the store it kept through a
-full stop. Whether that start is a third input beside a new world and a join,
-and what a node that restarts alone is told and does with its store, is not
-decided.
+The deployment tells each node at start which of three *start modes* applies:
+it forms a new world, it joins a running one with an empty block store, or it
+resumes a stopped one with its block store kept (owner, 2026-12-24: "yes"). A
+stopped node cannot tell whether the others still run, so it does not choose
+between joining and resuming itself. It refuses to start when the mode
+contradicts what it finds: told to resume, with no block store, or told to form
+a new world, with one. The form the mode takes, and which other contradictions
+are refused, are not decided. What a node told to join does with a block store
+that it finds is among them.
+
+Whether the world has a log and whether this node is a padding member are
+inputs of the deployment too. A node does not work any of these inputs out from
+what it finds. For a new world, every genesis member is told to form it and is
+given the list of genesis members with the padding members marked, and CHOAM's
+`generateGenesis` is set from that. On CHOAM 0.5.1 every other start is a join,
+a restart included, and after a full stop the deployment removes the block
+stores and starts the nodes as a new world. With the release that phase 3
+takes, a phase 3 node resumes the log after a full stop from the store it kept.
 
 A world of fewer than four genesis members has no log. In such a world CHOAM is
 not started and `generateGenesis` is set on no node, and a node that joins it is
@@ -1600,8 +1608,8 @@ at the target, and both nodes run the entity for a moment.
   **Mitigation**: accepted for now (D5). The fix belongs in Delos, and phase 3
   waits for a release that has it. With it, a phase 3 node keeps its block
   store after a full stop (owner, 2026-12-24). A node that restarts while
-  others run uses an empty block store on 0.5.1; what a phase 3 node does is
-  not decided. No node forms a genesis by itself.
+  others run joins with an empty block store, which 0.5.1 requires in any case.
+  No node forms a genesis by itself.
 - **Risk**: two limits of CHOAM beside D5's, reported by the Delos PR 117
   investigation of 2026-12-23 on Delos main `14642eae` and not reproduced here.
   A member that accepts a new checkpoint deletes blocks that a joining node was
@@ -1652,10 +1660,10 @@ at the target, and both nodes run the entity for a moment.
 - **Silent if done wrong**: a timer that gives a frozen entity back; an
   executor that reads the current view; a node that acts before its first batch
   is applied. The tests target all three.
-- **Recovery**: on CHOAM 0.5.1, restart the node with an empty block store;
-  after a full stop a phase 3 node keeps its store. What it does when it
-  restarts alone is not decided. An empty store is not enough after two of four
-  have stopped (E3). It does not recover a node that exited on a batch that it
+- **Recovery**: a node that restarts while others run is started to join, with
+  an empty block store; after a full stop a phase 3 node is started to resume,
+  with its store kept. An empty store is not enough after two of four have
+  stopped (E3). It does not recover a node that exited on a batch that it
   cannot apply; that takes a repaired build or, for a change of `format`, a new
   world.
 
@@ -1697,8 +1705,10 @@ it.
   before the gate is run. That work is owed with phase 1's pull request.
 - [ ] Before phase 3: on that release, a cluster that has stopped completely is
   shown to resume its log from the block stores its nodes kept.
-- [ ] Before phase 3 builds its bootstrap: decided how a node learns that it
-  resumes a log, and what it does with its block store when it restarts alone.
+- [x] How a node learns that it resumes a log is decided: the deployment tells
+  it, as one of three start modes (owner, 2026-12-24: "yes"), and a node that
+  restarts alone joins with an empty block store (see "Restart"). The form the
+  mode takes and the full list of refused contradictions are not decided.
 - [x] PR 444 is merged. The first draft recommended that, and D4 does not
   change the reasoning: it repaired the state machine, which stays.
 
@@ -1816,14 +1826,14 @@ phase 1 cluster does not serve: it is one JVM. The bootstrap is a class in main
 code, next to the CHOAM implementation of `OwnershipLog`, because
 `TwoNodeExample` and `SimpleMigrationNode` are in `src/main` and cannot use one
 from the integration tests. It gives a process an identity on disk, whose lock
-file it holds while it runs and which it reuses at a restart, the choice
-between a new world and joining one and between a world with a log and without,
-whether the node is a padding member, how it learns that it resumes a log (not
-yet decided, see "Prerequisites"), the addresses of the other members, and the
-list of genesis members with the padding members marked, and starts its
-Fireflies view over gRPC, and CHOAM if the world has a log. The integration
-tests choose loopback ports at run time and pass them in. `NodeBootstrap` does
-not change before phase 4, which calls this class.
+file it holds while it runs and which it reuses at a restart, its start mode
+from the deployment (form, join or resume), with the refusal to start when the
+mode contradicts what it finds (see "Restart"), the choice between a world with
+a log and without, whether the node is a padding member, the addresses of the
+other members, and the list of genesis members with the padding members marked,
+and starts its Fireflies view over gRPC, and CHOAM if the world has a log. The
+integration tests choose loopback ports at run time and pass them in.
+`NodeBootstrap` does not change before phase 4, which calls this class.
 
 When all of that passes, R1 to R9 and R11 leave the tree (R1 as described under
 "Path 2"), and R10 if the owner has approved it by then. Their tests go with
@@ -1840,15 +1850,14 @@ Fireflies view and CHOAM on one router and one identity (CHOAM's genesis casts
 its member to `ControlledIdentifierMember`,
 `support/GenesisFormation.java:56`); that identity made at the first start and
 read from disk at every later one, with its keys, KERL and identifier in the
-node's directory; five or more members; the inputs that say whether a start
-forms a new world or joins one (and whatever is decided for a start that
-resumes a log), whether the world has a log and whether the node is a padding
-member; view changes to CHOAM in the order that E6 finds; the address of each
-member; and the list of genesis members with the padding members marked, which
-the seed needs. A deployment on fewer than five machines adds padding members
-(D9; five: owner, 2026-12-24, after E3). `NodeBootstrap` then starts the node
-of phase 3, its tick and the operator's entry point on a port from the
-deployment; none of the three is built in phase 4.
+node's directory; five or more members; the input that gives the start mode
+(form, join or resume), whether the world has a log and whether the node is a
+padding member; view changes to CHOAM in the order that E6 finds; the address
+of each member; and the list of genesis members with the padding members
+marked, which the seed needs. A deployment on fewer than five machines adds
+padding members (D9; five: owner, 2026-12-24, after E3). `NodeBootstrap` then
+starts the node of phase 3, its tick and the operator's entry point on a port
+from the deployment; none of the three is built in phase 4.
 
 ### After this plan
 
@@ -2030,11 +2039,21 @@ or a time.
 - **Scenario**: a node restores a checkpoint that contains its own opening
   batch. **Verify**: it starts to run its entities, and does not submit that
   batch again.
-- **Scenario**: all nodes stop and start, on the scripted log and on real CHOAM
-  of the release that phase 3 waits for. **Verify**: the log resumes; each
-  entity in the maps is run once, by its owner, from the snapshot, once the
-  batch that opens the owner's new run is applied; removed entities, and
-  entities that no applied move has put in the map, do not return.
+- **Scenario**: all nodes stop, and each is told to resume, with its block
+  store kept, on the scripted log and on real CHOAM of the release that phase 3
+  waits for. **Verify**: the log resumes; each entity in the maps is run once,
+  by its owner, from the snapshot, once the batch that opens the owner's new
+  run is applied; removed entities, and entities that no applied move has put
+  in the map, do not return.
+- **Scenario**: every genesis member is told to form a new world and has no
+  block store. **Verify**: one genesis is formed and the log begins.
+- **Scenario**: one node restarts while the others run and is told to join,
+  with an empty block store. **Verify**: it gets the log or a checkpoint, and
+  runs what the maps give it once its opening batch is applied.
+- **Scenario**: a node is told to resume and has no block store. **Verify**: it
+  does not start, and no log begins or changes.
+- **Scenario**: a node is told to form a new world and has a block store.
+  **Verify**: it does not start, and the store is left as it was.
 - **Scenario**: a node restarts with a new identity. **Verify**: it hosts and
   runs nothing, and the bubbles and entities of the old identity are reported
   until an operator reassigns them.
@@ -2478,14 +2497,23 @@ full stop still stand, now that an entity no applied move has recorded is known
 to be lost?" and he answered yes. His message, "yes, yes, keep", answered three
 listed questions in order, and this was the first.
 
-## Open questions for the owner
+### How a node is told to start
 
-One question is unanswered.
+Asked "should the deployment tell each node at start whether it forms a new
+world, joins a running one with an empty block store, or resumes a stopped one
+with its store kept?", he answered "yes". The session's recommendation, stated
+with the question, was yes, with a node refusing to start when the mode
+contradicts what it finds, for example told to resume with no store, or to form
+a world with one, so that a mistaken restart cannot silently discard a store or
+fork a world. He was also told, and not asked separately, that a node
+restarting alone while the others run then joins with an empty block store,
+which CHOAM 0.5.1 requires anyway; the session called that case still undecided
+afterwards. This RDR takes the empty store as the consequence of the three
+modes.
 
-"A node that stops cannot know whether the others are still running. Should the
-deployment tell each node at start whether it forms a new world, joins (empty
-block store) or resumes a stopped one (kept store)?" Recommended: yes, decided
-before phase 3 builds its bootstrap.
+Not decided: the form the mode takes (a flag, a configuration entry or a file),
+which contradictions beyond the two examples are refused, and whether a node
+that restarts alone could keep its store once Delos can restart from one.
 
 ## Finalization Gate
 
@@ -2517,14 +2545,18 @@ The owner has not ruled on these. Accepting the RDR accepts them.
     `DistributedBubbleNode`.
 11. The deployment says at each start whether the node forms a new world or
     joins one, whether that world has a log, and whether the node is a padding
-    member (D5, D9). Note of 2026-12-24: a phase 3 node resumes its log after a
-    full stop, and how it is told to is not decided.
+    member (D5, D9). Note of 2026-12-24: the owner agreed that the deployment
+    tells each node at start whether it forms a new world, joins a running one
+    with an empty block store, or resumes a stopped one with its store kept
+    ("yes"). Whether the world has a log and whether the node is a padding
+    member were not part of that question.
 12. The four members are counted twice, in CHOAM's membership and in the
     Fireflies view, and both must hold (D9).
 13. If the log is lost while some nodes still run, transfers end until every
     node restarts as a new world (D5). Note of 2026-12-24: a phase 3 node keeps
-    its block store after a full stop, so stopping every node may resume the
-    old log instead; which the deployment does is not decided.
+    its block store after a full stop, so stopping every node and starting each
+    to resume may bring back the old log instead; which the deployment does is
+    not decided.
 14. A reassignment is refused when the lost node is in the current Fireflies
     view, unless the request carries an explicit override, and when the
     receiving node is not in it. The command checks when it starts and again
@@ -2659,4 +2691,4 @@ be cut: D7 puts drift outside every phase.
   generator of D18 and choice 6; the block store kept after a full stop; what a
   node's outbox gives up once a map entry changes (PR 466); the owner's yes to
   that store once told that an entity no applied move has recorded is lost; and
-  one open question for him.
+  the three start modes that the deployment gives each node (owner: "yes").
