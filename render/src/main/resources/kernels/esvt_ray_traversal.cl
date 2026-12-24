@@ -371,6 +371,25 @@ void refineHitWithContoursInplace(ESVTNode node, int entryFace,
 // MOLLER-TRUMBORE RAY-TRIANGLE INTERSECTION
 // ============================================================================
 
+// The triangle test's cross and dot, written out in the order javax.vecmath's Vector3f does them, with contraction off
+// in each: the cross and dot built-ins (and a contracted a * b - c * d) round differently from the CPU reader's Java, and
+// a ray that runs along a face or an edge shared by several leaves (a grid plane, or a diagonal of one) is decided by
+// that rounding. With the built-ins up to 1 in 100 hits of such rays differed from the CPU reader's: a wrong leaf, or
+// none, on one side or the other. This makes the two readers agree; it does not make either more accurate. The pragma
+// is needed, and only Apple's compiler has been tried. pointInTetrahedron and the contour clip still use the built-ins.
+float3 exactCross(float3 a, float3 b) {
+    #pragma OPENCL FP_CONTRACT OFF
+    float x = a.y * b.z - a.z * b.y;
+    float y = b.x * a.z - b.z * a.x;
+    float z = a.x * b.y - a.y * b.x;
+    return (float3)(x, y, z);
+}
+
+float exactDot(float3 a, float3 b) {
+    #pragma OPENCL FP_CONTRACT OFF
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
 // ARITHMETIC VERSION: Avoids fabs() which can crash on macOS OpenCL
 TriangleHit intersectTriangle(float3 rayOrigin, float3 rayDir,
                               float3 v0, float3 v1, float3 v2) {
@@ -383,8 +402,8 @@ TriangleHit intersectTriangle(float3 rayOrigin, float3 rayDir,
     float3 edge1 = v1 - v0;
     float3 edge2 = v2 - v0;
 
-    float3 h = cross(rayDir, edge2);
-    float a = dot(edge1, h);
+    float3 h = exactCross(rayDir, edge2);
+    float a = exactDot(edge1, h);
 
     // MANUAL absolute value (fabs() can crash on macOS OpenCL)
     float absA = (a >= 0.0f) ? a : -a;
@@ -394,21 +413,21 @@ TriangleHit intersectTriangle(float3 rayOrigin, float3 rayDir,
 
     float f = 1.0f / a;
     float3 s = rayOrigin - v0;
-    float u = f * dot(s, h);
+    float u = f * exactDot(s, h);
     float tol = max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / min(length(edge1), length(edge2)));
 
     if (u < -tol || u > 1.0f + tol) {
         return result;
     }
 
-    float3 q = cross(s, edge1);
-    float v = f * dot(rayDir, q);
+    float3 q = exactCross(s, edge1);
+    float v = f * exactDot(rayDir, q);
 
     if (v < -tol || u + v > 1.0f + tol) {
         return result;
     }
 
-    float t = f * dot(edge2, q);
+    float t = f * exactDot(edge2, q);
 
     if (t > EPSILON) {
         result.hit = true;

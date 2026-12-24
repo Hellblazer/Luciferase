@@ -510,4 +510,24 @@ class ESVTShaderSourcePinTest {
                 + "resume visit paths (found " + count + ") — removing either silently reverts "
                 + "that path to exhaustive scanning");
     }
+
+    /**
+     * The CPU reader's cross and dot are not fused, so the kernel's triangle test must not use the built-ins, which
+     * round differently on rays that run along a grid plane (InspectionParityDeviceTest shows it on a device).
+     */
+    @Test
+    void cl_triangleTest_roundsAsTheCpuReaderDoes() {
+        var builtIn = java.util.regex.Pattern.compile("(?<![A-Za-z])(cross|dot)\\(");
+        int from = clSource.indexOf("TriangleHit intersectTriangle(");
+        var body = clSource.substring(from, clSource.indexOf("return result;\n}", clSource.indexOf("result.v = v;", from)));
+        assertFalse(builtIn.matcher(body).find(), "a built-in cross or dot in the triangle test");
+        for (var helper : new String[] { "float3 exactCross(float3 a, float3 b) {", "float exactDot(float3 a, float3 b) {" }) {
+            int at = clSource.indexOf(helper);
+            assertTrue(at >= 0, helper);
+            var written = clSource.substring(at + helper.length(), clSource.indexOf("\n}", at));
+            assertTrue(written.stripLeading().startsWith("#pragma OPENCL FP_CONTRACT OFF"),
+                       "contraction must be off in " + helper);
+            assertFalse(builtIn.matcher(written).find(), "a built-in cross or dot in " + helper);
+        }
+    }
 }
