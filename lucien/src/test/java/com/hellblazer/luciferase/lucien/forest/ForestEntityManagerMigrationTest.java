@@ -127,8 +127,55 @@ class ForestEntityManagerMigrationTest {
     }
 
     @Test
+    void clearMakesEveryManagerOfTheForestForget() {
+        setUp(new Forest<>(ForestConfig.defaultConfig()));
+        var other = new ForestEntityManager<>(forest, idGenerator);
+        var theirs = new LongEntityID(2);
+        other.insertInto(second, theirs, "b", FAR, null);
+
+        manager.clear();
+
+        assertFalse(other.containsEntity(theirs));
+        assertEquals(0, other.getEntityCount());
+        assertEquals(second, other.insertInto(second, theirs, "again", FAR, null), "its ID is free");
+    }
+
+    /** A tree that did not clear still holds its entities: they are tracked and counted as before. */
+    @Test
+    void aTreeThatCouldNotBeClearedKeepsItsRecords() {
+        var adaptive = new AdaptiveForest<MortonKey, LongEntityID, String>(
+            ForestConfig.defaultConfig(),
+            AdaptiveForest.AdaptationConfig.builder().minTreeVolume(1.0f).maxEntitiesPerTree(5).build(),
+            idGenerator, "clear");
+        try {
+            forest = adaptive;
+            create(forest, new Octree<>(idGenerator), new Octree<>(idGenerator) {
+                @Override
+                public void clear() {
+                    throw new IllegalStateException("forced");
+                }
+            });
+            var other = new ForestEntityManager<>(forest, idGenerator);
+            var theirs = new LongEntityID(2);
+            manager.insertInto(first, id, "a", AT, null);
+            other.insertInto(second, theirs, "b", FAR, null);
+            adaptive.trackEntityInsertion(second, theirs, FAR);
+
+            assertThrows(IllegalStateException.class, () -> manager.clear());
+
+            assertFalse(manager.containsEntity(id), "that tree was cleared");
+            assertTrue(other.containsEntity(theirs));
+            assertEquals(1, adaptive.trackedEntityCount(second));
+        } finally {
+            adaptive.shutdown();
+        }
+    }
+
+    @Test
     void aListenerThatFailsDoesNotStopClear() {
         setUp(new Forest<>(ForestConfig.defaultConfig()));
+        var other = new ForestEntityManager<>(forest, idGenerator);
+        other.insertInto(second, new LongEntityID(3), "c", FAR, null);
         manager.insertInto(first, id, "a", AT, null);
         manager.insertInto(second, new LongEntityID(2), "b", FAR, null);
         var failure = new AssertionError("listener");
@@ -143,6 +190,7 @@ class ForestEntityManagerMigrationTest {
         assertEquals(0, forest.getTree(first).getSpatialIndex().entityCount());
         assertEquals(0, forest.getTree(second).getSpatialIndex().entityCount());
         assertEquals(0, manager.getEntityCount());
+        assertEquals(0, other.getEntityCount());
     }
 
     /** The box of an entity moved next to the origin reaches below zero, and the new tree spans. */
@@ -163,21 +211,55 @@ class ForestEntityManagerMigrationTest {
         assertEquals(new Point3f(-35, -35, -35), index.getEntityBounds(id).getMin());
     }
 
-    /** An Octree whose spanning insert fails, after the entity's record has been written. */
+    /**
+     * An Octree whose spanning insert fails after the entity's record has been written: before the entity is filed in
+     * any node, or {@code partway}, once it is in some.
+     */
     private final class UnfilingOctree extends Octree<LongEntityID, String> {
-        private boolean failing = true;
+        private final boolean partway;
 
         private UnfilingOctree() {
+            this(false);
+        }
+
+        private UnfilingOctree(boolean partway) {
             super(idGenerator, 10, (byte) 21, EntitySpanningPolicy.withSpanning());
+            this.partway = partway;
         }
 
         @Override
         protected void insertWithSpanning(LongEntityID entityId, EntityBounds bounds, byte level) {
-            if (failing) {
-                throw new IllegalStateException("forced " + entityId);
+            if (partway) {
+                super.insertWithSpanning(entityId, bounds, level);
             }
-            super.insertWithSpanning(entityId, bounds, level);
+            throw new IllegalStateException("forced " + entityId);
         }
+    }
+
+    @Test
+    void aMigrationWhoseSpanningInsertFailsPartwayKeepsTheSource() {
+        forest = new Forest<>(ForestConfig.defaultConfig());
+        setUpSpanning(new UnfilingOctree(true));
+        manager.insertInto(first, id, "a", AT, new EntityBounds(new Point3f(60, 60, 60), new Point3f(140, 140, 140)));
+        migrateTo = second;
+
+        assertThrows(IllegalStateException.class, () -> manager.updatePosition(id, FAR));
+
+        assertEquals("a", forest.getTree(first).getSpatialIndex().getEntity(id));
+        assertFalse(forest.getTree(second).getSpatialIndex().containsEntity(id), "nothing left of it");
+        assertEquals(first, manager.getEntityLocation(id).getTreeId());
+    }
+
+    @Test
+    void anInsertWhoseSpanningWriteFailsPartwayIsNotKept() {
+        forest = new Forest<>(ForestConfig.defaultConfig());
+        setUpSpanning(new UnfilingOctree(true));
+
+        assertThrows(IllegalStateException.class,
+                     () -> manager.insertInto(second, id, "a", AT, new EntityBounds(AT, 40)));
+
+        assertFalse(forest.getTree(second).getSpatialIndex().containsEntity(id), "nothing left of it");
+        assertFalse(manager.containsEntity(id));
     }
 
     @Test
