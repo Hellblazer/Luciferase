@@ -122,20 +122,22 @@ The parent is restored, not replaced: it has the same tree ID, index, settings a
 
 ### Removal and `DynamicForestManager`
 
-`removeTree` returns false, and logs why, for a tree that is split: its children would have no parent to merge into. To remove a split tree, remove its children first; when the last has gone it is a leaf again and can be removed. `DynamicForestManager.removeTree` moves what a child holds to a tree outside every split set, and if there is none it keeps a child that holds entities and returns false; this `removeTree` discards it. A child can be removed, and its set is then incomplete.
+`removeTree` returns false, and logs why, for a tree that is split: its children would have no parent to merge into. To remove a split tree, remove its children first; when the last has gone it is a leaf again and can be removed. `DynamicForestManager.removeTree` moves what a child holds to a tree outside every split set, and if there is none it keeps a child that holds entities and returns false; this `removeTree` discards it. A child can be removed, and its set is then incomplete. The manager also refuses a target with `TetrahedralBounds`, or with an index of another kind or settings than the removed tree's, and passes such trees over when it chooses the target itself; so a non-empty tree stays where every other tree has tetrahedral bounds.
 
 `DynamicForestManager` neither merges nor splits a split tree or a child of one, whatever its strategies pick, does not move another tree's entities into either, and `removeEmptyTrees()` leaves both. So only the forest's set merge above puts a set together, and only the forest's split subdivides a child.
 
 ### Trees that are not children of a split
 
-Trees added by the caller, a `DynamicForestManager`'s included, can merge two at a time, and this is the only pairwise merge the forest makes. `AdaptiveForest.planMerge` decides what the new tree covers:
+Trees added by the caller, a `DynamicForestManager`'s included, can merge two at a time, and this is the only merge of such trees the forest starts itself. `AdaptiveForest.planMerge` decides what the new tree covers:
 
 - The two hold no more than `maxEntitiesPerTree / 2` entities between them, the cap a set has.
 - A tree with `TetrahedralBounds` is not merged this way. The box around tetrahedra holds space of other tetrahedra: all six tets of a cube have the cube as their box.
 - The merged tree takes the box around the two. They are not merged if that box holds space of a third tree that neither of the two covers, as the box around two diagonal octants does.
 - The box becomes the merged tree's `CubicBounds` only if both trees had `CubicBounds`.
 
-The two indexes must also be of one kind and agree on their settings, or the pair is left alone and logged once (see [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md)). A `DynamicForestManager` run on the forest merges other trees by its own strategy and applies none of these checks.
+The two indexes must also be of one kind and agree on their settings, or the pair is left alone and logged once (see [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md)). The two must also overlap or touch.
+
+A `DynamicForestManager` run on the forest picks candidates with its own strategy, and the forest holds them to the same conditions, taken over all the trees of a group. The rule about which box becomes `CubicBounds` does not apply, since the manager makes no new tree: the target keeps its own bounds. A caller's `mergeTrees` is allowed or refused as a whole; the automatic pass merges a whole group the conditions allow, and otherwise a part built up one tree at a time (see [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md)).
 
 ## Concurrency
 

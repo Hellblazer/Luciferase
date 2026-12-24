@@ -98,7 +98,7 @@ tree is being split or merged can be lost, can come back, or can have the update
 thread of the forest's own, and its periodic analysis runs there every ten seconds, so a caller that uses the forest
 from one thread is exposed too while automatic subdivision or merging is on.
 
-`ForestEntityManager.insert` and `updatePosition` never put an entity into a split tree, except while that tree is being split: they go to the leaf below it
+`ForestEntityManager.insert`, `insertInto` and `updatePosition` never put an entity into a split tree, except while that tree is being split: they go to the leaf below it
 whose bounds contain the position, or failing that the nearest. When a tree is removed, the manager forgets the entities
 it still had in it.
 
@@ -131,14 +131,42 @@ of `densityThreshold` per unit of the parent's volume. A set that holds one enti
 merged, reported once. Listeners get one `TreesMerged` event that names the parent as
 `mergedId` and the whole set as `sourceIds`. A merge that fails leaves the children as they were and the parent split.
 
-Trees that are not children of a split can merge two at a time, and this is the only pairwise merge the forest makes. The two hold no
+Trees that are not children of a split can merge two at a time, and this is the only merge of such trees the forest starts itself. The two hold no
 more than `maxEntitiesPerTree / 2` entities between them, the cap a set has, so that a merged tree is not split again by
 the next few insertions. The new tree takes
 the box around the two, and keeps it as its `CubicBounds` when both trees had `CubicBounds`. The two are not merged when
 that box holds space of a third tree that neither covers, as for two diagonal octants, or when either has
 `TetrahedralBounds`. Merging runs in the periodic density analysis. See
-[TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md#merging). A `DynamicForestManager` run on the
-forest merges other trees by its own strategy and applies none of these checks.
+[TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md#merging).
+
+A `DynamicForestManager` on an adaptive forest picks candidates with its own merge strategy, and the forest says what
+may be merged. These are the rules, taken over all the trees of a group:
+
+- every tree it names, the target included, is in the forest, is neither split nor a child of a split, and has no
+  `TetrahedralBounds`;
+- each tree is reached from the target through trees of the group that overlap or touch (a row of three qualifies,
+  though its ends are apart);
+- the indexes are of one kind and settings, and no two hold the same entity ID;
+- all of them together hold at most `maxEntitiesPerTree / 2` entities;
+- the box around all of them holds no space of a tree outside the group that none of them covers.
+
+A group a caller passes to `mergeTrees` is allowed or refused as a whole. A refused group changes nothing, and
+`mergeTrees` returns false with a warning that gives the reason. An allowed group can still fail partway, when a tree
+does not take an entity or the forest changes the trees during the move; the method then returns false, what had moved
+stays in the target, and a source that was not emptied is kept (see the `mergeTrees` Javadoc).
+
+A pass of `checkAndMergeTrees` settles each group before anything in it moves. A group that keeps the rules is merged
+whole. Otherwise sources join the target one at a time, each only if the group so far with it keeps the rules, and only
+those are merged; not every part of a refused group is tried. When a source is left out, the strategy is offered again,
+in the same pass, the trees still in the forest without the targets that left one out. When a target could take none of
+its group, the strategy is then offered once more every tree except the sources so refused, so that the target can have
+another partner. The pass warns for a source left out when it first meets that refusal for that set of trees, when the
+reason changes, and when a pass in between did not meet it. The `UnderutilizedMergeStrategy` the manager builds for
+itself takes `maxEntitiesPerTree / 2` as its cap
+when that is the lower one; a strategy the caller sets keeps the cap it was given.
+
+The manager moves entities into the target, which keeps its own `TreeBounds`; only the forest's own pairwise merge
+makes a new tree with the box around the two.
 
 Runtime controls: `setAdaptationEnabled(boolean)`, `checkAndAdapt()`, `whenAdaptationQuiescent()`,
 `getSubdivisionCount()`, `getMergeCount()`, `getAdaptationStatistics()`, `getLeaves()`, `getTreesAtLevel(int)`,
@@ -201,7 +229,10 @@ TreeNode<MortonKey, LongEntityID, String> cell = grid.getTreeAt(x, y, z);
   `EntityCountSplitStrategy`; the built-in merge strategy is `UnderutilizedMergeStrategy`.
 - `getOperationStatistics()` reports the recorded splits and merges.
 - `removeTree(treeId, targetTreeId)` moves the tree's entities and removes it. `removeEmptyTrees()` removes the trees
-  that hold nothing.
+  that hold nothing. On an adaptive forest the target may not have `TetrahedralBounds`, and its index must be of the
+  same kind and settings as that of the tree being removed. Overlap, adjacency, size and the box around the two do not
+  hold a removal. Naming a target that fails returns false with a warning and changes
+  nothing; when no target is named, the trees that fail are passed over, and the method returns false if none is left.
 
 A split, a merge and a removal move every entity the source tree's index holds, whether or not a `ForestEntityManager`
 knows it, with the copy `AdaptiveForest` uses: content, position, bounds, level, spanned nodes and collision shape. The
