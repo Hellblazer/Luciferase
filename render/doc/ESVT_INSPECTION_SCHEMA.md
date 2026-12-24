@@ -26,7 +26,7 @@ Only a `parity` action needs an OpenCL device; no action needs a window.
 | --- | --- |
 | 0 | every action passed; the report is written |
 | 1 | the report is written, and says which action failed |
-| 2 | there is no report: the command was refused (no `--out`, no spec file, `--png` equal to `--out` or a directory, `--png` without a `scene` and a `camera` action), the spec could not be read or run (bad JSON, `null`, an unknown action or field, another schema, no action, a repeated `id`), a file could not be written, or the run itself died |
+| 2 | there is no report: the command line did not parse (a bad number) or was refused (no `--out`, no spec file, `--png` with no value, equal to `--out` or a directory, `--png` without a `scene` and a `camera` action), the spec could not be read or run (bad JSON, `null`, an unknown action or field, another schema, no action, a repeated `id`), a file could not be written, or the run itself died |
 
 The `--out` and `--png` files are deleted before anything else is done, so a file found after a run is that run's.
 Neither may be the spec, and a directory is never deleted. Missing parent directories of both are created. A frame is
@@ -68,18 +68,32 @@ names a result by it. A field out of its range fails that action.
 | | `minHits` | | one ray in 100, rounded up | 1 to the number of rays |
 | `assert` | `check`, `of` | yes | | see the checks below; `of` is the `id` of an earlier action |
 
-A scene's `depth` is accepted up to 21, but a leaf more than 11 levels down is not hit: the triangle test's
-determinant threshold (1e-7 in both readers) is absolute, and a tetrahedron that small falls under it.
+A scene's `depth` is accepted up to 21. Two things limit what a deep one is good for: see "Errors parity cannot see",
+and the builder's budget of 3000000 leaves, past which the `scene` action fails.
 
-A `direction` whose length is within 1e-6 of 1 is taken bit for bit, any other is normalised; so a mismatch's `input`
+A `direction` whose squared length is within 1e-6 of 1 is taken bit for bit, any other is normalised; so a mismatch's `input`
 pasted into `pairs` replays the same ray.
 
 Sources of rays: `seeded` aims at points inside the cube, seven in eight from 2 away from its centre and one in eight
-from inside it. `grazing` runs rays inside grid planes (`m / 2^k`, k 1-6), along an axis or a diagonal of the plane,
+from inside it, and in practice none starts far enough away to be moved before the traversal (`RAY_REORIGINED`,
+none in 2000000 sampled): use `camera` or `rays` for that. `grazing` runs rays inside grid planes (`m / 2^k`, k 1-6), along an axis or a diagonal of the plane,
 where rounding decides what a ray touches. `camera` casts the camera's rays (at most 1000000). `rays` casts `pairs`.
 
 A `parity` action fails when more than `toleratedMismatches` rays differ, or when fewer than `minHits` rays hit on the
 CPU reader (it then compared too little to say anything; `minHits` cannot be 0). It also fails with no OpenCL device.
+
+### Errors parity cannot see
+
+Parity says the two readers agree. It cannot see an error they share, and two are known (measured on an Apple M4 Max):
+
+- **Small leaves are not hit.** The triangle test rejects a determinant under 1e-7, an absolute threshold (the same in
+  the CPU reader, the OpenCL kernel and the GLSL shader). Rays aimed at leaf centroids, CPU reader and device alike:
+  2000 of 2000 hit at depth 10, 1986 of 2000 at depth 11, 0 of 2000 at depths 12 and 13. Depth is the scene's `depth`;
+  a hit's `level` is one more. At depth 12 and up a parity action fails on `minHits`, since nothing hits; at depth 11 it
+  can pass while both readers miss the same leaves. `raycast`, `render` and `hit` are wrong in the same way.
+- **A zero direction component is replaced by 2^-21**, so a ray given in an axis plane leaves it. Plain spheres, depth 5,
+  grazing rays: 1832 of 30000 differ from exact arithmetic over the leaf tetrahedra on the ray as given (541 missed,
+  1084 farther).
 
 | `check` | `of` a | Fields | Passes when |
 | --- | --- | --- | --- |
@@ -125,7 +139,7 @@ the kernel does not report them (`hitNodeCompared` is false).
 ### Hit
 
 `{hit, distance, point, normal, node, parentNode, childSlot, tetType, level, iterations}`. A miss has `hit` false and
-`iterations`; the other fields are null. `normal` is, from the CPU reader, the contour's normal turned against the ray,
+every other field null, except that a miss from the CPU reader has `iterations`. `normal` is, from the CPU reader, the contour's normal turned against the ray,
 and null for a hit without one; from the device it is the contour's or else the entry face's, and `node`, `parentNode`,
 `childSlot`, `tetType`, `level` and `iterations` are null. `node` is the leaf's index and `parentNode` the node that
 holds it in slot `childSlot` (0-7). `level` is the leaf's depth below node 0. Node 0 is the cube root (`tetType` 6),
@@ -173,4 +187,5 @@ culls by a ray range, so there is no out-of-range reason.
 Within schema 1, names are added, never renamed or removed: fields, events, actions, result types, mismatch kinds,
 sources and checks. A reader of reports skips a field it does not know and reads an unknown event, action or result type
 as null (`InspectionJson.readReport`). A spec is read strictly: an unknown name in it is refused. The Java records are
-in `com.hellblazer.luciferase.esvt.inspect`.
+in `com.hellblazer.luciferase.esvt.inspect`, except the explain steps' `ESVTTraversalSink.Step` and `Event`, in
+`com.hellblazer.luciferase.esvt.traversal`.

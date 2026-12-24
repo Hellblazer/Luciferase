@@ -123,7 +123,7 @@ public final class ESVTScriptedInspectMode {
         try {
             var spec = config.specFile == null || config.specFile.isEmpty() ? null : Path.of(config.specFile);
             var report = config.specReport == null ? null : Path.of(config.specReport);
-            var png = config.framePng == null ? null : Path.of(config.framePng);
+            var png = config.framePng == null || config.framePng.isEmpty() ? null : Path.of(config.framePng);
             String refusal = null;
             if (same(report, png)) {
                 refusal = "--png and --out are the same file: " + png;

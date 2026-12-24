@@ -21,8 +21,8 @@ public final class InspectionRays {
     }
 
     /**
-     * A ray through {@code origin} along {@code direction}. A direction of unit length (within {@value #UNIT}) is taken
-     * bit for bit, so that a ray copied out of a report is the same ray; any other is normalised.
+     * A ray through {@code origin} along {@code direction}. A direction whose squared length is within {@value #UNIT} of
+     * 1 is taken bit for bit, so that a ray copied out of a report is the same ray; any other is normalised.
      */
     static float[] of(Point3f origin, Vector3f direction) {
         var unit = new Vector3f(direction);

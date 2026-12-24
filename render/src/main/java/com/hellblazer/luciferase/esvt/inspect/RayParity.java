@@ -6,7 +6,14 @@ import com.hellblazer.luciferase.esvt.core.ESVTData;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Casts the same rays on the CPU reader and a {@link ParityDevice} and compares the answers. */
+/**
+ * Casts the same rays on the CPU reader and a {@link ParityDevice} and compares the answers.
+ * <p>
+ * Agreement is not accuracy: an error both readers make passes. Two are known. Neither hits a leaf whose triangle
+ * determinant falls under an absolute 1e-7 (rays at leaf centroids: 2000 of 2000 hit at scene depth 10, 1986 at depth
+ * 11, none at depth 12 or 13). Both replace a zero direction component by 2^-21, so a ray given in a grid plane leaves
+ * it (plain spheres, depth 5, grazing rays: 1832 of 30000 differ from exact arithmetic on the ray as given).
+ */
 public final class RayParity {
 
     /**

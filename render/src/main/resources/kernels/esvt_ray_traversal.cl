@@ -374,7 +374,9 @@ void refineHitWithContoursInplace(ESVTNode node, int entryFace,
 // The triangle test's cross and dot, written out in the order javax.vecmath's Vector3f does them, with contraction off
 // in each: the cross and dot built-ins (and a contracted a * b - c * d) round differently from the CPU reader's Java, and
 // a ray that runs along a face or an edge shared by several leaves (a grid plane, or a diagonal of one) is decided by
-// that rounding. With the built-ins the kernel returned a farther leaf, or none, for up to 1 in 100 such hits.
+// that rounding. With the built-ins up to 1 in 100 hits of such rays differed from the CPU reader's: a wrong leaf, or
+// none, on one side or the other. This makes the two readers agree; it does not make either more accurate. The pragma
+// is needed, and only Apple's compiler has been tried. pointInTetrahedron and the contour clip still use the built-ins.
 float3 exactCross(float3 a, float3 b) {
     #pragma OPENCL FP_CONTRACT OFF
     float x = a.y * b.z - a.z * b.y;

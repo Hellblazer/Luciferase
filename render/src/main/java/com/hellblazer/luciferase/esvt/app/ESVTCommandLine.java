@@ -184,6 +184,9 @@ public class ESVTCommandLine {
                 if (specReport == null) {
                     errors.add("inspect --spec requires --out file");
                 }
+                if (framePng != null && framePng.isEmpty()) {
+                    errors.add("--png requires a file");
+                }
                 if (specFile.isEmpty()) {
                     errors.add("--spec requires a file");
                 } else if (!Files.exists(Path.of(specFile))) {
@@ -268,11 +271,8 @@ public class ESVTCommandLine {
                         config.specReport = args[++i];
                     }
                 }
-                case "--png" -> {
-                    if (i + 1 < args.length) {
-                        config.framePng = args[++i];
-                    }
-                }
+                case "--png" -> // a missing file name is refused: the run was asked for a frame
+                    config.framePng = i + 1 < args.length ? args[++i] : "";
                 case "--camera-path" -> {
                     if (i + 1 < args.length) {
                         config.cameraPathFile = args[++i];
@@ -485,7 +485,19 @@ public class ESVTCommandLine {
 
     /** All of {@link #main} but the exit: parse, check, run, and return the exit code. */
     static int launch(String[] args, Supplier<ParityDevice> device) {
-        var config = parse(args);
+        Config config;
+        try {
+            config = parse(args);
+        } catch (RuntimeException e) {
+            var named = scriptedOptions(args);
+            if (named.mode != Mode.INSPECT || named.specFile == null) {
+                throw e;
+            }
+            // a scripted inspection that cannot be read leaves no earlier run's report either
+            System.err.println("Cannot read the command line: " + e.getMessage());
+            ESVTScriptedInspectMode.discardOutputs(named).ifPresent(System.err::println);
+            return ESVTScriptedInspectMode.UNUSABLE;
+        }
 
         if (config.mode == Mode.HELP) {
             printUsage(System.out);
@@ -519,6 +531,21 @@ public class ESVTCommandLine {
             log.error("Error executing ESVT {}: {}", config.mode, e.getMessage(), e);
             return scripted ? ESVTScriptedInspectMode.UNUSABLE : 1;
         }
+    }
+
+    /** The mode and the files of a scripted inspection alone, from a command line that does not parse as a whole. */
+    private static Config scriptedOptions(String[] args) {
+        var kept = new ArrayList<String>();
+        kept.add(args[0]);
+        for (int i = 1; i < args.length; i++) {
+            if (args[i].equals("--spec") || args[i].equals("--out") || args[i].equals("--png")) {
+                kept.add(args[i]);
+                if (i + 1 < args.length) {
+                    kept.add(args[++i]);
+                }
+            }
+        }
+        return parse(kept.toArray(String[]::new));
     }
 
     /**

@@ -19,6 +19,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ESVTScriptedInspectModeTest {
@@ -229,9 +230,32 @@ class ESVTScriptedInspectModeTest {
     }
 
     @Test
+    void aCommandLineThatDoesNotParseExitsTwoAndLeavesNoEarlierReport() throws IOException {
+        var spec = spec(SCENE, CAMERA).toString();
+        var png = dir.resolve("frame.png").toString();
+        // a bad number after the outputs are named, and before
+        for (var args : new String[][] {
+        { "inspect", "--spec", spec, "--out", report(), "--png", png, "--grid", "abc" },
+        { "inspect", "--grid", "abc", "--spec", spec, "--out", report(), "--png", png },
+        { "inspect", "--out", report(), "--png", png, "--grid", "abc", "--spec" } }) {
+            var left = stale();
+            assertEquals(2, launch(args), String.join(" ", args));
+            assertFalse(Files.exists(left[0]), String.join(" ", args));
+            assertFalse(Files.exists(left[1]), String.join(" ", args));
+        }
+        // --png with nothing after it: refused, not run without a frame
+        var left = stale();
+        var trailing = new String[] { "inspect", "--spec", spec, "--out", report(), "--png" };
+        assertEquals(2, launch(trailing));
+        assertFalse(Files.exists(left[0]));
+        assertTrue(ESVTCommandLine.parse(trailing).getValidationErrors().contains("--png requires a file"));
+    }
+
+    @Test
     void theOtherModesStillExitOneOnAUsageError() {
         assertEquals(1, launch("inspect"));
         assertEquals(1, launch("benchmark"));
+        assertThrows(NumberFormatException.class, () -> launch("benchmark", "--iterations", "abc"));
         assertEquals(0, launch("help"));
     }
 }
