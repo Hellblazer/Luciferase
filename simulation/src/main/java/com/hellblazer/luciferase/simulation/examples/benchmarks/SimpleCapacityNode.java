@@ -80,7 +80,7 @@ public class SimpleCapacityNode {
                 newPosition.y = Math.max(0.0f, Math.min(100.0f, newPosition.y));
                 newPosition.z = Math.max(0.0f, Math.min(100.0f, newPosition.z));
 
-                bubble.updateEntityPosition(entityId, newPosition);
+                bubble.updateEntityPosition(entityId, newPosition, velocity);
             }
 
             // Record latency
