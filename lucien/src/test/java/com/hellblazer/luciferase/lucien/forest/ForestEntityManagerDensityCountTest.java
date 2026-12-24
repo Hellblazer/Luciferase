@@ -225,6 +225,44 @@ class ForestEntityManagerDensityCountTest {
         assertNotNull(forest.getTree(second));
     }
 
+    @Test
+    void anInsertIntoASplitTreeByNameGoesToTheLeafBelowIt() {
+        create(true);
+        var rootId = root("root", 0, 1024);
+        for (var i = 0; i < 8; i++) {
+            insert(rootId, new Point3f((i & 1) * 512 + 100, ((i >> 1) & 1) * 512 + 100, ((i >> 2) & 1) * 512 + 100));
+        }
+        analyse();
+        assertTrue(forest.getTree(rootId).isSubdivided(), "the root splits");
+        var id = idGenerator.generateID();
+
+        var took = manager.insertInto(rootId, id, "late", new Point3f(50, 50, 50), null);
+
+        assertNotEquals(rootId, took);
+        assertEquals(rootId, forest.getTree(took).getParentTreeId());
+        assertEquals(took, manager.getEntityLocation(id).getTreeId());
+        assertTrue(forest.getTree(took).getSpatialIndex().containsEntity(id));
+        assertFalse(forest.getTree(rootId).getSpatialIndex().containsEntity(id));
+        assertCountsMatch();
+    }
+
+    @Test
+    void aMoveWithinATreeRefreshesTheTrackedPosition() {
+        create(false);
+        var rootId = root("root", 0, 512);
+        var id = insert(rootId, new Point3f(10, 10, 10));
+        var moved = new Point3f(40, 40, 40);
+
+        assertTrue(manager.updatePosition(id, moved));
+        assertEquals(moved, forest.trackedPosition(rootId, id));
+
+        // An entity the caller has taken out of the count stays out of it
+        forest.trackEntityRemoval(rootId, id);
+        assertTrue(manager.updatePosition(id, new Point3f(70, 70, 70)));
+        assertNull(forest.trackedPosition(rootId, id));
+        assertEquals(0, forest.trackedEntityCount(rootId));
+    }
+
     // ===== Fixtures =====
 
     private void create(boolean subdivide) {

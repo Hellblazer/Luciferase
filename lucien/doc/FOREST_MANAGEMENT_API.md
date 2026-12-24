@@ -68,7 +68,7 @@ the forest forgets them, and density tracking no longer counts them. Lookups: `g
 
 ## Adaptive forest
 
-`AdaptiveForest` subdivides a tree when it grows past a threshold, and merges trees that become small (below). It decides from per-tree density counts. `trackEntityInsertion`, `trackEntityRemoval` and `trackEntityMovement` update them, and so does every split, merge or `DynamicForestManager` move, which counts each entity it copies against the receiving tree. A `ForestEntityManager` `insert`, `insertInto` and migration count the entity the same way, and its `remove` and `clear()` take it out of the count; a refused insert, or one undone because the tree did not take it, counts nothing. So a tree filled through the entity manager is split without the caller tracking anything (a caller that also calls `trackEntityInsertion` counts the entity once). Counting such an insert starts no check of its own: the periodic density analysis, every ten seconds, is what splits a crowded tree. An entity inserted while its tree is being split or merged can be lost ([TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md)). The thresholds are
+`AdaptiveForest` subdivides a tree when it grows past a threshold, and merges trees that become small (below). It decides from per-tree density counts. `trackEntityInsertion`, `trackEntityRemoval` and `trackEntityMovement` update them, and so does every split, merge or `DynamicForestManager` move, which counts each entity it copies against the receiving tree. A `ForestEntityManager` `insert`, `insertInto` and migration count the entity the same way, and its `remove` and `clear()` take it out of the count; a refused insert, or one undone because the tree did not take it, counts nothing. So a tree filled through the entity manager is split without the caller tracking anything (a caller that also calls `trackEntityInsertion` counts the entity once). Counting such an insert starts no check of its own. A crowded tree is split by the periodic density analysis, every ten seconds and only with auto-subdivision on, or by `checkAndAdapt()` or the check `trackEntityInsertion` runs every `densityCheckInterval` insertions, which split it whether auto-subdivision is on or off. An entity inserted while its tree is being split or merged can be lost ([TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md)). The thresholds are
 set on an `AdaptiveForest.AdaptationConfig`, which has a `builder()`:
 
 ```java
@@ -98,7 +98,7 @@ tree is being split or merged can be lost, can come back, or can have the update
 thread of the forest's own, and its periodic analysis runs there every ten seconds, so a caller that uses the forest
 from one thread is exposed too while automatic subdivision or merging is on.
 
-`ForestEntityManager.insert` and `updatePosition` never put an entity into a split tree, except while that tree is being split: they go to the leaf below it
+`ForestEntityManager.insert`, `insertInto` and `updatePosition` never put an entity into a split tree, except while that tree is being split: they go to the leaf below it
 whose bounds contain the position, or failing that the nearest. When a tree is removed, the manager forgets the entities
 it still had in it.
 
