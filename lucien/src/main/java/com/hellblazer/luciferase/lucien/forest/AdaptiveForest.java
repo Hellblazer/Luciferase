@@ -216,6 +216,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     private final AtomicInteger mergeCount;
     private volatile boolean adaptationEnabled = true;
 
+    // Adaptation work not yet finished: checks and analyses running, and subdivisions queued or running
+    private final Object quiescenceLock = new Object();
+    private int adaptationsInFlight;             // guarded by quiescenceLock
+    private CompletableFuture<Void> quiescence;  // guarded by quiescenceLock; non-null while someone waits
+
     // Phase 3: Event system
     private final String forestId;
     private final CopyOnWriteArrayList<ForestEventListener> eventListeners;
@@ -233,6 +238,15 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      */
     public AdaptiveForest(ForestConfig forestConfig, AdaptationConfig adaptationConfig,
                          EntityIDGenerator<ID> idGenerator, String forestId) {
+        this(forestConfig, adaptationConfig, idGenerator, forestId, newAdaptationExecutor());
+    }
+
+    /**
+     * Create an adaptive forest that runs its adaptations on {@code adaptationExecutor}, which
+     * {@link #shutdown} shuts down. Tests use this to fix the order of an adaptation check and its subdivisions.
+     */
+    AdaptiveForest(ForestConfig forestConfig, AdaptationConfig adaptationConfig, EntityIDGenerator<ID> idGenerator,
+                   String forestId, ScheduledExecutorService adaptationExecutor) {
         super(forestConfig);
         this.adaptationConfig = Objects.requireNonNull(adaptationConfig);
         this.idGenerator = Objects.requireNonNull(idGenerator);
@@ -243,12 +257,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         this.mergeCount = new AtomicInteger(0);
         this.eventListeners = new CopyOnWriteArrayList<>();
 
-        // Create adaptation executor for background processing
-        this.adaptationExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
-            var thread = new Thread(r, "AdaptiveForest-Adaptation");
-            thread.setDaemon(true);
-            return thread;
-        });
+        this.adaptationExecutor = Objects.requireNonNull(adaptationExecutor);
 
         // Schedule periodic density analysis
         adaptationExecutor.scheduleWithFixedDelay(
@@ -261,6 +270,15 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 adaptationConfig.maxEntitiesPerTree,
                 adaptationConfig.minEntitiesPerTree,
                 adaptationConfig.densityThreshold);
+    }
+
+    /** One daemon thread, so adaptations run one at a time and in the order they were queued. */
+    private static ScheduledExecutorService newAdaptationExecutor() {
+        return Executors.newSingleThreadScheduledExecutor(r -> {
+            var thread = new Thread(r, "AdaptiveForest-Adaptation");
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     /**
@@ -450,13 +468,15 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
     
     /**
-     * Perform comprehensive density analysis across all trees
+     * Perform comprehensive density analysis across all trees. Runs on the adaptation thread every ten seconds.
      */
-    private void performDensityAnalysis() {
+    void performDensityAnalysis() {
         if (!adaptationEnabled) {
             return;
         }
-        
+
+        beginAdaptation();
+
         try {
             log.debug("Performing density analysis on {} trees", getTreeCount());
             
@@ -497,6 +517,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             
         } catch (Exception e) {
             log.error("Error during density analysis", e);
+        } finally {
+            endAdaptation();
         }
     }
     
@@ -514,12 +536,79 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * Check if immediate adaptation is needed based on triggers
      */
     private void checkAdaptationTriggers() {
-        // Quick check for obvious triggers
-        for (var region : densityRegions.values()) {
-            if (region.entityCount.get() > adaptationConfig.maxEntitiesPerTree * 1.5) {
-                // Urgent subdivision needed
-                adaptationExecutor.execute(() -> considerSubdivision(region.treeId));
+        beginAdaptation();
+        try {
+            // Choose the trees before queueing any of them. A subdivision adds regions for its children while this
+            // runs, and an iteration of the live map still in progress reaches some of them or none, by timing. A
+            // child that is over the threshold is split by the next check.
+            var due = densityRegions.values()
+                                    .stream()
+                                    .filter(region -> region.entityCount.get()
+                                    > adaptationConfig.maxEntitiesPerTree * 1.5)
+                                    .map(region -> region.treeId)
+                                    .toList();
+            due.forEach(treeId -> submitAdaptation(() -> considerSubdivision(treeId)));
+        } finally {
+            endAdaptation();
+        }
+    }
+
+    private void submitAdaptation(Runnable adaptation) {
+        beginAdaptation();
+        try {
+            adaptationExecutor.execute(() -> {
+                try {
+                    adaptation.run();
+                } catch (RuntimeException e) {
+                    log.error("Adaptation failed in forest [{}]", forestId, e);
+                } finally {
+                    endAdaptation();
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            endAdaptation();
+            throw e;
+        }
+    }
+
+    private void beginAdaptation() {
+        synchronized (quiescenceLock) {
+            adaptationsInFlight++;
+        }
+    }
+
+    private void endAdaptation() {
+        CompletableFuture<Void> reached = null;
+        synchronized (quiescenceLock) {
+            if (--adaptationsInFlight == 0) {
+                reached = quiescence;
+                quiescence = null;
             }
+        }
+        if (reached != null) {
+            reached.complete(null);
+        }
+    }
+
+    /**
+     * A future that completes when no adaptation is queued or running: the checks that {@link #checkAndAdapt} and
+     * {@link #trackEntityInsertion} make, the subdivisions they queue, and the periodic density analysis. A thread
+     * that has waited for it sees the trees those adaptations made. It says nothing about adaptations asked for
+     * later, and a forest that is asked without pause may not reach it. Actions chained on the future may run on the
+     * adaptation thread. A {@link #shutdown} that gives up on queued adaptations discards them, and the future then
+     * completes once the running one ends.
+     *
+     * @return a future, already complete if the forest is quiescent now
+     */
+    public CompletableFuture<Void> whenAdaptationQuiescent() {
+        synchronized (quiescenceLock) {
+            if (adaptationsInFlight == 0) {
+                return CompletableFuture.completedFuture(null);
+            }
+            if (quiescence == null) {
+                quiescence = new CompletableFuture<>();
+            }
+            return quiescence.copy();
         }
     }
     
@@ -531,6 +620,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         var region = densityRegions.get(treeId);
         
         if (treeNode == null || region == null) {
+            return;
+        }
+
+        // A split parent keeps its region and entity count, so later checks and analyses choose it again
+        if (treeNode.isSubdivided()) {
             return;
         }
         
@@ -1051,18 +1145,13 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             .property("parentId", parentTree.getTreeId())
             .property("childIndex", childIndex)
             .property("subdivisionTime", clock().currentTimeMillis())
+            // Sets the child's bounds: a tree added without them gets the default cube, and bounds only grow
+            .property("initialBounds", bounds)
             .build();
 
         // Add to forest
         var childId = addTreeInternal(childSpatialIndex, childMetadata);
         var childTree = getTree(childId);
-
-        // Expand bounds
-        var aabb = bounds.toAABB();
-        childTree.expandGlobalBounds(aabb);
-
-        // Set TreeBounds (polymorphic, type-safe)
-        childTree.setTreeBounds(bounds);
 
         // Set hierarchy level
         childTree.setHierarchyLevel(parentTree.getHierarchyLevel() + 1);
@@ -1367,6 +1456,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         
         // Create metadata for child
         var parentMetadata = parentTree.getMetadata("metadata");
+        var cubicBounds = new CubicBounds(bounds);
         // Use simple naming - the hash-based ID will ensure uniqueness
         var childMetadata = TreeMetadata.builder()
             .name("SubTree")
@@ -1376,15 +1466,14 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             .property("parentId", parentTree.getTreeId())
             .property("childIndex", childIndex)
             .property("subdivisionTime", clock().currentTimeMillis())
+            // The child's share of the parent. Without it the child gets the default cube, which covers a parent no
+            // larger than that: every entity goes to the first child, whose share never shrinks
+            .property("initialBounds", cubicBounds)
             .build();
         
         // Add to forest
         var childId = addTreeInternal(childSpatialIndex, childMetadata);
         var childTree = getTree(childId);
-        childTree.expandGlobalBounds(bounds);
-
-        // Create CubicBounds for event
-        var cubicBounds = new CubicBounds(bounds);
 
         // Set hierarchy level
         childTree.setHierarchyLevel(parentTree.getHierarchyLevel() + 1);
@@ -1635,16 +1724,24 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         adaptationExecutor.shutdown();
         try {
             if (!adaptationExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
-                adaptationExecutor.shutdownNow();
+                discardQueuedAdaptations();
             }
         } catch (InterruptedException e) {
-            adaptationExecutor.shutdownNow();
+            discardQueuedAdaptations();
             Thread.currentThread().interrupt();
         }
     }
+
+    private void discardQueuedAdaptations() {
+        // shutdown() has already removed the periodic analysis, so what shutdownNow() returns are queued adaptations
+        adaptationExecutor.shutdownNow().forEach(discarded -> endAdaptation());
+    }
     
     /**
-     * Force immediate adaptation check
+     * Queue the subdivision of every tree that holds more than one and a half times
+     * {@link AdaptationConfig#getMaxEntitiesPerTree} now. The subdivisions run on the adaptation thread, so this
+     * returns before they are done: wait on {@link #whenAdaptationQuiescent} to see the result. A child that one of
+     * them creates is left for the next check, however many entities it holds.
      */
     public void checkAndAdapt() {
         // Force immediate adaptation check

@@ -77,8 +77,19 @@ forest.setClock(clock);
 
 The three-argument constructor assigns a random forest ID. The four-argument form takes the forest ID as a `String`.
 
-Runtime controls: `setAdaptationEnabled(boolean)`, `checkAndAdapt()`, `getSubdivisionCount()`, `getMergeCount()`,
-`getAdaptationStatistics()`, `getLeaves()`, `getTreesAtLevel(int)`, `shutdown()`.
+Runtime controls: `setAdaptationEnabled(boolean)`, `checkAndAdapt()`, `whenAdaptationQuiescent()`,
+`getSubdivisionCount()`, `getMergeCount()`, `getAdaptationStatistics()`, `getLeaves()`, `getTreesAtLevel(int)`,
+`shutdown()`.
+
+Adaptation runs on a thread of the forest's own, so `checkAndAdapt()` returns before the trees are split. One call
+splits the trees that are over `1.5 * maxEntitiesPerTree` when it is made, and none of the children it creates; a
+crowded child is split by the next call. `whenAdaptationQuiescent()` returns a `CompletableFuture` that completes when
+no adaptation is queued or running, and the tree structure is safe to read then:
+
+```java
+forest.checkAndAdapt();
+forest.whenAdaptationQuiescent().join();
+```
 
 `createForestGhostLayers()` builds ghost layers for the forest's trees. See [GHOST_API.md](GHOST_API.md).
 
