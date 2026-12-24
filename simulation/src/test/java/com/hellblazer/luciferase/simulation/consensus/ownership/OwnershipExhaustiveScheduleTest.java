@@ -401,7 +401,8 @@ class OwnershipExhaustiveScheduleTest {
             steps.add(new GapStep(Gap.DELIVER_A, null));
         }
         steps.add(new GapStep(Gap.TICK_A, null));
-        if (!asked(path, Gap.REMOVE) && world.a().running().contains(REMOVED)) {
+        // The removal is also asked of A while it is stopped, which the tick that finds it so refuses.
+        if (!asked(path, Gap.REMOVE) && world.a().store.containsKey(REMOVED)) {
             steps.add(new GapStep(Gap.REMOVE, null));
         }
         if (!asked(path, Gap.CROSS) && world.a().running().contains(CROSSER)) {
@@ -415,7 +416,8 @@ class OwnershipExhaustiveScheduleTest {
     }
 
     private static String gapKey(World world, List<GapStep> path) {
-        return key(world, null) + world.a().askedRemovals + asked(path, Gap.REMOVE) + asked(path, Gap.CROSS);
+        return key(world, null) + world.a().askedRemovals + world.a().refusals.mayNotRun() + asked(path, Gap.REMOVE)
+               + asked(path, Gap.CROSS);
     }
 
     /** Where the schedule stood when the late opening reached A: how far each thing asked of A had got. */
@@ -430,15 +432,22 @@ class OwnershipExhaustiveScheduleTest {
         a.store.keySet()
                .forEach(id -> assertEquals(RunRule.Verdict.RUN, a.verdict(id), () -> id + " after " + path));
         assertEquals(List.of(world.b()), world.runners(MOVED), () -> "moved, after " + path);
-        assertEquals(asked(path, Gap.REMOVE) ? List.of() : List.of(a), world.runners(REMOVED),
-                     () -> "removed, after " + path);
+        // A refused removal leaves A with the entity: the caller asks again.
+        boolean removed = asked(path, Gap.REMOVE) && a.refusals.mayNotRun() == 0;
+        assertEquals(removed ? List.of() : List.of(a), world.runners(REMOVED), () -> "removed, after " + path);
         assertEquals(asked(path, Gap.CROSS) ? List.of(world.c()) : List.of(a), world.runners(CROSSER),
                      () -> "crossed, after " + path);
         assertEquals(List.of(a), world.runners(IDLE), () -> "idle, after " + path);
     }
 
-    /** @return how many schedules continue from the state, or -1 if the last step left the state as it was */
-    private long searchClosing(List<GapStep> path, String before) {
+    /** How many schedules continue from a state, and in how many of them A refused the removal. */
+    private record Continuations(long schedules, long refused) {
+    }
+
+    private final Map<String, Continuations> closingMemo = new HashMap<>();
+
+    /** @return the schedules that continue from the state, or null if the last step left the state as it was */
+    private Continuations searchClosing(List<GapStep> path, String before) {
         assertTrue(path.size() < 60, () -> "a schedule does not end: " + path);
         var world = closing();
         for (int i = 0; i < path.size(); i++) {
@@ -448,9 +457,9 @@ class OwnershipExhaustiveScheduleTest {
         }
         var key = gapKey(world, path);
         if (key.equals(before)) {
-            return -1;
+            return null;
         }
-        var known = memo.get(key);
+        var known = closingMemo.get(key);
         if (known != null) {
             return known;
         }
@@ -461,32 +470,39 @@ class OwnershipExhaustiveScheduleTest {
                             + (world.a().maps.ownership().owned(MOVED).isPresent() ? "move-applied" : "move-waiting"));
         }
         long schedules = 0;
+        long refused = 0;
         boolean quiet = world.log.pending().isEmpty() && !world.a().log.behind();
         for (var step : gapSteps(world, path)) {
             var longer = new ArrayList<>(path);
             longer.add(step);
             var more = searchClosing(longer, key);
-            if (step.kind == Gap.TICK_A && more < 0 && quiet) {
+            if (step.kind == Gap.TICK_A && more == null && quiet) {
                 // A has nothing left to do: the schedule may end here, or go on with something more asked of A.
                 gapEnd(world, path);
                 ends++;
                 schedules++;
+                refused += world.a().refusals.mayNotRun() > 0 ? 1 : 0;
             }
-            schedules += Math.max(0, more);
+            if (more != null) {
+                schedules += more.schedules;
+                refused += more.refused;
+            }
         }
-        memo.put(key, schedules);
-        return schedules;
+        var continuations = new Continuations(schedules, refused);
+        closingMemo.put(key, continuations);
+        return continuations;
     }
 
     @Test
     void everyOrderOfALateOpeningAgainstAMoveARemovalAndACrossingStopsTheNodeUntilItsNewRunIsOpen() {
-        memo.clear();
+        closingMemo.clear();
         ends = 0;
         stoppedStates = 0;
         stoppedWith.clear();
-        var schedules = searchClosing(List.of(), "");
-        System.out.println("CLOSING states=" + memo.size() + " schedules=" + schedules + " ends=" + ends + " stopped="
-                           + stoppedStates + " " + stoppedWith);
+        var all = searchClosing(List.of(), "");
+        System.out.println("CLOSING states=" + closingMemo.size() + " schedules=" + all.schedules + " refused="
+                           + all.refused + " ends=" + ends + " stopped=" + stoppedStates + " " + stoppedWith);
+        assertTrue(all.refused > 0, "no schedule reached the refusal of a removal asked of a stopped node");
         assertTrue(ends > 0, "no schedule reached its end, where A runs again and what it was asked is done");
         assertEquals(Set.of("move-applied", "move-waiting", "removal move-applied", "removal move-waiting",
                             "crossing move-applied", "crossing move-waiting", "removal crossing move-applied",

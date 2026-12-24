@@ -39,8 +39,8 @@ public final class Outbox {
      * @param undecided    batches that the node did not yet know as applied or closed when it last decided, in the
      *                     order they were made. A closed run's stay until the new run opens
      * @param heldMoves    moves of a closed run's batches that have not gone into a batch of the new run
-     * @param heldRemovals removals that are not in a batch yet: asked in the tick the node stopped, held back at the
-     *                     limit, cut for size, or taken out of a closed run's batch
+     * @param heldRemovals removals that are not in a batch yet: held back at the limit, cut for size, or taken out of
+     *                     a closed run's batch
      */
     public Outbox(long run, long nextSequence, long reports, List<Batch> undecided, List<Move> heldMoves,
                   List<Removal> heldRemovals) {

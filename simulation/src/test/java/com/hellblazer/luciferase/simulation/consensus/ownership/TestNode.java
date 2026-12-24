@@ -170,16 +170,18 @@ final class TestNode implements OwnershipLog.Subscriber {
     }
 
     /** The entity leaves the world. One that never moved is deleted at once; a frozen one refuses. */
+    /** One that never moved and runs is deleted at once; any other is the decision rule's to take up or refuse. */
     void remove(String entityId) {
-        if (maps.ownership().creator(entityId).isPresent()) {
-            if (running().contains(entityId)) {
-                askedRemovals.put(entityId, maps.ownership().version(entityId));
-            }
-            removing.add(entityId);
-        } else if (running().contains(entityId)) {
+        boolean runs = running().contains(entityId);
+        if (runs && maps.ownership().creator(entityId).isEmpty()) {
             store.remove(entityId);
             created.remove(entityId);
+            return;
         }
+        if (runs) {
+            askedRemovals.put(entityId, maps.ownership().version(entityId));
+        }
+        removing.add(entityId);
     }
 
     RunRule.NodeView nodeView() {
@@ -241,6 +243,12 @@ final class TestNode implements OwnershipLog.Subscriber {
         List.copyOf(removing), frozen, step == null ? List.of() : step.entries(),
         step == null ? List.of() : step.moves(), Set.copyOf(ended), view, log.members(),
         maxUndecided, maxBatchBytes));
+        if (!outbox.isOpen(self, maps)) {
+            // Refused, every one: none of them waits for the log. What was taken up before stays frozen.
+            removing.stream()
+                    .filter(id -> !outbox.freezes(id, maps.ownership().version(id), maps))
+                    .forEach(askedRemovals::remove);
+        }
         outbox = decision.outbox();
         if (outbox.run() == nextRun) {
             nextRun = world.freshRun();

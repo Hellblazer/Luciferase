@@ -41,9 +41,11 @@ import java.util.stream.Collectors;
  * on the copy without the lock. The copy's count then matches, and its height, which a new batch states as
  * {@code seen}, is that of a block that is wholly in it.
  * <p>
- * A node whose run a late opening closed has stopped ({@link RunRule}). The first call after the block that closed it
- * opens a new run; a removal passed to that call was asked for while the node still ran the entity, and waits for the
- * new run. A removal passed to a later call of a node that has not opened is refused.
+ * A node whose run is not open, before its first opening is applied or after a late opening of an older run has closed
+ * it, runs nothing ({@link RunRule}) and takes up no removal: each one asked of it is refused and counted in
+ * {@link Refusals#mayNotRun}, and none is held. A refused removal is not remembered. The caller keeps the entity and
+ * asks again once {@link RunRule} lets it run. A removal that the node had taken up before its run closed, in a batch
+ * the log has not applied or held for a later one, is not refused: it goes into a batch of the new run.
  */
 public final class SubmitRule {
 
@@ -74,7 +76,7 @@ public final class SubmitRule {
      * @param viewId               the current view, for logs; may be null
      * @param tick                 the current tick, for logs
      * @param crossings            the entities that are outside their cells now, on every tick while they are
-     * @param removals             this tick's removals, each asked once; one of an entity that may not run is refused
+     * @param removals             this tick's removals. One of an entity that may not run is refused and not remembered
      * @param frozenForPlacement   entities held that are placed elsewhere
      * @param reassignmentEntries  the placement changes of a reassignment this node was told to make
      * @param reassignmentMoves    and its moves
@@ -147,9 +149,7 @@ public final class SubmitRule {
         private final List<Move>    heldMoves    = new ArrayList<>();
         private final List<Removal> heldRemovals = new ArrayList<>();
 
-        private final long    applications;
-        /** The block that closed the node's run has come since it last decided: it ran its entities until then. */
-        private final boolean justStopped;
+        private final long applications;
 
         private long run;
         private long sequence;
@@ -174,7 +174,6 @@ public final class SubmitRule {
             }
             run = outbox.run();
             sequence = outbox.nextSequence();
-            justStopped = ownership.isClosed(self, run);
             outbox.undecided().stream().filter(b -> !ownership.isApplied(b.id())).forEach(undecided::add);
             heldMoves.addAll(outbox.heldMoves());
             heldRemovals.addAll(outbox.heldRemovals());
@@ -192,11 +191,8 @@ public final class SubmitRule {
             if (open) {
                 withdraw();
                 newBatch = fill();
-            } else if (justStopped) {
-                // Nothing new before the run is open: the log ignores it. What was asked of an entity while the node
-                // ran it is asked once, so it waits. A node that has stopped runs nothing and refuses the rest.
-                in.removals().forEach(id -> removal(id, true).ifPresent(heldRemovals::add));
             } else {
+                // Nothing new before the run is open: the log ignores it, and a node that runs nothing removes nothing.
                 mayNotRun += in.removals().size();
             }
             if (maps.applications() != applications) {
@@ -277,10 +273,8 @@ public final class SubmitRule {
          * An entity that is frozen, by an undecided batch or for placement, refuses a removal (RDR-025, "The entity
          * between proposal and decision").
          */
-        private Optional<Removal> removal(String entityId, boolean askedBeforeTheStop) {
-            var cell = in.cells().get(entityId);
-            if (cell == null || RunRule.Verdict.RUN != (askedBeforeTheStop ? RunRule.whenOpen(
-            entityId, in.created().contains(entityId), cell, in.node()) : verdict(entityId, cell))) {
+        private Optional<Removal> removal(String entityId) {
+            if (!runs(entityId)) {
                 mayNotRun++;
                 return Optional.empty();
             }
@@ -380,7 +374,7 @@ public final class SubmitRule {
             }
             for (var entityId : in.removals()) {
                 if (!named.contains(entityId)) {
-                    removal(entityId, false).ifPresent(r -> {
+                    removal(entityId).ifPresent(r -> {
                         named.add(r.entityId());
                         removals.add(r);
                     });

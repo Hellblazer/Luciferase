@@ -880,8 +880,9 @@ class OwnershipScenarioTest {
         assertEquals(List.of(world.a()), world.runners(E));
     }
 
+    /** Asked while the node ran the entity, and not yet passed to the decision rule when the closing block came. */
     @Test
-    void aRemovalAskedBeforeTheClosureIsAppliedGoesIntoTheNewRunsFirstBatch() {
+    void aRemovalNotTakenUpWhenTheRunClosesIsRefusedAndAskedAgain() {
         var world = World.open();
         world.moveToB(E);
         world.closeRun(B);
@@ -889,9 +890,49 @@ class OwnershipScenarioTest {
         world.catchUp(world.b());
         assertStopped(world.b(), E);
         openTheNewRun(world, world.b());
-        assertTrue(world.runners(E).isEmpty(), "asked to be removed, so it does not run");
-        var batch = world.b().tick().newBatch();
-        assertEquals(List.of(new Removal(E, 1)), batch.removals());
+        assertEquals(1, world.b().refusals.mayNotRun());
+        assertEquals(List.of(world.b()), world.runners(E), "refused, so B keeps it");
+        assertNull(world.b().tick().newBatch());
+
+        world.b().remove(E);
+        assertEquals(List.of(new Removal(E, 1)), world.b().tick().newBatch().removals());
+        world.settle();
+        assertNull(owner(world.a(), E));
+    }
+
+    @Test
+    void aRemovalAskedAfterTheClosingBlockAndBeforeTheFirstDecisionIsRefused() {
+        var world = World.open();
+        world.moveToB(E);
+        world.closeRun(B);
+        // The late opening has reached B, which has not decided since: it runs nothing from here on.
+        world.catchUp(world.b());
+        assertTrue(world.runners(E).isEmpty());
+        world.b().remove(E);
+        var decision = world.b().tick();
+        assertEquals(1, decision.refusals().mayNotRun());
+        assertTrue(decision.outbox().heldRemovals().isEmpty(),
+                   () -> "held though nothing ran it: " + decision.outbox().heldRemovals());
+        openTheNewRun(world, world.b());
+        assertEquals(List.of(world.b()), world.runners(E));
+        assertNull(world.b().tick().newBatch());
+    }
+
+    /** A removal the node took up while its run was open is not refused: its batch is dead, so it goes again. */
+    @Test
+    void aRemovalInAnUnappliedBatchWhenTheRunClosesIsProposedAgain() {
+        var world = World.open();
+        world.moveToB(E);
+        world.b().remove(E);
+        world.b().tick();
+        world.log.lose(world.only(B));
+        world.closeRun(B);
+        world.catchUp(world.b());
+        assertStopped(world.b(), E);
+        openTheNewRun(world, world.b());
+        assertTrue(world.runners(E).isEmpty(), "its removal still waits");
+        assertEquals(List.of(new Removal(E, 1)), world.b().tick().newBatch().removals());
+        assertEquals(0, world.b().refusals.mayNotRun());
         world.settle();
         assertNull(owner(world.a(), E));
     }

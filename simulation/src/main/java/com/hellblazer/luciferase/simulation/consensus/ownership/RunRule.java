@@ -72,14 +72,6 @@ public final class RunRule {
         if (!node.outbox().isOpen(node.self(), node.maps())) {
             return Verdict.NOT_OPENED;
         }
-        return whenOpen(entityId, createdHere, cell, node);
-    }
-
-    /**
-     * What {@link #mayRun} answers, in a world with a log, when the node's run is open. {@link SubmitRule} asks it for
-     * a removal that was asked for while the node still ran the entity.
-     */
-    static Verdict whenOpen(String entityId, boolean createdHere, TetreeKey<?> cell, NodeView node) {
         var ownership = node.maps().ownership();
         var entry = ownership.owned(entityId).orElse(null);
         if (entry == null || !entry.owner().equals(node.self())) {
