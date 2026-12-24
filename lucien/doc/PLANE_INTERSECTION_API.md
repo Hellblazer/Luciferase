@@ -72,6 +72,9 @@ public List<PlaneIntersection<ID, Content>> planeIntersectNegativeSide(Plane3D p
 public List<PlaneIntersection<ID, Content>> planeIntersectWithinDistance(Plane3D plane, float maxDistance)
 ```
 
+A box the plane crosses is returned by `planeIntersectAll` and `planeIntersectWithinDistance` whatever the tolerance or
+distance; its `distanceFromPlane` is that of its nearest corner.
+
 Example:
 
 ```java

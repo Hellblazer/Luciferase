@@ -194,9 +194,11 @@ its box).
 `updateEntity` translates the bounds with the position and files the entity again under the spanning policy, at the
 level given, as `insert` would.
 
-An entity with bounds is also stored in the cell of its position where the cells chosen by its box do not include it
-(a box that does not hold the position, the centre-only filing above, a box over the cap below), so `lookup` at its
-position finds it. It then counts that cell in `getEntitySpanCount`.
+An entity filed in the cells of its box is also stored in the cell of its position where those do not include it (a box
+that does not hold the position, the centre-only filing above, a box over the cap below), so `lookup` at its position
+finds it. On a `Tetree` face that two cells share, where the walk from the root and the key of the position name
+different cells, it is stored in both. Each extra cell counts in `getEntitySpanCount`. The queries that go by boxes
+then look at such an entity directly, so they do not depend on which cells hold it.
 
 At level 0 a `Tetree` has one cell, the type 0 root tetrahedron.
 
@@ -206,10 +208,17 @@ position (and at its box's centre where the memory-efficient path filed it there
 counts six tetrahedra to a cube. A box wholly inside the domain has no such limit in these three. `PyramidIndex` applies
 its own limit of the same size to every box, and counts cubes.
 
-The queries that read an entity's bounds still find one over the cap away from its cell: `entitiesInRegion`, collision
-and ray queries, and `frustumCullVisible(frustum, cameraPosition)`. Two do not. `bounding(volume)` answers with cells,
-and returns those that meet the volume; `frustumCullVisible(frustum)` tests each entity's position and not its box. Both
-do that for every entity held in one node.
+In `Octree`, `SFCArrayIndex` and `Tetree` these queries find one over the cap far from the one cell that holds it:
+`entitiesInRegion`, `findCollisionsInRegion`, `findCollisions`, `findAllCollisions`, `planeIntersectAll`,
+`rayIntersectAll`, `frustumCullVisible(frustum, cameraPosition)` and `frustumCullIntersecting`. In `PyramidIndex`
+`findCollisionsInRegion` and `planeIntersectAll` do not. In all four, `bounding(volume)` answers with cells,
+`frustumCullVisible(frustum)` tests each entity's position and not its box, and `kNearestNeighbors` measures to the
+position, as they do for every entity.
+
+An entity with bounds that was never spanned (a policy that does not span) is held in one node and looked at through
+it. `entitiesInRegion` and `findCollisionsInRegion` of a `Tetree` or a `PyramidIndex` do not return one whose box meets
+the region while its node does not, and no index's `rayIntersectAll` or `planeIntersectAll` returns one whose node the
+ray or the plane misses.
 
 A position written through `getEntityManager()` (`updateEntityPosition`, `createOrUpdateEntity`) is refused like one
 given to `insert`.
@@ -223,11 +232,23 @@ into the cell a node subdivision picks. The copies a split, merge or removal mak
 migration, do the same for an entity its source reaches from its root; one the source did not reach (inserted at a fixed
 level with nothing split above it) keeps its level.
 
-A spanning entity spans the cells of the level the forest first saw it spanning at, or of the level the tree is split to
-around its position where that is coarser; in a tree not split at all it is held in the root node. The forest keeps the
-level, and a later move, split or merge that finds the tree split deeper spans it again. A subdivision of nodes inside
-one index does not: the entity stays where it is held, which lookups still reach. `ForestLoadBalancer` keeps its own
-record of these levels, apart from the forest's. Bounds are needed for any of this.
+#### A spanned entity and the level it was spanned at
+
+An entity filed across cells records the level it was spanned at (`getEntityManager().getSpanLevel(id)`, -1 for one that
+is not spanned). `insert` and `insertBatchWithSpanning` set it, `updateEntity` sets it to the level given (-1 when the
+box is not spanned there; a move deferred by occlusion culling keeps it), and it goes when the entity is removed. A
+forest update, split, merge or removal, and `ForestLoadBalancer`'s migration, carry it to where the entity goes. A tree
+not split that deep around the entity holds it coarser, in the root node when the tree is not split at all. When a node
+that holds it splits, whether by an insert, a deferred subdivision or a balancer, the entity moves down into the
+children its box meets and the child of its position, and on down while the children are split, as far as the level
+recorded. This holds under every spanning policy: a box below the policy's threshold at the coarser level stays
+spanned.
+
+Filing the entity again changes `getEntitySpanCount`, `getEntityLocations` and `nodeCount`, and the index's change
+listeners are told of it. That includes an entity in one node: a split, a merge or a balancer pass that moves it down
+or up is seen by them.
+
+The stack builder empties the index before it builds, so it has no spanned entity to move.
 
 Where the walk from the root and the key of a position name different cells (a point on a face two tetrahedra share),
 `lookup` returns the entities at exactly that position from the nodes on the walk as well.
