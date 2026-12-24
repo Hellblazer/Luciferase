@@ -5,15 +5,21 @@
 
 package com.hellblazer.luciferase.simulation.integration.multiprocess;
 
+import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.simulation.distributed.network.GrpcBubbleNetworkChannel;
+import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
+import com.hellblazer.luciferase.simulation.examples.benchmarks.Departures;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.util.Queue;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -23,7 +29,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * Node process for multi-process integration tests.
  *
  * <p>Each node runs a simple entity manager with real gRPC networking.
- * Entities migrate between nodes as they cross spatial boundaries.
+ * Entities migrate between nodes as they cross spatial boundaries. A node holds an entity it has sent until the peer
+ * says it took it, and sends it again if the send fails ({@link Departures}), so a dead peer costs no entity.
+ *
+ * <p>The log lines the tests count ({@code ENTITY_MIGRATED:}, {@code ENTITY_ARRIVED}, {@code ENTITY_COUNT:}) are all
+ * printed by the tick thread, so every count agrees with the lines above it.
  *
  * <p>Usage:
  * <pre>
@@ -35,7 +45,12 @@ import java.util.concurrent.atomic.AtomicLong;
 public class MigrationTestNode {
 
     private static final CountDownLatch shutdownLatch = new CountDownLatch(1);
-    private static final ConcurrentHashMap<UUID, TestEntity> entities = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Vector3f> velocities = new ConcurrentHashMap<>();
+    private static final Queue<Arrival> arrivals = new ConcurrentLinkedQueue<>();
+    private static final Set<String> failing = ConcurrentHashMap.newKeySet();
+    // Touched by main until the tick thread starts, then by the tick thread
+    private static EnhancedBubble bubble;
+    private static Departures departures;
     private static final AtomicLong lamportClock = new AtomicLong(0);
 
     // Spatial bounds for this node (set during initialization)
@@ -89,36 +104,12 @@ public class MigrationTestNode {
             networkChannel.registerNode(peerNodeId, "localhost:" + peerPort);
             System.out.println("[" + nodeName + "] Registered peer node at localhost:" + peerPort);
 
-            // Set up entity departure listener
-            networkChannel.setEntityDepartureListener((sourceNodeId, event) -> {
-                System.out.println("[" + nodeName + "] ENTITY_ARRIVED from " + sourceNodeId);
-                System.out.println("[" + nodeName + "]   Entity: " + event.getEntityId());
-                System.out.println("[" + nodeName + "]   Lamport: " + event.getLamportClock());
+            bubble = new EnhancedBubble(nodeId, (byte) 10, 10);
+            departures = new Departures(bubble);
 
-                // Update lamport clock
-                lamportClock.updateAndGet(current -> Math.max(current, event.getLamportClock()) + 1);
-
-                // Add entity to local tracking in middle of this node's territory
-                var entityId = event.getEntityId();
-                // Place entity in center of this node's spatial bounds
-                var x = (minX + maxX) / 2f;  // Middle of our territory
-                var position = new Point3f(x, 50f, 50f);
-
-                // Give velocity that moves AWAY from boundary (prevent ping-pong)
-                // If minX==0 (Node1), entity came from Node2 (right), move left (negative X)
-                // If minX==50 (Node2), entity came from Node1 (left), move right (positive X)
-                var random = new java.util.Random();
-                var xVelocity = (minX == 0f) ? -0.5f : 0.5f;  // Away from boundary
-                var velocity = new Vector3f(
-                    xVelocity,
-                    (random.nextFloat() - 0.5f) * 0.2f,  // Small Y movement
-                    (random.nextFloat() - 0.5f) * 0.2f   // Small Z movement
-                );
-                var entity = new TestEntity(entityId, position, velocity);
-                entities.put(entityId, entity);
-
-                System.out.println("[" + nodeName + "] ENTITY_COUNT: " + entities.size());
-            });
+            // Set up entity departure listener: the tick thread takes the entity in
+            networkChannel.setEntityDepartureListener(
+                (sourceNodeId, event) -> arrivals.add(new Arrival(sourceNodeId, event)));
 
             // Spawn initial entities if requested
             if (entityCount > 0) {
@@ -136,61 +127,25 @@ public class MigrationTestNode {
                     // Increment lamport clock
                     var clock = lamportClock.incrementAndGet();
 
+                    takeArrivals();
+                    reportMigrated();
+
                     // Update all entities and check for boundary crossing
-                    var toMigrate = new java.util.ArrayList<UUID>();
-                    entities.values().forEach(entity -> {
-                        entity.update(0.01f);
-
-                        // Check if entity crossed boundary
-                        if (entity.position.x < minX || entity.position.x > maxX) {
-                            toMigrate.add(entity.id);
-                        }
-                    });
-
-                    // Migrate entities that crossed boundaries
-                    if (!toMigrate.isEmpty()) {
-                        System.out.println("[" + nodeName + "] Processing " + toMigrate.size() + " migrations");
-                    }
-                    for (var entityId : toMigrate) {
-                        try {
-                            var entity = entities.get(entityId);
-                            if (entity == null) {
-                                System.err.println("[" + nodeName + "] WARNING: Entity " + entityId + " not found for migration");
-                                continue;
-                            }
-
-                            System.out.println("[" + nodeName + "] Migrating entity " + entityId +
-                                " at position (" + entity.position.x + ", " + entity.position.y + ", " + entity.position.z + ")");
-
-                            // Create and send departure event
-                            var departureEvent = new EntityDepartureEvent(
-                                entityId,
-                                nodeId,
-                                peerNodeId,
-                                EntityMigrationState.MIGRATING_OUT,
-                                clock
-                            );
-
-                            var sent = networkChannel.sendEntityDeparture(peerNodeId, departureEvent);
-                            System.out.println("[" + nodeName + "] sendEntityDeparture returned: " + sent);
-
-                            if (sent) {
-                                // Remove from local tracking
-                                var removed = entities.remove(entityId);
-                                System.out.println("[" + nodeName + "] ENTITY_MIGRATED: " + entityId +
-                                    " (removed=" + (removed != null) + ", count now: " + entities.size() + ")");
-                            } else {
-                                System.err.println("[" + nodeName + "] Failed to send migration for " + entityId);
-                            }
-                        } catch (Exception e) {
-                            System.err.println("[" + nodeName + "] Migration error: " + e.getMessage());
-                            e.printStackTrace(System.err);
+                    for (var entity : bubble.getAllEntityRecords()) {
+                        var entityId = entity.id();
+                        var position = entity.position();
+                        var next = move(position, velocities.get(entityId), 0.01f);
+                        if (next.x < minX || next.x > maxX) {
+                            migrate(entityId, position, clock);
+                        } else {
+                            bubble.updateEntityPosition(entityId, next);
                         }
                     }
+                    reportMigrated();
 
                     // Periodically report entity count and lamport clock
                     if (clock % 100 == 0) { // Every 100 ticks = 1 second
-                        System.out.println("[" + nodeName + "] ENTITY_COUNT: " + entities.size());
+                        System.out.println("[" + nodeName + "] ENTITY_COUNT: " + departures.ids().size());
                         System.out.println("[" + nodeName + "] LAMPORT_CLOCK: " + clock);
                     }
                 } catch (Exception e) {
@@ -216,7 +171,7 @@ public class MigrationTestNode {
             System.out.println("[" + nodeName + "] Running... (waiting for shutdown signal)");
             shutdownLatch.await(60, TimeUnit.SECONDS);
 
-            System.out.println("[" + nodeName + "] Final ENTITY_COUNT: " + entities.size());
+            System.out.println("[" + nodeName + "] Final ENTITY_COUNT: " + departures.ids().size());
             System.out.println("[" + nodeName + "] Exiting");
             System.exit(0);
 
@@ -227,6 +182,67 @@ public class MigrationTestNode {
         }
     }
 
+    /** Take in the entities that have arrived: in the middle of this node's territory, moving away from the boundary. */
+    private static void takeArrivals() {
+        var random = new Random();
+        for (var arrival = arrivals.poll(); arrival != null; arrival = arrivals.poll()) {
+            var event = arrival.event();
+            lamportClock.updateAndGet(current -> Math.max(current, event.getLamportClock()) + 1);
+
+            var entityId = event.getEntityId().toString();
+            // Away from the boundary, to prevent ping-pong: node 1 holds [0, 50], node 2 [50, 100]
+            var xVelocity = (minX == 0f) ? -0.5f : 0.5f;
+            velocities.put(entityId, new Vector3f(xVelocity,
+                                                  (random.nextFloat() - 0.5f) * 0.2f,
+                                                  (random.nextFloat() - 0.5f) * 0.2f));
+            bubble.addEntity(entityId, new Point3f((minX + maxX) / 2f, 50f, 50f), EntityType.PREY);
+
+            System.out.println("[" + nodeName + "] ENTITY_ARRIVED from " + arrival.source());
+            System.out.println("[" + nodeName + "]   Entity: " + entityId);
+            System.out.println("[" + nodeName + "]   Lamport: " + event.getLamportClock());
+            System.out.println("[" + nodeName + "] ENTITY_COUNT: " + departures.ids().size());
+        }
+    }
+
+    /** Send an entity that crossed the boundary, holding it until the peer says it took it. */
+    private static void migrate(String entityId, Point3f position, long clock) {
+        var event = new EntityDepartureEvent(UUID.fromString(entityId), nodeId, peerNodeId,
+                                             EntityMigrationState.MIGRATING_OUT, clock);
+        var sent = networkChannel.sendEntityDepartureConfirmed(peerNodeId, event)
+                                 .whenComplete((taken, error) -> {
+                                     if (error == null && taken) {
+                                         failing.remove(entityId);
+                                     } else if (failing.add(entityId)) {
+                                         // Once per entity: it is sent again every tick until the peer takes it
+                                         System.out.println("[" + nodeName + "] MIGRATION_FAILED: " + entityId);
+                                     }
+                                 });
+        departures.depart(entityId, position, sent);
+    }
+
+    /** Apply the finished sends and report the entities the peer took. */
+    private static void reportMigrated() {
+        var before = departures.ids();
+        if (departures.settle() == 0) {
+            return;
+        }
+        var held = departures.ids();
+        for (var entityId : before) {
+            if (!held.contains(entityId)) {
+                velocities.remove(entityId);
+                System.out.println("[" + nodeName + "] ENTITY_MIGRATED: " + entityId);
+            }
+        }
+    }
+
+    /** Where an entity is after {@code dt}. Y and Z wrap around: they are not migration boundaries. */
+    private static Point3f move(Point3f position, Vector3f velocity, float dt) {
+        var y = position.y + velocity.y * dt;
+        var z = position.z + velocity.z * dt;
+        return new Point3f(position.x + velocity.x * dt, y < 0f ? 100f : y > 100f ? 0f : y,
+                           z < 0f ? 100f : z > 100f ? 0f : z);
+    }
+
     /**
      * Spawn initial entities within this node's spatial bounds.
      */
@@ -234,7 +250,7 @@ public class MigrationTestNode {
         var random = new Random(42); // Fixed seed for reproducibility
 
         for (int i = 0; i < count; i++) {
-            var entityId = UUID.randomUUID();
+            var entityId = UUID.randomUUID().toString();
 
             // Random position within this node's spatial bounds
             var x = minX + random.nextFloat() * (maxX - minX);  // Within [minX, maxX]
@@ -246,43 +262,14 @@ public class MigrationTestNode {
             var vx = (random.nextFloat() - 0.5f) * 2f; // -1 to 1
             var vy = (random.nextFloat() - 0.5f) * 2f;
             var vz = (random.nextFloat() - 0.5f) * 2f;
-            var velocity = new Vector3f(vx, vy, vz);
 
-            var entity = new TestEntity(entityId, position, velocity);
-            entities.put(entityId, entity);
+            velocities.put(entityId, new Vector3f(vx, vy, vz));
+            bubble.addEntity(entityId, position, EntityType.PREY);
         }
 
         System.out.println("[" + nodeName + "] Spawned " + count + " entities in bounds [" + minX + ", " + maxX + "]");
     }
 
-    /**
-     * Simple test entity with position and velocity.
-     */
-    private static class TestEntity {
-        final UUID id;
-        final Point3f position;
-        final Vector3f velocity;
-
-        TestEntity(UUID id, Point3f position, Vector3f velocity) {
-            this.id = id;
-            this.position = position;
-            this.velocity = velocity;
-        }
-
-        /**
-         * Update entity position based on velocity.
-         * No boundary wrapping - entities migrate when crossing boundaries.
-         */
-        void update(float dt) {
-            position.x += velocity.x * dt;
-            position.y += velocity.y * dt;
-            position.z += velocity.z * dt;
-
-            // Y and Z wrap around (not migration boundaries)
-            if (position.y < 0f) position.y = 100f;
-            if (position.y > 100f) position.y = 0f;
-            if (position.z < 0f) position.z = 100f;
-            if (position.z > 100f) position.z = 0f;
-        }
+    private record Arrival(UUID source, EntityDepartureEvent event) {
     }
 }

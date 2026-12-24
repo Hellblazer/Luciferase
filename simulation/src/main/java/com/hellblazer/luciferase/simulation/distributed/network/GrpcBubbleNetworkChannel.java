@@ -295,7 +295,16 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
 
     @Override
     public void registerNode(UUID nodeId, String nodeAddress) {
-        nodeAddresses.put(nodeId, nodeAddress);
+        var previous = nodeAddresses.put(nodeId, nodeAddress);
+        consecutiveFailures.remove(nodeId); // whatever failed was the previous registration
+        if (previous != null && !previous.equals(nodeAddress)) {
+            // The pooled channel goes to the old address; calls in flight on it finish, later ones open a new one.
+            // The address is put first, so a channel being made now either reads it or is the one removed here
+            var stale = remoteChannels.remove(nodeId);
+            if (stale != null) {
+                stale.shutdown();
+            }
+        }
         log.debug("Registered remote node: {} at {}", nodeId, nodeAddress);
     }
 

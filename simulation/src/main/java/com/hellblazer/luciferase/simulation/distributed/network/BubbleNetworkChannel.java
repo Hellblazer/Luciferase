@@ -35,7 +35,9 @@ public interface BubbleNetworkChannel extends AutoCloseable {
     void initialize(UUID nodeId, String nodeAddress);
 
     /**
-     * Register a remote node in the network.
+     * Register a remote node in the network, or give a registered one a new address. With a new address the
+     * connection to the old one is closed: calls already in flight on it finish, and later calls go to the new address.
+     * Failures counted against the earlier registration are forgotten.
      *
      * @param nodeId    Unique identifier for the remote node
      * @param nodeAddress Network address for the remote node

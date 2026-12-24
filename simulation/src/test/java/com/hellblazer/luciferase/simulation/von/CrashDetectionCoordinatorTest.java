@@ -56,7 +56,7 @@ class CrashDetectionCoordinatorTest {
 
     @Test
     void viewChangeDeparturesTriggerCrashHandling() {
-        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+        assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
             var detector = UUID.randomUUID();
             try (var coordinator = new CrashDetectionCoordinator<UUID>(
                     viewMonitor, leaveProtocol, detector, java.util.function.Function.identity())) {

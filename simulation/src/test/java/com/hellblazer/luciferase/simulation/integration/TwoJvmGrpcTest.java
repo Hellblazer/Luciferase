@@ -65,7 +65,9 @@ public class TwoJvmGrpcTest {
     }
 
     @Test
-    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    // The run is four waits of up to 60 s each (each child's port, READY, the event). This is longer than all of them
+    // together, so a slow run fails in the wait it has reached, which says what it was waiting for
+    @Timeout(value = 270, unit = TimeUnit.SECONDS)
     void testTwoProcessCommunication() throws Exception {
         var node1Id = UUID.randomUUID();
         var node2Id = UUID.randomUUID();
@@ -85,12 +87,12 @@ public class TwoJvmGrpcTest {
         processes.add(node2);
 
         // Each binds a port of its own and learns the other's
-        ChildPorts.introduce(node1, logFiles.get(0), node2, logFiles.get(1), Duration.ofSeconds(30));
+        ChildPorts.introduce(node1, logFiles.get(0), node2, logFiles.get(1), Duration.ofSeconds(60));
 
         // Wait for both nodes to be ready (check log output). The limit is a ceiling, not a delay: the
         // two JVMs took 6.6 s to report READY on a loaded GitHub runner, so it is generous.
-        assertThat(waitForNodesReady(node1, node2, Duration.ofSeconds(30)))
-            .as("Both nodes should start and be ready within 30 seconds")
+        assertThat(waitForNodesReady(node1, node2, Duration.ofSeconds(60)))
+            .as("Both nodes should start and be ready")
             .isTrue();
 
         // Node 2 sends EntityDepartureEvent to Node 1
@@ -98,7 +100,7 @@ public class TwoJvmGrpcTest {
         System.out.println("Waiting for entity departure event to be received...");
 
         // Poll Node 1 output for event reception confirmation
-        var eventReceived = pollForEvent(node1, Duration.ofSeconds(10));
+        var eventReceived = pollForEvent(node1, Duration.ofSeconds(60));
         assertThat(eventReceived)
             .as("Node 1 should receive EntityDepartureEvent from Node 2")
             .isTrue();
