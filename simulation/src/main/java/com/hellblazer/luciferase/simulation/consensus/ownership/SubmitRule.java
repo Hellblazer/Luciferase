@@ -20,8 +20,15 @@ import java.util.stream.Collectors;
  * {@link Outbox}.
  * <p>
  * Two things are the caller's to do before it asks. It carries out what the blocks it has applied did to its stores, so
- * that {@link Inputs#cells} holds no entity that a block has taken away. And it has told its outbox, block by block,
- * which of its own batches took effect ({@link Outbox#applied}): of a closed run the map no longer says.
+ * that {@link Inputs#cells} holds no entity that a block has taken away. And it has told its outbox of each of those
+ * blocks ({@link Outbox#blockApplied}), or of the checkpoint that replaced its maps ({@link Outbox#restored}): of a
+ * closed run the map no longer says which batches took effect. The caller applies a block, tells the outbox and
+ * decides, one at a time: {@link #decide} throws {@link IllegalStateException} if batches are undecided and a block was
+ * not reported, or if a block is applied while it decides.
+ * <p>
+ * A node whose run a late opening closed has stopped ({@link RunRule}). The first call after the block that closed it
+ * opens a new run; a removal passed to that call was asked for while the node still ran the entity, and waits for the
+ * new run. A removal passed to a later call of a node that has not opened is refused.
  */
 public final class SubmitRule {
 
@@ -120,9 +127,12 @@ public final class SubmitRule {
         private final List<Move>    heldMoves    = new ArrayList<>();
         private final List<Removal> heldRemovals = new ArrayList<>();
 
-        private long    run;
-        private long    sequence;
-        private boolean started;
+        private final long    height;
+        /** The block that closed the node's run has come since it last decided: it ran its entities until then. */
+        private final boolean justStopped;
+
+        private long run;
+        private long sequence;
 
         private int fewerThanFour;
         private int targetAbsent;
@@ -135,9 +145,15 @@ public final class SubmitRule {
             this.maps = in.node().maps();
             this.ownership = maps.ownership();
             var outbox = in.node().outbox();
+            height = maps.height();
+            if (!outbox.undecided().isEmpty() && outbox.heard() != height) {
+                throw new IllegalStateException(
+                "the maps are at height " + height + " and the outbox has heard of " + outbox.heard()
+                + ": every applied block is reported before the node decides");
+            }
             run = outbox.run();
             sequence = outbox.nextSequence();
-            started = outbox.firstBatchApplied(self, maps);
+            justStopped = ownership.isClosed(self, run);
             outbox.undecided().stream().filter(b -> !ownership.isApplied(b.id())).forEach(undecided::add);
             heldMoves.addAll(outbox.heldMoves());
             heldRemovals.addAll(outbox.heldRemovals());
@@ -155,12 +171,16 @@ public final class SubmitRule {
             if (open) {
                 withdraw();
                 newBatch = fill();
-            } else {
-                // Nothing new before the run is open: the log ignores it. A removal is asked for once, so it waits.
-                in.removals().forEach(id -> removal(id).ifPresent(heldRemovals::add));
+            } else if (justStopped) {
+                // Nothing new before the run is open: the log ignores it. What was asked of an entity while the node
+                // ran it is asked once, so it waits. A node that has stopped runs nothing and refuses the rest.
+                in.removals().forEach(id -> removal(id, true).ifPresent(heldRemovals::add));
+            }
+            if (maps.height() != height) {
+                throw new IllegalStateException("a block was applied while the node was deciding");
             }
             return new Decision(List.copyOf(submit),
-                                new Outbox(run, sequence, started, undecided, heldMoves, heldRemovals), newBatch,
+                                new Outbox(run, sequence, height, undecided, heldMoves, heldRemovals), newBatch,
                                 new Refusals(fewerThanFour, targetAbsent, targetPadding, atLimit));
         }
 
@@ -234,8 +254,14 @@ public final class SubmitRule {
          * An entity that is frozen, by an undecided batch or for placement, refuses a removal (RDR-025, "The entity
          * between proposal and decision").
          */
-        private Optional<Removal> removal(String entityId) {
-            if (!runs(entityId)) {
+        private Optional<Removal> removal(String entityId, boolean askedBeforeTheStop) {
+            var cell = in.cells().get(entityId);
+            if (cell == null) {
+                return Optional.empty();
+            }
+            var verdict = askedBeforeTheStop ? RunRule.whenOpen(entityId, in.created().contains(entityId), cell,
+                                                                in.node()) : verdict(entityId, cell);
+            if (verdict != RunRule.Verdict.RUN) {
                 return Optional.empty();
             }
             return ownership.owned(entityId)
@@ -334,7 +360,7 @@ public final class SubmitRule {
             }
             for (var entityId : in.removals()) {
                 if (!named.contains(entityId)) {
-                    removal(entityId).ifPresent(r -> {
+                    removal(entityId, false).ifPresent(r -> {
                         named.add(r.entityId());
                         removals.add(r);
                     });

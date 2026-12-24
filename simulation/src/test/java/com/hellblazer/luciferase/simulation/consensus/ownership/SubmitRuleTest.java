@@ -3,6 +3,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
+import com.hellblazer.delos.cryptography.Digest;
 import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3d;
 import org.junit.jupiter.api.Timeout;
@@ -11,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -370,15 +372,52 @@ class SubmitRuleTest {
     }
 
     @Test
-    void aRunThatWasOpenedAndClosedBetweenTwoTicksHasHadItsFirstBatch() {
+    void aRunThatWasOpenedAndClosedBetweenTwoTicksIsNotOpen() {
         var world = World.unopened(1);
         world.a().tick();
         world.decide(world.only(A));
         world.closeRun(A);
         world.catchUp(world.a());
-        assertTrue(world.a().outbox.firstBatchApplied(A, world.a().maps));
+        assertFalse(world.a().outbox.isOpen(A, world.a().maps));
         world.a().create("e", cell(1));
-        assertNotEquals(RunRule.Verdict.NOT_OPENED, world.a().verdict("e"));
+        assertEquals(RunRule.Verdict.NOT_OPENED, world.a().verdict("e"));
+    }
+
+    @Test
+    void aDecisionIsRefusedWhenABlockWasAppliedAndNotReported() {
+        var world = World.open();
+        world.a().create("e", cell(1));
+        world.a().cross("e", BUBBLE_B);
+        world.a().tick();
+        world.decide(world.only(A));
+        var height = world.log.height();
+        world.a().maps.apply(world.log.block(height), height);
+        assertThrows(IllegalStateException.class, () -> world.a().tick());
+        var batch = world.a().outbox.undecided().getFirst().id();
+        assertThrows(IllegalStateException.class,
+                     () -> world.a().outbox.blockApplied(batch, ApplyResult.Status.APPLIED, height + 1));
+        world.a().outbox = world.a().outbox.blockApplied(batch, ApplyResult.Status.APPLIED, height);
+        assertTrue(world.a().outbox.undecided().isEmpty());
+    }
+
+    @Test
+    void aDecisionThatABlockOverlapsIsRefused() {
+        var world = World.open();
+        world.a().create("e", cell(1));
+        world.a().cross("e", BUBBLE_B);
+        var opening = new Batch(Batch.FORMAT, new BatchId(P, 909, 0), true, List.of(), null, 0, List.of(), List.of(),
+                                0);
+        var view = new TreeSet<Digest>(OwnershipMap.NODE_ORDER) {
+            @Override
+            public int size() {
+                world.a().maps.apply(opening, world.log.height() + 1);
+                return super.size();
+            }
+        };
+        view.addAll(world.a().view);
+        world.a().view = view;
+        var refused = assertThrows(IllegalStateException.class, () -> world.a().tick());
+        assertTrue(refused.getMessage().contains("while the node was deciding"), refused::getMessage);
     }
 
     @Test

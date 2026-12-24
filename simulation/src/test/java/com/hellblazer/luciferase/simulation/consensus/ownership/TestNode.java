@@ -47,8 +47,6 @@ final class TestNode implements OwnershipLog.Subscriber {
     // invariant checks read these, so that a wrong predicate in the code cannot also be the check's.
     /** Runs this node has submitted a batch 0 for. */
     final Set<Long>                openedRuns     = new TreeSet<>();
-    /** Whether it has applied a block holding the batch 0 of one of those runs (I6). */
-    boolean                        appliedOwnOpening;
     /** Every batch it has submitted, and the ones among all batches that took effect in its maps. */
     final List<Batch>              submitted      = new ArrayList<>();
     final Set<BatchId>             appliedIds     = new HashSet<>();
@@ -89,7 +87,6 @@ final class TestNode implements OwnershipLog.Subscriber {
         built = false;
         refusals = SubmitRule.Refusals.NONE;
         openedRuns.clear();
-        appliedOwnOpening = false;
         submitted.clear();
         appliedIds.clear();
         askedRemovals.clear();
@@ -107,11 +104,8 @@ final class TestNode implements OwnershipLog.Subscriber {
     void restartFrom(byte[] checkpoint, long height) {
         alive = true;
         maps = OwnershipMaps.restore(checkpoint, height);
+        outbox = outbox.restored(height);
         log.restart(height);
-        // The checkpoint stands for the blocks up to its height, this node's own batch 0 perhaps among them.
-        for (long h = 1; h <= height; h++) {
-            noteOwnOpening(world.log.block(h));
-        }
         maps.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
         build();
     }
@@ -261,7 +255,7 @@ final class TestNode implements OwnershipLog.Subscriber {
 
     /** A node that has applied its first batch builds the entities the ownership map gives it, from their snapshots. */
     private void build() {
-        if (built || !outbox.firstBatchApplied(self, maps)) {
+        if (built || !outbox.isOpen(self, maps)) {
             return;
         }
         built = true;
@@ -280,11 +274,8 @@ final class TestNode implements OwnershipLog.Subscriber {
         applied.add(result);
         if (result.status() == ApplyResult.Status.APPLIED) {
             appliedIds.add(batch.id());
-            if (batch.id().node().equals(self)) {
-                outbox = outbox.applied(batch.id());
-            }
         }
-        noteOwnOpening(batch);
+        outbox = outbox.blockApplied(batch.id(), result.status(), height);
         var written = new ArrayList<String>();
         for (var moved : result.moved()) {
             var id = moved.move().entityId();
@@ -313,12 +304,6 @@ final class TestNode implements OwnershipLog.Subscriber {
         result.duplicates().forEach(d -> reports.add("duplicate " + d.entityId() + " of " + d.claimant()));
         result.paddingConflicts().forEach(c -> reports.add("padding " + c.bubble()));
         build();
-    }
-
-    private void noteOwnOpening(Batch batch) {
-        if (batch.opens() && batch.id().node().equals(self) && openedRuns.contains(batch.id().run())) {
-            appliedOwnOpening = true;
-        }
     }
 
     @Override
