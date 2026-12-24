@@ -400,7 +400,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * Create a dynamic forest manager.
      *
      * @param forest        the forest to manage
-     * @param entityManager the entity manager
+     * @param entityManager an entity manager of the forest; like every one, it follows the entities this manager moves
      * @param treeFactory   factory for creating new trees
      */
     public DynamicForestManager(Forest<Key, ID, Content> forest,
@@ -413,7 +413,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * Create a dynamic forest manager with its own time source. The three-argument constructor uses the forest's clock.
      *
      * @param forest        the forest to manage
-     * @param entityManager the entity manager
+     * @param entityManager an entity manager of the forest; like every one, it follows the entities this manager moves
      * @param treeFactory   factory for creating new trees
      * @param clock         time source for tree creation and operation statistics
      */

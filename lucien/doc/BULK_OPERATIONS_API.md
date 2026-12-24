@@ -43,8 +43,8 @@ if (result.hasErrors()) {
 }
 ```
 
-An `insertBatch` that throws stores nothing: it takes out what it had stored, and so does each region of a parallel
-insert. `insertBatchWithSpanning` and `insertAll` do not. `getFailedInputs()` lists the positions in the input of the entities that were not inserted, whether or not the
+An `insertBatch` or `insertBatchWithSpanning` that throws stores nothing: it takes out what it had stored, and so does
+each region of a parallel insert. `insertAll` does not. `getFailedInputs()` lists the positions in the input of the entities that were not inserted, whether or not the
 index tracks ids. None of them is in the index, so they can be inserted again.
 
 A parallel insert of fewer than `threadCount * taskThreshold` inputs is one `insertBatch` call on the calling thread,

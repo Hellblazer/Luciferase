@@ -256,13 +256,15 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     
     @Override
     public boolean removeTree(String treeId) {
+        if (!super.removeTree(treeId)) {
+            return false; // not there, or split: it stays in its level
+        }
         // Remove from level tracking
         var level = treeLevels.remove(treeId);
         if (level != null) {
             levels.get(level).treeIds.remove(treeId);
         }
-        
-        return super.removeTree(treeId);
+        return true;
     }
     
     /**

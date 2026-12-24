@@ -120,10 +120,15 @@ The first and last conditions are the ones a single tree meets to count as under
 
 The parent is restored, not replaced: it has the same tree ID, index, settings and `TreeBounds`, and is a leaf again that the normal rules can split again. Every entity of every child moves into it with its content, position, bounds, level, spanned nodes, collision shape and any move DSOC had deferred. The children are removed, `ForestEntityManager` follows the entities, and listeners get one `TreesMerged` event whose `sourceIds` are the whole set and whose `mergedId` is the parent. There is no `TreeAdded` or `TreeRemoved`. A merge that fails before every entity has been copied, with an `Error` or an exception, takes the copies out of the parent again: the children keep their entities, the parent stays split, and the next analysis tries again.
 
+### Removal and `DynamicForestManager`
+
+`removeTree` returns false, and logs why, for a tree that is split: its children would have no parent to merge into. A child can be removed, and its set is then incomplete. `DynamicForestManager` merges neither a split tree nor a child of one, whatever its merge strategy picks, and `removeEmptyTrees()` leaves both, so only the forest's set merge above puts a set together. Its `splitTree` of a child, which its auto-management runs on a child over the split strategy's threshold, replaces that child with new trees and leaves the set incomplete.
+
 ### Trees that are not children of a split
 
 Trees added by the caller, a `DynamicForestManager`'s included, can merge two at a time. This is the only pairwise merge. `AdaptiveForest.planMerge` decides what the new tree covers:
 
+- The two hold no more than `maxEntitiesPerTree / 2` entities between them, the cap a set has.
 - A tree with `TetrahedralBounds` is not merged this way. The box around tetrahedra holds space of other tetrahedra: all six tets of a cube have the cube as their box.
 - The merged tree takes the box around the two. They are not merged if that box holds space of a third tree that neither of the two covers, as the box around two diagonal octants does.
 - The box becomes the merged tree's `CubicBounds` only if both trees had `CubicBounds`.
