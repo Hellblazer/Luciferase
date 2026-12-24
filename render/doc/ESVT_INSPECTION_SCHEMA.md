@@ -68,6 +68,9 @@ names a result by it. A field out of its range fails that action.
 | | `minHits` | | one ray in 100, rounded up | 1 to the number of rays |
 | `assert` | `check`, `of` | yes | | see the checks below; `of` is the `id` of an earlier action |
 
+A scene's `depth` is accepted up to 21, but a leaf more than 11 levels down is not hit: the triangle test's
+determinant threshold (1e-7 in both readers) is absolute, and a tetrahedron that small falls under it.
+
 A `direction` whose length is within 1e-6 of 1 is taken bit for bit, any other is normalised; so a mismatch's `input`
 pasted into `pairs` replays the same ray.
 
