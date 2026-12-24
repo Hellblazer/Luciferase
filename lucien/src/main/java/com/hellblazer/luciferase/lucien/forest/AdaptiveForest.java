@@ -565,6 +565,21 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         trackEntityRemoval(treeId, entityId);
     }
 
+    /** A move within a tree changes where a counted entity is, not the count: one that is not counted stays so. */
+    @Override
+    void entityRepositioned(String treeId, ID entityId, Point3f position) {
+        var region = densityRegions.get(treeId);
+        if (region != null) {
+            region.entityPositions.computeIfPresent(entityId, (id, old) -> position);
+        }
+    }
+
+    /** Where density tracking has the entity in the tree, or null if it does not count it there. */
+    Point3f trackedPosition(String treeId, ID entityId) {
+        var region = densityRegions.get(treeId);
+        return region == null ? null : region.entityPositions.get(entityId);
+    }
+
     /** How many entities density tracking counts against the tree, or zero for a tree it does not know. */
     int trackedEntityCount(String treeId) {
         var region = densityRegions.get(treeId);
@@ -1688,11 +1703,12 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 if (tree2 == null || tree2.getParentTreeId() != null) continue;
                 
                 // Check if trees are adjacent or overlapping
-                if (areTreesAdjacent(tree1, tree2)) {
-                    var refusal = mergeRefusal(tree1, tree2);
+                var pair = List.of(tree1, tree2);
+                if (areConnected(pair)) {
+                    var refusal = indexRefusal(pair);
                     if (refusal != null) {
                         if (reportedMergeRefusals.add(Set.of(tree1Id, tree2Id))) {
-                            log.error(refusal);
+                            log.error("Trees {} and {} are not merged: {}", tree1Id, tree2Id, refusal);
                         }
                         continue;
                     }
@@ -1824,46 +1840,123 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
     
     /**
-     * Why the two indexes cannot be merged, or null if they can. The merged index takes its settings from the two, so
-     * they have to agree: there is no ground for preferring either. Whether their space can be merged is
-     * {@link #planMerge}'s to say.
+     * The forest's merge rules, for a group of trees to be merged into the first of them: the rules its own pairwise
+     * merge applies, stated for the group as a whole. Every tree is in the forest and none is split, a child of a split
+     * or a tetrahedron; the trees form one region, each reached from the first through trees that overlap or touch;
+     * their indexes can be merged ({@link #indexRefusal}); together they hold no more than half the split threshold;
+     * and the box around all of them holds no space of a tree outside the group ({@link #spaceRefusal}). For two trees
+     * these are the rules of the pairwise merge.
      */
-    private String mergeRefusal(TreeNode<Key, ID, Content> tree1, TreeNode<Key, ID, Content> tree2) {
-        var first = tree1.getSpatialIndex();
-        var second = tree2.getSpatialIndex();
-        var prefix = "Trees " + tree1.getTreeId() + " and " + tree2.getTreeId() + " are not merged: ";
-        if (first.getClass() != second.getClass()) {
-            return prefix + "their indexes are of different kinds, " + first.getClass().getName() + " and "
-            + second.getClass().getName();
+    @Override
+    String mergeRefusal(Collection<String> treeIds) {
+        var trees = new ArrayList<TreeNode<Key, ID, Content>>(treeIds.size());
+        for (var treeId : treeIds) {
+            var tree = getTree(treeId);
+            if (tree == null) {
+                return "tree " + treeId + " is not in the forest";
+            }
+            trees.add(tree);
         }
-        if (!COPYABLE_INDEXES.contains(first.getClass())) {
-            return prefix + "a merged tree cannot be built with an index of kind " + first.getClass().getName();
+        if (trees.size() < 2) {
+            return null; // nothing is put together
+        }
+        var shape = shapeRefusal(trees);
+        if (shape != null) {
+            return shape;
+        }
+        if (!areConnected(trees)) {
+            return "their regions neither overlap nor touch";
+        }
+        var refusal = indexRefusal(trees);
+        if (refusal == null) {
+            refusal = sizeRefusal(trees);
+        }
+        return refusal != null ? refusal : spaceRefusal(trees);
+    }
+
+    /** Whether each tree is reached from the first through trees of the group that overlap or touch. */
+    private boolean areConnected(List<TreeNode<Key, ID, Content>> trees) {
+        var reached = new ArrayList<>(List.of(trees.get(0)));
+        var waiting = new ArrayList<>(trees.subList(1, trees.size()));
+        for (var i = 0; i < reached.size(); i++) {
+            var from = reached.get(i);
+            waiting.removeIf(tree -> areTreesAdjacent(from, tree) && reached.add(tree));
+        }
+        return waiting.isEmpty();
+    }
+
+    /**
+     * Why the indexes of these trees cannot be merged, or null if they can. The merged index takes its settings from
+     * them, so they have to agree: there is no ground for preferring any. No two may hold the same entity. Whether
+     * their space can be merged is {@link #spaceRefusal}'s to say.
+     */
+    private String indexRefusal(List<TreeNode<Key, ID, Content>> trees) {
+        var first = trees.get(0).getSpatialIndex();
+        for (var tree : trees.subList(1, trees.size())) {
+            var refusal = mergeSettingsRefusal(first, tree.getSpatialIndex());
+            if (refusal != null) {
+                return refusal;
+            }
+        }
+        var held = new HashSet<ID>();
+        for (var tree : trees) {
+            var ids = tree.getSpatialIndex().getEntitiesWithPositions().keySet();
+            var shared = ids.stream().filter(held::contains).findFirst();
+            if (shared.isPresent()) {
+                return (trees.size() == 2 ? "both hold entity " : "more than one of them holds entity ") + shared.get();
+            }
+            held.addAll(ids);
+        }
+        return null;
+    }
+
+    /** As {@link #settingsRefusal}, and a merge builds a new index, which it can only of the kinds it knows. */
+    private String mergeSettingsRefusal(AbstractSpatialIndex<Key, ID, Content> first,
+                                        AbstractSpatialIndex<Key, ID, Content> second) {
+        if (first.getClass() == second.getClass() && !COPYABLE_INDEXES.contains(first.getClass())) {
+            return "a merged tree cannot be built with an index of kind " + first.getClass().getName();
+        }
+        return settingsRefusal(first, second);
+    }
+
+    /** How the kind or settings of these two indexes differ, or null if they do not. */
+    private String settingsRefusal(AbstractSpatialIndex<Key, ID, Content> first,
+                                   AbstractSpatialIndex<Key, ID, Content> second) {
+        if (first.getClass() != second.getClass()) {
+            return "their indexes are of different kinds, " + first.getClass().getName() + " and "
+            + second.getClass().getName();
         }
         if (first instanceof Prism<?, ?> prism && second instanceof Prism<?, ?> other
         && prism.getWorldSize() != other.getWorldSize()) {
-            return prefix + "their Prism indexes differ in world size";
+            return "their Prism indexes differ in world size";
         }
         if (first.getMaxEntitiesPerNode() != second.getMaxEntitiesPerNode()) {
-            return prefix + "their indexes differ in node capacity, " + first.getMaxEntitiesPerNode() + " and "
+            return "their indexes differ in node capacity, " + first.getMaxEntitiesPerNode() + " and "
             + second.getMaxEntitiesPerNode();
         }
         if (first.getMaxDepth() != second.getMaxDepth()) {
-            return prefix + "their indexes differ in maximum depth, " + first.getMaxDepth() + " and "
-            + second.getMaxDepth();
+            return "their indexes differ in maximum depth, " + first.getMaxDepth() + " and " + second.getMaxDepth();
         }
         if (!first.getSpanningPolicy().equals(second.getSpanningPolicy())) {
-            return prefix + "their indexes differ in spanning policy";
+            return "their indexes differ in spanning policy";
         }
         if (!first.getSubdivisionStrategy().hasSameSettings(second.getSubdivisionStrategy())) {
-            return prefix + "their indexes differ in subdivision strategy";
+            return "their indexes differ in subdivision strategy";
         }
         var setting = first.differingSetting(second);
-        if (setting != null) {
-            return prefix + "their indexes differ in " + setting;
-        }
-        var held = first.getEntitiesWithPositions().keySet();
-        var shared = second.getEntitiesWithPositions().keySet().stream().filter(held::contains).findFirst();
-        return shared.map(id -> prefix + "both hold entity " + id).orElse(null);
+        return setting == null ? null : "their indexes differ in " + setting;
+    }
+
+    /** The cap a set merge has: no merge makes a tree the next few insertions would split again. */
+    @Override
+    int mergeCap() {
+        return adaptationConfig.maxEntitiesPerTree / 2;
+    }
+
+    /** The count the trees hold is left out, so that a refusal reads the same while it grows. */
+    private String sizeRefusal(List<TreeNode<Key, ID, Content>> trees) {
+        return trees.stream().mapToInt(this::heldBy).sum() <= mergeCap() ? null
+        : "together they hold more than " + mergeCap() + " entities, half the split threshold";
     }
 
     /** An empty index of the kind of {@code like}, configured as it is. */
@@ -1913,34 +2006,69 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
 
     /**
      * What a merge of two trees that are not children of a split makes of their space, or null if they cannot be
-     * merged. The children of a split merge only as a set ({@link #mergeSiblingSets}); this is the forest's one pairwise merge:
-     * <ul>
-     * <li>Neither tree is split or a child of a split, and neither is a tetrahedron: the box around a tetrahedron holds
-     * space of other tetrahedra.</li>
-     * <li>The merged tree has the box around the two. They are not merged if that box holds space of a third tree that
-     * neither of the two holds, since the leaves of the forest would then overlap.</li>
-     * <li>The box becomes the merged tree's bounds only if both trees had {@link CubicBounds}.</li>
-     * </ul>
+     * merged. The children of a split merge only as a set ({@link #mergeSiblingSets}); this is the forest's one pairwise
+     * merge. The merged tree has the box around the two, which becomes its bounds only if both trees had
+     * {@link CubicBounds}. A {@code DynamicForestManager} merges trees too: it asks {@link #mergeRefusal}, which holds
+     * its groups to the same rules.
      */
     private MergePlan planMerge(TreeNode<Key, ID, Content> tree1, TreeNode<Key, ID, Content> tree2) {
-        var first = densityRegions.get(tree1.getTreeId());
-        var second = densityRegions.get(tree2.getTreeId());
-        if (first == null || second == null || tree1.getParentTreeId() != null || tree2.getParentTreeId() != null
-        || tree1.isSubdivided() || tree2.isSubdivided() || tree1.getTreeBounds() instanceof TetrahedralBounds || tree2.getTreeBounds() instanceof TetrahedralBounds) {
+        var pair = List.of(tree1, tree2);
+        if (shapeRefusal(pair) != null || spaceRefusal(pair) != null) {
             return null;
         }
-        var box1 = boxOf(tree1, first);
-        var box2 = boxOf(tree2, second);
-        var box = new EntityBounds(
-        new Point3f(Math.min(box1.getMinX(), box2.getMinX()), Math.min(box1.getMinY(), box2.getMinY()),
-                    Math.min(box1.getMinZ(), box2.getMinZ())),
-        new Point3f(Math.max(box1.getMaxX(), box2.getMaxX()), Math.max(box1.getMaxY(), box2.getMaxY()),
-                    Math.max(box1.getMaxZ(), box2.getMaxZ())));
-        if (holdsSpaceOfAnotherTree(box, tree1, box1, tree2, box2)) {
-            return null;
-        }
+        var box = boxAround(pair);
         var cubes = tree1.getTreeBounds() instanceof CubicBounds && tree2.getTreeBounds() instanceof CubicBounds;
         return new MergePlan(new Extent(box, calculateVolume(box)), cubes);
+    }
+
+    /**
+     * Why one of these trees is of a shape no pairwise merge takes, or null if none is: a split tree or a child of one,
+     * or a tetrahedron, since the box around a tetrahedron holds space of other tetrahedra.
+     */
+    private String shapeRefusal(List<TreeNode<Key, ID, Content>> trees) {
+        for (var tree : trees) {
+            if (!densityRegions.containsKey(tree.getTreeId()) || tree.getParentTreeId() != null || tree.isSubdivided()) {
+                return "tree " + tree.getTreeId() + " is split or is a child of a split";
+            }
+            var tetrahedron = tetrahedronRefusal(tree);
+            if (tetrahedron != null) {
+                return tetrahedron;
+            }
+        }
+        return null;
+    }
+
+    private String tetrahedronRefusal(TreeNode<Key, ID, Content> tree) {
+        return tree.getTreeBounds() instanceof TetrahedralBounds ? "tree " + tree.getTreeId() + " has tetrahedral bounds"
+                                                                 : null;
+    }
+
+    /** Two of the merge rules also hold a removal: no tetrahedral target, and indexes of one kind and settings. */
+    @Override
+    String removalRefusal(TreeNode<Key, ID, Content> tree, TreeNode<Key, ID, Content> target) {
+        var tetrahedron = tetrahedronRefusal(target);
+        return tetrahedron != null ? tetrahedron
+                                   : settingsRefusal(target.getSpatialIndex(), tree.getSpatialIndex());
+    }
+
+    /**
+     * Why the box around these trees cannot be theirs, or null if it can: it holds space of a tree outside the group
+     * that none of the group holds, so the leaves of the forest would overlap.
+     */
+    private String spaceRefusal(List<TreeNode<Key, ID, Content>> trees) {
+        var other = treeWhoseSpaceIsIn(boxAround(trees), trees);
+        return other == null ? null : "the box around them holds space of tree " + other + ", which is not one of them";
+    }
+
+    private EntityBounds boxAround(List<TreeNode<Key, ID, Content>> trees) {
+        var min = new Point3f(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE);
+        var max = new Point3f(-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE);
+        for (var tree : trees) {
+            var box = boxOf(tree, densityRegions.get(tree.getTreeId()));
+            min.set(Math.min(min.x, box.getMinX()), Math.min(min.y, box.getMinY()), Math.min(min.z, box.getMinZ()));
+            max.set(Math.max(max.x, box.getMaxX()), Math.max(max.y, box.getMaxY()), Math.max(max.z, box.getMaxZ()));
+        }
+        return new EntityBounds(min, max);
     }
 
     /** The box a tree holds: its cube, or the bounds it was given, or else what its entities have reached. */
@@ -1952,22 +2080,28 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
 
     /**
-     * Whether the box holds space that a third leaf holds and neither of the two trees does. A tree that was never
-     * given bounds claims no space.
+     * A leaf outside the group that holds space of the box which no tree of the group holds, or null if there is none.
+     * A tree that was never given bounds claims no space.
      */
-    private boolean holdsSpaceOfAnotherTree(EntityBounds box, TreeNode<Key, ID, Content> tree1, EntityBounds box1,
-                                            TreeNode<Key, ID, Content> tree2, EntityBounds box2) {
+    private String treeWhoseSpaceIsIn(EntityBounds box, List<TreeNode<Key, ID, Content>> group) {
         for (var other : getAllTrees()) {
             var region = densityRegions.get(other.getTreeId());
-            if (other == tree1 || other == tree2 || other.isSubdivided() || region == null || !region.declared) {
+            if (group.contains(other) || other.isSubdivided() || region == null || !region.declared) {
                 continue;
             }
             var shared = intersection(box, boxOf(other, region));
-            if (shared != null && !subtract(subtract(List.of(shared), box1), box2).isEmpty()) {
-                return true;
+            if (shared == null) {
+                continue;
+            }
+            var left = List.of(shared);
+            for (var tree : group) {
+                left = subtract(left, boxOf(tree, densityRegions.get(tree.getTreeId())));
+            }
+            if (!left.isEmpty()) {
+                return other.getTreeId();
             }
         }
-        return false;
+        return null;
     }
 
     /** The box both hold, or null if they share no volume. */
@@ -2023,8 +2157,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      */
     @SuppressWarnings("unchecked")
     private boolean mergeTrees(TreeNode<Key, ID, Content> tree1, TreeNode<Key, ID, Content> tree2) {
-        // The cap a set merge has: no merge makes a tree the next few insertions would split again
-        if (heldBy(tree1) + heldBy(tree2) > adaptationConfig.maxEntitiesPerTree / 2) {
+        if (sizeRefusal(List.of(tree1, tree2)) != null) {
             return false;
         }
         var plan = planMerge(tree1, tree2);

@@ -198,6 +198,30 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         spanLevels.spanAgain(index, moveLog());
     }
 
+    /**
+     * Why these trees may not be merged into one of them, or null if they may. A {@code DynamicForestManager} asks
+     * this before it merges a group, so that a forest with merge rules of its own applies them in one place. A plain
+     * forest has none.
+     *
+     * @param treeIds the trees of the group, the one that is to receive the others first
+     */
+    String mergeRefusal(Collection<String> treeIds) {
+        return null;
+    }
+
+    /** The most entities a merge may leave in one tree. A plain forest sets no limit. */
+    int mergeCap() {
+        return Integer.MAX_VALUE;
+    }
+
+    /**
+     * Why the target cannot be handed the entities of a tree that a manager is removing, or null if it can. A plain
+     * forest refuses nothing.
+     */
+    String removalRefusal(TreeNode<Key, ID, Content> tree, TreeNode<Key, ID, Content> target) {
+        return null;
+    }
+
     /** Where {@link #release} reports what it could not do. */
     Logger moveLog() {
         return log;
@@ -209,6 +233,10 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
     /** Told of each entity taken out of a tree: by {@link #release}, by taking a copy back, or by an entity manager. */
     void entityReleased(String treeId, ID entityId) {
+    }
+
+    /** Told of each entity an entity manager has moved to another position within its tree. */
+    void entityRepositioned(String treeId, ID entityId, Point3f position) {
     }
 
     /**

@@ -365,28 +365,31 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 return null;
             }
             
-            return insertInto(forest.leafFor(treeId, position), entityId, content, position, bounds);
+            return insertInto(treeId, entityId, content, position, bounds);
         } finally {
             lock.writeLock().unlock();
         }
     }
 
     /**
-     * Insert an entity into a named tree, whatever the assignment strategy would choose.
+     * Insert an entity into a named tree, whatever the assignment strategy would choose. A split tree holds no
+     * entities: if the named tree has been split, the entity goes into the leaf below it for its position.
      * <p>
      * An index finishes an insert whose change listener fails and then throws. This method then throws too, and the
      * entity is tracked in the tree, as it is held there.
      *
-     * @param treeId   the tree to insert into
+     * @param namedTreeId the tree to insert into
      * @param entityId the entity ID
      * @param content  the entity content
      * @param position the entity position
      * @param bounds   optional entity bounds
-     * @return the tree ID, or null if the entity already exists or the tree is not in the forest
+     * @return the ID of the tree that took the entity, or null if the entity already exists or the tree is not in the
+     *         forest
      */
-    public String insertInto(String treeId, ID entityId, Content content, Point3f position, EntityBounds bounds) {
+    public String insertInto(String namedTreeId, ID entityId, Content content, Point3f position, EntityBounds bounds) {
         lock.writeLock().lock();
         try {
+            var treeId = forest.leafFor(namedTreeId, position);
             if (entityLocations.containsKey(entityId)) {
                 log.warn("Entity {} already exists in tree {}", entityId, entityLocations.get(entityId).getTreeId());
                 return null;
@@ -548,6 +551,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     // Update location tracking, also when the index moved the entity and then threw
                     if (updated || newPosition.equals(spatialIndex.getEntityPosition(entityId))) {
                         entityLocations.put(entityId, new TreeLocation(currentTreeId, newPosition));
+                        forest.entityRepositioned(currentTreeId, entityId, newPosition);
                     }
                 }
                 
