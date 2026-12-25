@@ -24,6 +24,7 @@ import java.util.regex.Pattern;
 import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -43,6 +44,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * A member that restarts with empty stores, which is how RDR-025's "Restart" has a node join a running cluster, follows
  * the chain at once but takes no submission in the view it joined in.
+ * <p>
+ * Neither is the Delos bug Delos-7mht, in which a member that resumes a view the others have already replaced takes that
+ * for a failure and shuts its consensus down for good (0.5.2; fixed in Delos PR 142, not released). Each test here reads
+ * the restarted member's failure future and {@code active()} at its end: no failure has been reported. {@code active()}
+ * is false for a member that is still synchronizing, which is not a shutdown.
  *
  * @author hal.hildebrand
  */
@@ -125,6 +131,8 @@ class E5RejoinSignatureTest {
 
             assertEquals(-1, cluster.firstDecided(survivor, NONE),
                          "two seats and the restarted member decided: " + cluster.states());
+            assertEquals(List.of(), producer.containing("Cannot start consensus of"), "Delos-7mht");
+            assertNotShutDown(node, true);
         }
     }
 
@@ -141,13 +149,14 @@ class E5RejoinSignatureTest {
             cluster.stop(victim.index());
             assertTrue(cluster.awaitViews(WAIT), "not removed: " + cluster.states());
 
-            cluster.restartFromStores(victim.index(), victim.member());
+            var node = cluster.restartFromStores(victim.index(), victim.member());
             assertTrue(cluster.awaitViews(WAIT), "not admitted again: " + cluster.states());
             cluster.stop(seats.second().index());
 
             assertTrue(cluster.firstDecided(survivor, WAIT) >= 0,
                        "two seats and the restarted member decide nothing: " + cluster.states());
             assertEquals(List.of(), ethereal.containing(LEFT_OUT), "a member was left behind");
+            assertNotShutDown(node, true);
         }
     }
 
@@ -181,6 +190,7 @@ class E5RejoinSignatureTest {
             assertEquals(-1, cluster.firstDecided(node, NONE),
                          "a submission through the member was decided: " + cluster.states());
             assertTrue(node.choam().logState().contains("committee: CommitteeSynchronizer"), node.choam().logState());
+            assertNotShutDown(node, false);
         }
     }
 
@@ -200,7 +210,20 @@ class E5RejoinSignatureTest {
             var txn = cluster.firstDecided(node, WAIT);
             assertTrue(txn >= 0, "no submission through the member was decided: " + cluster.states());
             assertTrue(cluster.awaitApplied(cluster.running(), List.of(txn), WAIT), cluster.states());
+            assertNotShutDown(node, true);
         }
+    }
+
+    /**
+     * The restarted member has reported no failure, so its CHOAM has not shut itself down, and {@code active()} is what
+     * its committee gives: true once it is a client or an associate, false while it is still synchronizing.
+     */
+    private static void assertNotShutDown(ChoamCluster.Node node, boolean active) {
+        var failed = node.failure().isDone();
+        log.info("The restarted member {}: failure reported: {} active: {}", node.member().getId(), failed,
+                 node.choam().active());
+        assertFalse(failed, "it reported a failure: " + node.choam().logState());
+        assertEquals(active, node.choam().active(), node.choam().logState());
     }
 
     /** The highest Ethereal epoch this node has opened. */
