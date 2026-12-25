@@ -140,10 +140,17 @@ final class RejoinScenario implements AutoCloseable {
                                                                                              checkpointHeight());
     }
 
-    /** Wait until the others have accepted a checkpoint block above this height. */
+    /**
+     * Load until the others have accepted a checkpoint block above this height. With nothing to decide there is no next
+     * block, so no next checkpoint, however long one waits.
+     */
     long awaitCheckpointAbove(long height) {
-        if (!Utils.waitForCondition((int) WAIT.toMillis(), 20, () -> checkpointHeight() > height)) {
-            throw new AssertionError("No checkpoint above " + height + ": " + cluster.states());
+        var deadline = System.nanoTime() + WAIT.toNanos();
+        while (checkpointHeight() <= height) {
+            if (System.nanoTime() >= deadline) {
+                throw new AssertionError("No checkpoint above " + height + ": " + cluster.states());
+            }
+            load(1);
         }
         return checkpointHeight();
     }
