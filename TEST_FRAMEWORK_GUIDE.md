@@ -130,6 +130,8 @@ void testNoPerformanceRegression() {
 
 The bound is a wall-clock one, so it runs under `-Pperformance` only (Luciferase-8znoq.56). The other tests in the class run in the default build and in CI. An earlier `@DisabledIfEnvironmentVariable` on this method added nothing to the tag and was removed (Luciferase-8znoq.61, commit `172b5a80`).
 
+The test as it stands adds its ghosts at simulation time 0 and its warm-up ticks them past their 500 ms lifetime, so the "with 100 ghosts" loop holds no live ghost and the test does not measure ghost cost (Luciferase-8znoq.71; PR #479 carries the measurement with live ghosts).
+
 **Threshold Values**:
 - Current acceptance: 150% overhead (temporary, will be optimized)
 - Target for Phase 7B.5+: <100% overhead
@@ -219,7 +221,7 @@ Owner decision of 2026-12-23 (Luciferase-8znoq.71): three bounds set when the te
 
 **Rule**: the bound is twice the median of the samples on the host of the weekly run, rounded up to one significant figure, and above the worst sample seen. A sample is what one JVM asserts on. Take at least ten.
 
-**Samples**: hellmini, `lab-mac-m`, 2026-12-23, 12 JVM runs for each test, one fork. The `processTimeouts` samples ran the three test methods of the first version of this table together; the memory samples ran that test alone (it reads less, 0.27 MB, when it follows the timing tests in one JVM). The queue samples were taken again after the migrator stopped logging every overflowing update. Runs of the simulation module's tagged tests as the weekly job runs them (`-Pperformance -Dtest.forks=4`) were made before that change to the migrator: `processTimeouts()` was at worst 12.0 ms in seven of them, and the retained heap 0.20 MB in each of the three that used the present memory measure. The queue bound of 0.8 ms has not been checked under the weekly job's four forks: no such run has been made on hellmini since the change.
+**Samples**: hellmini, `lab-mac-m`, 2026-12-23, 12 JVM runs for each test, one fork. The `processTimeouts` samples ran `testPerformance1000QueueOps`, `testTimeoutPerformanceScalingCheck` and `benchmarkMemoryUsage` together; the memory samples ran that test alone (it reads less, 0.27 MB, when it follows the timing tests in one JVM). The queue samples were taken again after the migrator stopped logging every overflowing update. Runs of the simulation module's tagged tests as the weekly job runs them (`-Pperformance -Dtest.forks=4`) were made before that change to the migrator: `processTimeouts()` was at worst 12.0 ms in seven of them, and the retained heap 0.20 MB in each of the three that used the present memory measure. The queue bound of 0.8 ms has not been checked under the weekly job's four forks: no such run has been made on hellmini since the change.
 
 | Test | Asserts on | Median | Worst | Bound (before) |
 |------|------------|--------|-------|----------------|

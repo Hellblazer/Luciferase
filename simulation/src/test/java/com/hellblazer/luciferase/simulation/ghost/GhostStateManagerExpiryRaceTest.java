@@ -76,6 +76,20 @@ class GhostStateManagerExpiryRaceTest {
         assertExpiresAfter(2000L);
     }
 
+    @Test
+    void aRemovalDuringAnUpdateLeavesNoPredictionTrackBehind() throws InterruptedException {
+        lifecycle.pauseAt(Step.READ);
+        var updater = start(() -> updateAt(1000L));
+        lifecycle.awaitPause();
+        var remover = start(() -> manager.removeGhost(ID));
+        awaitDoneOrBlockedBy(remover, updater);
+        lifecycle.release();
+        join(updater, remover);
+
+        assertNull(manager.getGhost(ID));
+        assertEquals(0, manager.getTrackedPredictionCount(), "a removed ghost was left with a prediction track");
+    }
+
     private void updateAt(long timestamp) {
         manager.updateGhost(UUID.randomUUID(),
                             new EntityUpdateEvent(ID, new Point3f(1f, 1f, 1f), new Point3f(), timestamp, 1L));
@@ -100,22 +114,26 @@ class GhostStateManagerExpiryRaceTest {
         assertNull(failure.get());
     }
 
-    /** Returns once {@code other} has finished, or is blocked on a monitor that the paused {@code holder} owns. */
-    private static void awaitDoneOrBlockedBy(Thread other, Thread holder) {
+    /**
+     * Returns once {@code other} has finished, or is blocked on a monitor that the paused {@code holder} owns: true
+     * for the second.
+     */
+    static boolean awaitDoneOrBlockedBy(Thread other, Thread holder) {
         var threads = ManagementFactory.getThreadMXBean();
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (other.isAlive()) {
             var info = threads.getThreadInfo(other.threadId());
             if (info != null && info.getThreadState() == Thread.State.BLOCKED
                 && info.getLockOwnerId() == holder.threadId()) {
-                return;
+                return true;
             }
             assertTrue(System.nanoTime() < deadline, "the second thread neither finished nor blocked");
             Thread.onSpinWait();
         }
+        return false;
     }
 
-    private enum Step { EXPIRED, UPDATE, REMOVE }
+    private enum Step { EXPIRED, UPDATE, REMOVE, READ }
 
     /** Stops the first thread to reach the chosen step until it is released. */
     private static final class PausingLifecycle extends GhostLifecycleStateMachine {
@@ -157,6 +175,12 @@ class GhostStateManagerExpiryRaceTest {
         public void onUpdate(String entityId, long timestamp) {
             reached(Step.UPDATE);
             super.onUpdate(entityId, timestamp);
+        }
+
+        @Override
+        public GhostLifecycleState getLifecycleState(String entityId) {
+            reached(Step.READ);
+            return super.getLifecycleState(entityId);
         }
 
         @Override

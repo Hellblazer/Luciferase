@@ -461,6 +461,11 @@ public class GhostStateManager {
         return lifecycle.isStale(entityId.toDebugString(), currentTime);
     }
 
+    /** How many ghosts the dead reckoning estimator holds a track for. */
+    int getTrackedPredictionCount() {
+        return deadReckoning.getTrackedEntityCount();
+    }
+
     /**
      * Get number of active ghosts.
      *

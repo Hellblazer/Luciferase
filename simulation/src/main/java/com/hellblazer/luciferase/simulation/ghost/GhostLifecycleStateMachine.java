@@ -263,6 +263,41 @@ public class GhostLifecycleStateMachine {
     }
 
     /**
+     * Refresh a ghost, registering it first if it is unknown, as one step: an expiry cannot remove it in between, as it
+     * can between {@link #getState} and {@link #onUpdate}.
+     *
+     * @param entityId       Entity identifier
+     * @param sourceBubbleId Source bubble, used if the ghost is new
+     * @param timestamp      Update timestamp (milliseconds)
+     */
+    void onCreateOrUpdate(String entityId, UUID sourceBubbleId, long timestamp) {
+        Objects.requireNonNull(entityId, "entityId must not be null");
+        Objects.requireNonNull(sourceBubbleId, "sourceBubbleId must not be null");
+
+        var created = new boolean[1];
+        states.compute(entityId, (id, existing) -> {
+            created[0] = existing == null;
+            return refreshed(existing, id, sourceBubbleId, timestamp);
+        });
+
+        if (metrics != null) {
+            if (created[0]) {
+                metrics.onGhostCreated(entityId);
+            }
+            metrics.onGhostUpdated(entityId);
+        }
+    }
+
+    /** The record an update leaves: {@code existing} is null for a ghost not yet known, which comes out ACTIVE. */
+    GhostLifecycleState refreshed(GhostLifecycleState existing, String entityId, UUID sourceBubbleId, long timestamp) {
+        if (existing == null) {
+            return new GhostLifecycleState(entityId, State.ACTIVE, timestamp, timestamp, sourceBubbleId);
+        }
+        var state = existing.state == State.CREATED ? State.ACTIVE : existing.state;
+        return new GhostLifecycleState(entityId, state, existing.createdAt, timestamp, existing.sourceBubbleId);
+    }
+
+    /**
      * Get the authoritative computed state for a ghost.
      * <p>
      * The stored record only holds CREATED or ACTIVE (the last transition driven by an explicit
@@ -376,7 +411,7 @@ public class GhostLifecycleStateMachine {
         return state != null && isExpired(state, currentTime);
     }
 
-    private boolean isExpired(GhostLifecycleState state, long currentTime) {
+    boolean isExpired(GhostLifecycleState state, long currentTime) {
         long timeSinceUpdate = currentTime - state.lastUpdateAt;
 
         // Handle clock skew: if time went backward, ghost is not expired
