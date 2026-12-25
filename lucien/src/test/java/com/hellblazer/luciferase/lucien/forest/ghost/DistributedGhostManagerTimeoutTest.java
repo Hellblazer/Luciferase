@@ -6,14 +6,19 @@
 package com.hellblazer.luciferase.lucien.forest.ghost;
 
 import com.hellblazer.luciferase.common.time.TestClock;
+import com.hellblazer.luciferase.lucien.BulkOperationConfig;
 import com.hellblazer.luciferase.lucien.balancing.fault.GhostSyncCallback;
+import com.hellblazer.luciferase.lucien.entity.EntityData;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import javax.vecmath.Point3f;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -302,6 +307,52 @@ class DistributedGhostManagerTimeoutTest {
 
         assertThrows(IllegalArgumentException.class, () -> octree.setDistributedGhostSyncTimeout(Duration.ZERO));
         assertThrows(NullPointerException.class, () -> octree.setDistributedGhostSyncTimeout(null));
+    }
+
+    /** The refusal says which entry the list stopped at, so it is what comes out, with the ghost failure under it. */
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void anInsertAllThatRefusesAnEntryWhileARankIsSilentThrowsTheRefusal(boolean deferred) {
+        var octree = faceGhostIndex();
+        octree.configureBulkOperations(new BulkOperationConfig().withBatchSize(4)
+                                                                .withDeferredSubdivision(deferred));
+        setUpWithASilentPeer(octree);
+        octree.setDistributedGhostSyncTimeout(SHORT);
+        var entries = new ArrayList<EntityData<LongEntityID, String>>();
+        for (var i = 0; i < 8; i++) {
+            // the seventh is outside the domain
+            var position = i == 6 ? new Point3f(-1, 1, 1) : new Point3f(100 + 10 * i, 100, 100);
+            entries.add(new EntityData<>(new LongEntityID(i), position, (byte) 10, "c", null));
+        }
+
+        var thrown = assertThrows(IllegalArgumentException.class, () -> octree.insertAll(entries));
+
+        assertEquals(1, thrown.getSuppressed().length, "the ghost failure");
+        var ghost = assertInstanceOf(CompletionException.class, thrown.getSuppressed()[0]);
+        assertTrue(ghost.getCause().getMessage().endsWith("did not complete in " + SHORT),
+                   ghost.getCause().getMessage());
+        assertEquals(6, octree.entityCount(), "the entries before the refused one");
+    }
+
+    @Test
+    void anAutoSyncSettingMadeBeforeTheSetupIsTheOneTheManagerUses() {
+        var octree = faceGhostIndex();
+        octree.setDistributedGhostAutoSync(false);
+
+        setUpWithASilentPeer(octree);
+
+        assertEquals(false, octree.getDistributedGhostStatistics().get("autoSyncEnabled"));
+    }
+
+    @Test
+    void theAutoSyncSettingIsKeptForTheManagerOfASecondSetup() {
+        var octree = faceGhostIndex();
+        setUpWithASilentPeer(octree);
+        octree.setDistributedGhostAutoSync(false);
+
+        setUpWithASilentPeer(octree);
+
+        assertEquals(false, octree.getDistributedGhostStatistics().get("autoSyncEnabled"));
     }
 
     private static Octree<LongEntityID, String> faceGhostIndex() {

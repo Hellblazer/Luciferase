@@ -52,24 +52,28 @@ same way. The rollback is visible to change listeners, which are
 told of the entities as they are added and again as they are removed; a listener that throws again does not stop it.
 
 These batches and loaders update the ghost layer after they have stored, and an update that fails takes the batch out.
-The update runs once the batch has let the write lock go, except for a batch that defers subdivision and for a region of
-a parallel insert, which run it under the lock, as `finalizeBulkLoading` does.
-One case differs. While the update runs without the lock, the tree of the index can leave its forest, or be split.
+The update runs once the batch has let the write lock go, with two exceptions. A batch that defers subdivision
+synchronizes under the lock, as `finalizeBulkLoading` does, and then rebuilds the local boundary set after letting the
+lock go. A region of a parallel insert runs all of it under the lock.
+One case differs. While any part of the update runs without the lock, the tree of the index can leave its forest, or be
+split.
 The index then takes no write to remove the batch with, and **the batch stands**: if the update
 failed only because the index refused it, the failure is logged and the call returns as for a success; any other
 failure is thrown, with the batch still stored. A caller has no public way to detect a standing batch. This happens to a
 call made directly, or to a parallel insert small enough to be one batch; a region of a larger one holds the gate until
 it is done.
 
-`insertAll` takes the caller's ids and does not roll back the list: the entries before the failing one stay stored,
-the failing one is not stored, or keeps what it was before, and those after it are not tried. Inserting the same list
-again files the stored entries again, where they are, which holds none of them twice, and then fails at the same entry
-unless what refused it has changed. An entry that has moved since the first call would then be held at its old and its
-new position.
+`insertAll` takes the caller's ids and does not roll back the list: the entries before the failing one stay stored and
+those after it are not tried. An entry the index refuses is not stored, or keeps what it was before; one at which a
+change listener throws is stored, since a listener does not stop a write. Inserting the same list again files the stored
+entries again, where they are, which holds none of them twice, and then fails at the same entry unless what refused it
+has changed. An entry that has moved since the first call would then be held at its old and its new position; use
+`updateEntity` to move one.
 
-The ghost update of a large list, outside a bulk load, follows the inserts; when it fails, `insertAll` throws with every
-entry stored. Inserting the same list again then adds nothing: it runs the update again, which fails while a rank does
-not answer.
+The ghost update of a large list, outside a bulk load, follows the inserts, also those before a failing entry. When it
+fails and no entry had, `insertAll` throws with every entry stored. Inserting the same list again then adds nothing: it
+runs the update again, which fails while a rank does not answer. When an entry had failed, `insertAll` throws the
+entry's failure, with the update's suppressed in it.
 
 What a change listener throws during a single insert, an update, a removal, a node split or a rebalance is thrown once
 that change is made, so it does not leave a node half split. The listener is still called as each record changes.

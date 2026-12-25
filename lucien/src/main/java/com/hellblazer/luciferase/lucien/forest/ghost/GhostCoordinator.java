@@ -87,10 +87,12 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
     private DistributedGhostManager<Key, ID, Content>            distributedGhostManager;
     private NeighborDetector<Key>                                neighborDetector;
 
-    // The sync timeout asked for, null if none was: given to every manager setupDistributedGhosts creates. The monitor
-    // keeps a set from falling between the creation of a manager and its publication; it is held for field writes only.
-    private final Object                                         syncTimeoutMonitor = new Object();
+    // What was asked of synchronization, given to every manager setupDistributedGhosts creates: the timeout, null if
+    // none was, and auto-sync. The monitor keeps a set from falling between the creation of a manager and its
+    // publication; it is held for field writes only.
+    private final Object                                         syncSettingsMonitor = new Object();
     private Duration                                             syncTimeout;
+    private boolean                                              autoSync = true;
 
     // Local partition rank (Luciferase-8ggq). Captured from setupDistributedGhosts and re-applied to every
     // (re)constructed GhostBoundaryDetector so a post-setup setGhostType/setGhostCreationAlgorithm cannot silently
@@ -368,10 +370,11 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
             ghostBoundaryDetector.setCurrentRank(currentRank);
             var manager = new DistributedGhostManager<>(facade, ghostChannel, ghostBoundaryDetector);
             manager.setClock(clock);
-            synchronized (syncTimeoutMonitor) {
+            synchronized (syncSettingsMonitor) {
                 if (syncTimeout != null) {
                     manager.setSyncTimeout(syncTimeout);
                 }
+                manager.setAutoSyncEnabled(autoSync);
                 this.distributedGhostManager = manager;
             }
             log.info("Distributed ghost management enabled for rank {} tree {}", currentRank, treeId);
@@ -422,14 +425,18 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
     }
 
     public void setDistributedGhostAutoSync(boolean enabled) {
-        if (distributedGhostManager != null) {
-            distributedGhostManager.setAutoSyncEnabled(enabled);
+        synchronized (syncSettingsMonitor) {
+            autoSync = enabled;
+            var manager = distributedGhostManager;
+            if (manager != null) {
+                manager.setAutoSyncEnabled(enabled);
+            }
         }
     }
 
     public void setDistributedGhostSyncTimeout(Duration timeout) {
         DistributedGhostManager.requirePositive(timeout);
-        synchronized (syncTimeoutMonitor) {
+        synchronized (syncSettingsMonitor) {
             syncTimeout = timeout;
             var manager = distributedGhostManager;
             if (manager != null) {

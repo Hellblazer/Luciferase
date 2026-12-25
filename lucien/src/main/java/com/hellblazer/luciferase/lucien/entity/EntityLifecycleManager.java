@@ -427,12 +427,15 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * Bulk insert with full {@link EntityData} records (handles both bounded and unbounded). Routes through
      * single-insert for small batches; for batches at/above {@link com.hellblazer.luciferase.lucien.BulkOperationConfig#getBatchSize()}
      * it flips bulk-loading on, drives the inserts, and flushes via {@code finalizeBulkLoading}. It does not roll back
-     * the list: on a throw the entries before the failing one stay stored, the failing one is not stored, or keeps what
-     * it was before, and those after it are not tried. Inserting the same list again files the stored entries again,
-     * where they are, and fails at the same entry unless what refused it has changed; an entry that has moved in between
-     * would then be held at both positions. The ghost update of a large list, outside a caller's bulk load, follows the
-     * inserts: when it fails, as when a rank does not answer within the ghost sync timeout, this throws with every entry
-     * stored, and inserting the same list again stores nothing new and runs the update again.
+     * the list: on a throw the entries before the failing one stay stored and those after it are not tried. An entry the
+     * index refuses is not stored, or keeps what it was before; one at which a change listener throws is stored, since a
+     * listener does not stop a write. Inserting the same list again files the stored entries again, where they are, and
+     * fails at the same entry unless what refused it has changed; an entry that has moved in between would then be held
+     * at both positions (use {@code updateEntity} to move one). The ghost update of a large list, outside a caller's bulk
+     * load, follows the inserts, also those before a failing entry. When it fails, as when a rank does not answer within
+     * the ghost sync timeout, and no entry had failed, this throws with every entry stored, and inserting the same list
+     * again stores nothing new and runs the update again. When an entry had failed, the entry's failure is thrown, with
+     * the update's suppressed in it.
      */
     public void insertAll(List<EntityData<ID, Content>> entities) {
         if (entities == null || entities.isEmpty()) {
@@ -445,6 +448,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         if (deferHere) {
             host.enableBulkLoading();
         }
+        Throwable entryFailure = null;
         try {
             for (var data : entities) {
                 if (data.bounds() != null) {
@@ -453,11 +457,24 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                     insert(data.id(), data.position(), data.level(), data.content());
                 }
             }
+        } catch (Throwable thrown) {
+            entryFailure = thrown;
+            throw thrown;
         } finally {
-            if (deferHere) {
-                host.finalizeBulkLoading();
-            } else if (large) {
-                host.triggerGhostUpdateAfterAdaptation();
+            // What is done for the entries already stored must not take the place of what stopped the list
+            try {
+                if (deferHere) {
+                    host.finalizeBulkLoading();
+                } else if (large) {
+                    host.triggerGhostUpdateAfterAdaptation();
+                }
+            } catch (Throwable after) {
+                if (entryFailure == null) {
+                    throw after;
+                }
+                if (after != entryFailure) {
+                    entryFailure.addSuppressed(after);
+                }
             }
         }
     }
@@ -522,7 +539,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         ADAPTATION_AND_BULK,
         /** the tree changed */
         ADAPTATION,
-        /** nothing has told the ghost layer of the batch */
+        /** the local boundary set is still to be rebuilt for the batch */
         BULK,
         /** finalizeBulkLoading told it, as part of the store */
         TOLD
@@ -536,10 +553,11 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * A batch that is a region of a parallel insert is kept only once its ghost updates are done, so that the caller of
      * the insert can give it up while either waits for a lock that the caller holds.
      * <p>
-     * The ghost updates run after this method lets the write lock go. A caller that holds the lock itself, as a region
-     * of a parallel insert does, keeps it through them, and a batch that defers subdivision has had its update from
-     * {@code finalizeBulkLoading}, under the lock, inside {@code store}. Where they run without the lock, the tree of the
-     * index can leave its forest, or be split, in between. The index then takes no more writes, and what was stored
+     * The ghost updates {@code store} answers with run after this method lets the write lock go. A caller that holds the
+     * lock itself, as a region of a parallel insert does, keeps it through them. A batch that defers subdivision has
+     * synchronized in {@code finalizeBulkLoading}, under the lock, inside {@code store}; {@code insertBatch} then still
+     * rebuilds the local boundary set after the lock. Where an update runs without the lock, the tree of the index can
+     * leave its forest, or be split, in between. The index then takes no more writes, and what was stored
      * cannot be taken back: the batch stands. When the update failed only because the index refused it, the failure is
      * logged and the call returns. Any other failure is thrown, with the {@link StandingBatch} that {@code standing}
      * gives suppressed in it.
@@ -621,7 +639,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     private enum BulkMode {
         /** no bulk loading: the tree changed as the batch was stored */
         NONE,
-        /** this batch turned bulk loading on, and finalizeBulkLoading has told the ghost layer */
+        /** this batch turned bulk loading on, and its finalizeBulkLoading has run the ghost update, under the lock */
         DEFERRED,
         /** inside the caller's bulk loading */
         CALLERS
