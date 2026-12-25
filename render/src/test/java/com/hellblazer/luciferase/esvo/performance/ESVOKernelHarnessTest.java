@@ -73,6 +73,18 @@ class ESVOKernelHarnessTest {
         assertRefused((hits, normals, i) -> normals.put(i * 4, 0).put(i * 4 + 1, 0).put(i * 4 + 2, 0));
     }
 
+    /** The tetrahedral kernel's results are held to the reader's in the same way. */
+    @Test
+    void tetrahedralResultsNobodyWroteAreRefused() {
+        var data = ESVOKernelHarness.tetrahedralTree(5);
+
+        var refused = assertThrows(AssertionError.class,
+                                   () -> ESVOKernelHarness.compare(data, rays, FloatBuffer.allocate(RAYS * 4),
+                                                                   FloatBuffer.allocate(RAYS * 4), RAYS));
+
+        assertTrue(refused.getMessage().contains("differ from the CPU reader"), refused.getMessage());
+    }
+
     private interface Change {
         void to(FloatBuffer hits, FloatBuffer normals, int ray);
     }
@@ -103,6 +115,25 @@ class ESVOKernelHarnessTest {
 
                 assertEquals(RAYS, parity.sampled());
                 System.out.println("ESVO_HARNESS_PARITY depth " + depth + " nodes " + data.getNodeCount() + " " + parity);
+            }
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
+    void theTetrahedralKernelDoesTheWorkTheBenchmarkTimes() {
+        assertTrue(ESVOKernelHarness.deviceAvailable(), "RUN_GPU_TESTS=true and no OpenCL GPU device");
+        try (var harness = new ESVOKernelHarness()) {
+            for (int depth : new int[] { 4, 6, 8 }) {
+                var data = ESVOKernelHarness.tetrahedralTree(depth);
+                harness.load(data, rays);
+                harness.dispatch();
+
+                var parity = harness.verify(data, rays, RAYS);
+
+                assertEquals(RAYS, parity.rays());
+                System.out.println("ESVT_HARNESS_PARITY depth " + depth + " nodes " + data.nodeCount() + " hits "
+                                   + parity.cpuHits() + " worst distance " + parity.worstDistanceDifference());
             }
         }
     }
