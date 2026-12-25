@@ -36,7 +36,8 @@ implements ForestIndexFactory<ID, Content> {
             return new Tetree<ID, Content>(idGenerator, capacity, depth, spanning);
         }
         if (!supports(source)) {
-            throw new IllegalStateException("Unknown spatial index type: " + source.getClass());
+            throw new IllegalStateException("Unknown spatial index type: " + source.getClass()
+                                            + ": handle it in the ForestIndexFactory's create and supports");
         }
         if (source instanceof Prism<?, ?> prism) {
             // A Prism has a fixed capacity and spanning policy, and takes its strategy when it is built

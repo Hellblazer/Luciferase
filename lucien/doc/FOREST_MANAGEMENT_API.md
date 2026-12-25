@@ -129,7 +129,8 @@ var factory = new ForestIndexFactory<LongEntityID, String>() {
     @Override
     public AbstractSpatialIndex<?, LongEntityID, String> create(
     AbstractSpatialIndex<?, LongEntityID, String> source, Kind kind) {
-        if (kind == Kind.SAME_AS_SOURCE && source instanceof MyOctree mine) {
+        if (kind == Kind.SAME_AS_SOURCE && source.getClass() == MyOctree.class) {
+            var mine = (MyOctree) source;
             return new MyOctree(idGenerator, mine.getMaxEntitiesPerNode(), mine.getMaxDepth(),
                                 mine.getSpanningPolicy(), mine.myOwnSetting());
         }
@@ -138,7 +139,7 @@ var factory = new ForestIndexFactory<LongEntityID, String>() {
 
     @Override
     public boolean supports(AbstractSpatialIndex<?, LongEntityID, String> source) {
-        return source instanceof MyOctree || stock.supports(source);
+        return source.getClass() == MyOctree.class || stock.supports(source);
     }
 };
 var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(
@@ -146,21 +147,42 @@ var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(
 ```
 
 - The factory is asked for every index a split or a merge creates, stock ones included, so it hands those it does not
-  make to `stock`. `supports` defaults to true.
+  make to `stock`. `supports` has no default: a factory says which indexes it can build.
 - `Kind.SAME_AS_SOURCE` wants the source's class. `Kind.TETREE` wants a `Tetree` or a subclass of it, for a tetrahedron
-  of a cube whose index is not a `Tetree`; the stock factory makes a plain `Tetree` for any source.
+  of a cube whose index is not a `Tetree`.
+- For `Kind.TETREE` the example gets a plain `Tetree` from `stock`, so the class of the cube's index is not carried to
+  its tetrahedra. To carry it, return a `Tetree` subclass of your own and handle that class in `create` and `supports`
+  too: its trees are split with `Kind.SAME_AS_SOURCE`.
 - The index returned must be new, empty and in no forest, with the source's node capacity, maximum depth, spanning
-  policy and, for `Prism`, world size. The forest then applies `adoptSettings` and requires `differingSetting` to report
-  nothing. A class with settings of its own sets them in the factory and overrides `differingSetting`, so that trees
-  which differ in them are not merged.
-- An index that fails these checks, or a factory that throws, undoes the split, or leaves the two trees unmerged, and
-  the reason is logged. A split is tried again at the next check; a refused merge is logged once.
-- The set merge (below) creates no index: the parent comes back with the one it had.
-- `supports` runs on the caller's thread in `checkAndAdapt`, `trackEntityInsertion` and `DynamicForestManager`, and both
-  methods run on the forest's adaptation thread.
+  policy and, for `Prism`, world size. The forest then applies `adoptSettings`, which gives the source's settings over
+  what the factory set, and compares the two. An index with DSOC enabled for a source without it is refused.
+- A class with settings of its own sets them in the factory and overrides `differingSetting`, so that trees which differ
+  in them are not merged. Without the override, two such trees are merged and the second tree's value is lost. The
+  override returns `super.differingSetting(other)` when its own settings agree, and `other` can be of another class:
 
-`DynamicForestManager` has its own `Supplier` of indexes for the trees it adds and splits, and `GridForest` and
-`HierarchicalForest` build stock indexes when they create their trees. None of these asks this factory.
+```java
+@Override
+public String differingSetting(AbstractSpatialIndex<?, LongEntityID, String> other) {
+    if (other instanceof MyOctree o && o.myOwnSetting() != myOwnSetting()) {
+        return "my setting";
+    }
+    return super.differingSetting(other);
+}
+```
+
+  The forest calls this for an index of the source's class. The `Tetree` of a cube's tetrahedron is compared with
+  `differingBaseSetting`, the settings every index has.
+- Every index of a split is made and checked before the first child is added. An index that fails these checks, or a
+  `create` that throws, leaves the tree unsplit, or the two trees unmerged, with no listener event, and the reason is
+  logged once for each tree or pair. The split is tried again at each later check.
+- A `supports` that throws counts as a no, and is logged the same way.
+- The set merge (below) creates no index: the parent comes back with the one it had.
+- Both methods have to be thread safe. `supports` runs on the caller's thread in `checkAndAdapt`,
+  `trackEntityInsertion` and `DynamicForestManager`, and both run on the forest's adaptation thread.
+
+A split by a `DynamicForestManager` does not ask this factory: it takes its indexes from the manager's own `Supplier`
+(see below). Its merge rules do ask `supports`. `GridForest` and `HierarchicalForest` build stock indexes when they
+create their trees.
 
 A tree whose index the factory does not support is not split, by any strategy: `checkAndAdapt()` throws, naming
 `ForestIndexFactory`, and the background checks log it once. Two trees are merged pairwise only when their indexes
@@ -283,6 +305,14 @@ knows it, with the copy `AdaptiveForest` uses: content, position, bounds, level,
 entity leaves its tree only after the copy is made. One that the target does not take, or whose ID the target already
 holds, stays where it is; its tree is then kept and the method returns false. `getLostEntities()` and its `LostEntity`
 type are deprecated: a move copies an entity before it removes it, so none is lost and the list is always empty.
+
+A split takes the index of each new tree from the `Supplier` the manager was built with, and holds it to what a
+`ForestIndexFactory` is held to: new, empty, in no forest, of the class of the index being split, with its node
+capacity, maximum depth, spanning policy and, for `Prism`, world size. The new index is then given the other settings of
+the one being split (`adoptSettings`) and compared with it (`differingSetting`), so DSOC, balancing, ghost and bulk
+settings carry over. When one does not meet this, `splitTree` returns false, adds no tree and logs the reason once. One
+manager therefore splits only trees whose class and construction settings are those of its supplier's indexes. `addTree`
+uses the supplier's index as it comes.
 
 On a forest that splits trees in place (`AdaptiveForest`), the manager leaves what a split made to the forest:
 

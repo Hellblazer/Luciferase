@@ -358,6 +358,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     
     /** The reason last logged for each set of trees the latest pass found refused. */
     private final Map<Set<String>, String> reportedMergeRefusals = new ConcurrentHashMap<>();
+    private final Map<String, String>      reportedSplitRefusals = new ConcurrentHashMap<>();
 
     // Statistics
     private final Map<String, TreeOperationStats> operationStats;
@@ -478,7 +479,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      *                                  bounds are not a Tetree grid cell; the tree is not added
      */
     public String addTree(TreeMetadata.TreeType treeType, String name, EntityBounds bounds) {
-        return addTree(treeType, name, bounds, bounds == null ? null : new CubicBounds(bounds));
+        return addTree(createTree(treeType), treeType, name, bounds,
+                       bounds == null ? null : new CubicBounds(bounds));
     }
 
     /**
@@ -494,9 +496,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                                                                                                              : cubic;
     }
 
-    private String addTree(TreeMetadata.TreeType treeType, String name, EntityBounds bounds, CubicBounds treeBounds) {
-        var tree = createTree(treeType);
-        
+    private String addTree(AbstractSpatialIndex<Key, ID, Content> tree, TreeMetadata.TreeType treeType, String name,
+                           EntityBounds bounds, CubicBounds treeBounds) {
         var metadata = TreeMetadata.builder()
             .name(name != null ? name : "dynamic_tree")
             .treeType(treeType)
@@ -607,6 +608,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         // Remove the tree
         var removed = forest.removeTree(treeId);
         if (removed) {
+            reportedSplitRefusals.remove(treeId);
             log.info("Removed tree {} from forest", treeId);
         }
         
@@ -841,6 +843,12 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * <p>Neither a tree that has been split in place nor a child of one is split, and the method returns false: the
      * forest's own split is what subdivides a child.
      *
+     * <p>Each new tree's index comes from the supplier this manager was built with, and is held to what an
+     * {@link ForestIndexFactory} is held to: new, empty, in no forest, of the class of the index being split, with its
+     * node capacity, maximum depth, spanning policy and, for a {@code Prism}, world size. It is then given the other
+     * settings of the index being split ({@link AbstractSpatialIndex#adoptSettings}). When one does not meet this, the
+     * tree is not split, nothing changes, the method returns false and the reason is logged once.
+     *
      * @param tree the tree to split
      * @return true if every entity moved into a new tree and the original tree was removed; false otherwise
      */
@@ -861,16 +869,33 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                 return false;
             }
             
+            var metadata = tree.getMetadata("metadata");
+            var treeType = metadata instanceof TreeMetadata treeMetadata ? treeMetadata.getTreeType()
+                                                                         : TreeMetadata.TreeType.OCTREE;
+            // Every index is made and checked before the first new tree is added
+            var indexes = new ArrayList<AbstractSpatialIndex<Key, ID, Content>>(splits.size());
+            var original = tree.getSpatialIndex();
+            for (var i = 0; i < splits.size(); i++) {
+                var index = createTree(treeType);
+                var fault = AdaptiveForest.prepare(forest, original, index, ForestIndexFactory.Kind.SAME_AS_SOURCE,
+                                                   indexes);
+                if (fault != null) {
+                    var refusal = "Tree " + treeId + " is not split: the tree supplier made no usable index for one of "
+                    + "kind " + original.getClass().getName() + ": " + fault;
+                    if (!refusal.equals(reportedSplitRefusals.put(treeId, refusal))) {
+                        log.warn(refusal);
+                    }
+                    return false;
+                }
+                indexes.add(index);
+            }
+            reportedSplitRefusals.remove(treeId);
+
             // Create new trees
             var newTreeIds = new ArrayList<String>();
-            for (var split : splits) {
-                var metadata = tree.getMetadata("metadata");
-                var treeType = TreeMetadata.TreeType.OCTREE;
-                if (metadata instanceof TreeMetadata) {
-                    treeType = ((TreeMetadata) metadata).getTreeType();
-                }
-                
-                var newTreeId = addTree(treeType, split.getName(), split.getBounds(),
+            for (var i = 0; i < splits.size(); i++) {
+                var split = splits.get(i);
+                var newTreeId = addTree(indexes.get(i), treeType, split.getName(), split.getBounds(),
                                         pieceBounds(split.getName(), split.getBounds()));
                 newTreeIds.add(newTreeId);
                 

@@ -8,7 +8,10 @@ import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
+import com.hellblazer.luciferase.lucien.occlusion.DSOCConfiguration;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.prism.Prism;
+import com.hellblazer.luciferase.lucien.prism.PrismKey;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.junit.jupiter.api.AfterEach;
@@ -22,6 +25,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
+import java.util.function.Predicate;
 
 import static com.hellblazer.luciferase.lucien.forest.AdaptiveForest.AdaptationConfig.SubdivisionStrategy;
 import static com.hellblazer.luciferase.lucien.forest.ForestTestUtil.adapt;
@@ -252,12 +258,14 @@ class AdaptiveForestIndexFactoryTest {
         NOTHING("returned null"),
         SOURCE("holds entities"),
         NOT_EMPTY("holds entities"),
-        SHARED("already in the forest"),
+        SHARED("more than once"),
         OTHER_CLASS("is not a"),
         OTHER_CAPACITY("node capacity"),
         OTHER_DEPTH("maximum depth"),
         OTHER_SPANNING("spanning policy"),
-        OTHER_SETTING("mark");
+        OTHER_SETTING("mark"),
+        DSOC("DSOC enabled and the source has not"),
+        THROWS("no index today");
 
         private final String reason;
 
@@ -268,23 +276,19 @@ class AdaptiveForestIndexFactoryTest {
 
     @ParameterizedTest
     @EnumSource(Fault.class)
-    void aSplitWithAFaultyIndexIsUndoneAndLosesNothing(Fault fault) {
+    void aSplitWithAFaultyIndexChangesNothingAndSaysWhyOnce(Fault fault) {
         AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0,
                                                                         faulty(fault));
-        var source = markedOctree("alpha");
-        var rootId = add(forest, source, 0, 1024);
-        var inserted = fill(forest, rootId, 24, 1, 1000);
+        assertSplitRefusedOnce(forest, markedOctree("alpha"), fault.reason);
+    }
 
-        try (var errors = new LoggedErrors()) {
-            adapt(forest);
-
-            var logged = errors.messagesWithCauses();
-            assertEquals(1, logged.size(), logged.toString());
-            assertTrue(logged.get(0).contains(fault.reason), logged.get(0));
-        }
-        assertEquals(1, forest.getTreeCount());
-        assertFalse(forest.getTree(rootId).isSubdivided());
-        assertHeld(inserted, forest, List.of(rootId));
+    /** The same checks on a cube's tetrahedra, whose class and settings are not compared as a child's are. */
+    @ParameterizedTest
+    @EnumSource(value = Fault.class, mode = EnumSource.Mode.EXCLUDE, names = { "SOURCE", "OTHER_SETTING" })
+    void aTetrahedralSplitWithAFaultyIndexChangesNothingAndSaysWhyOnce(Fault fault) {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.TETRAHEDRAL, 5, 0,
+                                                                        faultyTetree(fault));
+        assertSplitRefusedOnce(forest, markedOctree("alpha"), fault.reason);
     }
 
     @ParameterizedTest
@@ -292,22 +296,192 @@ class AdaptiveForestIndexFactoryTest {
     void aMergeWithAFaultyIndexLeavesBothTreesAndSaysWhyOnce(Fault fault) {
         AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 10_000, 100,
                                                                         faulty(fault));
-        var leftId = add(forest, markedOctree("alpha"), 0, 512);
-        var rightId = add(forest, markedOctree("alpha"), 512, 1024);
-        var left = fill(forest, leftId, 4, 1, 500);
-        var right = fill(forest, rightId, 4, 513, 500);
+        assertMergeRefusedOnce(forest, markedOctree("alpha"), markedOctree("alpha"), fault.reason);
+    }
+
+    @Test
+    void aPrismOfAnotherWorldSizeIsNotSplitInto() {
+        AdaptiveForest<PrismKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, widerPrism());
+        assertSplitRefusedOnce(forest, new Prism<>(idGenerator, 4096f, 15), "world size");
+    }
+
+    @Test
+    void aPrismOfAnotherWorldSizeIsNotMergedInto() {
+        AdaptiveForest<PrismKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 10_000, 100,
+                                                                        widerPrism());
+        assertMergeRefusedOnce(forest, new Prism<>(idGenerator, 4096f, 15), new Prism<>(idGenerator, 4096f, 15),
+                               "world size");
+    }
+
+    @Test
+    void theIndexOfAnotherTreeIsNotTaken() {
+        var other = markedOctree("alpha");
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, factory(
+        (source, kind) -> other, source -> true));
+        var rootId = add(forest, markedOctree("alpha"), 0, 1024);
+        add(forest, other, 2048, 3072);
+        var inserted = fill(forest, rootId, 24, 1, 1000);
+
+        try (var errors = new LoggedErrors()) {
+            adapt(forest);
+
+            assertEquals(1, errors.messages().size(), errors.messages().toString());
+            assertTrue(errors.messages().get(0).contains("already in the forest"), errors.messages().get(0));
+        }
+        assertEquals(2, forest.getTreeCount());
+        assertHeld(inserted, forest, List.of(rootId));
+    }
+
+    /** Every index of a split is made and checked before the first child is added. */
+    @Test
+    void aFactoryThatFailsOnTheThirdIndexLeavesTheForestUntouched() {
+        var made = new AtomicInteger();
+        var marked = marked();
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, factory(
+        (source, kind) -> made.incrementAndGet() == 3 ? null : marked.create(source, kind), source -> true));
+        var rootId = add(forest, markedOctree("alpha"), 0, 1024);
+        var inserted = fill(forest, rootId, 24, 1, 1000);
+        var events = new ArrayList<ForestEvent>();
+        forest.addEventListener(events::add);
+
+        adapt(forest);
+
+        assertEquals(3, made.get(), "no index is asked for after the one that failed");
+        assertEquals(List.of(), events);
+        assertEquals(1, forest.getTreeCount());
+        assertFalse(forest.getTree(rootId).isSubdivided());
+        assertHeld(inserted, forest, List.of(rootId));
+    }
+
+    /** Every insertion here makes a check, and every check tries the split. */
+    @Test
+    void aSplitThatKeepsFailingIsReportedOncePerTree() {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, 1,
+                                                                        faulty(Fault.NOTHING));
+        var rootId = add(forest, markedOctree("alpha"), 0, 1024);
+
+        try (var errors = new LoggedErrors()) {
+            fill(forest, rootId, 30, 1, 1000);
+            awaitAdaptation(forest);
+            forest.performDensityAnalysis();
+            forest.performDensityAnalysis();
+
+            assertEquals(1, errors.messages().size(), errors.messages().toString());
+        }
+    }
+
+    /**
+     * A subclass may compare its own class only. Its cube's tetrahedra are Tetrees, so the forest does not ask it to
+     * compare one.
+     */
+    @Test
+    void aSubclassThatComparesOnlyItsOwnClassStillSplitsIntoTetrahedra() {
+        var stock = ForestIndexFactory.<LongEntityID, String>stock(idGenerator);
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.TETRAHEDRAL, 5, 0, factory(
+        stock::create, source -> true));
+        var source = new StrictOctree(idGenerator);
+        var rootId = add(forest, source, 0, 1024);
+        var inserted = fill(forest, rootId, 24, 1, 1000);
+
+        adapt(forest);
+
+        var children = forest.getTree(rootId).getChildTreeIds();
+        assertEquals(6, children.size());
+        assertHeld(inserted, forest, children);
+    }
+
+    @Test
+    void aTetreeSubclassIsAskedForItsOwnKindToSplitIntoTetrahedra() {
+        var kinds = new HashSet<ForestIndexFactory.Kind>();
+        var marked = marked();
+        AdaptiveForest<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String> forest = create(
+        SubdivisionStrategy.TETRAHEDRAL, 5, 0, factory((source, kind) -> {
+            kinds.add(kind);
+            return marked.create(source, kind);
+        }, marked::supports));
+        var rootId = add(forest, new MarkedTetree(idGenerator, CAPACITY, DEPTH, SPANNING, "beta"), 0, 1024);
+        fill(forest, rootId, 24, 1, 1000);
+
+        adapt(forest);
+
+        assertEquals(6, forest.getTree(rootId).getChildTreeIds().size());
+        assertEquals(Set.of(ForestIndexFactory.Kind.SAME_AS_SOURCE), kinds);
+    }
+
+    /** A default would let a factory claim classes it cannot build, and none would be refused up front. */
+    @Test
+    void everyFactorySaysWhatItSupports() throws NoSuchMethodException {
+        assertFalse(ForestIndexFactory.class.getMethod("supports", AbstractSpatialIndex.class).isDefault());
+    }
+
+    @Test
+    void aFactoryThatHandsStockAClassItCannotBuildIsToldWhereToHandleIt() {
+        var stock = ForestIndexFactory.<LongEntityID, String>stock(idGenerator);
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, factory(
+        stock::create, source -> true));
+        assertSplitRefusedOnce(forest, markedOctree("alpha"), "create and supports");
+    }
+
+    @Test
+    void aSupportsThatThrowsDoesNotReachTheCallerWhoInserts() {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, 1,
+                                                                        unsure("alpha"));
+        var rootId = add(forest, markedOctree("alpha"), 0, 1024);
+
+        try (var errors = new LoggedErrors()) {
+            var inserted = fill(forest, rootId, 30, 1, 1000);
+            awaitAdaptation(forest);
+            forest.performDensityAnalysis();
+
+            assertEquals(1, errors.messages().size(), errors.messages().toString());
+            assertTrue(errors.messages().get(0).contains("cannot say"), errors.messages().get(0));
+            assertHeld(inserted, forest, List.of(rootId));
+        }
+    }
+
+    @Test
+    void aSupportsThatThrowsForOneTreeLeavesTheOthersToBeSplit() {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0,
+                                                                        unsure("bad"));
+        var bad = add(forest, markedOctree("bad"), 0, 1024);
+        var good = add(forest, markedOctree("alpha"), 2048, 3072);
+        fill(forest, bad, 24, 1, 1000);
+        fill(forest, good, 24, 2049, 1000);
+
+        var refusal = assertThrows(IllegalStateException.class, forest::checkAndAdapt);
+        awaitAdaptation(forest);
+
+        assertTrue(refusal.getMessage().contains("cannot say"), refusal.getMessage());
+        assertFalse(forest.getTree(bad).isSubdivided());
+        assertTrue(forest.getTree(good).isSubdivided(), "the other tree is split");
+    }
+
+    @Test
+    void aSupportsThatThrowsRefusesItsPairAndTheOthersStillMerge() {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 10_000, 100,
+                                                                        unsure("bad"));
+        var bad = List.of(add(forest, markedOctree("bad"), 0, 100), add(forest, markedOctree("bad"), 100, 200));
+        add(forest, markedOctree("alpha"), 1000, 1100);
+        add(forest, markedOctree("alpha"), 1100, 1200);
 
         try (var errors = new LoggedErrors()) {
             forest.performDensityAnalysis();
             forest.performDensityAnalysis();
 
-            var logged = errors.messagesWithCauses();
-            assertEquals(1, logged.size(), logged.toString());
-            assertTrue(logged.get(0).contains(fault.reason), logged.get(0));
+            assertEquals(1, errors.messages().size(), errors.messages().toString());
+            assertTrue(errors.messages().get(0).contains("cannot say"), errors.messages().get(0));
         }
-        assertEquals(2, forest.getTreeCount());
-        assertHeld(left, forest, List.of(leftId));
-        assertHeld(right, forest, List.of(rightId));
+        assertEquals(3, forest.getTreeCount(), "the other two merged");
+        bad.forEach(id -> assertNotNull(forest.getTree(id), id));
+    }
+
+    @Test
+    void anErrorFromCreateInAMergeIsLoggedOnce() {
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 10_000, 100, factory(
+        (source, kind) -> {
+            throw new AssertionError("no index today");
+        }, source -> true));
+        assertMergeRefusedOnce(forest, markedOctree("alpha"), markedOctree("alpha"), "no index today");
     }
 
     @Test
@@ -359,9 +533,118 @@ class AdaptiveForestIndexFactoryTest {
         };
     }
 
+    private <Key extends SpatialKey<Key>> void assertSplitRefusedOnce(
+    AdaptiveForest<Key, LongEntityID, String> forest, AbstractSpatialIndex<Key, LongEntityID, String> source,
+    String reason) {
+        var rootId = add(forest, source, 0, 1024);
+        var inserted = fill(forest, rootId, 24, 1, 1000);
+        var events = new ArrayList<ForestEvent>();
+        forest.addEventListener(events::add);
+
+        try (var errors = new LoggedErrors()) {
+            adapt(forest);
+            adapt(forest);
+            forest.performDensityAnalysis();
+
+            assertEquals(1, errors.messages().size(), errors.messages().toString());
+            assertTrue(errors.messages().get(0).contains(reason), errors.messages().get(0));
+        }
+        assertEquals(List.of(), events);
+        assertEquals(1, forest.getTreeCount());
+        assertFalse(forest.getTree(rootId).isSubdivided());
+        assertHeld(inserted, forest, List.of(rootId));
+    }
+
+    private <Key extends SpatialKey<Key>> void assertMergeRefusedOnce(
+    AdaptiveForest<Key, LongEntityID, String> forest, AbstractSpatialIndex<Key, LongEntityID, String> first,
+    AbstractSpatialIndex<Key, LongEntityID, String> second, String reason) {
+        var leftId = add(forest, first, 0, 512);
+        var rightId = add(forest, second, 512, 1024);
+        var left = fill(forest, leftId, 4, 1, 500);
+        var right = fill(forest, rightId, 4, 513, 500);
+
+        try (var errors = new LoggedErrors()) {
+            forest.performDensityAnalysis();
+            forest.performDensityAnalysis();
+            forest.performDensityAnalysis();
+
+            assertEquals(1, errors.messages().size(), errors.messages().toString());
+            assertTrue(errors.messages().get(0).contains(reason), errors.messages().get(0));
+        }
+        assertEquals(2, forest.getTreeCount());
+        assertHeld(left, forest, List.of(leftId));
+        assertHeld(right, forest, List.of(rightId));
+    }
+
+    /** A factory of these two functions. */
+    private static ForestIndexFactory<LongEntityID, String> factory(
+    BiFunction<AbstractSpatialIndex<?, LongEntityID, String>, ForestIndexFactory.Kind,
+    AbstractSpatialIndex<?, LongEntityID, String>> create,
+    Predicate<AbstractSpatialIndex<?, LongEntityID, String>> supports) {
+        return new ForestIndexFactory<>() {
+            @Override
+            public AbstractSpatialIndex<?, LongEntityID, String> create(
+            AbstractSpatialIndex<?, LongEntityID, String> source, Kind kind) {
+                return create.apply(source, kind);
+            }
+
+            @Override
+            public boolean supports(AbstractSpatialIndex<?, LongEntityID, String> source) {
+                return supports.test(source);
+            }
+        };
+    }
+
+    /** The marked factory, except that it cannot say whether it supports a tree of this mark. */
+    private ForestIndexFactory<LongEntityID, String> unsure(String mark) {
+        var marked = marked();
+        return factory(marked::create, source -> {
+            if (source instanceof Marked own && own.mark().equals(mark)) {
+                throw new IllegalStateException("cannot say");
+            }
+            return marked.supports(source);
+        });
+    }
+
+    /** A Prism twice as wide as its source. */
+    private ForestIndexFactory<LongEntityID, String> widerPrism() {
+        return factory((source, kind) -> new Prism<>(idGenerator, 2 * ((Prism<?, ?>) source).getWorldSize(),
+                                                     source.getMaxDepth()), source -> true);
+    }
+
+    /** As {@link #faulty}, for the Tetrees of a cube's tetrahedra. */
+    private ForestIndexFactory<LongEntityID, String> faultyTetree(Fault fault) {
+        var shared = tetree(CAPACITY, DEPTH, SPANNING);
+        return factory((source, kind) -> switch (fault) {
+            case NOTHING -> null;
+            case NOT_EMPTY -> {
+                var index = tetree(CAPACITY, DEPTH, SPANNING);
+                index.insert(idGenerator.generateID(), new Point3f(1, 1, 1), (byte) 10, "stray");
+                yield index;
+            }
+            case SHARED -> shared;
+            case OTHER_CLASS -> new Octree<>(idGenerator, CAPACITY, DEPTH, SPANNING);
+            case OTHER_CAPACITY -> tetree(CAPACITY + 1, DEPTH, SPANNING);
+            case OTHER_DEPTH -> tetree(CAPACITY, (byte) (DEPTH + 1), SPANNING);
+            case OTHER_SPANNING -> tetree(CAPACITY, DEPTH, new EntitySpanningPolicy());
+            case DSOC -> {
+                var index = tetree(CAPACITY, DEPTH, SPANNING);
+                index.enableDSOC(DSOCConfiguration.defaultConfig().withEnabled(true), 256, 128);
+                yield index;
+            }
+            case THROWS -> throw new IllegalStateException("no index today");
+            case SOURCE, OTHER_SETTING -> throw new AssertionError("not a fault of a Tetree: " + fault);
+        }, source -> true);
+    }
+
+    private <Key extends SpatialKey<Key>> Tetree<LongEntityID, String> tetree(int capacity, byte depth,
+                                                                             EntitySpanningPolicy spanning) {
+        return new Tetree<>(idGenerator, capacity, depth, spanning);
+    }
+
     private ForestIndexFactory<LongEntityID, String> faulty(Fault fault) {
         var shared = markedOctree("alpha");
-        return (source, kind) -> switch (fault) {
+        return factory((source, kind) -> switch (fault) {
             case NOTHING -> null;
             case SOURCE -> source;
             case NOT_EMPTY -> {
@@ -375,17 +658,29 @@ class AdaptiveForestIndexFactoryTest {
             case OTHER_DEPTH -> new MarkedOctree(idGenerator, CAPACITY, (byte) (DEPTH + 1), SPANNING, "alpha");
             case OTHER_SPANNING -> new MarkedOctree(idGenerator, CAPACITY, DEPTH, new EntitySpanningPolicy(), "alpha");
             case OTHER_SETTING -> markedOctree("gamma");
-        };
+            case DSOC -> {
+                var index = markedOctree("alpha");
+                IndexSetting.DSOC.apply(index);
+                yield index;
+            }
+            case THROWS -> throw new IllegalStateException("no index today");
+        }, source -> true);
     }
 
     /** {@code maxEntities} and {@code minEntities} of zero turn merging off; a null factory gives the default. */
     private <Key extends SpatialKey<Key>> AdaptiveForest<Key, LongEntityID, String> create(
     SubdivisionStrategy strategy, int maxEntities, int minEntities, ForestIndexFactory<LongEntityID, String> factory) {
+        return create(strategy, maxEntities, minEntities, 1_000_000, factory);
+    }
+
+    private <Key extends SpatialKey<Key>> AdaptiveForest<Key, LongEntityID, String> create(
+    SubdivisionStrategy strategy, int maxEntities, int minEntities, int checkInterval,
+    ForestIndexFactory<LongEntityID, String> factory) {
         var config = AdaptiveForest.AdaptationConfig.builder()
                                                     .subdivisionStrategy(strategy)
                                                     .maxEntitiesPerTree(maxEntities)
                                                     .minEntitiesPerTree(minEntities)
-                                                    .densityCheckInterval(1_000_000)
+                                                    .densityCheckInterval(checkInterval)
                                                     .enableAutoSubdivision(false)
                                                     .enableAutoMerging(minEntities > 0)
                                                     .build();
@@ -449,6 +744,19 @@ class AdaptiveForestIndexFactoryTest {
     /** What the classes of this test carry that the forest knows nothing of. */
     private interface Marked {
         String mark();
+    }
+
+    /** Compares itself with its own class only, as an override that casts {@code other} does. */
+    private static final class StrictOctree extends Octree<LongEntityID, String> {
+        StrictOctree(SequentialLongIDGenerator ids) {
+            super(ids, CAPACITY, DEPTH, SPANNING);
+        }
+
+        @Override
+        public String differingSetting(AbstractSpatialIndex<?, LongEntityID, String> other) {
+            var own = (StrictOctree) other;
+            return super.differingSetting(own);
+        }
     }
 
     private static final class MarkedOctree extends Octree<LongEntityID, String> implements Marked {

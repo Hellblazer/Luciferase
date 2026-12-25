@@ -54,7 +54,7 @@ class AdaptiveForestStockIndexTest {
         var ids = new SequentialLongIDGenerator();
         var forest = this.<com.hellblazer.luciferase.lucien.octree.MortonKey>create(SubdivisionStrategy.TETRAHEDRAL,
                                                                                     ids, 5, 0);
-        var index = new Octree<LongEntityID, String>(ids, 7, (byte) 15);
+        var index = new Octree<LongEntityID, String>(ids, 7, (byte) 15, EntitySpanningPolicy.withSpanning());
         var root = add(forest, index, 0, 1024);
         fill(forest, root, ids, new Random(11), 1, 1000);
         adapt(forest);
@@ -244,12 +244,12 @@ class AdaptiveForestStockIndexTest {
     """;
 
     private static final String TETRAHEDRA = """
-      L0 Octree cap=7 depth=15 spanning=false cube [0,0,0 1024,1024,1024] {}
-      L1 Tetree cap=7 depth=15 spanning=false tetrahedron-0 [0,0,0 1024,1024,1024] {4,6}
-      L1 Tetree cap=7 depth=15 spanning=false tetrahedron-1 [0,0,0 1024,1024,1024] {0,2,7,9,10}
-      L1 Tetree cap=7 depth=15 spanning=false tetrahedron-2 [0,0,0 1024,1024,1024] {8}
-      L1 Tetree cap=7 depth=15 spanning=false tetrahedron-3 [0,0,0 1024,1024,1024] {1,5,11}
-      L1 Tetree cap=7 depth=15 spanning=false tetrahedron-4 [0,0,0 1024,1024,1024] {3}
-      L1 Tetree cap=7 depth=15 spanning=false tetrahedron-5 [0,0,0 1024,1024,1024] {}
+      L0 Octree cap=7 depth=15 spanning=true cube [0,0,0 1024,1024,1024] {}
+      L1 Tetree cap=7 depth=15 spanning=true tetrahedron-0 [0,0,0 1024,1024,1024] {4,6}
+      L1 Tetree cap=7 depth=15 spanning=true tetrahedron-1 [0,0,0 1024,1024,1024] {0,2,7,9,10}
+      L1 Tetree cap=7 depth=15 spanning=true tetrahedron-2 [0,0,0 1024,1024,1024] {8}
+      L1 Tetree cap=7 depth=15 spanning=true tetrahedron-3 [0,0,0 1024,1024,1024] {1,5,11}
+      L1 Tetree cap=7 depth=15 spanning=true tetrahedron-4 [0,0,0 1024,1024,1024] {3}
+      L1 Tetree cap=7 depth=15 spanning=true tetrahedron-5 [0,0,0 1024,1024,1024] {}
     """;
 }
