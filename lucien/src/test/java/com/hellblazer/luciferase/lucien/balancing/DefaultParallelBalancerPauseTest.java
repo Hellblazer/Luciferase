@@ -55,8 +55,8 @@ class DefaultParallelBalancerPauseTest {
      * Test that pauseCrossPartitionBalance() prevents cross-partition operations.
      * <p>
      * Expected behavior: When paused, crossPartitionBalance() should return
-     * immediately without performing balance operations, and over more than one
-     * partition say that it was skipped.
+     * immediately without performing balance operations: successful, whatever the
+     * partition count, with a message saying that it was skipped.
      */
     @Test
     void testPauseCrossPartitionBalanceSkipsOperations() {
@@ -65,7 +65,7 @@ class DefaultParallelBalancerPauseTest {
 
         var result = balancer.crossPartitionBalance(mockRegistry);
 
-        // Verify: skipped, and four partitions were not compared, so it is not a success
+        // Verify: success, as a paused balancer reports, and a message saying that nothing was done
         assertSkipped(result);
 
         // Verify metrics show that operation was skipped (0 rounds)
@@ -110,11 +110,10 @@ class DefaultParallelBalancerPauseTest {
         var result = typed.balance(forest);
 
         assertSkipped(result);
-        assertTrue(result.message().contains("nothing was balanced"), result.message());
         Mockito.verify(forest, Mockito.never()).getLocalForest();
     }
 
-    /** With one partition there is no boundary that a skipped balance leaves uncompared. */
+    /** A single partition is skipped, and reported, as several are. */
     @Test
     @SuppressWarnings("unchecked")
     void aPausedBalanceOfOnePartitionSucceeds() {
@@ -128,14 +127,15 @@ class DefaultParallelBalancerPauseTest {
         var whole = typed.balance(forest);
         var phase = typed.crossPartitionBalance(mockRegistry);
 
-        assertTrue(whole.successful(), whole.message());
-        assertTrue(phase.successful(), phase.message());
+        assertSkipped(whole);
+        assertSkipped(phase);
         assertEquals(0, typed.getMetrics().roundCount());
     }
 
     private static void assertSkipped(BalanceResult result) {
-        assertFalse(result.successful(), result.message());
+        assertTrue(result.successful(), result.message());
         assertTrue(result.message().contains("skipped while paused"), result.message());
+        assertTrue(result.message().contains("nothing was balanced"), result.message());
         assertEquals(0, result.refinementsApplied(), "Should apply 0 refinements when paused");
     }
 

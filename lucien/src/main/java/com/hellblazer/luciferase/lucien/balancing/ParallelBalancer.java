@@ -84,7 +84,9 @@ public interface ParallelBalancer<Key extends SpatialKey<Key>, ID extends Entity
      *   <li>Maximum rounds reached (configured via {@link BalanceConfiguration})</li>
      *   <li>Timeout per round exceeded</li>
      * </ul>
-     * An implementation that cannot compare the partitions, when there is more than one, reports failure.
+     * An implementation that cannot compare the partitions, when there is more than one, reports failure. A call
+     * skipped because the balancer is paused for recovery is not that case: it may report success, with a message
+     * saying that it was skipped.
      *
      * @param registry the partition registry for distributed coordination
      * @return the result of the cross-partition balance operation

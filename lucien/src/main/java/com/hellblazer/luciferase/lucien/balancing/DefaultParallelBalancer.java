@@ -48,8 +48,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       partition it reports failure even with an exchange.</li>
  * </ul>
  *
- * <p><b>Paused for recovery</b> ({@link #pauseCrossPartitionBalance}): nothing is compared, so over more than one
- * partition {@link #balance} and {@link #crossPartitionBalance} report that they were skipped, as a failure.
+ * <p><b>Paused for recovery</b> ({@link #pauseCrossPartitionBalance}): {@link #balance} and
+ * {@link #crossPartitionBalance} are skipped and report success, whatever the partition count. Nothing was compared;
+ * the result's message says that the call was skipped and nothing was balanced.
  *
  * <p><b>One balancer per registry</b>: the numbers given to the registry's barrier are counted by the balancer, so two
  * balancers on one registry give the same ones. Nothing refuses a second.
@@ -207,17 +208,16 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
      */
     private Refined refine(PartitionRegistry registry, Forest<Key, ID, Content> forest,
                            DistributedGhostManager<Key, ID, Content> ghostManager, boolean owed, int balance) {
-        var partitions = registry.getPartitionCount();
         // Check if cross-partition balance is paused (during recovery)
         if (crossPartitionBalancePaused) {
-            return new Refined(skipped(partitions, "Cross-partition balance skipped while paused for recovery: the "
-                                                   + partitions + " partitions were not balanced against each other"),
-                               false);
+            return new Refined(skipped("Cross-partition balance skipped while paused for recovery: nothing was balanced "
+                                       + "across partitions"), false);
         }
 
         log.debug("Starting Phase 3: Cross-partition balance");
 
         var exchange = createRefinementExchange(registry);
+        var partitions = registry.getPartitionCount();
         // Without an exchange and a forest nothing is compared across a partition boundary, which is a success only if
         // there is no boundary. This is the one place that decides it.
         if (partitions > 1 && (exchange == null || forest == null || ghostManager == null)) {
@@ -287,11 +287,10 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
         }
     }
 
-    /** A skipped balance compares nothing, which is a success only if there is no partition boundary. */
-    private BalanceResult skipped(int partitions, String message) {
+    /** A call skipped because the balancer is paused reports success; its message says that nothing was done. */
+    private BalanceResult skipped(String message) {
         log.info(message);
-        return partitions > 1 ? BalanceResult.failure(metrics.snapshot(), message)
-                              : BalanceResult.success(metrics.snapshot(), 0);
+        return new BalanceResult(true, metrics.snapshot(), 0, message);
     }
 
     @Override
@@ -304,8 +303,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
         // Try to begin operation (skip if paused for recovery)
         var tokenOpt = operationTracker.tryBeginOperation();
         if (tokenOpt.isEmpty()) {
-            var partitions = distributedForest.getPartitionRegistry().getPartitionCount();
-            return skipped(partitions, "Balance skipped while paused for recovery: nothing was balanced");
+            return skipped("Balance skipped while paused for recovery: nothing was balanced");
         }
 
         // Track operation while executing balance
