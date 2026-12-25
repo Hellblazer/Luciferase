@@ -400,7 +400,7 @@ class GhostPublishFetchTest {
         var comm = new GhostCommunicationManager<MortonKey, LongEntityID, String>(
         rank, "localhost", 0, serializer, LongEntityID.class, peers,
         GrpcCredentialFactory.serverAuth(identity.key(), identity.certificate(), pin),
-        GrpcCredentialFactory.mtlsChannel(identity.key(), identity.certificate()),
+        GrpcCredentialFactory.mtlsChannel(identity.key(), identity.certificate(), pin),
         GrpcServerHardening.DEFAULT_MAX_INBOUND_MESSAGE_BYTES, RankBounds.DEFAULT_MAX_RANK, maxReplyBytes);
         comms.add(comm);
         return comm;
