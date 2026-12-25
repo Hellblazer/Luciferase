@@ -78,14 +78,18 @@ class GrpcRefinementPhaseTest {
         assertEquals(1, result.finalMetrics().requestsUnanswered());
     }
 
-    /** The round is longer than the client's own default deadline, which must not end the call for it. */
+    /**
+     * The phase stops waiting at three quarters of the round and the call's deadline is the whole of it. On a stalled
+     * host the deadline can be seen first, and the rank is then reported as failed; it is counted either way.
+     */
     @Test
     void aSilentRankIsCountedAsUnanswered() throws Exception {
         var result = balance(exchange(server(observer -> {
         })), Duration.ofSeconds(8));
 
         assertFalse(result.successful(), result.message());
-        assertTrue(result.message().contains("rank(s) [0] did not answer within PT6S"), result.message());
+        assertTrue(result.message().contains("rank(s) [0] did not answer within PT6S")
+                   || result.message().contains("request(s) to rank(s) [0] failed"), result.message());
         assertEquals(1, result.finalMetrics().requestsUnanswered());
     }
 

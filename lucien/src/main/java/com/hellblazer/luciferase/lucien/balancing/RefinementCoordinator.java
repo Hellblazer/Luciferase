@@ -33,17 +33,21 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * Coordinates refinement across all partitions in O(log P) rounds.
+ * Coordinates refinement across partitions in rounds, until every partition reports itself balanced or the caller's
+ * maximum number of rounds has run. The number of rounds is not derived from the number of partitions.
+ *
+ * <p>The cross-partition phase of a balance, {@link CrossPartitionBalancePhase}, has its own round loop and does not go
+ * through {@link #coordinateRefinement}; that method is a harness for one snapshot of requests.
  *
  * <p>This class orchestrates the distributed refinement protocol by:
  * <ul>
- *   <li>Executing ceil(log₂(P)) refinement rounds</li>
+ *   <li>Sending, in each round, the requests for that round's butterfly partner, if there is one</li>
  *   <li>Coordinating communication with neighbor partitions</li>
  *   <li>Managing barrier synchronization for round completion</li>
  *   <li>Tracking convergence across all partitions</li>
  * </ul>
  *
- * <p>Based on the p4est parallel AMR algorithm's O(log P) refinement protocol.
+ * <p>Based on the p4est parallel AMR algorithm.
  *
  * <p>Thread-safe: Uses thread-safe exchange and request manager.
  *
@@ -135,10 +139,9 @@ public class RefinementCoordinator<Key extends SpatialKey<Key>, ID extends Entit
     }
 
     /**
-     * Coordinate refinement across all partitions in O(log P) rounds.
+     * Coordinate refinement across partitions in rounds.
      *
-     * <p>The algorithm executes up to ceil(log₂(P)) rounds, where P is the total
-     * partition count. Each round:
+     * <p>The algorithm executes up to {@code maxRounds} rounds. Each round:
      * <ol>
      *   <li>Executes refinement round with all neighbors</li>
      *   <li>Synchronizes partitions via barrier</li>

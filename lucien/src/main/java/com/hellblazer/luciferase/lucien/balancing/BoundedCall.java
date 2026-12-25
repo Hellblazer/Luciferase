@@ -11,6 +11,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * A blocking call that the caller does not wait for past a time of its choosing.
@@ -31,6 +32,16 @@ final class BoundedCall {
      */
     static <T> T within(Duration wait, String threadName, Callable<T> call)
     throws InterruptedException, TimeoutException {
+        return within(wait, threadName, new AtomicBoolean(), call);
+    }
+
+    /**
+     * As {@link #within(Duration, String, Callable)}, for a call that has to know whether it is still waited for:
+     * {@code abandoned} is set when the caller stops waiting, before the call is interrupted. The call may lose the
+     * interrupt status of its thread; it cannot lose this.
+     */
+    static <T> T within(Duration wait, String threadName, AtomicBoolean abandoned, Callable<T> call)
+    throws InterruptedException, TimeoutException {
         var task = new FutureTask<>(call);
         Thread.ofVirtual().name(threadName).start(task);
         try {
@@ -43,6 +54,7 @@ final class BoundedCall {
                 default -> throw new IllegalStateException(e.getCause());
             }
         } finally {
+            abandoned.set(true);
             task.cancel(true); // no effect on a call that has returned
         }
     }

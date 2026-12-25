@@ -207,8 +207,9 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
     }
     
     /**
-     * Create or update the distributed ghost layer.
-     * This coordinates with other processes to exchange ghost elements.
+     * Create or update the distributed ghost layer: the local layer is rebuilt, and its boundary ghosts are queued on
+     * the channel and flushed to the other ranks. What a flush delivers is the channel's; see
+     * {@link SyncOutcome#COMPLETE}.
      *
      * @throws CompletionException if the synchronization was not complete
      */

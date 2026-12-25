@@ -423,6 +423,21 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
         if (rejectRank("responder_rank", request.getResponderRank(), responseObserver)) {
             return;
         }
+        if (request.getMissingRanksCount() > MAX_VIOLATIONS) {
+            rejectedCount.incrementAndGet();
+            log.warn("Rejecting violation exchange from rank {}: {} missing ranks exceeds cap {}",
+                     request.getRequesterRank(), request.getMissingRanksCount(), MAX_VIOLATIONS);
+            responseObserver.onError(Status.INVALID_ARGUMENT
+                                         .withDescription("too many missing ranks in batch: "
+                                                          + request.getMissingRanksCount() + " > " + MAX_VIOLATIONS)
+                                         .asRuntimeException());
+            return;
+        }
+        for (int i = 0; i < request.getMissingRanksCount(); i++) {
+            if (rejectRank("missing_ranks[" + i + "]", request.getMissingRanks(i), responseObserver)) {
+                return;
+            }
+        }
         for (int i = 0; i < request.getViolationsCount(); i++) {
             if (rejectRank("violations[" + i + "].source_rank", request.getViolations(i).getSourceRank(),
                            responseObserver)) {
@@ -652,7 +667,10 @@ public class BalanceCoordinatorServer extends BalanceCoordinatorGrpc.BalanceCoor
 
         /**
          * Processes received violation batch during butterfly pattern exchange.
-         * Implements bidirectional exchange by returning this partition's current violations.
+         * Implements bidirectional exchange by returning this partition's current violations. The batch returned has to
+         * carry the ranks this partition knows its violations are short of ({@code missing_ranks}), and an
+         * implementation that keeps the requester's violations has to keep the requester's missing ranks with them:
+         * without that, a rank two exchanges away reads a partial result as a complete one.
          *
          * @param batch the violation batch from remote partition
          * @return violation batch containing this partition's current violations

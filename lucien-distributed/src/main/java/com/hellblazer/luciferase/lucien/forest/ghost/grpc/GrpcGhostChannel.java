@@ -36,8 +36,8 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>This class wraps {@link GhostCommunicationManager} to provide a simplified
  * batched transmission interface for ghost elements across distributed processes.
- * It handles queuing, batching, and asynchronous transmission of ghost elements
- * to remote processes using gRPC.
+ * It queues and batches ghost elements, and sends each batch to its process as an
+ * asynchronous gRPC ghost request.
  *
  * <p><strong>What is transmitted.</strong> A batch is sent as a ghost request that carries the keys of its ghosts, the
  * sender's own elements, and the reply is dropped: no ghost content moves in either direction. A successful flush says

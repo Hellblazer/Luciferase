@@ -171,8 +171,9 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
     }
 
     /**
-     * The violations an aggregation gathered, and the partners it did not hear from. With any of those the set is what
-     * could be gathered, not every partition's violations.
+     * The violations an aggregation gathered, and the ranks it may be short of: partners this rank did not hear from,
+     * and those that a batch it received named. With any of those the set is what could be gathered, not every
+     * partition's violations.
      */
     public static final class AggregatedViolations<K extends SpatialKey<K>>
     extends LinkedHashSet<TwoOneBalanceChecker.BalanceViolation<K>> {
@@ -186,12 +187,15 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
             this.missingPartners = List.copyOf(missingPartners);
         }
 
-        /** The ranks whose exchange failed, timed out or was skipped for want of a connection, in order. */
+        /**
+         * The ranks whose exchange failed, timed out or was skipped for want of a connection, here or on a rank whose
+         * batch reached this one, in order.
+         */
         public List<Integer> missingPartners() {
             return missingPartners;
         }
 
-        /** Whether some partner was not heard from. */
+        /** Whether some partner was not heard from, here or on the way. */
         public boolean partial() {
             return !missingPartners.isEmpty();
         }
@@ -199,11 +203,14 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
 
     /**
      * Creates an exchanger function with timeout and retry handling, backed by the exchange port, that adds to
-     * {@code missing} each partner it gets nothing from.
+     * {@code missing} each partner it gets nothing from, and what the batches received say is missing. Each batch sent
+     * carries what {@code missing} holds by then, so that the partner's result is partial too.
      */
     private BiFunction<Integer, ViolationBatch<Key>, ViolationBatch<Key>> createExchanger(Set<Integer> missing) {
         return (partner, batch) -> {
             var startTime = clock.currentTimeMillis();
+            var outgoing = new ViolationBatch<>(batch.requesterRank(), batch.responderRank(), batch.roundNumber(),
+                                                batch.violations(), batch.timestamp(), List.copyOf(missing));
 
             // Try exchange with retry on transient failures
             for (int attempt = 0; attempt <= MAX_RETRIES; attempt++) {
@@ -213,12 +220,14 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
                         log.debug("Retry attempt {} for exchange with partner {}", attempt, partner);
                     }
 
-                    var responseBatch = exchangeWithin(batch);
+                    var responseBatch = exchangeWithin(outgoing);
 
                     // A null response signals a skipped exchange (no connection); fall through to the
                     // empty-batch fallback without counting it as a success (graceful degradation).
                     if (responseBatch != null) {
                         successfulExchanges.incrementAndGet();
+                        // This rank has its own violations, whoever else did not hear from it
+                        responseBatch.missingRanks().stream().filter(rank -> rank != myRank).forEach(missing::add);
                         var latency = clock.currentTimeMillis() - startTime;
                         exchangeLatencies.put(partner, latency);
 

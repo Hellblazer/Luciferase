@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -170,6 +171,26 @@ public class ParallelBalancerTest {
         assertTrue(result.finalMetrics().roundCount() > 0, "Should have completed rounds");
     }
 
+    /** An exchange is not enough: a direct call has no forest whose boundary it could compare. */
+    @Test
+    public void testDirectCrossPartitionBalanceWithoutAForestIsNotASuccess() {
+        var refining = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(
+        BalanceConfiguration.defaultConfig()) {
+            @Override
+            RefinementExchange<MortonKey, LongEntityID, String> createRefinementExchange(PartitionRegistry registry) {
+                return (rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(
+                RefinementResponse.empty());
+            }
+        };
+
+        var two = refining.crossPartitionBalance(new MockPartitionRegistry(2));
+        var one = refining.crossPartitionBalance(new MockPartitionRegistry(1));
+
+        assertFalse(two.successful(), two.message());
+        assertTrue(two.message().contains("no forest to look at"), two.message());
+        assertTrue(one.successful(), one.message());
+    }
+
     @Test
     public void testMetricsTrackRoundCount() {
         // Test that metrics correctly track the number of balancing rounds
@@ -214,16 +235,13 @@ public class ParallelBalancerTest {
 
         var metrics = balancer.getMetrics();
 
-        // Simulate refinement requests through registry
-        mockRegistry.requestRefinement(new MortonKey(0L, (byte) 0));
-        mockRegistry.requestRefinement(new MortonKey(1L, (byte) 0));
-
-        // Perform balance
+        // One partition has no other to ask and no boundary to refine at
         var result = balancer.crossPartitionBalance(new MockPartitionRegistry(1));
 
+        assertTrue(result.successful(), result.message());
         var snapshot = result.finalMetrics();
-        assertTrue(snapshot.refinementsRequested() >= 0, "Should track refinement requests");
-        assertTrue(snapshot.refinementsApplied() >= 0, "Should track refinement applications");
+        assertEquals(0, snapshot.refinementsRequested(), "nothing was requested");
+        assertEquals(0, snapshot.refinementsApplied(), "nothing was applied");
     }
 
     @Test

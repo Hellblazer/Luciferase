@@ -199,7 +199,9 @@ public interface ParallelBalancer<Key extends SpatialKey<Key>, ID extends Entity
          * <p>The number given counts on from one balance to the next, so that a late arrival at a round of an abandoned
          * balance does not meet a round of the next. Each partition counts the balances it has been asked to run, so an
          * implementation that matches arrivals by number needs every partition to have been asked for the same number
-         * of them: one that restarts has to be brought to the count of the others.
+         * of them. Use one balancer per registry: the count is the balancer's, so two on one registry give the same
+         * numbers. There is no way to set a count, so after one partition restarts, such an implementation needs new
+         * balancers on all of them.
          *
          * @param round the number for this barrier
          * @throws InterruptedException if interrupted while waiting

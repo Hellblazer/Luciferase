@@ -155,7 +155,8 @@ public class GrpcBalanceExchange<Key extends SpatialKey<Key>, ID extends EntityI
             .setRequesterRank(batch.requesterRank())
             .setResponderRank(batch.responderRank())
             .setRoundNumber(batch.roundNumber())
-            .setTimestamp(batch.timestamp());
+            .setTimestamp(batch.timestamp())
+            .addAllMissingRanks(batch.missingRanks());
         for (var violation : batch.violations()) {
             builder.addViolations(toProtoViolation(violation));
         }
@@ -199,7 +200,8 @@ public class GrpcBalanceExchange<Key extends SpatialKey<Key>, ID extends EntityI
             proto.getResponderRank(),
             proto.getRoundNumber(),
             violations,
-            proto.getTimestamp());
+            proto.getTimestamp(),
+            proto.getMissingRanksList());
     }
 
     @SuppressWarnings("unchecked")
