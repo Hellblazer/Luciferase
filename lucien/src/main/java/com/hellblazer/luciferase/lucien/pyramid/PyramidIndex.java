@@ -484,6 +484,7 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
         }
         // Level 0: the whole domain is one cell
         super.insertWithSpanning(entityId, bounds, (byte) 0);
+        markCoarsened(entityId, level);
     }
 
     /**

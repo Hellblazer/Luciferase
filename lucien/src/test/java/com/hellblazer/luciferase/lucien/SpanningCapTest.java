@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.vecmath.Point3f;
@@ -830,6 +831,61 @@ class SpanningCapTest {
 
         assertTrue(levels(index, ID).stream().allMatch(level -> level < LEVEL), () -> "levels " + levels(index, ID));
         assertFalse(index.getEntityManager().entitiesAwayFromNodes().contains(ID), "reached through its cells");
+    }
+
+    static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> smallSpanLimits() {
+        return java.util.Arrays.stream(Kind.values())
+                               .flatMap(kind -> java.util.stream.IntStream.of(1, 4, 8)
+                                                                          .mapToObj(limit -> org.junit.jupiter.params.provider.Arguments.of(kind,
+                                                                                                                                            limit)));
+    }
+
+    /**
+     * A limit so small that the box goes up to the coarsest levels, past the last at which a Pyramid index files it in
+     * elements: a lookup at the level asked for still returns it at every point of the box.
+     */
+    @ParameterizedTest(name = "{0}, at most {1}")
+    @MethodSource("smallSpanLimits")
+    void aLookupFindsABoxFiledCoarserUnderASmallSpanLimit(Kind kind, int limit) {
+        var index = kind.index(spanningAtMost(limit));
+        // z well under x and y, clear of the part between a pyramid index's roots
+        var at = new Point3f(1 << 20, 1 << 20, 100_000);
+        var box = new EntityBounds(at, 5_000);
+        var level = (byte) 10;
+        index.insert(ID, at, level, "a", box);
+
+        assertFoundAtEveryLatticePoint(index, box, level);
+    }
+
+    /** A Prism takes at most 16 prisms, so the wider the box the coarser the level it goes up to. */
+    @ParameterizedTest
+    @ValueSource(floats = { 0.01f, 0.1f, 0.19f })
+    void aLookupFindsABoxFiledInCoarserPrisms(float radius) {
+        var index = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1.0f, 21);
+        var at = new Point3f(0.5f, 0.2f, 0.5f);
+        var box = new EntityBounds(at, radius);
+        index.insert(ID, at, (byte) 10, "a", box);
+
+        assertFoundAtEveryLatticePoint(index, box, (byte) 10);
+    }
+
+    private static void assertFoundAtEveryLatticePoint(AbstractSpatialIndex<?, LongEntityID, String> index,
+                                                       EntityBounds box, byte level) {
+        for (var x = 0; x <= 4; x++) {
+            for (var y = 0; y <= 4; y++) {
+                for (var z = 0; z <= 4; z++) {
+                    var point = new Point3f(box.getMinX() + (box.getMaxX() - box.getMinX()) * x / 4,
+                                            box.getMinY() + (box.getMaxY() - box.getMinY()) * y / 4,
+                                            box.getMinZ() + (box.getMaxZ() - box.getMinZ()) * z / 4);
+                    assertTrue(index.lookup(point, level).contains(ID), () -> "lookup at " + point);
+                }
+            }
+        }
+    }
+
+    private static EntitySpanningPolicy spanningAtMost(int cells) {
+        return new EntitySpanningPolicy(EntitySpanningPolicy.SpanningStrategy.SPAN_TO_OVERLAPPING, true, 0.0f,
+                                        EntitySpanningPolicy.SpanningOptimization.BALANCED, cells, false, 0.8f);
     }
 
     @Test
