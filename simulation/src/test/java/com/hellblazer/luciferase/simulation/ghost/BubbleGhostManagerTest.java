@@ -471,12 +471,20 @@ class BubbleGhostManagerTest {
      */
     @Test
     void anExpiryWhileABatchIsAppliedKeepsTheRefreshedGhost() {
+        var expired = new AtomicInteger();
+        // An expiry runs as each write starts: before the one-step write, and between the read and the write of a
+        // two-step one
         var lifecycle = new GhostLifecycleStateMachine() {
             @Override
-            public State getState(String entityId) {
-                var state = super.getState(entityId);
-                expireStaleGhosts(2000L);
-                return state;
+            public void onUpdate(String entityId, long timestamp) {
+                expired.addAndGet(expireStaleGhosts(timestamp));
+                super.onUpdate(entityId, timestamp);
+            }
+
+            @Override
+            void onCreateOrUpdate(String entityId, UUID sourceBubbleId, long timestamp) {
+                expired.addAndGet(expireStaleGhosts(timestamp));
+                super.onCreateOrUpdate(entityId, sourceBubbleId, timestamp);
             }
         };
         var receiver = new BubbleGhostManager<>(bubble, serverRegistry, ghostChannel, optimizer,
@@ -492,5 +500,6 @@ class BubbleGhostManagerTest {
         var refreshed = receiver.getLifecycleStateForTesting(entityId.toDebugString());
         assertNotNull(refreshed, "the refresh was lost to an expiry");
         assertEquals(2000L, refreshed.lastUpdateAt());
+        assertEquals(1, expired.get(), "no expiry ran while the batch was applied");
     }
 }
