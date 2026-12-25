@@ -106,7 +106,8 @@ public final class BalanceConfiguration {
     /**
      * Get the timeout per round: the longest a refinement round waits for the other partitions, for the responses of
      * its neighbours and the ghost re-synchronization that follows together. The ghost exchange that precedes the
-     * rounds waits no longer than this either.
+     * rounds waits no longer than this either. The barrier and all-reduce that end a round are waited for no longer
+     * than three times this.
      *
      * @return the timeout duration
      */

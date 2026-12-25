@@ -191,6 +191,9 @@ public interface ParallelBalancer<Key extends SpatialKey<Key>, ID extends Entity
          * <p>This method blocks until all partitions have called it,
          * ensuring that all partitions proceed through rounds in lockstep.
          *
+         * <p>{@link CrossPartitionBalancePhase} calls this and {@link #allReduceConverged} on a thread of their own,
+         * and interrupts it when the other partitions take too long. An implementation returns on an interrupt.
+         *
          * @param round the round number for this barrier
          * @throws InterruptedException if interrupted while waiting
          */

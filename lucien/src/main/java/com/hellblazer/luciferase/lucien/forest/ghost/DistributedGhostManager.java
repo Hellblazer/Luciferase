@@ -401,7 +401,9 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
                 continue;
             }
             try {
-                pending.done().join();
+                // The flush is complete here. A callback still running on the thread that completed it is not waited
+                // for past the deadline.
+                (pending.done().isDone() ? pending.done() : pending.flush()).join();
             } catch (CompletionException | CancellationException e) {
                 failed.add(pending.rank());
                 log.warn("Ghost sync: flush to rank {} failed: {}", pending.rank(), e.getMessage());

@@ -57,6 +57,8 @@ class GhostCallDeadlineTest {
     private static final Duration SHORT = Duration.ofMillis(300);
     // Longer than assertServerSawCancel waits, so that a cancel it sees was not the deadline's
     private static final Duration LONG  = Duration.ofSeconds(50);
+    /** A call deadline past the hang guard, so that only the sweep's own wait can end the call. */
+    private static final Duration NEVER_IN_THIS_TEST = Duration.ofDays(1);
 
     private final Semaphore received  = new Semaphore(0);
     private final Semaphore cancelled = new Semaphore(0);
@@ -140,7 +142,7 @@ class GhostCallDeadlineTest {
     @Test
     void aMultiRankSyncThatStopsWaitingCancelsItsCall() throws Exception {
         manager = manager();
-        manager.setRequestTimeout(LONG);
+        manager.setRequestTimeout(NEVER_IN_THIS_TEST);
         manager.setWaitTimeouts(SHORT, SHORT);
 
         assertEquals(Map.of(), manager.syncGhostsWithMultiple(Set.of(1), List.of(0L), GhostType.FACES));
@@ -151,7 +153,7 @@ class GhostCallDeadlineTest {
     @Test
     void aStatsSweepThatStopsWaitingCancelsItsCall() throws Exception {
         manager = manager();
-        manager.setStatsTimeout(LONG);
+        manager.setStatsTimeout(NEVER_IN_THIS_TEST);
         manager.setWaitTimeouts(SHORT, SHORT);
 
         assertEquals(Map.of(), manager.getAllRemoteStats());

@@ -71,6 +71,18 @@ class GhostExchangeTimeoutTest {
         assertEquals(1, balancer.getMetrics().resyncsUnanswered());
     }
 
+    /** The wait is the round's, whatever the ghost manager's own sync timeout allows. */
+    @Test
+    void theGhostExchangeWaitsNoLongerThanARound() {
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG);
+        var manager = manager(flush -> false);
+        manager.setSyncTimeout(Duration.ofDays(1));
+
+        var outcome = balancer.exchangeGhosts(manager);
+
+        assertEquals(List.of(1), outcome.timedOut());
+    }
+
     @Test
     void theRefinementPhaseRetriesAGhostExchangeThatTimedOut() {
         var balancer = refining();

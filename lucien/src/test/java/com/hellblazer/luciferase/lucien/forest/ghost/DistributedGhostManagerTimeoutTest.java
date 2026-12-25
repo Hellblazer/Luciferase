@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntFunction;
 
@@ -137,6 +138,44 @@ class DistributedGhostManagerTimeoutTest {
         assertTrue(outcome.interrupted());
         assertFalse(outcome.complete());
         assertTrue(flushes.getFirst().isCancelled());
+    }
+
+    @Test
+    void aCallbackThatIsSlowOnAnotherThreadDoesNotHoldTheSyncPastItsDeadline() {
+        var release = new CountDownLatch(1);
+        var manager = manager(rank -> {
+            var flush = silence();
+            // answered on another thread once the callback is waiting on the flush, so the callback runs there
+            Thread.ofPlatform().daemon().start(() -> {
+                while (!flush.isDone() && flush.getNumberOfDependents() == 0) {
+                    Thread.onSpinWait();
+                }
+                flush.complete(null);
+            });
+            return flush;
+        }, 1);
+        manager.registerSyncCallback(new GhostSyncCallback() {
+            @Override
+            public void onSyncSuccess(int targetRank) {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+
+            @Override
+            public void onSyncFailure(int targetRank, Exception cause) {
+            }
+        });
+
+        try {
+            var outcome = manager.synchronizeWithAllProcesses(Duration.ofSeconds(2));
+
+            assertTrue(outcome.complete(), "the ghosts were delivered: " + outcome);
+        } finally {
+            release.countDown();
+        }
     }
 
     private CompletableFuture<Void> silence() {
