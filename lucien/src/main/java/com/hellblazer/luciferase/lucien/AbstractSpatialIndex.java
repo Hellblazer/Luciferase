@@ -1971,6 +1971,16 @@ implements SpatialIndex<Key, ID, Content>,
     protected abstract Key calculateSpatialIndex(Point3f position, byte level);
 
     /**
+     * The key of the whole space at level 0. Every key this index holds can be compared with it, and a key of another
+     * kind of index cannot.
+     *
+     * @return the level-0 key at the origin
+     */
+    public Key rootKey() {
+        return calculateSpatialIndex(new Point3f(0, 0, 0), (byte) 0);
+    }
+
+    /**
      * Check and perform automatic balancing if needed.
      *
      * <p>Thread-safe: uses a CAS on {@code lastBalancingTime} so that at most one concurrent caller per interval

@@ -649,6 +649,9 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
         if (reasons.isEmpty()) {
             reasons.add(last.violations() ? "2:1 violations remain" : "the partitions did not all report balanced");
         }
+        if (ghostRefetch != null && config.maxRounds() < 2) {
+            reasons.add("over a publishing channel the first round claims no balance, so maxRounds must be at least 2");
+        }
         return String.join("; ", reasons);
     }
 

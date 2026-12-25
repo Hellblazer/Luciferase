@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.lucien.forest.ghost;
 
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.SpatialKey;
+import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.balancing.fault.GhostSyncCallback;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
@@ -456,7 +457,9 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
         }
         var causes = new ArrayList<Throwable>();
         var unpublished = publishForSync(causes);
-        var outcome = unpublished != null ? unpublished : exchange(askedOf(List.of(targetRank)), timeout, causes);
+        var outcome = unpublished != null ? unpublished
+                                          : shutDown ? refusedAsShutDown(causes)
+                                                     : exchange(askedOf(List.of(targetRank)), timeout, causes);
         if (!outcome.complete()) {
             markSyncOwed();
         }
@@ -547,6 +550,13 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
         return synchronizeAll(timeout, new ArrayList<>());
     }
 
+    /** The outcome of a synchronization asked of a manager that has been shut down, and so takes part in nothing. */
+    private SyncOutcome refusedAsShutDown(List<Throwable> causes) {
+        var refusal = new IllegalStateException("the ghost manager of rank " + currentRank + " is shut down");
+        causes.add(refusal);
+        return new SyncOutcome(List.of(), List.of(), false, refusal.getMessage());
+    }
+
     private SyncOutcome synchronizeAll(Duration timeout, List<Throwable> causes) {
         // What is owed when this starts is what a complete run of it answers
         var owedAtStart = owedMarks.get();
@@ -558,6 +568,10 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
         }
         // All noted before any is asked: a rank removed while another is being asked was removed during this run
         var asked = askedOf(knownRanks);
+        // Looked at after the ranks: shutdown clears them, so that none is left says nothing by now
+        if (shutDown) {
+            return refusedAsShutDown(causes);
+        }
         if (asked.isEmpty()) {
             log.debug("No known processes to synchronize with");
             lastSyncTime = clock.currentTimeMillis();
@@ -662,7 +676,12 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
                 throw new IllegalStateException(
                 "the publication of rank " + rank + " was dropped: the rank was removed while it was fetched");
             }
+            // The ghost layer cannot tell the kind of the first key it is given: the index can
+            var root = spatialIndex instanceof AbstractSpatialIndex<Key, ID, Content> index ? index.rootKey() : null;
             for (var ghost : publication.ghosts()) {
+                if (root != null) {
+                    requireSameKind(root, ghost.getSpatialKey(), rank);
+                }
                 if (ghost.getOwnerRank() != rank) {
                     throw new IllegalStateException(
                     "the publication of rank " + rank + " holds a ghost owned by rank " + ghost.getOwnerRank());
@@ -682,6 +701,15 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
             }
             localGhostManager.getGhostLayer().replaceRankGhosts(rank, publication.ghosts());
             appliedVersions.put(rank, publication.version());
+        }
+    }
+
+    private void requireSameKind(Key root, Key key, int rank) {
+        try {
+            root.compareTo(key);
+        } catch (ClassCastException e) {
+            throw new IllegalStateException(
+            "the publication of rank " + rank + " holds a key of another kind of index: " + key, e);
         }
     }
 

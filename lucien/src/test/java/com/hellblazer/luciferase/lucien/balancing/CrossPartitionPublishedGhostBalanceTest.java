@@ -137,6 +137,22 @@ class CrossPartitionPublishedGhostBalanceTest {
     }
 
     @Test
+    void oneRoundOverAPublishingChannelFailsAndSaysThatItTakesTwo() throws Exception {
+        var network = new Network<MortonKey>();
+        var first = rank(0, octree(), network);
+        var second = rank(1, octree(), network);
+        first.ghosts.publish();
+        second.ghosts.publish();
+
+        var results = balance(first, second, 1);
+
+        for (var result : results) {
+            assertFalse(result.successful(), result.message());
+            assertTrue(result.message().contains("maxRounds must be at least 2"), result.message());
+        }
+    }
+
+    @Test
     void aRoundWhoseFetchFailsClaimsNothing() throws Exception {
         var network = new Network<MortonKey>();
         var first = rank(0, octree(), network);
@@ -286,17 +302,25 @@ class CrossPartitionPublishedGhostBalanceTest {
 
     private static <K extends SpatialKey<K>> List<BalanceResult> balance(Rank<K> first, Rank<K> second)
     throws Exception {
+        return balance(first, second, 5);
+    }
+
+    private static <K extends SpatialKey<K>> List<BalanceResult> balance(Rank<K> first, Rank<K> second, int maxRounds)
+    throws Exception {
         var votes = new Votes();
         try (var threads = Executors.newFixedThreadPool(2)) {
-            var one = threads.submit(() -> balancer(first).balance(distributed(first, votes.of(0))));
-            var two = threads.submit(() -> balancer(second).balance(distributed(second, votes.of(1))));
+            var one = threads.submit(() -> balancer(first, maxRounds).balance(distributed(first, votes.of(0))));
+            var two = threads.submit(() -> balancer(second, maxRounds).balance(distributed(second, votes.of(1))));
             return List.of(one.get(45, TimeUnit.SECONDS), two.get(45, TimeUnit.SECONDS));
         }
     }
 
     /** A balancer whose refinement requests are answered with nothing: what a rank learns, it learns by its ghosts. */
-    private static <K extends SpatialKey<K>> DefaultParallelBalancer<K, LongEntityID, String> balancer(Rank<K> rank) {
-        var config = BalanceConfiguration.defaultConfig().withMaxRounds(5).withTimeoutPerRound(Duration.ofSeconds(30));
+    private static <K extends SpatialKey<K>> DefaultParallelBalancer<K, LongEntityID, String> balancer(Rank<K> rank,
+                                                                                                       int maxRounds) {
+        var config = BalanceConfiguration.defaultConfig()
+                                         .withMaxRounds(maxRounds)
+                                         .withTimeoutPerRound(Duration.ofSeconds(30));
         return new DefaultParallelBalancer<K, LongEntityID, String>(config) {
             @Override
             RefinementExchange<K, LongEntityID, String> createRefinementExchange(

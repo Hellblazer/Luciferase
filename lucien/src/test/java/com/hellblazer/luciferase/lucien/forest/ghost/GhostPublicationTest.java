@@ -6,17 +6,25 @@
 package com.hellblazer.luciferase.lucien.forest.ghost;
 
 import com.hellblazer.luciferase.common.time.TestClock;
+import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.BulkOperationConfig;
+import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.balancing.fault.GhostSyncCallback;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.ghost.PublishingGhostChannel.Publication;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.prism.Prism;
+import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
+import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
+import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.vecmath.Point3f;
@@ -153,6 +161,51 @@ class GhostPublicationTest {
         assertEquals(Set.of(11L, 13L), ghostsOf(manager, 1));
         assertEquals(Set.of(21L), ghostsOf(manager, 2));
         assertEquals(3, manager.getGhostLayer().getNumGhostElements());
+    }
+
+    private static Stream<Arguments> indexes() {
+        var ids = new SequentialLongIDGenerator();
+        return Stream.of(Arguments.of(new Octree<LongEntityID, String>(ids), TetreeKey.getRoot()),
+                         Arguments.of(new SFCArrayIndex<LongEntityID, String>(ids), TetreeKey.getRoot()),
+                         Arguments.of(new Tetree<LongEntityID, String>(ids), MortonKey.getRoot()),
+                         Arguments.of(new Prism<LongEntityID, String>(ids), MortonKey.getRoot()),
+                         Arguments.of(new PyramidIndex<LongEntityID, String>(ids), TetreeKey.getRoot()));
+    }
+
+    /** The ghost layer is empty, so it holds nothing that a foreign key could fail to be ordered with. */
+    @ParameterizedTest
+    @MethodSource("indexes")
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    void aPublicationOfKeysOfAnotherKindOfIndexIsRefused(AbstractSpatialIndex index, SpatialKey foreign) {
+        var detector = new GhostBoundaryDetector(index, index.getNeighborDetector(), GhostType.FACES,
+                                                 GhostAlgorithm.MINIMAL);
+        var manager = new DistributedGhostManager(index, (PublishingGhostChannel) channel, detector);
+        manager.addKnownProcess(1);
+        channel.answer(1, 1L, (GhostElement) new GhostElement(foreign, new LongEntityID(1), "stray",
+                                                              new Point3f(1, 1, 1), 1, 0L));
+
+        var outcome = manager.synchronizeWithAllProcesses(WAIT);
+
+        assertEquals(List.of(1), outcome.failed(), outcome::toString);
+        assertEquals(0, manager.getGhostLayer().getNumGhostElements());
+        channel.answer(1, 2L, (GhostElement) new GhostElement(index.rootKey(), new LongEntityID(2), "own",
+                                                              new Point3f(1, 1, 1), 1, 0L));
+        assertTrue(manager.synchronizeWithAllProcesses(WAIT).complete(), "a key of the index's kind is taken");
+        assertEquals(1, manager.getGhostLayer().getNumGhostElements());
+    }
+
+    @Test
+    void aSynchronizationOfAShutDownManagerIsNotComplete() {
+        var manager = manager(1);
+        channel.answer(1, 1L, ghost(1, 11));
+        manager.shutdown();
+
+        for (var outcome : List.of(manager.synchronizeWithAllProcesses(WAIT), manager.synchronizeWithProcess(1, WAIT))) {
+            assertFalse(outcome.complete(), outcome::toString);
+            assertTrue(outcome.error().contains("is shut down"), outcome::toString);
+        }
+        assertThrows(CompletionException.class, manager::createDistributedGhostLayer);
+        assertEquals(0, manager.getGhostLayer().getNumGhostElements());
     }
 
     @Test
