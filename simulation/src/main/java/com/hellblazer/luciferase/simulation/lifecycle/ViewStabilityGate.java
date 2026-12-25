@@ -8,8 +8,10 @@
  */
 package com.hellblazer.luciferase.simulation.lifecycle;
 
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.simulation.causality.FirefliesViewMonitor;
 import com.hellblazer.luciferase.common.time.Clock;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -74,11 +76,14 @@ public class ViewStabilityGate implements AutoCloseable {
     public ViewStabilityGate(FirefliesViewMonitor viewMonitor, long timeoutMs) {
         this.viewMonitor = Objects.requireNonNull(viewMonitor, "viewMonitor must not be null");
         this.timeoutMs = timeoutMs;
-        this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        var poller = new ScheduledThreadPoolExecutor(1, r -> {
             var thread = new Thread(r, "view-stability-poller");
             thread.setDaemon(true);
             return thread;
         });
+        // close() must not cancel the polls in flight: each completes its future, then cancels itself
+        poller.setContinueExistingPeriodicTasksAfterShutdownPolicy(true);
+        this.scheduler = poller;
 
         log.debug("ViewStabilityGate created: timeout={}ms", timeoutMs);
     }
@@ -120,7 +125,8 @@ public class ViewStabilityGate implements AutoCloseable {
 
         try {
             // Schedule polling task on the shared executor — no new pool created per call.
-            var pollingTask = scheduler.scheduleAtFixedRate(() -> {
+            var pollingTask = scheduler.scheduleAtFixedRate(new PeriodicTask("View stability poll", log,
+                    () -> clock.currentTimeMillis(), () -> {
                 try {
                     var elapsed = clock.currentTimeMillis() - startTime;
                     if (elapsed >= timeoutMs) {
@@ -137,8 +143,11 @@ public class ViewStabilityGate implements AutoCloseable {
 
                 } catch (Exception e) {
                     future.completeExceptionally(e);
+                } catch (Error e) {
+                    future.completeExceptionally(e);     // no later poll: the Error ends the schedule
+                    throw e;
                 }
-            }, 0, POLL_INTERVAL_MS, TimeUnit.MILLISECONDS);
+            }), 0, POLL_INTERVAL_MS, TimeUnit.MILLISECONDS);
 
             // Cancel this call's polling task once the future settles (normal or exceptional).
             // The shared pool itself is NOT shut down here.
@@ -155,10 +164,10 @@ public class ViewStabilityGate implements AutoCloseable {
     /**
      * Shuts down the shared scheduler.
      * <p>
-     * Already-scheduled polling tasks are allowed to finish their current
-     * iteration; no new tasks will be accepted after this call returns. Any
-     * in-flight {@link #awaitStability()} futures complete normally or
-     * exceptionally via their own logic before the pool terminates.
+     * No new tasks are accepted after this call returns. The polls already
+     * scheduled go on, so any in-flight {@link #awaitStability()} future
+     * completes normally or exceptionally via its own logic, at the latest at
+     * its timeout, and the pool terminates after that.
      * <p>
      * This method is idempotent and safe to call multiple times.
      */

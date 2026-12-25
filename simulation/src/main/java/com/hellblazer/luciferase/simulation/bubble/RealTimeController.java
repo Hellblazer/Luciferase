@@ -85,7 +85,7 @@ public class RealTimeController {
     protected final AtomicBoolean           running;
     protected final long                    tickPeriodNs;
     protected final List<TickListener>      tickListeners; // Phase 7B.3: tick notification callbacks
-    protected Thread                        tickThread;
+    protected volatile Thread               tickThread; // the thread of the current run; an earlier one ends its loop
 
     /**
      * Injected clock for deadline scheduling. Defaults to {@link Clock#system()} for production;
@@ -205,7 +205,7 @@ public class RealTimeController {
             log.info("RealTimeController started: bubble={}, name={}", bubbleId, name);
 
             // Start the tick thread
-            tickThread = new Thread(this::tickLoop, name + "-tick");
+            tickThread = new Thread(this::runTickLoop, name + "-tick");
             // Daemon so a forgotten/leaked controller cannot pin the JVM open
             // (Luciferase-0frcy.57). Orderly shutdown still goes through stop(),
             // which interrupts and joins the tick thread; the daemon flag only
@@ -241,6 +241,20 @@ public class RealTimeController {
         }
     }
 
+    /** The tick thread's body. An unchecked exception ends the loop: it is logged, and the controller stops. */
+    private void runTickLoop() {
+        try {
+            tickLoop();
+        } catch (RuntimeException | Error e) {
+            log.error("Tick loop ended, the controller has stopped: bubble={}, simTime={}", bubbleId,
+                      simulationTime.get(), e);
+            if (Thread.currentThread() == tickThread) {
+                running.set(false);
+            }
+            throw e;
+        }
+    }
+
     /**
      * Simulation tick loop.
      *
@@ -255,7 +269,9 @@ public class RealTimeController {
         // Deadline-based scheduling: advance deadline by tickPeriodNs each tick so that
         // work time is automatically subtracted from the next sleep, preventing clock drift.
         long nextDeadline = clock.nanoTime() + tickPeriodNs;
-        while (running.get()) {
+        // A thread stop() gave up waiting for finds, after a restart, that it is no longer the controller's: it must
+        // not tick beside its successor
+        while (running.get() && Thread.currentThread() == tickThread) {
             var currentSimTime = simulationTime.incrementAndGet();
             var currentLamportClock = clockGenerator.tick();
 

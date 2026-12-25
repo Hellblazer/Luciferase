@@ -21,8 +21,8 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.simulation.bubble.MutationLocks;
 import com.hellblazer.primeMover.annotations.Entity;
-import com.hellblazer.primeMover.api.Kronos;
 import com.hellblazer.primeMover.controllers.RealTimeController;
+import com.hellblazer.primeMover.runtime.EventImpl;
 import com.hellblazer.primeMover.runtime.Kairos;
 import javax.vecmath.Point3d;
 import org.slf4j.Logger;
@@ -39,6 +39,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -57,8 +58,9 @@ import java.util.function.LongSupplier;
  * Each store operation (the remove, the add, the restore and the checks that follow a throw) runs under the mutation
  * lock of the source and destination bubbles, in ascending bubble-id order, the lock a grid migration, a split or a
  * merge of the same entity takes ({@link MutationLocks}); so one of them and a commit of this class cannot both take
- * the entity on. Only bubbles in this process have such a lock. The per-entity migration lock is only ever tried
- * ({@code tryLock}), never waited for, so it cannot take part in a lock cycle with the bubble locks.
+ * the entity on. Only bubbles in this process have such a lock. A migration waits a bounded time for its per-entity lock
+ * ({@code maxLockRetries} x {@code lockRetryIntervalNs}), holding no bubble lock while it waits; {@code tryHold} only
+ * tries it.
  * <p>
  * Protocol flow:
  * <pre>
@@ -119,7 +121,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     // writes them (before the entity migrates again, every maintenance pass, and before MigrationRecovery reads)
     private final        Map<UUID, PendingWal> pendingWal                                                           = new ConcurrentHashMap<>();
     // Phase 4.2.2: Prime-Mover controller for event-driven execution
-    private final        RealTimeController    controller;
+    private final        MigrationController   controller;
     // Migrations accepted and not ended, by request id (Luciferase-77tn, Luciferase-x42ck). Two migrations of one
     // entity are two entries. An entry is removed before its callers see the end
     private final        Map<UUID, Attempt>    attempts              = new ConcurrentHashMap<>();
@@ -148,6 +150,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
 
     // How long stop() waits, at least, for running migrations to report their own result
     private static final long MIN_STOP_WAIT_MS = 5_000;
+    private static final long CONTROLLER_STOP_WAIT_NS = TimeUnit.SECONDS.toNanos(2);
+    private final        Clock wallClock = Clock.system(); // for a wait on another thread, which setClock() must not stop
 
     // An attempt's gate: whether its migration may still run
     private static final int GATE_WAITING   = 0;  // accepted, its 2PC has not started
@@ -221,21 +225,23 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         this.stopWaitMs = Math.max(MIN_STOP_WAIT_MS, config.totalTimeoutMs());
         this.walPersistence = walPersistence;
         // Phase 4.2.2: Initialize Prime-Mover controller
-        this.controller = new RealTimeController("CrossProcessMigration");
+        this.controller = new MigrationController();
         this.controller.start();
 
         // Luciferase-77tn: Initialize periodic cleanup scheduler
         // Runs every 60 seconds to clean up orphaned entities (>5min timeout)
-        this.cleanupScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        this.cleanupScheduler = Executors.newScheduledThreadPool(1, r -> {
             var thread = new Thread(r, "CrossProcessMigration-Cleanup");
             thread.setDaemon(true);
             return thread;
         });
-        this.cleanupScheduler.scheduleAtFixedRate(this::periodicMaintenance, 60, 60, TimeUnit.SECONDS);
+        this.cleanupScheduler.scheduleAtFixedRate(new com.hellblazer.luciferase.common.concurrent.PeriodicTask("Migration maintenance", log, () -> clock.currentTimeMillis(), this::periodicMaintenance), 60, 60, TimeUnit.SECONDS);
     }
 
     /**
      * Stop accepting migrations, end the ones that have not finished, and stop the controller and cleanup scheduler.
+     * The controller is stopped once it has no event to evaluate; a migration still running after the waits below, and
+     * two seconds more, leaves it running.
      * <p>
      * A migration that has not started never runs: its future fails {@code COORDINATOR_STOPPED} and its request id is
      * free. One that is running cannot be interrupted: this method waits for it, five seconds or
@@ -247,9 +253,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
     public void stop() {
         stopped = true;
         endAttempts();
-        if (controller != null) {
-            controller.stop();
-        }
+        stopController();
         // Luciferase-77tn: Shutdown cleanup scheduler
         if (cleanupScheduler != null) {
             cleanupScheduler.shutdown();
@@ -261,6 +265,74 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 cleanupScheduler.shutdownNow();
                 Thread.currentThread().interrupt();
             }
+        }
+    }
+
+    /**
+     * Stop the controller where that cannot break an event. Prime-Mover 1.0.6, stopped while it evaluates one, throws
+     * a {@code NullPointerException} on the event's own thread once the event returns ({@code tick.EventChain}). An
+     * event that outlasts the wait leaves the controller running with nothing to do.
+     */
+    private void stopController() {
+        var deadline = wallClock.nanoTime() + CONTROLLER_STOP_WAIT_NS;
+        var interrupted = false;
+        try {
+            while (!controller.isIdle()) {
+                if (wallClock.nanoTime() - deadline >= 0) {
+                    log.warn("A migration is still running: its controller is left running");
+                    return;
+                }
+                LockSupport.parkNanos(100_000);
+                interrupted |= Thread.interrupted(); // or the next park would not park
+            }
+            controller.stop();
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /** Package-private seam: whether the controller is still running, so that a test can see that stop() stopped it. */
+    boolean isControllerRunningForTesting() {
+        return controller.isRunning();
+    }
+
+    /** A controller that knows whether it has evaluated everything posted to it. */
+    private static final class MigrationController extends RealTimeController {
+        private final AtomicInteger posted = new AtomicInteger();
+        private final AtomicInteger thrown = new AtomicInteger(); // events that threw, which getTotalEvents() leaves out
+        private volatile Thread     lastThrower;
+
+        private MigrationController() {
+            super("CrossProcessMigration");
+        }
+
+        @Override
+        public void post(EventImpl event) {
+            posted.incrementAndGet();
+            super.post(event);
+        }
+
+        private boolean isRunning() {
+            return running.get();
+        }
+
+        /** Called by an event that is about to throw, on its own thread. */
+        private void threw() {
+            lastThrower = Thread.currentThread();
+            thrown.incrementAndGet();
+        }
+
+        /**
+         * Whether nothing is queued or being evaluated: an event is counted only once its evaluation is over, and one
+         * that threw is over once its thread has ended. Events run one at a time, so only the last thrower can still be
+         * running.
+         */
+        private boolean isIdle() {
+            var over = getTotalEvents() + thrown.get();
+            var thrower = lastThrower; // read after the count, which its increment follows
+            return !running.get() || (over >= posted.get() && (thrower == null || !thrower.isAlive()));
         }
     }
 
@@ -519,9 +591,13 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      * unknown outcome while the request is still running; any other request fails {@code COORDINATOR_STOPPED} and
      * nothing is recorded.
      * <p>
-     * Phase 4.2.2: Uses Prime-Mover @Entity for non-blocking execution.
-     * Thread-safe. Uses per-entity locking to prevent concurrent migrations
-     * of the same entity (C1).
+     * This method returns without waiting for the migration, which runs as one event on the coordinator's own
+     * controller, so migrations run one at a time. Their order is not guaranteed. Per-entity locking prevents
+     * concurrent migrations of the same entity (C1). An event that finds the entity's lock held, as it is while
+     * {@link #tryHold} has it, blocks that controller's event thread for up to
+     * {@link MigrationConfig#maxLockRetries()} x {@link MigrationConfig#lockRetryIntervalNs()} (50 ms by default), and
+     * every migration queued behind it waits too; if the lock is still held, the migration fails
+     * {@code ALREADY_MIGRATING}.
      *
      * @param migrationId Request id, stable across the caller's retries of this migration
      * @param entityId    Entity identifier
@@ -600,6 +676,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 pending -> pendingWal.put(pending.transactionId(), pending),
                 this::walClearFor
             );
+            entity.threw = controller::threw;
             entity.gate = attempt.gate;
             attempt.entity = entity;
 
@@ -1142,7 +1219,8 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
      *                           ↓ (on failure)
      *                         ABORT → ROLLBACK_COMPLETE
      * <p>
-     * Uses Kronos.sleep() for non-blocking retries and timeouts.
+     * The wait for the entity lock blocks the controller's event thread, as the phases do: it is bounded by
+     * {@link MigrationConfig#maxLockRetries()} times {@link MigrationConfig#lockRetryIntervalNs()}.
      * Completes the provided CompletableFuture when migration finishes (success or failure).
      *
      * @author hal.hildebrand
@@ -1171,12 +1249,14 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
         // Shared with the coordinator's entry for this migration, which closes it to stop the migration running.
         // Set before the start; fields are used directly because a call on an entity is an event
         AtomicInteger                                     gate = new AtomicInteger(GATE_WAITING);
+        // Told when the migration's event throws; set before the start, like the gate
+        Runnable                                          threw = () -> {
+        };
         // Luciferase-0frcy.31/.32: transaction start time, captured ONCE when the lock is
         // acquired and never overwritten. Used for the total-2PC timeout guard in abort() and
         // for the end-to-end totalLatency metric in commit(), both of which previously measured
         // only a single phase because they reused phaseStartTime.
         private       long                                txnStartTime;
-        private       int                                 lockRetries = 0;
         private       EntitySnapshot                      snapshot;
         private       IdempotencyToken                    token;
         private       UUID                                txnId;
@@ -1278,18 +1358,31 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
          * Start the migration state machine.
          */
         public void startMigration() {
-            currentState = State.ACQUIRING_LOCK;
-            acquireLock();
+            try {
+                currentState = State.ACQUIRING_LOCK;
+                acquireLock();
+            } catch (RuntimeException | Error e) {
+                threw.run(); // the controller does not count an event that throws
+                throw e;
+            }
         }
 
         /**
-         * ACQUIRING_LOCK state: Non-blocking lock acquisition with retries.
+         * ACQUIRING_LOCK state: wait for the entity's lock for as long as the configuration allows. The wait is a real
+         * one: a retry posted after {@code Kronos.sleep} from here ran at once, so there was no wait.
          */
         private void acquireLock() {
             if (gate.get() == GATE_ABANDONED) {
                 return;  // stop() or the orphan pass ended this request before it ran; its caller has been told
             }
-            if (migrationLock.tryLock()) {
+            boolean locked;
+            try {
+                locked = migrationLock.tryLock(lockWaitNs(), TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                locked = false;
+            }
+            if (locked) {
                 if (!gate.compareAndSet(GATE_WAITING, GATE_RUNNING)) {
                     migrationLock.unlock();
                     return;
@@ -1310,20 +1403,13 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                 // Lock held by another migration. The lock is not ours: a throw here must only complete the future,
                 // which releases the request id (the controller drops an exception from an event)
                 try {
-                    lockRetries++;
-                    if (lockRetries > config.maxLockRetries()) {
-                        // Claim the gate, so that stop() or the orphan pass does not also end and count this request
-                        if (!gate.compareAndSet(GATE_WAITING, GATE_ABANDONED)) {
-                            return;
-                        }
-                        recordAlreadyMigrating.run();
-                        log.debug("Entity {} already being migrated, rejecting concurrent attempt", entityId);
-                        resultFuture.complete(MigrationResult.failure(entityId, "ALREADY_MIGRATING"));
-                    } else {
-                        // Retry after delay
-                        Kronos.sleep(config.lockRetryIntervalNs());
-                        this.acquireLock();
+                    // Claim the gate, so that stop() or the orphan pass does not also end and count this request
+                    if (!gate.compareAndSet(GATE_WAITING, GATE_ABANDONED)) {
+                        return;
                     }
+                    recordAlreadyMigrating.run();
+                    log.debug("Entity {} already being migrated, rejecting concurrent attempt", entityId);
+                    resultFuture.complete(MigrationResult.failure(entityId, "ALREADY_MIGRATING"));
                 } catch (RuntimeException e) {
                     log.error("Migration of entity {} failed while waiting for the entity lock: {}", entityId,
                               e.getMessage(), e);
@@ -1336,6 +1422,12 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
                     throw e;
                 }
             }
+        }
+
+        private long lockWaitNs() {
+            var retries = config.maxLockRetries();
+            var interval = config.lockRetryIntervalNs();
+            return interval > Long.MAX_VALUE / retries ? Long.MAX_VALUE : interval * retries;
         }
 
         /** The first step under the lock: count the migration, store the idempotency key, run PREPARE. */

@@ -20,6 +20,9 @@ package com.hellblazer.luciferase.simulation.consensus.committee;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.membership.Member;
+import com.hellblazer.luciferase.common.concurrent.LoggedTask;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Set;
 import java.util.UUID;
@@ -41,6 +44,8 @@ import java.util.concurrent.*;
  * @author hal.hildebrand
  */
 public class CommitteeVotingProtocol {
+
+    private static final Logger log = LoggerFactory.getLogger(CommitteeVotingProtocol.class);
 
     private final DynamicContext<Member> context;
     private final CommitteeConfig config;
@@ -128,7 +133,14 @@ public class CommitteeVotingProtocol {
         // scheduler call). If a rollback already settled the proposal, handleTimeout
         // finds no state and is a no-op.
         var timeoutFuture = scheduler.schedule(
-            () -> handleTimeout(proposal.proposalId()),
+            new LoggedTask("Voting timeout of proposal " + proposal.proposalId(), log, () -> {
+                try {
+                    handleTimeout(proposal.proposalId());
+                } catch (RuntimeException | Error e) {
+                    resultFuture.completeExceptionally(e);     // the proposal is gone: nothing else will complete it
+                    throw e;
+                }
+            }),
             config.votingTimeoutSeconds(),
             TimeUnit.SECONDS
         );

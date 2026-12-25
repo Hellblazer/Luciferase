@@ -17,6 +17,11 @@
 
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,8 +33,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Tests for ForestMonitor.
@@ -407,5 +415,28 @@ class ForestMonitorTest {
             topology.register(id, i);
         }
         return partitions;
+    }
+
+    @Test
+    void aPollThatKeepsFailingIsLoggedOnce() {
+        var failing = mock(PartitionTopology.class);
+        when(failing.activeRanks()).thenThrow(new IllegalStateException("injected"));
+        monitor = new ForestMonitor.Builder().withFaultHandler(faultHandler)
+                                             .withTopology(failing)
+                                             .withTimeSource(clock::get)
+                                             .build();
+        var logger = (Logger) LoggerFactory.getLogger(ForestMonitor.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            monitor.poll();
+            monitor.poll();
+
+            assertThat(appender.list.stream().filter(e -> e.getLevel() == Level.ERROR)
+                                    .map(ILoggingEvent::getFormattedMessage)).containsExactly("Health poll failed");
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 }

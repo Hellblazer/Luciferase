@@ -2,7 +2,8 @@
 title: "Entity Ghost Layer and Live Bubble Extent for the Bubble Grid"
 id: RDR-024
 type: Architecture
-status: accepted
+status: closed
+closed_date: 2026-12-24
 accepted_date: 2026-12-19
 priority: high
 author: self
@@ -85,8 +86,9 @@ its only readers are in topology and VON code that the demo does not reach. The 
 
 The margin (how close to another bubble an entity must be to be sent there) is
 10 in `TetreeGhostSyncAdapter`, 20 in `GridBoundaryDetector`, 30 in the deleted
-`TwoBubbleSimulation`, and 75 in the January design documents. Behaviours sense
-at 20 to 45, and prey detect predators at 42. The adapter does not measure
+`TwoBubbleSimulation`, and 75 in the January design documents. Behaviours sensed
+at 20 to 45, and prey detected predators at 42, when this was written; in the
+default world today prey sense at 105 and hunters at 147. The adapter does not measure
 distance to the shared face. When this was written it sent an entity within 10 of
 the centroid of the neighbour's root tetrahedron; since bead `Luciferase-pq144` it
 sends an entity within 10 of the neighbour's box (tested on a conservative box in
@@ -96,8 +98,8 @@ radius.
 #### Gap 6: Sensing radius and cell size are at the wrong scale
 
 `EntityBehavior`'s javadoc assumes sensing of 10 to 100 against bubble regions
-of 500 to 2000. The demo's cells are 64 across in a world of 100. A sphere of
-radius 42 touches about 20 of its 48 cells, so the ring of adjacent cells
+of 500 to 2000. When this was written the demo's cells were 64 across in a world of 100, and a
+sphere of radius 42 touched about 20 of its 48 cells, so the ring of adjacent cells
 cannot cover what one entity senses.
 
 #### Gap 7: Splits, collapses and migration do not tell a ghost layer anything
@@ -162,7 +164,9 @@ Owner decisions of 2026-12-19, recorded on bead `Luciferase-rfxk9`:
    the cell decides ownership; the entity box is live, is drawn, and with the
    sensing radius decides ghost exchange.
 2. Grow the world. Keep the behaviours' radii and make cells large against
-   them.
+   them. Superseded in part: the world grew to 1024, and PR 434 then redesigned
+   the radii to body lengths (prey 42 to 105, hunters 45 to 147 in the default
+   world).
 3. Simulation ghosts stay separate from lucien's ghost layer.
 4. The demo shows free flocking with the look of the January video. The herd
    waypoints added in PR 351 go.
@@ -304,24 +308,29 @@ term for explaining and drawing the ghost region; no method returns it.
 **Sensing radius is declared and enforced.** `EntityBehavior` gains
 `sensingRadius()` with a default of zero, which means the behaviour senses its
 own bubble only, as every behaviour does today. Prey and pack hunters compute
-it from the same fields they query with: prey return their query radius (1.2
-times their area of interest; 42 in the demo) and pack hunters their area of
-interest (45 in the demo). A perception refuses a query wider than its
+it from the same fields they query with: prey return their query radius and pack hunters their area of
+interest. These were 42 and 45 in the demo when this was written. Since PR 434
+they follow from the world: a hunter's is the clearance over two, held between
+45 and 147, and a prey's is 105/147 of the hunter's, no less than 42; the
+default world gives 147 and 105. A perception refuses a query wider than its
 entity's declared radius, with an error that names both numbers. The existing
-`getAoiRadius()` is left alone; it returns 35 for prey and would under-ghost
-by 7.
+`getAoiRadius()` is left alone; it returned 35 for prey and would under-ghost
+by 7 (87.5 and 17.5 at today's radii).
 
 **Per-entity state lives in the bubble.** A bubble's record for an entity holds
-position, velocity, type and sensing radius. Today velocity and the behaviour
-binding are simulation-wide maps. The record moves whole when an
+position, velocity, type and sensing radius, and since PR 434 the entity's
+behaviour memory. Before this RDR velocity and the behaviour
+binding were simulation-wide maps; now velocity is in the record and the
+behaviour is chosen by type. The record moves whole when an
 entity's owner changes: a bubble gains take-record and put-record, and
 `BubbleSplitter`, `BubbleMerger`, `TetrahedralMigration` and the demo's
-`moveEntity` use them, on their rollback paths too. Today each of those re-adds
-the entity by id, position and content.
+move use them, on their rollback paths too. Before this RDR each of those re-added
+the entity by id, position and content; the demo's `moveEntity` no longer exists.
 
 **Snapshot.** At the start of a tick each bubble freezes its records into a
 snapshot. The snapshot carries a uniform grid index with cells of side
-`R_max` (the largest sensing radius in the run), so a range query visits the
+`R_max` (the largest sensing radius in the run) as designed; as built the side is
+`R_max` capped at 45 and no less than the snapshot's minimum cell side, 45 in the demo, so a range query visits the
 cells near the query point and not the bubble's whole population. Research
 found that today's store scans every entity in the leaf for each query, which
 makes a tick quadratic in leaf population.
@@ -397,8 +406,10 @@ to a perception over the bubble's own entities, so `SimulationBubble`,
 not use keep working unchanged. Prey and pack hunters are moved to the
 overload.
 
-**Tick order.** Six barriered phases; each completes for every bubble before
-the next begins:
+**Tick order.** Six barriered phases as designed; each completes for every bubble before
+the next begins. Since predation and births (PR 436) the tick has nine: snapshot,
+advertise, send, sense, resolve, remove, apply, birth, topology. Apply is then phase 7
+and topology phase 9 wherever the text below says 5 and 6.
 
 1. Snapshot: every bubble freezes its records and discards last tick's ghosts.
 2. Advertise: every non-empty bubble sends its `Advert` to its candidates.
@@ -421,8 +432,12 @@ snapshot. `bounds()` is the box of the entities. It no longer starts at the leve
 stale and the next read rebuilds it, where before step 1a every move rebuilt
 it from every position (bead `Luciferase-1510l`). The visualization server sends each
 bubble's entity box and `R` with each entity frame. The page draws leaves
-faintly and entity boxes clearly, and has a toggle, off by default, that also
-draws each bubble's reach.
+faintly and an outline for each bubble's entity box, and has a toggle, off by
+default, that also draws each bubble's reach. The outline is a display of the
+box: interpolated between frames, padded to a minimum edge, and stretched with
+its reach to a drawn entity no outline holds, which may not be its own (PR 455).
+The boxes in a frame are one tick older than the positions. Ghost exchange uses
+the records' box, which none of this changes.
 
 **Scale.** The world size becomes a setting; today it is the constant `WORLD`
 of 100, read by the grid, the behaviours, the spawn code and the wall
@@ -431,7 +446,8 @@ so on); any other value is refused. The
 grid gains a way to create the six leaves of one cube (today the smallest grid
 is 48 leaves, because the overlap test counts cubes that only touch the world).
 
-Measured share of uniformly placed points that lie within 45 of another leaf,
+Measured share of uniformly placed points that lie within 45 of another leaf
+(the hunters' radius when this was written; it is 147 in the default world now),
 for one cube of edge `E` cut into six leaves, before and after one split:
 
 | E | Level | Before split | After split | Clearance after split |
@@ -447,9 +463,10 @@ box of a bubble fills its leaf when the world is small, so the live entity box i
 only visibly distinct from the leaf in a larger world with flocks smaller than
 a leaf.
 
-The default for the demo is one cube of edge 512 with one level of refinement
-allowed, and prey spawned in loose groups with no waypoint pull. Edge 256 is
-the fallback if flocks look too sparse. The choice is a setting, made in step 6
+The default for the demo was to be one cube of edge 512 with one level of refinement
+allowed, and prey spawned in loose groups with no waypoint pull, with edge 256
+the fallback if flocks look too sparse. As built, on the owner's decision of
+2026-12-21, the default is edge 1024 with 2,000 entities (1,964 prey and 36 hunters). The choice is a setting, made in step 6
 from recordings at 256, 512 and 1024, and can be changed later at no cost.
 
 **Not in this design.** An exchange less often than every tick, dead reckoning,
@@ -544,7 +561,9 @@ from this RDR's ghost rule.
 ### Consequences
 
 - Every tick copies each ghosted entity once per receiving bubble. At edge 512
-  that is on average 0.8 copies per entity before a split and 2.6 after.
+  that was expected to be 0.8 copies per entity before a split and 2.6 after.
+  Measured in the default world of 1024: 3.59 copies at 2,000 entities, 5.11 at
+  5,000 and 6.23 at 20,000.
 - Behaviours sense the state at tick start, and prey read neighbour velocities
   from the snapshot instead of a one-tick-old buffer. Trajectories change for
   every seed. Tests that depend on how many splits a seeded run produces need
@@ -717,14 +736,16 @@ mean of ticks 21 to 60, which is after the first split (48 leaves of edge
 128): 7.6 ms at 1,120, 77 ms at 5,000, 306 ms at 10,000. Before the split the
 same runs took about 30 ms, 400 ms and 1.6 s a tick. Step 1 reproduces the
 after-split condition at edge 256. Expected ghost copies per entity at
-edge 512: 0.8 before a split, 2.6 after.
+edge 512: 0.8 before a split, 2.6 after (measured since in the default world of
+1024: 3.59 at 2,000 entities).
 
 ## Open Questions for the Owner
 
 1. The unused ghost code (the list in the audit table): keep as the base for
    exchange between hosts, or delete after implementation?
 2. Predators take the 20 nearest of any type. With ghosts that set comes from a
-   wider area. Keep 20?
+   wider area. Keep 20? Moot since PR 434: a hunter senses everything within
+   its radius and scores up to 24 of the nearest prey within 0.95 of it.
 
 ## Finalization Gate
 
@@ -780,3 +801,4 @@ VON uses of `bounds()` (its root-cell starting value was removed by bead
 - 2026-12-20: Amended after acceptance, on the owner's decision ("keep leafSlack, merge and amend the RDR"), to match step 3b as reviewed (PR 372, `Luciferase-rfxk9.7`): the ghost rule's leaf test adds the receiver's leaf slack, `Advert` carries the leaf slack, and the candidate-neighbour condition states the slack term and that it is not enforced (`Luciferase-dfwrc`).
 - 2026-12-20: Amended after acceptance, on the owner's decision ("amend"), to state two measured results in place of the assumptions they contradict: A5 (the snapshot grid index gave no measurable gain in sense time; step 1d, `Luciferase-rfxk9.4`) and the exchange cost (about half the tick at 1,120 entities in a world of 512; step 3c, `Luciferase-rfxk9.8`). The risk mitigation that cites A5 carries the results, including `Luciferase-ewa3t`. No design or code change. Sources: T3 `simulation-ghost`, "RDR-024 step 1d: tick cost after the snapshot" and "rdr-024-exchange-cost-measurement-2026-12-20".
 - 2026-12-20: Amended to match the code as changed for `Luciferase-dfwrc`: the slack counter now tests the pair of the bubble's leaf and each candidate leaf, `R_max` plus both slacks against the clearance of the smaller of the two (the test first compared the bubble's own slack with the clearance of its own leaf). It is still a diagnostic and still not enforced.
+- 2026-12-24: Amended at close-out to match the code as merged through PR 455: sensing radii (105 and 147 in the default world, derived from the clearance; PR 434), the default world (edge 1024, 2,000 entities; owner 2026-12-21), the entity record (behaviour memory; no `moveEntity`), the snapshot grid's cell side (capped at 45), the nine tick phases (PR 436), what the page draws for an entity box (PR 455), and measured ghost copies. Open question 2 is marked moot. The implementation plan's step text (clearance above 45, default 512, `moveEntity`) is left as written; it records the plan. Post-mortem: `docs/rdr/post-mortem/024-entity-ghost-layer-and-live-bubble-extent.md`.

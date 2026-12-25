@@ -1,0 +1,216 @@
+/*
+ * Copyright (C) 2026 Hal Hildebrand. All rights reserved.
+ *
+ * This file is part of the Luciferase.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.luciferase.simulation.consensus.choam;
+
+import com.hellblazer.delos.cryptography.DigestAlgorithm;
+import com.hellblazer.delos.utils.Utils;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The cluster that phase 1 of RDR-025 measures: CHOAM nodes on real Fireflies views.
+ *
+ * @author hal.hildebrand
+ */
+class ChoamClusterTest {
+
+    private static final Duration WAIT = Duration.ofSeconds(30);
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void fourNodesDrivenByFirefliesViewsKeepOneLog(@WorkDirectory Path dir) throws Exception {
+        try (var cluster = ChoamCluster.builder(dir).start()) {
+            var ids = new ArrayList<Long>();
+            for (long id = 0; id < 20; id++) {
+                ids.add(id);
+            }
+
+            assertTrue(cluster.submitUntilApplied(cluster.nodes(), cluster.nodes(), ids, WAIT),
+                       "not applied: " + cluster.states());
+            assertTrue(cluster.awaitSameState(cluster.nodes(), WAIT), "the ledgers differ: " + cluster.states());
+            var view = cluster.node(0).applied().getLast().diadem();
+            var members = cluster.nodes().stream().map(n -> n.member().getId()).collect(Collectors.toSet());
+            for (var node : cluster.nodes()) {
+                assertEquals(view, node.applied().getLast().diadem(), "every node's CHOAM was given the same view");
+                assertEquals(members, ChoamCluster.members(node.applied().getLast().context()));
+            }
+        }
+    }
+
+    /**
+     * Bias 2, the default of Delos's contexts and of {@code TestClusterBuilder}, gives four members a committee of three,
+     * and the group never produces its genesis block. The cluster above, on bias 3, is active in a few seconds.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void fourMembersOnBiasTwoFormNoGroup(@WorkDirectory Path dir) throws Exception {
+        try (var cluster = ChoamCluster.builder(dir).bias(2).build()) {
+            cluster.startViews();
+            var context = cluster.node(0).view().getContext();
+            assertEquals(3, context.bftSubset(context.getId()).size(), "the committee");
+
+            cluster.startChoam();
+
+            assertFalse(Utils.waitForCondition(15_000, 100, () -> cluster.nodes().stream().anyMatch(n -> n.choam()
+                                                                                                        .active())),
+                        "a node became active: " + cluster.states());
+            for (var node : cluster.nodes()) {
+                assertEquals(-1, RejoinScenario.height(node), "a block was accepted: " + cluster.states());
+            }
+        }
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aMemberRebuiltFromItsFilesKeepsItsIdentity(@WorkDirectory Path dir) throws Exception {
+        var files = dir.resolve("identity");
+        final var created = DiskIdentity.create(files, ChoamCluster.entropy(121));
+        var id = created.member().getId();
+        var signature = created.member().sign("before");
+        created.close();
+
+        try (var loaded = DiskIdentity.load(files, ChoamCluster.entropy(122))) {
+            assertEquals(id, loaded.member().getId(), "the digest");
+            assertTrue(loaded.member().verify(signature, "before"), "a signature made before the reload");
+            var signedAfter = loaded.member().sign("after");
+            assertTrue(loaded.member().verify(signedAfter, "after"), "a signature made after the reload");
+
+            // and it is a member that CHOAM can run with
+            try (var cluster = ChoamCluster.builder(dir).diskMember(loaded).start()) {
+                var disk = cluster.nodes().stream().filter(n -> n.member().getId().equals(id)).findFirst().orElseThrow();
+                assertTrue(cluster.submitUntilApplied(List.of(disk), cluster.nodes(), List.of(1L), WAIT),
+                           cluster.states());
+            }
+        }
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void closeReturnsOnlyWhenEveryDelosThreadHasEndedAndNothingReachesAClosedKerl(@WorkDirectory Path dir)
+    throws Exception {
+        var files = dir.resolve("identity");
+        DiskIdentity.create(files, ChoamCluster.entropy(123)).close();
+        var disk = DiskIdentity.load(files, ChoamCluster.entropy(124));
+        var before = ClusterThreads.ids();
+        List<ClusterThreads.Live> alive;
+        var callsBefore = disk.calls();
+        try (disk; var cluster = ChoamCluster.builder(dir).diskMember(disk).start()) {
+            assertTrue(disk.calls() > callsBefore, "the cluster calls this KERL, so a late call could reach it");
+            assertTrue(cluster.submitUntilApplied(cluster.running(), cluster.nodes(), List.of(1L), WAIT),
+                       cluster.states());
+            assertFalse(ClusterThreads.delosStartedSince(before).isEmpty(),
+                        "a running cluster has threads to be seen");
+            cluster.close();
+            alive = ClusterThreads.delosStartedSince(before);
+        }
+        // the KERL is closed now. With close() doing its job nothing is left and this does not wait; a thread left behind
+        // is given the time to reach the closed KERL
+        Utils.waitForCondition(10_000, 20, () -> ClusterThreads.delosStartedSince(before).isEmpty());
+        var late = disk.usesAfterClose();
+        assertAll(() -> assertEquals(List.of(), alive, "Delos threads alive after close()"),
+                  () -> assertEquals(List.of(), late, "calls on the closed KERL"));
+
+        // and a call on the closed KERL is one that is seen
+        try {
+            disk.kerl().getKeyEvent(disk.member().getIdentifier().getCoordinates());
+        } catch (RuntimeException refused) {
+            // the database is shut down
+        }
+        assertEquals(1, disk.usesAfterClose().size(), "a call after close is recorded");
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void oneSeedMakesOneIdentity(@WorkDirectory Path dir) {
+        try (var first = DiskIdentity.create(dir.resolve("first"), ChoamCluster.entropy(125));
+             var again = DiskIdentity.create(dir.resolve("again"), ChoamCluster.entropy(125));
+             var other = DiskIdentity.create(dir.resolve("other"), ChoamCluster.entropy(126))) {
+            assertEquals(first.member().getId(), again.member().getId(), "one seed");
+            assertNotEquals(first.member().getId(), other.member().getId(), "two seeds");
+        }
+    }
+
+    /** Bias 2 never forms a group, so the start fails; the wait for it is cut short. */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aStartThatFailsLeavesNoDelosThreadAndTheUserHomeAsItWas(@WorkDirectory Path dir) {
+        var home = System.getProperty("user.home");
+        var before = ClusterThreads.ids();
+        var builder = ChoamCluster.builder(dir).bias(2).firstStart(Duration.ofSeconds(3));
+
+        var failure = assertThrows(AssertionError.class, builder::start);
+
+        var alive = ClusterThreads.delosStartedSince(before);
+        assertAll(() -> assertTrue(failure.getMessage().startsWith("CHOAM did not become active"), failure.toString()),
+                  () -> assertEquals(List.of(), List.of(failure.getSuppressed()), "closing it failed"),
+                  () -> assertEquals(List.of(), alive, "Delos threads alive after the failed start"),
+                  () -> assertEquals(home, System.getProperty("user.home")));
+    }
+
+    /** The third node cannot make its directory, after the views and two nodes are built. */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aClusterThatCannotBeBuiltLeavesTheUserHomeAsItWas(@WorkDirectory Path dir) throws Exception {
+        var home = System.getProperty("user.home");
+        var before = ClusterThreads.ids();
+        Files.writeString(dir.resolve("node-2-2"), "a file where a directory goes");
+
+        assertThrows(UncheckedIOException.class, () -> ChoamCluster.builder(dir).build());
+
+        var alive = ClusterThreads.delosStartedSince(before);
+        assertAll(() -> assertEquals(List.of(), alive, "Delos threads alive after the failed build"),
+                  () -> assertEquals(home, System.getProperty("user.home")));
+    }
+
+    /** As after a test's timeout, which interrupts the thread that then closes the cluster. */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aClusterClosedOnAnInterruptedThreadEndsAllTheSame(@WorkDirectory Path dir) throws Exception {
+        var home = System.getProperty("user.home");
+        var before = ClusterThreads.ids();
+        var cluster = ChoamCluster.builder(dir).start();
+        boolean interrupted;
+        try {
+            Thread.currentThread().interrupt();
+            cluster.close();
+        } finally {
+            interrupted = Thread.interrupted();
+        }
+
+        var alive = ClusterThreads.delosStartedSince(before);
+        assertTrue(interrupted, "the interrupt was lost");
+        assertAll(() -> assertEquals(List.of(), alive, "Delos threads alive after close()"),
+                  () -> assertEquals(home, System.getProperty("user.home")));
+    }
+
+    @Test
+    void aBlockStoreThatCannotBeClosedIsAFailure() {
+        var member = DigestAlgorithm.DEFAULT.getOrigin();
+
+        var failure = assertThrows(IllegalStateException.class,
+                                   () -> ChoamCluster.closeStore("not a block store", member));
+
+        assertTrue(failure.getMessage().contains(member.toString()), failure.getMessage());
+    }
+}

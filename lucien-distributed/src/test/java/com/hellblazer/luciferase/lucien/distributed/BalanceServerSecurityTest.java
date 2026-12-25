@@ -52,6 +52,7 @@ import org.slf4j.LoggerFactory;
 import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -221,6 +222,12 @@ class BalanceServerSecurityTest {
                               "responder_rank, above the bound");
         assertInvalidArgument(() -> stub.exchangeViolations(withSourceRank(2, 11)), "source_rank, above the bound");
         assertInvalidArgument(() -> stub.exchangeViolations(withSourceRank(2, -1)), "source_rank, negative");
+        assertInvalidArgument(() -> stub.exchangeViolations(violations(1).toBuilder().addMissingRanks(11).build()),
+                              "missing_ranks, above the bound");
+        assertInvalidArgument(() -> stub.exchangeViolations(violations(1).toBuilder().addMissingRanks(-1).build()),
+                              "missing_ranks, negative");
+        var tooMany = violations(1).toBuilder().addAllMissingRanks(Collections.nCopies(violationCap() + 1, 1)).build();
+        assertInvalidArgument(() -> stub.exchangeViolations(tooMany), "missing_ranks, more than the cap");
         assertEquals(0, provider.violationCalls.get(), "no violation reaches the provider when a rank is out of range");
 
         assertNotNull(stub.exchangeViolations(withSourceRank(2, 10)), "the bound itself is accepted");

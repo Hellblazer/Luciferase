@@ -17,308 +17,207 @@
 package com.hellblazer.luciferase.portal.esvo.renderer;
 
 import com.hellblazer.luciferase.geometry.Point3i;
-import javafx.application.Platform;
-import javafx.embed.swing.JFXPanel;
 import javafx.scene.Group;
+import javafx.scene.paint.Color;
+import javafx.scene.paint.PhongMaterial;
 import javafx.scene.shape.Box;
 import javafx.scene.shape.DrawMode;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Unit tests for VoxelRenderer.
+ * Unit tests for VoxelRenderer. The renderer builds scene-graph nodes and attaches them to no scene, so the tests
+ * run on their own thread with no started toolkit and no display.
  *
  * @author hal.hildebrand
  */
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Requires JavaFX display not available in CI")
 class VoxelRendererTest {
-    
-    @BeforeAll
-    static void initJavaFX() throws InterruptedException {
-        // Initialize JavaFX toolkit (or use existing initialization)
-        try {
-            CountDownLatch latch = new CountDownLatch(1);
-            Platform.startup(() -> latch.countDown());
-            assertTrue(latch.await(5, TimeUnit.SECONDS), "JavaFX platform failed to start");
-        } catch (IllegalStateException e) {
-            // JavaFX toolkit already initialized by another test
-            // This is fine - just continue with tests
-        }
+
+    /** Off the grid's center and different on each axis, so each material scheme colors it differently. */
+    private static final Point3i OFF_CENTER = new Point3i(16, 32, 48);
+
+    private static List<Box> boxes(Group group) {
+        return group.getChildren().stream().map(node -> assertInstanceOf(Box.class, node)).toList();
     }
-    
-    @Test
-    void testBuilderDefaults() throws Exception {
-        CountDownLatch latch = new CountDownLatch(1);
-        var holder = new Object[1];
-        
-        Platform.runLater(() -> {
-            try {
-                var renderer = VoxelRenderer.builder().build();
-                assertNotNull(renderer);
-                holder[0] = renderer;
-            } finally {
-                latch.countDown();
-            }
-        });
-        
-        assertTrue(latch.await(5, TimeUnit.SECONDS));
-        assertNotNull(holder[0]);
+
+    private static Box onlyBox(Group group) {
+        var boxes = boxes(group);
+        assertEquals(1, boxes.size());
+        return boxes.getFirst();
     }
-    
-    @Test
-    void testBuilderWithCustomSettings() throws Exception {
-        CountDownLatch latch = new CountDownLatch(1);
-        var holder = new Object[1];
-        
-        Platform.runLater(() -> {
-            try {
-                var renderer = VoxelRenderer.builder()
-                    .voxelSize(2.0)
-                    .renderMode(VoxelRenderer.RenderMode.WIREFRAME)
-                    .materialScheme(VoxelRenderer.MaterialScheme.RAINBOW)
-                    .build();
-                assertNotNull(renderer);
-                holder[0] = renderer;
-            } finally {
-                latch.countDown();
-            }
-        });
-        
-        assertTrue(latch.await(5, TimeUnit.SECONDS));
-        assertNotNull(holder[0]);
+
+    private static PhongMaterial material(Box box) {
+        return assertInstanceOf(PhongMaterial.class, box.getMaterial());
     }
-    
-    @Test
-    void testRenderEmptyVoxelList() throws Exception {
-        CountDownLatch latch = new CountDownLatch(1);
-        var holder = new Object[1];
-        
-        Platform.runLater(() -> {
-            try {
-                var renderer = VoxelRenderer.builder().build();
-                var voxels = new ArrayList<Point3i>();
-                var result = renderer.render(voxels, 64);
-                
-                assertNotNull(result);
-                assertTrue(result instanceof Group);
-                assertEquals(0, ((Group) result).getChildren().size());
-                holder[0] = result;
-            } finally {
-                latch.countDown();
-            }
-        });
-        
-        assertTrue(latch.await(5, TimeUnit.SECONDS));
-        assertNotNull(holder[0]);
+
+    private static Color diffuse(Box box) {
+        return material(box).getDiffuseColor();
     }
-    
-    @Test
-    void testRenderSingleVoxel() throws Exception {
-        CountDownLatch latch = new CountDownLatch(1);
-        var holder = new Object[1];
-        
-        Platform.runLater(() -> {
-            try {
-                var renderer = VoxelRenderer.builder()
-                    .voxelSize(1.0)
-                    .renderMode(VoxelRenderer.RenderMode.FILLED)
-                    .build();
-                
-                var voxels = new ArrayList<Point3i>();
-                voxels.add(new Point3i(32, 32, 32));
-                
-                var result = renderer.render(voxels, 64);
-                
-                assertNotNull(result);
-                assertTrue(result instanceof Group);
-                assertEquals(1, ((Group) result).getChildren().size());
-                
-                var node = ((Group) result).getChildren().get(0);
-                assertTrue(node instanceof Box);
-                
-                Box box = (Box) node;
-                assertEquals(1.0, box.getWidth(), 0.001);
-                assertEquals(1.0, box.getHeight(), 0.001);
-                assertEquals(1.0, box.getDepth(), 0.001);
-                assertEquals(DrawMode.FILL, box.getDrawMode());
-                
-                holder[0] = result;
-            } finally {
-                latch.countDown();
-            }
-        });
-        
-        assertTrue(latch.await(5, TimeUnit.SECONDS));
-        assertNotNull(holder[0]);
+
+    private static void assertColor(double red, double green, double blue, double opacity, Color actual,
+                                    String what) {
+        var message = what + ": " + actual;
+        assertEquals(red, actual.getRed(), 1e-6, message);
+        assertEquals(green, actual.getGreen(), 1e-6, message);
+        assertEquals(blue, actual.getBlue(), 1e-6, message);
+        assertEquals(opacity, actual.getOpacity(), 1e-6, message);
     }
-    
-    @Test
-    void testRenderMultipleVoxels() throws Exception {
-        CountDownLatch latch = new CountDownLatch(1);
-        var holder = new Object[1];
-        
-        Platform.runLater(() -> {
-            try {
-                var renderer = VoxelRenderer.builder().build();
-                
-                var voxels = new ArrayList<Point3i>();
-                voxels.add(new Point3i(30, 30, 30));
-                voxels.add(new Point3i(32, 32, 32));
-                voxels.add(new Point3i(34, 34, 34));
-                
-                var result = renderer.render(voxels, 64);
-                
-                assertNotNull(result);
-                assertTrue(result instanceof Group);
-                assertEquals(3, ((Group) result).getChildren().size());
-                
-                holder[0] = result;
-            } finally {
-                latch.countDown();
-            }
-        });
-        
-        assertTrue(latch.await(5, TimeUnit.SECONDS));
-        assertNotNull(holder[0]);
+
+    private static void assertSize(double size, Box box) {
+        assertEquals(size, box.getWidth(), 0.001, "width");
+        assertEquals(size, box.getHeight(), 0.001, "height");
+        assertEquals(size, box.getDepth(), 0.001, "depth");
     }
-    
-    @Test
-    void testWireframeRenderMode() throws Exception {
-        CountDownLatch latch = new CountDownLatch(1);
-        var holder = new Object[1];
-        
-        Platform.runLater(() -> {
-            try {
-                var renderer = VoxelRenderer.builder()
-                    .renderMode(VoxelRenderer.RenderMode.WIREFRAME)
-                    .build();
-                
-                var voxels = new ArrayList<Point3i>();
-                voxels.add(new Point3i(32, 32, 32));
-                
-                var result = renderer.render(voxels, 64);
-                var box = (Box) ((Group) result).getChildren().get(0);
-                
-                assertEquals(DrawMode.LINE, box.getDrawMode());
-                holder[0] = result;
-            } finally {
-                latch.countDown();
-            }
-        });
-        
-        assertTrue(latch.await(5, TimeUnit.SECONDS));
-        assertNotNull(holder[0]);
+
+    private static void assertCenter(double x, double y, double z, Box box) {
+        assertEquals(x, box.getTranslateX(), 0.001, "x");
+        assertEquals(y, box.getTranslateY(), 0.001, "y");
+        assertEquals(z, box.getTranslateZ(), 0.001, "z");
     }
-    
+
     @Test
-    void testAllMaterialSchemes() throws Exception {
+    void testBuilderDefaults() {
+        var box = onlyBox(VoxelRenderer.builder().build().render(List.of(OFF_CENTER), 64));
+
+        assertSize(1.0, box);
+        assertEquals(DrawMode.FILL, box.getDrawMode(), "render mode");
+        assertColor(0.25, 0.5, 0.75, 1.0, diffuse(box), "the position gradient");
+        assertColor(1.0, 1.0, 1.0, 0.3, material(box).getSpecularColor(), "the specular highlight");
+        assertEquals(16.0, material(box).getSpecularPower(), 0.001, "specular power");
+    }
+
+    @Test
+    void testBuilderWithCustomSettings() {
+        var renderer = VoxelRenderer.builder()
+                                    .voxelSize(2.0)
+                                    .renderMode(VoxelRenderer.RenderMode.WIREFRAME)
+                                    .materialScheme(VoxelRenderer.MaterialScheme.RAINBOW)
+                                    .build();
+
+        var box = onlyBox(renderer.render(List.of(OFF_CENTER), 64));
+
+        assertSize(2.0, box);
+        assertEquals(DrawMode.LINE, box.getDrawMode(), "render mode");
+        assertEquals(Color.hsb(180.0, 0.8, 0.9), diffuse(box), "the rainbow hue of y = 32 of 64");
+    }
+
+    @Test
+    void testRenderEmptyVoxelList() {
+        var result = VoxelRenderer.builder().build().render(new ArrayList<>(), 64);
+
+        assertEquals(0, result.getChildren().size());
+    }
+
+    @Test
+    void testRenderSingleVoxel() {
+        var renderer = VoxelRenderer.builder()
+                                    .voxelSize(1.0)
+                                    .renderMode(VoxelRenderer.RenderMode.FILLED)
+                                    .build();
+
+        var box = onlyBox(renderer.render(List.of(new Point3i(32, 32, 32)), 64));
+
+        assertEquals(1.0, box.getWidth(), 0.001);
+        assertEquals(1.0, box.getHeight(), 0.001);
+        assertEquals(1.0, box.getDepth(), 0.001);
+        assertEquals(DrawMode.FILL, box.getDrawMode());
+    }
+
+    @Test
+    void testRenderMultipleVoxels() {
+        var voxels = List.of(new Point3i(30, 31, 32), new Point3i(32, 33, 34), new Point3i(34, 35, 36));
+
+        var boxes = boxes(VoxelRenderer.builder().build().render(voxels, 64));
+
+        // each box centers on its own voxel: voxel - 64 / 2 + 1 / 2
+        assertEquals(3, boxes.size());
+        assertCenter(-1.5, -0.5, 0.5, boxes.get(0));
+        assertCenter(0.5, 1.5, 2.5, boxes.get(1));
+        assertCenter(2.5, 3.5, 4.5, boxes.get(2));
+    }
+
+    @Test
+    void testRenderBatched() {
+        var voxels = List.of(new Point3i(30, 31, 32), new Point3i(34, 35, 36));
+
+        var boxes = boxes(VoxelRenderer.builder().build().renderBatched(voxels, 64));
+
+        assertEquals(2, boxes.size());
+        assertCenter(-1.5, -0.5, 0.5, boxes.get(0));
+        assertCenter(2.5, 3.5, 4.5, boxes.get(1));
+    }
+
+    @Test
+    void testPointsRenderMode() {
+        var renderer = VoxelRenderer.builder().renderMode(VoxelRenderer.RenderMode.POINTS).build();
+
+        var box = onlyBox(renderer.render(List.of(OFF_CENTER), 64));
+
+        assertEquals(DrawMode.LINE, box.getDrawMode());
+        assertEquals(0.3, box.getScaleX(), 0.001);
+        assertEquals(0.3, box.getScaleY(), 0.001);
+        assertEquals(0.3, box.getScaleZ(), 0.001);
+    }
+
+    @Test
+    void testWireframeRenderMode() {
+        var renderer = VoxelRenderer.builder().renderMode(VoxelRenderer.RenderMode.WIREFRAME).build();
+
+        var box = onlyBox(renderer.render(List.of(new Point3i(32, 32, 32)), 64));
+
+        assertEquals(DrawMode.LINE, box.getDrawMode());
+    }
+
+    @Test
+    void testAllMaterialSchemes() {
         for (var scheme : VoxelRenderer.MaterialScheme.values()) {
-            CountDownLatch latch = new CountDownLatch(1);
-            var holder = new Object[1];
-            
-            Platform.runLater(() -> {
-                try {
-                    var renderer = VoxelRenderer.builder()
-                        .materialScheme(scheme)
-                        .build();
-                    
-                    var voxels = new ArrayList<Point3i>();
-                    voxels.add(new Point3i(32, 32, 32));
-                    
-                    var result = renderer.render(voxels, 64);
-                    
-                    assertNotNull(result, "Failed for scheme: " + scheme);
-                    assertEquals(1, ((Group) result).getChildren().size());
-                    
-                    var box = (Box) ((Group) result).getChildren().get(0);
-                    assertNotNull(box.getMaterial(), "Material is null for scheme: " + scheme);
-                    
-                    holder[0] = result;
-                } finally {
-                    latch.countDown();
-                }
-            });
-            
-            assertTrue(latch.await(5, TimeUnit.SECONDS), "Timeout for scheme: " + scheme);
-            assertNotNull(holder[0]);
+            var renderer = VoxelRenderer.builder().materialScheme(scheme).baseColor(Color.ORANGE).build();
+
+            var color = diffuse(onlyBox(renderer.render(List.of(OFF_CENTER), 64)));
+
+            // the colors of the voxel (16, 32, 48) of a grid of 64
+            var expected = switch (scheme) {
+                case SOLID -> Color.ORANGE;
+                case POSITION_GRADIENT -> new Color(0.25, 0.5, 0.75, 1.0);
+                // t = distance from the center / half diagonal = 0.408248; (t, 0.5 - 0.3 t, 1 - t)
+                case RADIAL_GRADIENT -> new Color(0.4082482905, 0.3775255129, 0.5917517095, 1.0);
+                // the hash of the three coordinates, its low three bytes desaturated to 0.6
+                case PROCEDURAL -> new Color(0.5950326797, 0.4326797386, 0.6115032680, 1.0);
+                case RAINBOW -> Color.hsb(180.0, 0.8, 0.9);
+            };
+            assertColor(expected.getRed(), expected.getGreen(), expected.getBlue(), expected.getOpacity(), color,
+                        scheme.name());
         }
     }
-    
+
     @Test
-    void testVoxelPositioning() throws Exception {
-        CountDownLatch latch = new CountDownLatch(1);
-        var holder = new Object[1];
-        
-        Platform.runLater(() -> {
-            try {
-                var renderer = VoxelRenderer.builder()
-                    .voxelSize(2.0)
-                    .build();
-                
-                var voxels = new ArrayList<Point3i>();
-                voxels.add(new Point3i(10, 20, 30));
-                
-                var result = renderer.render(voxels, 64);
-                var box = (Box) ((Group) result).getChildren().get(0);
-                
-                // Check positioning (normalized space centered at origin)
-                // centerOffset = (64 * 2.0) / 2.0 = 64.0
-                // Voxel at (10, 20, 30) with voxelSize=2.0 should be at:
-                // x = 10 * 2.0 - 64.0 + 2.0/2.0 = 20 - 64 + 1 = -43
-                // y = 20 * 2.0 - 64.0 + 2.0/2.0 = 40 - 64 + 1 = -23
-                // z = 30 * 2.0 - 64.0 + 2.0/2.0 = 60 - 64 + 1 = -3
-                assertEquals(-43.0, box.getTranslateX(), 0.001);
-                assertEquals(-23.0, box.getTranslateY(), 0.001);
-                assertEquals(-3.0, box.getTranslateZ(), 0.001);
-                
-                holder[0] = result;
-            } finally {
-                latch.countDown();
-            }
-        });
-        
-        assertTrue(latch.await(5, TimeUnit.SECONDS));
-        assertNotNull(holder[0]);
+    void testVoxelPositioning() {
+        var renderer = VoxelRenderer.builder().voxelSize(2.0).build();
+        var voxel = List.of(new Point3i(10, 20, 30));
+
+        // a box centers on voxel * 2 - resolution * 2 / 2 + 1
+        assertCenter(-43.0, -23.0, -3.0, onlyBox(renderer.render(voxel, 64)));
+
+        var coarser = onlyBox(renderer.render(voxel, 40));
+        assertCenter(-19.0, 1.0, 21.0, coarser);
+        assertColor(0.25, 0.5, 0.75, 1.0, diffuse(coarser), "the position gradient of a grid of 40");
     }
-    
+
     @Test
-    void testLargeVoxelCount() throws Exception {
-        CountDownLatch latch = new CountDownLatch(1);
-        var holder = new Object[1];
-        
-        Platform.runLater(() -> {
-            try {
-                var renderer = VoxelRenderer.builder().build();
-                
-                // Create 100 voxels
-                var voxels = new ArrayList<Point3i>();
-                for (int i = 0; i < 10; i++) {
-                    for (int j = 0; j < 10; j++) {
-                        voxels.add(new Point3i(30 + i, 30 + j, 32));
-                    }
-                }
-                
-                var result = renderer.render(voxels, 64);
-                
-                assertNotNull(result);
-                assertEquals(100, ((Group) result).getChildren().size());
-                
-                holder[0] = result;
-            } finally {
-                latch.countDown();
+    void testLargeVoxelCount() {
+        var voxels = new ArrayList<Point3i>();
+        for (int i = 0; i < 10; i++) {
+            for (int j = 0; j < 10; j++) {
+                voxels.add(new Point3i(30 + i, 30 + j, 32));
             }
-        });
-        
-        assertTrue(latch.await(10, TimeUnit.SECONDS)); // Longer timeout for larger dataset
-        assertNotNull(holder[0]);
+        }
+
+        var result = VoxelRenderer.builder().build().render(voxels, 64);
+
+        assertEquals(100, boxes(result).size());
     }
 }

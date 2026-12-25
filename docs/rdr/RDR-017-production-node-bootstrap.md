@@ -155,6 +155,20 @@ crash `LifecycleCoordinator.computeLayers()`.
 - *Retention across restarts*: a clean shutdown leaves a pristine WAL (empty segments + checkpoint); a crash
   leaves the full segment set until the next clean shutdown compacts it.
 
+**Amendment 2026-12-23 (PR #448, owner's decision of that date).** The clean-shutdown bullet above describes
+the behaviour as built in P3. Since PR #448 a clean stop no longer always empties the log:
+
+- `closeClean()` writes the head-sequence checkpoint and then calls
+  `WriteAheadLog.truncateKeepingOpenDepartures()`. When no departure is open, the log is truncated as described
+  above. When a departure is open (an `ENTITY_DEPARTURE` that no `MIGRATION_COMMIT` or `MIGRATION_ABORT` has
+  closed), those departure records are kept and the rest is dropped, so the next start replays them. "The next
+  start replays nothing" and "a pristine WAL" hold only for a stop with no open departure.
+- If a failed commit record is still in the log and cannot be cut out, `closeClean()` logs an ERROR, writes no
+  checkpoint and does no compaction, and closes as `close()` does.
+- A log with a corrupt line is not truncated at a clean stop; it is left as it is for recovery to refuse.
+- A stop whose checkpoint or compaction fails still closes the manager, and then throws.
+- A rolled-back migration now writes `MIGRATION_ABORT`, which closes its departures as a commit does.
+
 **Subsystem B (`MigrationLogPersistence` / `CrossProcessMigration` 2PC) — opt-in, OFF by default.**
 `CrossProcessMigration.walPersistence` is a nullable ctor arg, null in the default node. To opt in, construct
 `CrossProcessMigration` with a `MigrationLogPersistence` (its own dir `.luciferase/migration-wal/<processId>/`).

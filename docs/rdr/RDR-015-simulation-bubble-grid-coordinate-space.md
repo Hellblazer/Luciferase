@@ -19,7 +19,7 @@ beads: [Luciferase-0frcy.131]
 
 Closed (2026-06-06), implemented. Accepted (2026-06-06) after research and gate. Created from `Luciferase-0frcy.131`, a defect surfaced during the `Luciferase-0frcy`
 simulation deep-review remediation (specifically while hardening the vacuous migration test `j6ybd`). The
-migration subsystem is **dead on the live path**: `MultiBubbleSimulation.tick()` commits zero successful
+migration subsystem was **dead on the live path** when this RDR was opened: `MultiBubbleSimulation.tick()` committed zero successful
 migrations across every fixture probed. Root cause is a coordinate-space mismatch (below). This RDR scopes the
 decision of how to reconcile the entity coordinate space with the bubble-grid spatial domain. The locked
 decision is in Acceptance Criteria.

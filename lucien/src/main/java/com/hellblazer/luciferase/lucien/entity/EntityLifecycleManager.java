@@ -24,7 +24,10 @@ import com.hellblazer.luciferase.lucien.ParallelBulkOperations;
 import com.hellblazer.luciferase.lucien.SpatialIndexCore;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.SpatialNodeImpl;
+import com.hellblazer.luciferase.lucien.internal.GatedReadWriteLock;
 import com.hellblazer.luciferase.lucien.internal.ObjectPools;
+import com.hellblazer.luciferase.lucien.internal.StandingBatch;
+import com.hellblazer.luciferase.lucien.internal.WriteRefusedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -32,10 +35,15 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import java.util.function.Consumer;
 
 /**
@@ -88,6 +96,10 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     private final EntityLifecycleGeometry<Key, ID, Content>   callback;
     private final EntityLifecycleHost<Key, ID, Content>       host;
     private final Clock                                       clock;
+    // The entity whose next insert is of one spanned elsewhere, and at what level (see arrivingSpan); guarded by the
+    // write lock
+    private ID                                                arriving;
+    private byte                                              arrivingLevel;
 
     /**
      * Construct the entity-lifecycle manager. References are stored only — the constructor does not invoke any
@@ -239,59 +251,102 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
         core.lock().readLock().lock();
         try {
-            var found = lookupCell(position, level);
-            if (host.spanningPolicy().isSpanningEnabled() && core.entityManager().mayHaveBoundedEntities()) {
-                addBoxesHolding(position, found);
+            var key = callback.calculateSpatialIndex(position, level);
+            var found = lookupAt(key, position, level);
+            var above = callback.heldAbove(key);
+            var here = callback.atPositionFromRoot(position);
+            var boxes = boxesAt(key, position, level);
+            if (above.isEmpty() && boxes.isEmpty() && found.containsAll(here)) {
+                return found;
             }
-            return found;
+            var all = new LinkedHashSet<ID>(found);
+            all.addAll(above);
+            all.addAll(here);
+            all.addAll(boxes);
+            return new ArrayList<>(all);
         } finally {
             core.lock().readLock().unlock();
         }
     }
 
-    /** The entities of the node at the position and level, or of the first one below it that is not split or empty. */
-    private List<ID> lookupCell(Point3f position, byte level) {
-        var spatialIndex = callback.calculateSpatialIndex(position, level);
-        var node = core.spatialIndex().get(spatialIndex);
-
+    /**
+     * The entities of the node at {@code key}, or, below a node that is split or empty, those of the child that holds
+     * {@code position} together with the spanning entities the node itself holds.
+     */
+    private List<ID> lookupAt(Key key, Point3f position, byte level) {
+        var node = core.spatialIndex().get(key);
         if (node == null) {
             return new ArrayList<>();
         }
-
-        // If the node has been subdivided, look in child nodes
-        if (callback.hasChildren(spatialIndex) || node.isEmpty()) {
-            var childLevel = (byte) (level + 1);
-            if (childLevel <= host.maxDepth()) {
-                return lookupCell(position, childLevel);
-            }
+        if (level >= host.maxDepth() || !(callback.hasChildren(key) || node.isEmpty())) {
+            return new ArrayList<>(node.getEntityIds());
         }
-
-        return new ArrayList<>(node.getEntityIds());
+        var below = lookupAt(callback.subdivisionChildOf(key, level, position), position, (byte) (level + 1));
+        if (node.isEmpty()) {
+            return below;
+        }
+        var found = new LinkedHashSet<ID>(node.getEntityIds());
+        found.addAll(below);
+        return new ArrayList<>(found);
     }
 
     /**
-     * Add the bounded entities that are filed in a cell at the position, at any level, and whose box holds it. A box
-     * that would span too many cells is filed in coarser ones than were asked for, and may stay in a node that splits.
+     * The boxes that hold {@code position} and are found by their bounds. Those recorded with
+     * {@link #markFoundByBounds}, one with more cells than the limit or a PyramidIndex box that reaches between the two
+     * roots, answer at the levels a box in cells does: a level whose key at the point is the key of the level it was
+     * filed at, and, where nodes have parents, finer levels and a coarser one from which the lookup goes down to it.
+     * Where the location of the point stopped short of the level asked for, at a cell that no box is filed under, every
+     * spanned box is looked at so. Of the recorded boxes, only those near the point are read ({@link BoxGrid}). The
+     * caller holds the lock.
      */
-    private void addBoxesHolding(Point3f position, List<ID> found) {
-        var seen = new HashSet<>(found);
-        for (int level = 0; level <= host.maxDepth(); level++) {
-            var node = core.spatialIndex().get(callback.calculateSpatialIndex(position, (byte) level));
-            if (node == null) {
-                continue;
-            }
-            for (ID entityId : node.getEntityIds()) {
-                var bounds = core.entityManager().getEntityBounds(entityId);
-                if (bounds != null && holds(bounds, position) && seen.add(entityId)) {
-                    found.add(entityId);
+    private List<ID> boxesAt(Key key, Point3f position, byte level) {
+        var manager = core.entityManager();
+        List<BoxGrid.Box<ID>> recorded = manager.hasBoxesFoundByBounds() ? manager.foundByBoundsHolding(position)
+                                                                         : List.of();
+        var stoppedShort = callback.stoppedShort(key, position, level) && manager.hasSpanned();
+        if (recorded.isEmpty() && !stoppedShort) {
+            return List.of();
+        }
+        var found = new ArrayList<ID>();
+        if (!recorded.isEmpty()) {
+            var hierarchy = callback.hasNodeHierarchy();
+            var reached = hierarchy ? reachedLevel(key, position, level) : level;
+            for (var box : recorded) {
+                if (hierarchy ? reached >= box.level() : key.equals(
+                callback.calculateSpatialIndex(position, box.level()))) {
+                    found.add(box.id());
                 }
             }
         }
+        if (stoppedShort) {
+            manager.forEachSpanned((entityId, spanned) -> {
+                var bounds = manager.getEntityBounds(entityId);
+                if (bounds != null && bounds.intersectsCube(position.x, position.y, position.z, 0) && key.equals(
+                callback.calculateSpatialIndex(position, spanned))) {
+                    found.add(entityId);
+                }
+            });
+        }
+        return found;
     }
 
-    private static boolean holds(EntityBounds box, Point3f point) {
-        return point.x >= box.getMinX() && point.x <= box.getMaxX() && point.y >= box.getMinY()
-        && point.y <= box.getMaxY() && point.z >= box.getMinZ() && point.z <= box.getMaxZ();
+    /**
+     * Have the box of the entity, filed at {@code level}, looked up by its bounds as well as in its cells: some part of
+     * it has no cell. For the index that files it.
+     */
+    public void markFoundByBounds(ID entityId, byte level) {
+        core.entityManager().markFoundByBounds(entityId, level);
+    }
+
+    /** The level of the node that {@link #lookupAt} ends at. */
+    private byte reachedLevel(Key key, Point3f position, byte level) {
+        var node = core.spatialIndex().get(key);
+        while (node != null && level < host.maxDepth() && (callback.hasChildren(key) || node.isEmpty())) {
+            key = callback.subdivisionChildOf(key, level, position);
+            level++;
+            node = core.spatialIndex().get(key);
+        }
+        return level;
     }
 
     // ===== Insertion =====
@@ -326,59 +381,75 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     public void insert(ID entityId, Point3f position, byte level, Content content, EntityBounds bounds) {
         core.lock().writeLock().lock();
         try {
-            // Validate spatial constraints
-            callback.validateSpatialConstraints(position);
+            try (var held = core.entityManager().holdListenerFailures()) {
+                // Whatever can refuse the input runs before anything is written
+                callback.validateEntityPosition(position);
+                var key = callback.calculateSpatialIndex(position, level);
 
-            // Create or update entity
-            core.entityManager().fileEntity(entityId, content, position, bounds);
-
-            // If spanning is enabled and entity has bounds, check for spanning
-            if (host.spanningPolicy().isSpanningEnabled() && bounds != null) {
-                // Use advanced spanning logic
-                if (shouldSpanEntity(bounds, level)) {
-                    insertWithAdvancedSpanning(entityId, bounds, level);
-                    recordIfAwayFromNodes(entityId, position);
-                } else {
-                    // Standard single-node insertion even with bounds
-                    insertAtPosition(entityId, position, level);
+                var before = core.entityManager().containsEntity(entityId) ? prior(entityId) : null;
+                var filed = false;
+                try {
+                    file(entityId, position, key, level, content, bounds);
+                    filed = true;
+                } finally {
+                    // Whatever threw, a box the index rejects or a listener the manager does not hold back, the index
+                    // is as it was: a new id is gone, and one it held is where it was, with its velocity history and
+                    // any deferred move. What a change listener throws is held until the entity is filed, and leaves
+                    // it filed
+                    if (!filed && core.entityManager().containsEntity(entityId)) {
+                        undoBatch(List.of(entityId), before == null ? Map.of() : Map.of(entityId, before));
+                    }
                 }
-            } else {
-                // Standard single-node insertion
-                insertAtPosition(entityId, position, level);
             }
-
-            core.spatialVersion().incrementAndGet();
         } finally {
             core.lock().writeLock().unlock();
         }
     }
 
+    /** The writes of an insert whose input has been accepted; {@code key} is that of {@code position} at {@code level}. */
+    private void file(ID entityId, Point3f position, Key key, byte level, Content content, EntityBounds bounds) {
+        // Create or update entity
+        core.entityManager().fileEntity(entityId, content, position, bounds);
+        // An insert forgets the level an entity under this ID was spanned at before; one that arrives spanned
+        // brings its own
+        var arrived = entityId.equals(arriving);
+        core.entityManager().setSpanLevel(entityId, arrived ? arrivingLevel : (byte) -1);
+        if (arrived) {
+            arriving = null;
+        }
+
+        place(entityId, key, position, bounds, level);
+
+        core.spatialVersion().incrementAndGet();
+    }
+
     /**
      * Bulk insert with full {@link EntityData} records (handles both bounded and unbounded). Routes through
      * single-insert for small batches; for batches at/above {@link com.hellblazer.luciferase.lucien.BulkOperationConfig#getBatchSize()}
-     * it flips bulk-loading on, drives the inserts, and flushes via {@code finalizeBulkLoading}.
+     * it flips bulk-loading on, drives the inserts, and flushes via {@code finalizeBulkLoading}. It does not roll back
+     * the list: on a throw the entries before the failing one stay stored and those after it are not tried. An entry the
+     * index refuses is not stored, or keeps what it was before; one at which a change listener throws is stored, since a
+     * listener does not stop a write. Inserting the same list again files the stored entries again, where they are, and
+     * fails at the same entry unless what refused it has changed; an entry that has moved in between would then be held
+     * at both positions (use {@code updateEntity} to move one). The ghost update of a large list, outside a caller's bulk
+     * load, follows the inserts, also those before a failing entry. When it fails, as when a rank does not answer within
+     * the ghost sync timeout, and no entry had failed, this throws with every entry stored, and inserting the same list
+     * again stores nothing new and runs the update again. When an entry had failed, the entry's failure is thrown, with
+     * the update's suppressed in it.
      */
     public void insertAll(List<EntityData<ID, Content>> entities) {
         if (entities == null || entities.isEmpty()) {
             return;
         }
 
-        // Use bulk mode if enough entities
-        if (entities.size() >= host.bulkConfig().getBatchSize()) {
+        // A large batch is one change to the tree for the ghost layer, and defers its splits when asked to
+        var large = entities.size() >= host.bulkConfig().getBatchSize() && !host.bulkLoadingMode();
+        var deferHere = large && host.bulkConfig().isDeferSubdivision();
+        if (deferHere) {
             host.enableBulkLoading();
-            try {
-                for (var data : entities) {
-                    if (data.bounds() != null) {
-                        insert(data.id(), data.position(), data.level(), data.content(), data.bounds());
-                    } else {
-                        insert(data.id(), data.position(), data.level(), data.content());
-                    }
-                }
-            } finally {
-                host.finalizeBulkLoading();
-            }
-        } else {
-            // Insert individually for small batches
+        }
+        Throwable entryFailure = null;
+        try {
             for (var data : entities) {
                 if (data.bounds() != null) {
                     insert(data.id(), data.position(), data.level(), data.content(), data.bounds());
@@ -386,82 +457,74 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                     insert(data.id(), data.position(), data.level(), data.content());
                 }
             }
+        } catch (Throwable thrown) {
+            entryFailure = thrown;
+            throw thrown;
+        } finally {
+            // What is done for the entries already stored must not take the place of what stopped the list
+            try {
+                if (deferHere) {
+                    host.finalizeBulkLoading();
+                } else if (large) {
+                    host.triggerGhostUpdateAfterAdaptation();
+                }
+            } catch (Throwable after) {
+                if (entryFailure == null) {
+                    throw after;
+                }
+                if (after != entryFailure) {
+                    entryFailure.addSuppressed(after);
+                }
+            }
         }
     }
 
     /**
-     * Bulk position+content batch insert. Uses the stack-based tree builder for sufficiently large batches,
-     * otherwise the bulk-processor's group/direct strategy. Triggers ghost updates on completion. A batch that throws,
-     * in the storing or in the ghost update after it, stores nothing: what it had stored is taken out again.
+     * Bulk position+content batch insert. Uses the stack-based tree builder for sufficiently large batches when one is
+     * configured, otherwise stores each entity at the key computed for it in preprocessing. With the default
+     * configuration (no pre-sorting, no deferred subdivision) the index built is the one that inserting the entities
+     * one by one in the order given would build. Triggers ghost updates on completion. A batch that throws, in the
+     * storing or in the ghost update after it, stores nothing: what it had stored is taken out again. The exception is a
+     * batch whose tree left its forest or was split between the two, which stands: see
+     * {@link com.hellblazer.luciferase.lucien.SpatialIndex#insertBatch}.
      */
     public List<ID> insertBatch(List<Point3f> positions, List<Content> contents, byte level) {
         validateBatchInputs(positions, contents);
         if (positions.isEmpty()) {
             return Collections.emptyList();
         }
+        positions.forEach(callback::validateEntityPosition); // a refused position stores nothing of the batch
 
         var effectiveLevel = determineBatchInsertionLevel(positions, level);
         var startTime = clock.nanoTime();
         var insertedIds = ObjectPools.<ID>borrowArrayList(positions.size()); // every id the batch may have stored
         try {
-
-            core.lock().writeLock().lock();
-            try {
-                var stored = false;
-                try {
-                    // Check if we should use stack-based builder for this bulk operation
-                    if (shouldUseStackBasedBuilder(positions.size())) {
-                        var ids = performStackBasedBulkInsert(positions, contents, effectiveLevel, insertedIds::add);
-                        stored = true;
-                        return ids;
+            var stackBuilt = new ArrayList<ID>();
+            var stack = new boolean[1];
+            storeAllOrNothing(() -> {
+                // Check if we should use stack-based builder for this bulk operation
+                if (shouldUseStackBasedBuilder(positions.size())) {
+                    stack[0] = true;
+                    try (var held = core.entityManager().holdListenerFailures()) {
+                        stackBuilt.addAll(performStackBasedBulkInsert(positions, contents, effectiveLevel,
+                                                                      insertedIds::add));
                     }
-
-                    // Enable bulk loading mode if configured
-                    var enabledHere = host.bulkConfig().isDeferSubdivision() && !host.bulkLoadingMode();
-                    if (enabledHere) {
-                        host.enableBulkLoading();
-                    }
-
-                    try {
-                        // Preprocess entities with spatial optimization
-                        var mortonEntities = preprocessBatchEntities(positions, contents, effectiveLevel);
-
-                        // Insert entities using appropriate strategy
-                        if (positions.size() > host.bulkConfig().getBatchSize()) {
-                            insertGroupedEntities(mortonEntities, effectiveLevel, insertedIds);
-                        } else {
-                            insertDirectEntities(mortonEntities, level, insertedIds);
-                        }
-                    } finally {
-                        // Restore bulk mode state, also when the batch fails
-                        if (enabledHere) {
-                            host.finalizeBulkLoading();
-                        }
-                    }
-                    stored = true;
-                } finally {
-                    // Under the same lock as the store, so no reader of the lock sees a part of a failed batch
-                    if (!stored) {
-                        removeFailedBatch(insertedIds);
-                    }
+                    return Ghosts.BULK;
                 }
+                var mode = inBulkMode(() -> {
+                    // A batch no larger than the configured batch size is stored at the level asked for, whatever
+                    // level dynamic selection names
+                    var storeLevel = positions.size() > host.bulkConfig().getBatchSize() ? effectiveLevel : level;
+                    insertPreprocessed(preprocessBatchEntities(positions, contents, storeLevel), storeLevel,
+                                       insertedIds);
+                });
+                return mode == BulkMode.NONE ? Ghosts.ADAPTATION_AND_BULK : Ghosts.BULK;
+            }, () -> removeFailedBatch(insertedIds), () -> standing(stack[0] ? stackBuilt : insertedIds, insertedIds));
 
-            } finally {
-                core.lock().writeLock().unlock();
+            if (stack[0]) {
+                return stackBuilt;
             }
-
             logBatchPerformance(positions.size(), startTime);
-
-            // Trigger ghost updates after successful bulk insertion
-            var updated = false;
-            try {
-                host.triggerGhostUpdateAfterBulkInsert();
-                updated = true;
-            } finally {
-                if (!updated) {
-                    removeFailedBatch(insertedIds);
-                }
-            }
 
             // Return a copy to avoid returning pooled object
             return new ArrayList<>(insertedIds);
@@ -470,12 +533,223 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         }
     }
 
+    /** The ghost updates a stored batch still has to make, outside the write lock. */
+    private enum Ghosts {
+        /** the tree changed, and the caller of a bulk insert has not been told */
+        ADAPTATION_AND_BULK,
+        /** the tree changed */
+        ADAPTATION,
+        /** the local boundary set is still to be rebuilt for the batch */
+        BULK,
+        /** finalizeBulkLoading told it, as part of the store */
+        TOLD
+    }
+
+    /**
+     * Run {@code store} under the write lock, then the ghost updates it answers with. When either throws, {@code undo}
+     * takes out what was stored: a throw from {@code store} under the same hold of the lock, so that no reader of the
+     * lock sees a part of the batch. A synchronization may have published the batch before it failed, so after either
+     * undo the distributed ghosts are published again, without it.
+     * <p>
+     * A batch that is a region of a parallel insert is kept only once its ghost updates are done, so that the caller of
+     * the insert can give it up while either waits for a lock that the caller holds.
+     * <p>
+     * The ghost updates {@code store} answers with run after this method lets the write lock go. A caller that holds the
+     * lock itself, as a region of a parallel insert does, keeps it through them. A batch that defers subdivision has
+     * synchronized in {@code finalizeBulkLoading}, under the lock, inside {@code store}; {@code insertBatch} then still
+     * rebuilds the local boundary set after the lock. Where an update runs without the lock, the tree of the index can
+     * leave its forest, or be split, in between. The index then takes no more writes, and what was stored
+     * cannot be taken back: the batch stands. When the update failed only because the index refused it, the failure is
+     * logged and the call returns. Any other failure is thrown, with the {@link StandingBatch} that {@code standing}
+     * gives suppressed in it.
+     */
+    private void storeAllOrNothing(Supplier<Ghosts> store, Runnable undo, Supplier<StandingBatch> standing) {
+        Runnable takeBack = () -> {
+            try {
+                undo.run();
+            } finally {
+                republishAfterUndo();
+            }
+        };
+        AtomicBoolean region = null;
+        var ghosts = Ghosts.TOLD;
+        core.lock().writeLock().lock();
+        try {
+            // Taken, so that a batch a change listener inserts from inside this one does not settle the region
+            region = host.takeRegion();
+            var done = false;
+            try {
+                ghosts = store.get();
+                done = true;
+            } finally {
+                if (!done) {
+                    takeBack.run();
+                }
+            }
+        } finally {
+            core.lock().writeLock().unlock();
+        }
+
+        try {
+            if (region != null && region.get()) {
+                throw givenUp();
+            }
+            if (ghosts == Ghosts.ADAPTATION_AND_BULK || ghosts == Ghosts.ADAPTATION) {
+                host.triggerGhostUpdateAfterAdaptation();
+            }
+            if (ghosts == Ghosts.ADAPTATION_AND_BULK || ghosts == Ghosts.BULK) {
+                host.triggerGhostUpdateAfterBulkInsert();
+            }
+            if (region != null && !region.compareAndSet(false, true)) {
+                throw givenUp();
+            }
+        } catch (Throwable thrown) {
+            if (!undoWhileWritable(takeBack)) {
+                if (thrown instanceof WriteRefusedException refused && refused.isFrom(core.lock())) {
+                    log.warn("The tree of this index left its forest or was split after a batch was stored in it, so the "
+                             + "batch stands, without its ghost update", thrown);
+                    return;
+                }
+                thrown.addSuppressed(standing.get());
+            }
+            throw thrown;
+        }
+    }
+
+    /** Its failure is logged, so that it does not take the place of what failed the batch. */
+    private void republishAfterUndo() {
+        try {
+            host.republishGhosts();
+        } catch (Throwable e) {
+            log.warn("The boundary could not be published again after a failed batch was taken out: other ranks see the "
+                     + "batch until the next publication", e);
+        }
+    }
+
+    /** Run {@code undo} under the write lock; false, having done nothing, when the index takes no more writes. */
+    private boolean undoWhileWritable(Runnable undo) {
+        var lock = core.lock();
+        if (lock instanceof GatedReadWriteLock gated) {
+            if (!gated.lockWriteUnlessRefused()) {
+                return false;
+            }
+        } else {
+            lock.writeLock().lock();
+        }
+        try {
+            undo.run();
+            return true;
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /** What stands of a batch: the ids its caller would have had, of the {@code stored} the index now holds. */
+    private StandingBatch standing(List<ID> returned, List<ID> stored) {
+        return new StandingBatch(returned, stored.size(), core.lock());
+    }
+
+    private static IllegalStateException givenUp() {
+        return new IllegalStateException("The parallel insert gave this region up");
+    }
+
+    /** How a batch was stored, as far as its ghost update goes. */
+    private enum BulkMode {
+        /** no bulk loading: the tree changed as the batch was stored */
+        NONE,
+        /** this batch turned bulk loading on, and its finalizeBulkLoading has run the ghost update, under the lock */
+        DEFERRED,
+        /** inside the caller's bulk loading */
+        CALLERS
+    }
+
+    /** Run {@code store} with bulk loading on, if subdivision is configured to be deferred, and restore the mode. */
+    private BulkMode inBulkMode(Runnable store) {
+        var callers = host.bulkLoadingMode();
+        var enabledHere = host.bulkConfig().isDeferSubdivision() && !callers;
+        if (enabledHere) {
+            host.enableBulkLoading();
+        }
+        try {
+            store.run();
+        } finally {
+            // Restore bulk mode state, also when the batch fails
+            if (enabledHere) {
+                host.finalizeBulkLoading();
+            }
+        }
+        return enabledHere ? BulkMode.DEFERRED : callers ? BulkMode.CALLERS : BulkMode.NONE;
+    }
+
+    /**
+     * Insert every entity under the id it gives, as {@link #insert(EntityID, Point3f, byte, Object, EntityBounds)} does,
+     * or none: when it throws, the ids the index did not hold are gone, and those it held have their position, bounds,
+     * nodes, velocity history and deferred move as before. The exception is a batch whose tree left its forest or was
+     * split before its ghost update, which stands: see
+     * {@link com.hellblazer.luciferase.lucien.SpatialIndex#insertBatch}.
+     */
+    public List<ID> insertAllOrNothing(List<EntityData<ID, Content>> batch) {
+        var ids = new ArrayList<ID>(batch.size());
+        var held = new HashMap<ID, Prior<Key>>();
+        storeAllOrNothing(() -> {
+            for (var data : batch) {
+                if (core.entityManager().containsEntity(data.id())) {
+                    held.computeIfAbsent(data.id(), this::prior);
+                }
+            }
+            // Each split is made as its entity arrives, so the tree is the one insert builds; the bulk insert's ghost
+            // update tells the ghost layer of it
+            for (var data : batch) {
+                ids.add(data.id());
+                insert(data.id(), data.position(), data.level(), data.content(), data.bounds());
+            }
+            return Ghosts.BULK;
+        }, () -> undoBatch(ids, held), () -> standing(ids, ids));
+        return ids;
+    }
+
+    /**
+     * What an entity the index holds is before a write of it: the manager's records, the nodes that hold it for its box
+     * ({@code spanning}) and those that were split already. {@code sample} puts its velocity history back and
+     * {@code deferral} what DSOC holds for it, its deferred move included.
+     */
+    private record Prior<K>(EntityManager.Records<K> records, Set<K> spanning, Set<K> split, Runnable sample,
+                            Runnable deferral) {
+    }
+
+    private Prior<Key> prior(ID entityId) {
+        var manager = core.entityManager();
+        var records = manager.recordsOf(entityId);
+        var spanning = new HashSet<Key>();
+        var split = new HashSet<Key>();
+        for (var key : records.locations()) {
+            var node = core.spatialIndex().get(key);
+            if (node != null && node.isSpanning(entityId)) {
+                spanning.add(key);
+            }
+            if (callback.hasChildren(key)) {
+                split.add(key);
+            }
+        }
+        var dynamics = manager.getDynamics(entityId);
+        var dsoc = host.dsocController();
+        Runnable nothing = () -> {
+        };
+        return new Prior<>(records, spanning, split, dynamics == null ? nothing : dynamics.snapshot(),
+                           dsoc == null ? nothing : dsoc.snapshot(entityId));
+    }
+
     /**
      * Takes out whatever a failed batch stored. The nodes are searched rather than the entities' locations, since the
-     * failure may have come between the two records of one of them; and a change listener that failed the batch may
-     * throw again here, which does not stop the removal.
+     * failure may have come between the two records of one of them; and a listener that failed the batch may throw
+     * again here, which does not stop the removal.
      */
     private void removeFailedBatch(List<ID> ids) {
+        undoBatch(ids, Map.of());
+    }
+
+    /** {@link #removeFailedBatch}, putting back the entities of {@code held}, which the index had before the batch. */
+    private void undoBatch(List<ID> ids, Map<ID, Prior<Key>> held) {
         if (ids.isEmpty()) {
             return;
         }
@@ -484,22 +758,62 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         try {
             for (var entry : core.spatialIndex().entrySet()) {
                 var node = entry.getValue();
-                var held = node.getEntityIds().stream().filter(batch::contains).toList();
-                if (!held.isEmpty()) {
-                    held.forEach(node::removeEntity);
+                var listed = node.getEntityIds().stream().filter(batch::contains).toList();
+                if (!listed.isEmpty()) {
+                    listed.forEach(node::removeEntity);
                     callback.cleanupEmptyNode(entry.getKey(), node);
                 }
             }
             for (var id : batch) {
                 core.entityCache().remove(id);
-                try {
-                    core.entityManager().removeEntity(id); // gone before the listeners are told
-                } catch (RuntimeException | Error e) {
-                    log.warn("A change listener failed while {} of a failed batch was removed: {}", id, e.toString());
+                var prior = held.get(id);
+                if (prior == null) {
+                    core.entityManager().discardEntity(id);
+                } else {
+                    relist(id, prior);
+                    prior.sample().run();
+                    prior.deferral().run(); // after the position is back
                 }
             }
+            core.spatialVersion().incrementAndGet();
         } finally {
             core.lock().writeLock().unlock();
+        }
+    }
+
+    /**
+     * List a held entity in the nodes it was in, and give the manager back its records of it. A node the failed write
+     * split, which keeps its split, passes the entity down as the split would have.
+     */
+    private void relist(ID entityId, Prior<Key> prior) {
+        var records = prior.records();
+        var locations = new HashSet<Key>();
+        for (var held : records.locations()) {
+            var key = held;
+            var level = held.getLevel();
+            var spanning = prior.spanning().contains(held);
+            while (!spanning && !prior.split().contains(held) && level < host.maxDepth() && callback.hasChildren(key)) {
+                key = callback.subdivisionChildOf(key, level, records.position());
+                level++;
+            }
+            var node = core.spatialIndex().computeIfAbsent(key, _ -> host.nodePool().acquire());
+            if (spanning) {
+                node.addSpanningEntity(entityId);
+            } else {
+                node.addEntity(entityId);
+            }
+            locations.add(key);
+        }
+        core.entityManager()
+            .restoreEntity(entityId, new EntityManager.Records<>(records.position(), records.bounds(), locations,
+                                                                 records.away(), records.spanLevel(),
+                                                                 records.boundsLevel()));
+        // and a spanned one goes on into the children of a node split meanwhile. A listener that throws here does not
+        // stop the rest of the undo
+        try (var held = core.entityManager().holdListenerFailures()) {
+            spanIntoSplitNodes(entityId);
+        } catch (RuntimeException | Error e) {
+            log.warn("A listener failed while {} of a failed batch was put back: {}", entityId, e.toString());
         }
     }
 
@@ -512,7 +826,9 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
     /**
      * Bulk insert with explicit bounds per entity — uses the spanning policy to decide single-node vs.
-     * spanning placement. Drives the bulk-loading mode flag via the host like {@link #insertBatch}.
+     * spanning placement. Drives the bulk-loading mode flag via the host like {@link #insertBatch}, and like it stores
+     * nothing when it throws: what it had stored is taken out again. So too the exception: a batch whose tree left its
+     * forest or was split before its ghost update stands, and a refused update is logged, not thrown.
      */
     public List<ID> insertBatchWithSpanning(List<EntityBounds> bounds, List<Content> contents, byte level) {
         if (bounds == null || contents == null) {
@@ -526,54 +842,47 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         }
 
         var startTime = clock.nanoTime();
-        List<ID> insertedIds = new ArrayList<>(bounds.size());
+        List<ID> insertedIds = new ArrayList<>(bounds.size()); // every id the batch may have stored
 
-        core.lock().writeLock().lock();
-        try {
-            // Enable bulk loading mode if configured
-            var enabledHere = host.bulkConfig().isDeferSubdivision() && !host.bulkLoadingMode();
-            if (enabledHere) {
-                host.enableBulkLoading();
-            }
-
-            try {
+        storeAllOrNothing(() -> {
+            var mode = inBulkMode(() -> {
                 // Process each entity with bounds
                 for (int i = 0; i < bounds.size(); i++) {
                     var entityBounds = bounds.get(i);
                     var content = contents.get(i);
 
-                    // Calculate center position
-                    var center = new Point3f((entityBounds.getMinX() + entityBounds.getMaxX()) / 2,
-                                             (entityBounds.getMinY() + entityBounds.getMaxY()) / 2,
-                                             (entityBounds.getMinZ() + entityBounds.getMaxZ()) / 2);
+                    // The entity's position is the centre of its box, or where that has no cell the nearest point that has
+                    // one
+                    var center = callback.nearestPositionWithCell(entityBounds.getCenter());
 
-                    // Generate ID and store entity
-                    var entityId = core.entityManager().generateEntityId();
-                    insertedIds.add(entityId);
-                    core.entityManager().fileEntity(entityId, content, center, entityBounds);
+                    try (var held = core.entityManager().holdListenerFailures()) {
+                        // Generate ID and store entity
+                        var entityId = core.entityManager().generateEntityId();
+                        insertedIds.add(entityId);
+                        core.entityManager().fileEntity(entityId, content, center, entityBounds);
 
-                    // Handle spanning if configured
-                    var entitySize = Math.max(entityBounds.getMaxX() - entityBounds.getMinX(),
-                                              Math.max(entityBounds.getMaxY() - entityBounds.getMinY(),
-                                                       entityBounds.getMaxZ() - entityBounds.getMinZ()));
-                    var nodeSize = callback.getCellSizeAtLevel(level);
-                    if (host.spanningPolicy().shouldSpan(entitySize, nodeSize)) {
-                        callback.insertWithSpanning(entityId, entityBounds, level);
-                        recordIfAwayFromNodes(entityId, center);
-                    } else {
-                        insertAtPosition(entityId, center, level);
+                        // Handle spanning if configured
+                        var entitySize = Math.max(entityBounds.getMaxX() - entityBounds.getMinX(),
+                                                  Math.max(entityBounds.getMaxY() - entityBounds.getMinY(),
+                                                           entityBounds.getMaxZ() - entityBounds.getMinZ()));
+                        var nodeSize = callback.getCellSizeAtLevel(level);
+                        if (host.spanningPolicy().shouldSpan(entitySize, nodeSize)) {
+                            callback.insertWithSpanning(entityId, entityBounds, level);
+                            core.entityManager().setSpanLevel(entityId, level);
+                            holdAtPosition(entityId, callback.calculateSpatialIndex(center, level), center);
+                        } else {
+                            insertAtPosition(entityId, center, level);
+                        }
                     }
                 }
-            } finally {
-                // Restore bulk mode state, also when the batch fails
-                if (enabledHere) {
-                    host.finalizeBulkLoading();
-                }
-            }
-
-        } finally {
-            core.lock().writeLock().unlock();
-        }
+            });
+            // One update for the batch, whichever way it was stored: a tree that changed is told as an adaptation
+            return switch (mode) {
+                case NONE -> Ghosts.ADAPTATION;
+                case DEFERRED -> Ghosts.TOLD;
+                case CALLERS -> Ghosts.BULK;
+            };
+        }, () -> removeFailedBatch(insertedIds), () -> standing(insertedIds, insertedIds));
 
         var elapsedTime = clock.nanoTime() - startTime;
 
@@ -596,40 +905,37 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     public boolean removeEntity(ID entityId) {
         core.lock().writeLock().lock();
         try {
-            // Get all locations where this entity appears
-            var locations = core.entityManager().getEntityLocations(entityId);
-
-            // Remove from entity storage
-            var removed = core.entityManager().removeEntity(entityId);
-            if (removed == null) {
-                return false;
-            }
-
-            // Invalidate cache
-            core.entityCache().remove(entityId);
-
-            if (!locations.isEmpty()) {
-                // Remove from each node
-                for (var spatialIndex : locations) {
-                    var node = core.spatialIndex().get(spatialIndex);
-                    if (node != null) {
-                        node.removeEntity(entityId);
-
-                        // Remove empty nodes
-                        callback.cleanupEmptyNode(spatialIndex, node);
-                    }
+            try (var held = core.entityManager().holdListenerFailures()) {
+                if (!unfile(entityId)) {
+                    return false;
                 }
+
+                // Check for auto-balancing after removal
+                host.checkAutoBalance();
+
+                return true;
             }
-
-            // Check for auto-balancing after removal
-            host.checkAutoBalance();
-
-            core.spatialVersion().incrementAndGet();
-
-            return true;
         } finally {
             core.lock().writeLock().unlock();
         }
+    }
+
+    private boolean unfile(ID entityId) {
+        // Out of its nodes first, so that whatever a listener throws, no node lists an entity that is gone
+        for (var spatialIndex : core.entityManager().getEntityLocations(entityId)) {
+            var node = core.spatialIndex().get(spatialIndex);
+            if (node != null) {
+                node.removeEntity(entityId);
+
+                // Remove empty nodes
+                callback.cleanupEmptyNode(spatialIndex, node);
+            }
+        }
+        core.entityCache().remove(entityId);
+        if (core.entityManager().containsEntity(entityId)) {
+            core.spatialVersion().incrementAndGet();
+        }
+        return core.entityManager().removeEntity(entityId) != null;
     }
 
     /** Parallel batch removal via the {@link ParallelBulkOperations} executor. */
@@ -656,7 +962,12 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * Increments {@link SpatialIndexCore#spatialVersion()} under the write lock.
      */
     public void updateEntity(ID entityId, Point3f newPosition, byte level) {
-        updateEntity(entityId, newPosition, level, true);
+        updateEntity(entityId, newPosition, level, true, false);
+    }
+
+    /** Update, filing the entity in the cell the walk from the root leads to at its new position. */
+    public void updateEntityFromRoot(ID entityId, Point3f newPosition, byte deepest) {
+        updateEntity(entityId, newPosition, deepest, true, true);
     }
 
     /**
@@ -666,78 +977,95 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * deferral. Not deferrable again.
      */
     public void applyDeferredUpdate(ID entityId, Point3f newPosition, byte level) {
-        updateEntity(entityId, newPosition, level, false);
+        updateEntity(entityId, newPosition, level, false, false);
     }
 
-    private void updateEntity(ID entityId, Point3f newPosition, byte level, boolean fresh) {
+    private void updateEntity(ID entityId, Point3f newPosition, byte level, boolean fresh, boolean fromRoot) {
         core.lock().writeLock().lock();
         try {
-            callback.validateSpatialConstraints(newPosition);
+            try (var held = core.entityManager().holdListenerFailures()) {
+                callback.validateEntityPosition(newPosition);
 
-            // RDR-008 P1: DSOC may defer this move behind a still-valid temporal bounding volume. Read the
-            // controller via the host at each call so a concurrent enableDSOC publication is observed.
-            var dsoc = host.dsocController();
-            if (fresh && dsoc != null && dsoc.tryDeferUpdate(entityId, newPosition, level)) {
-                return; // Skip normal update
-            }
-
-            // Get the old position to calculate movement delta
-            var oldPosition = core.entityManager().getEntityPosition(entityId);
-            if (oldPosition == null) {
-                throw new IllegalArgumentException("Entity not found: " + entityId);
-            }
-
-            // Calculate movement delta
-            var delta = new Vector3f();
-            delta.sub(newPosition, oldPosition);
-
-            // Update entity position
-            core.entityManager().moveWithNodes(entityId, newPosition, fresh);
-
-            // Invalidate cache
-            core.entityCache().remove(entityId);
-
-            // Update collision shape position if present
-            var shape = core.entityManager().getEntityCollisionShape(entityId);
-            if (shape != null) {
-                shape.translate(delta);
-                // Update bounds from the translated collision shape
-                core.entityManager().setEntityCollisionShape(entityId, shape);
-            } else {
-                // Update entity bounds if no collision shape
-                var oldBounds = core.entityManager().getEntityBounds(entityId);
-                if (oldBounds != null) {
-                    // Translate the bounds
-                    var newMin = new Point3f(oldBounds.getMinX() + delta.x, oldBounds.getMinY() + delta.y,
-                                             oldBounds.getMinZ() + delta.z);
-                    var newMax = new Point3f(oldBounds.getMaxX() + delta.x, oldBounds.getMaxY() + delta.y,
-                                             oldBounds.getMaxZ() + delta.z);
-                    var newBounds = new EntityBounds(newMin, newMax);
-                    core.entityManager().setEntityBounds(entityId, newBounds);
+                // RDR-008 P1: DSOC may defer this move behind a still-valid temporal bounding volume. Read the
+                // controller via the host at each call so a concurrent enableDSOC publication is observed.
+                var dsoc = host.dsocController();
+                if (fresh && dsoc != null && dsoc.tryDeferUpdate(entityId, newPosition, fromRoot ? (byte) 0 : level)) {
+                    return; // Skip normal update
                 }
-            }
 
-            // Remove from all current locations
-            var oldLocations = core.entityManager().getEntityLocations(entityId);
-            for (var spatialIndex : oldLocations) {
-                var node = core.spatialIndex().get(spatialIndex);
-                if (node != null) {
-                    node.removeEntity(entityId);
-
-                    // Remove empty nodes
-                    callback.cleanupEmptyNode(spatialIndex, node);
+                // Get the old position to calculate movement delta
+                var oldPosition = core.entityManager().getEntityPosition(entityId);
+                if (oldPosition == null) {
+                    throw new IllegalArgumentException("Entity not found: " + entityId);
                 }
-            }
-            core.entityManager().clearEntityLocations(entityId);
 
-            // Re-insert at new position
-            insertAtPosition(entityId, newPosition, level);
+                // Before anything is written, so that a refused update leaves the entity where it was
+                var key = callback.calculateSpatialIndex(newPosition, level);
 
-            core.spatialVersion().incrementAndGet();
+                // Calculate movement delta
+                var delta = new Vector3f();
+                delta.sub(newPosition, oldPosition);
 
-            // Update visibility state if DSOC is enabled (RDR-008 P1).
-            if (dsoc != null) {
-                dsoc.markVisibleOnUpdate(entityId);
+                // Update entity position
+                core.entityManager().moveWithNodes(entityId, newPosition, fresh);
+
+                // Invalidate cache
+                core.entityCache().remove(entityId);
+
+                // Update collision shape position if present
+                var shape = core.entityManager().getEntityCollisionShape(entityId);
+                if (shape != null) {
+                    shape.translate(delta);
+                    // Update bounds from the translated collision shape
+                    core.entityManager().setEntityCollisionShape(entityId, shape);
+                } else {
+                    // Update entity bounds if no collision shape
+                    var oldBounds = core.entityManager().getEntityBounds(entityId);
+                    if (oldBounds != null) {
+                        // Translate the bounds
+                        var newMin = new Point3f(oldBounds.getMinX() + delta.x, oldBounds.getMinY() + delta.y,
+                                                 oldBounds.getMinZ() + delta.z);
+                        var newMax = new Point3f(oldBounds.getMaxX() + delta.x, oldBounds.getMaxY() + delta.y,
+                                                 oldBounds.getMaxZ() + delta.z);
+                        var newBounds = new EntityBounds(newMin, newMax);
+                        core.entityManager().setEntityBounds(entityId, newBounds);
+                    }
+                }
+
+                // A move to a level the caller chose spans at that level or not at all: the level spanned at before
+                // is kept only by a move that files from the root, and by a deferred move now applied
+                if (fresh && !fromRoot) {
+                    core.entityManager().setSpanLevel(entityId, (byte) -1);
+                }
+
+                // Remove from all current locations
+                var oldLocations = core.entityManager().getEntityLocations(entityId);
+                for (var spatialIndex : oldLocations) {
+                    var node = core.spatialIndex().get(spatialIndex);
+                    if (node != null) {
+                        node.removeEntity(entityId);
+
+                        // Remove empty nodes
+                        callback.cleanupEmptyNode(spatialIndex, node);
+                    }
+                }
+                core.entityManager().clearEntityLocations(entityId);
+
+                // Re-insert at the new position, spanning as an insert does. The way from the root is read here, with
+                // the entity out of the tree: taking it out may have removed the split nodes above it
+                if (fromRoot) {
+                    key = callback.keyFromRoot(newPosition, level);
+                }
+                // At the level asked for: a PyramidIndex key for it can be a tet of a shallower level
+                place(entityId, key, newPosition, core.entityManager().getEntityBounds(entityId),
+                      fromRoot ? key.getLevel() : level);
+
+                core.spatialVersion().incrementAndGet();
+
+                // Update visibility state if DSOC is enabled (RDR-008 P1).
+                if (dsoc != null) {
+                    dsoc.markVisibleOnUpdate(entityId);
+                }
             }
         } finally {
             core.lock().writeLock().unlock();
@@ -755,16 +1083,18 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     public void clear() {
         core.lock().writeLock().lock();
         try {
-            var dsoc = host.dsocController();
-            if (dsoc != null) {
-                dsoc.forgetAllDeferred();
-            }
-            core.spatialIndex().clear();
-            core.entityManager().clear();
-            core.entityCache().clear();
-            var subdivisionManager = host.subdivisionManager();
-            if (subdivisionManager != null) {
-                subdivisionManager.clear();
+            try (var held = core.entityManager().holdListenerFailures()) {
+                var dsoc = host.dsocController();
+                if (dsoc != null) {
+                    dsoc.forgetAllDeferred();
+                }
+                core.spatialIndex().clear();
+                core.entityManager().clear();
+                core.entityCache().clear();
+                var subdivisionManager = host.subdivisionManager();
+                if (subdivisionManager != null) {
+                    subdivisionManager.clear();
+                }
             }
         } finally {
             core.lock().writeLock().unlock();
@@ -773,14 +1103,78 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
     // ===== Internal helpers (verbatim port from the pre-extraction facade) =====
 
-    /** After a spanning insert: record an entity whose position is in none of the cells it was stored in. */
-    private void recordIfAwayFromNodes(ID entityId, Point3f position) {
-        for (var key : core.entityManager().getEntityLocations(entityId)) {
-            if (key.equals(callback.calculateSpatialIndex(position, key.getLevel()))) {
-                return;
+    /**
+     * File a recorded entity: in the cells of its bounds when the spanning policy says so or it was spanned before,
+     * else at {@code key}, the key of its position.
+     */
+    private void place(ID entityId, Key key, Point3f position, EntityBounds bounds, byte level) {
+        var spanned = bounds == null ? -1 : core.entityManager().getSpanLevel(entityId);
+        var spans = shouldSpanEntity(bounds, level);
+        if (spanned > level || (spanned == level && !spans)) {
+            // Filed coarser than it was spanned, or spanned under another policy: every cell of this level the box
+            // meets holds it as a spanning entity, so that no split passes it down by its position
+            callback.insertWithSpanning(entityId, bounds, level);
+        } else if (spans) {
+            insertWithAdvancedSpanning(entityId, bounds, level);
+            core.entityManager().setSpanLevel(entityId, level);
+        } else {
+            insertAtKey(entityId, key, position, level);
+            return;
+        }
+        holdAtPosition(entityId, key, position);
+        spanIntoSplitNodes(entityId);
+    }
+
+    /**
+     * After a spanning insert: an entity is always found at its position. {@code key} is the cell that locating the
+     * position names; on a face two cells share, the way from the root can lead to another, and it is held there as
+     * well.
+     */
+    private void holdAtPosition(ID entityId, Key key, Point3f position) {
+        var walked = callback.keyFromRoot(position, key.getLevel());
+        hold(entityId, key);
+        if (walked.getLevel() == key.getLevel() && !walked.equals(key)) {
+            hold(entityId, walked);
+        }
+    }
+
+    /**
+     * Store the entity in the node at {@code key} too, unless its box already put it there. Its box need not hold the
+     * position, the memory-efficient strategy files at the box's centre, and a box over the cap is in one node: the
+     * cells that hold such an entity may not be all its box covers, so the queries that go by boxes look at it directly.
+     */
+    private void hold(ID entityId, Key key) {
+        var node = core.spatialIndex().computeIfAbsent(key, k -> host.nodePool().acquire());
+        if (core.entityManager().getEntityLocations(entityId).contains(key)) {
+            return;
+        }
+        node.addSpanningEntity(entityId);
+        core.entityManager().addEntityLocation(entityId, key);
+        core.entityManager().markAwayFromNodes(entityId);
+    }
+
+    /** A node on the way that is already split, and no deeper than the entity was spanned at, passes it on. */
+    private void spanIntoSplitNodes(ID entityId) {
+        var spanned = core.entityManager().getSpanLevel(entityId);
+        for (var location : core.entityManager().getEntityLocations(entityId)) {
+            if (location.getLevel() < spanned && callback.hasChildren(location)) {
+                callback.spanIntoChildren(location);
             }
         }
-        core.entityManager().markAwayFromNodes(entityId);
+    }
+
+    /**
+     * The next insert of {@code entityId} is of an entity spanned at {@code level} elsewhere. To be called under the
+     * write lock, and cleared by {@link #clearArrivingSpan} before it is released.
+     */
+    public void arrivingSpan(ID entityId, byte level) {
+        arriving = entityId;
+        arrivingLevel = level;
+    }
+
+    /** See {@link #arrivingSpan}. */
+    public void clearArrivingSpan() {
+        arriving = null;
     }
 
     /**
@@ -811,15 +1205,16 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * subdivided; under bulk-loading mode the subdivision is deferred to {@code finalizeBulkLoading}. Runs the
      * auto-balance check after insertion.
      *
-     * <p>Package-public on purpose: the facade's default {@code insertWithSpanning} fallback (the body for the
-     * case where a subclass does not override spanning) needs to delegate here. The five concrete spatial
-     * indices (Octree/Tetree/Prism/PyramidIndex/SFCArrayIndex) all override {@code insertWithSpanning} so the fallback is
-     * dead-code under normal use; the call remains so a future subclass that omits the override behaves like the
-     * pre-extraction facade.
+     * <p>Public so that the facade's default {@code insertWithSpanning}, for an index that does not override it, can
+     * come here. Octree, SFCArrayIndex, Tetree and PyramidIndex override it; Prism does not span, so a prism files an
+     * entity with a box at its position, by way of that default.
      */
     public void insertAtPosition(ID entityId, Point3f position, byte level) {
-        var spatialIndex = callback.calculateSpatialIndex(position, level);
+        insertAtKey(entityId, callback.calculateSpatialIndex(position, level), position, level);
+    }
 
+    /** {@link #insertAtPosition} for a caller that already holds the key of {@code position} at {@code level}. */
+    public void insertAtKey(ID entityId, Key spatialIndex, Point3f position, byte level) {
         // Get or create node directly - no need for ancestor nodes in SFC-based implementation. Verbatim
         // port of the pre-extraction insertAtPosition: go through nodePool.acquire() so pool-warmed nodes are
         // reused (SpatialNodePoolIntegrationTest pins this). The pool's factory in turn calls the facade's
@@ -829,13 +1224,11 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             return host.nodePool().acquire();
         });
 
-        // A subdivided node sends the entity to the appropriate child, whether or not it has entities of its own
-        if (callback.hasChildren(spatialIndex)) {
-            var childLevel = (byte) (level + 1);
-            if (childLevel <= host.maxDepth()) {
-                insertAtPosition(entityId, position, childLevel);
-                return;
-            }
+        // A split node passes the entity down, to the child its subdivision would have moved it to
+        if (callback.hasChildren(spatialIndex) && level < host.maxDepth()) {
+            insertAtKey(entityId, callback.subdivisionChildOf(spatialIndex, level, position), position,
+                        (byte) (level + 1));
+            return;
         }
 
         // Add entity to node
@@ -845,13 +1238,17 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         core.entityManager().addEntityLocation(entityId, spatialIndex);
 
         // Handle subdivision if needed
-        if (shouldSplit && level < host.maxDepth() && !callback.hasChildren(spatialIndex)) {
+        if (shouldSplit && node.getEntityCount() > host.splitThreshold(level) && level < host.maxDepth()
+        && !callback.hasChildren(spatialIndex)) {
             if (host.bulkLoadingMode()) {
                 // Defer subdivision during bulk loading
                 host.deferSubdivision(spatialIndex, node, node.getEntityCount(), level);
             } else {
-                // Immediate subdivision, unless a split already declined here makes another try pointless for now
-                trySplit(spatialIndex, level, node, position);
+                // Immediate subdivision, unless a split already declined here makes another try pointless for now. What a
+                // change listener throws is thrown once the split is made, so no entity is left in two nodes of it
+                try (var held = core.entityManager().holdListenerFailures()) {
+                    trySplit(spatialIndex, level, node, position);
+                }
             }
         }
 
@@ -947,6 +1344,11 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     void insertWithMemoryEfficientSpanning(ID entityId, EntityBounds bounds, byte level, int maxSpanNodes) {
         // Use conservative spanning to minimize memory usage
         var center = bounds.getCenter();
+        if (callback.nearestPositionWithCell(center) != center) {
+            // The centre has no cell: file the cells of the box that exist, as the other strategies do
+            callback.insertWithSpanning(entityId, bounds, level);
+            return;
+        }
 
         // Start with center node
         insertAtPosition(entityId, center, level);
@@ -995,30 +1397,16 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         return shouldUseMortonSort;
     }
 
-    private void insertDirectEntities(List<BulkOperationProcessor.SfcEntity<Key, Content>> mortonEntities, byte level,
-                                      List<ID> insertedIds) {
+    private void insertPreprocessed(List<BulkOperationProcessor.SfcEntity<Key, Content>> entities, byte level,
+                                    List<ID> insertedIds) {
         // Ids follow the order of the input, whatever order the entities are stored in
-        var ids = core.entityManager().generateEntityIds(mortonEntities.size());
+        var ids = core.entityManager().generateEntityIds(entities.size());
         insertedIds.addAll(ids);
-        for (var entity : mortonEntities) {
-            var entityId = ids.get(entity.originalIndex);
-            core.entityManager().fileEntity(entityId, entity.content, entity.position, null);
-            insertAtPosition(entityId, entity.position, level);
-        }
-    }
-
-    private void insertGroupedEntities(List<BulkOperationProcessor.SfcEntity<Key, Content>> mortonEntities, byte level,
-                                       List<ID> insertedIds) {
-        var grouped = host.bulkProcessor().groupByNode(mortonEntities, level);
-
-        // Ids follow the order of the input, whatever order the entities are stored in
-        var ids = core.entityManager().generateEntityIds(mortonEntities.size());
-        insertedIds.addAll(ids);
-        for (var entry : grouped.getGroups().entrySet()) {
-            for (var entity : entry.getValue()) {
+        for (var entity : entities) {
+            try (var held = core.entityManager().holdListenerFailures()) {
                 var entityId = ids.get(entity.originalIndex);
                 core.entityManager().fileEntity(entityId, entity.content, entity.position, null);
-                insertAtPosition(entityId, entity.position, level);
+                insertAtKey(entityId, entity.sfcIndex, entity.position, level);
             }
         }
     }

@@ -34,7 +34,9 @@ Constructors: `EntityManager(EntityIDGenerator<ID>)` and `EntityManager(EntityID
 | `EntityBounds getEntityBounds(ID)` / `setEntityBounds(ID, EntityBounds)` | bounds |
 | `CollisionShape getEntityCollisionShape(ID)` / `setEntityCollisionShape(ID, CollisionShape)` | collision shape |
 | `int getEntitySpanCount(ID)` | nodes the entity occupies |
-| `void updateEntityPosition(ID, Point3f)` | move the entity record |
+| `byte getSpanLevel(ID)` | level at which the spanning policy took up the box (also for a box over the cap, held in one node), -1 when it did not |
+| `byte getFilingLevel(ID)` | level a move files the entity at: the spanned level, else the coarsest it is held at |
+| `void updateEntityPosition(ID, Point3f)` | move the entity record; refuses a position its index cannot hold |
 | `Entity<Key, Content> removeEntity(ID)` | remove and return the record |
 | `List<ID> findEntitiesInRegion(float minX, float maxX, float minY, float maxY, float minZ, float maxZ)` | IDs in a box |
 | `int getEntityCount()`, `boolean isEmpty()` | counts |
@@ -49,6 +51,11 @@ Constructors: `EntityManager(EntityIDGenerator<ID>)` and `EntityManager(EntityID
   `getDynamics()`.
 - Predicates: `hasBounds()`, `hasCollisionShape()`, `hasLocations()`.
 - Mutators: `setPosition`, `setBounds`, `setCollisionShape`, `setDynamics`, `addLocation`, `removeLocation`, `clearLocations`.
+
+`setPosition` writes the entity record and no more. For an entity an `EntityManager` holds, the manager records it as
+away from its nodes (`entitiesAwayFromNodes`) and tells its change listeners. The cell queries `lookup`, `enclosing`
+and `bounding` read the nodes, so they see it where it was until the index moves it (`updateEntity` on the index, or an
+insert under its id). An entity that a caller put into its own storage map is neither recorded nor told of.
 
 ## EntityBounds
 
@@ -122,11 +129,13 @@ Forest<MortonKey, LongEntityID, GameObject> forest = new Forest<>();
 ForestEntityManager<MortonKey, LongEntityID, GameObject> forestEntities =
     new ForestEntityManager<>(forest, new SequentialLongIDGenerator());
 forestEntities.setAssignmentStrategy(strategy);   // a TreeAssignmentStrategy
-List<LongEntityID> ids = forestEntities.insertBatch(positions, contents, (byte) 10);
+String treeId = forestEntities.insert(entityId, content, position, bounds);   // bounds may be null
+forestEntities.updatePosition(entityId, newPosition);
+forestEntities.remove(entityId);
 ```
 
 Constructors: `ForestEntityManager(Forest, EntityIDGenerator)` and `ForestEntityManager(Forest, EntityIDGenerator,
-TreeAssignmentStrategy)`. Its batch methods are `insertBatch`, `insertBatchParallel` and `insertBatchWithSpanning`. The
+TreeAssignmentStrategy)`. `ForestEntityManager` has no batch methods; `insert` takes one entity. The
 `TreeAssignmentStrategy` interface (in `forest`) chooses the tree for an entity on insert and for a migration.
 
 ## Batch loading

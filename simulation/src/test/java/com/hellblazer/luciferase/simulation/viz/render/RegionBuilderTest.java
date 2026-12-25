@@ -662,36 +662,32 @@ class RegionBuilderTest {
         }
     }
 
+    /**
+     * The only worker is held in a build, so close() gives up waiting and shuts the pool down hard: the running build
+     * is interrupted and the one still queued is failed. Takes the 5 s that close() waits.
+     */
     @Test
     void testClose_failsPendingBuilds() throws Exception {
         var smallBuilder = new RegionBuilder(1, 100, 10, 64);
+        var started = new CountDownLatch(1);
+        smallBuilder.afterClaimHook = () -> {
+            started.countDown();
+            try {
+                new CountDownLatch(1).await();   // until close() interrupts the worker
+            } catch (InterruptedException e) {
+                throw new IllegalStateException("interrupted by close", e);
+            }
+        };
+        var running = smallBuilder.build(request(1, true, 1));
+        assertTrue(started.await(60, TimeUnit.SECONDS), "the worker takes the first build");
+        var pending = smallBuilder.build(request(2, true, 2));
 
-        var positions = List.of(new Point3f(0.5f, 0.5f, 0.5f));
-        var bounds = new RegionBounds(0, 0, 0, 1, 1, 1);
-
-        // Submit build
-        var request = new RegionBuilder.BuildRequest(
-                new RegionId(999L, 0),
-                positions,
-                bounds,
-                0,
-                false,
-                RegionBuilder.BuildType.ESVO,
-                System.currentTimeMillis()
-        );
-
-        var future = smallBuilder.build(request);
-
-        // Close immediately
         smallBuilder.close();
 
-        // Future may complete or fail depending on timing
-        // Just verify close doesn't hang
-        try {
-            future.get(1, java.util.concurrent.TimeUnit.SECONDS);
-        } catch (Exception e) {
-            // Expected - build may fail or timeout
-        }
+        assertTrue(pending.isCompletedExceptionally(), "close() fails the build still queued");
+        var failure = assertThrows(ExecutionException.class, () -> pending.get(60, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalStateException.class, failure.getCause());
+        assertThrows(ExecutionException.class, () -> running.get(60, TimeUnit.SECONDS), "the held build fails too");
     }
 
     // ===== Thread Pool Validation Tests =====

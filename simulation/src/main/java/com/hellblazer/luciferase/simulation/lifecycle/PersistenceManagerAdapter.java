@@ -31,6 +31,10 @@ import java.util.Objects;
  * {@link PersistenceManager#startSchedulers()} — the batch-flush scheduler is no longer started in the
  * {@link PersistenceManager} constructor, so it cannot run before recovery completes. (RDR-019 removed
  * the periodic checkpoint scheduler entirely — gate O1.)
+ * <p>
+ * The state {@code recover()} returns is dropped here: a restarted node does nothing with an open departure, and a
+ * bubble that holds one may be migrated again (see {@code BubbleMigrator.isInDoubt} for why that is safe, and for the
+ * case in which a restart reads entities as departed that did not leave).
  *
  * @author hal.hildebrand
  */
@@ -44,12 +48,11 @@ public class PersistenceManagerAdapter extends AbstractLifecycleAdapter {
     /**
      * Clean-shutdown gate (Luciferase-n6jrh.2). When set (by the 4-arg
      * {@code NodeBootstrap.assemble} to {@code migrator::isTerminated}), {@link #doStop()} only
-     * performs the checkpoint-and-truncate {@code closeClean()} when the gate holds — i.e. the
+     * performs {@code closeClean()}, which compacts the log, when the gate holds — i.e. the
      * migration executor has fully terminated and no in-flight migration can ever write to the
      * WAL again. If the gate fails (the coordinator's per-component stop budget expired before
-     * the migrator finished draining, or a forced interrupt left a half-bracket), the WAL is
-     * closed crash-safe instead, RETAINING it: recovery then reconstructs MIGRATING_OUT from
-     * the retained ENTITY_DEPARTURE rather than truncation silently erasing it. Null (3-arg
+     * the migrator finished draining), the WAL is closed crash-safe instead, RETAINING all of
+     * it: nothing is compacted or deleted while a migration may still be writing to it. Null (3-arg
      * assemble / standalone) means no migrator exists and clean shutdown is unconditional.
      */
     private volatile java.util.function.BooleanSupplier cleanShutdownGate;
@@ -105,19 +108,18 @@ public class PersistenceManagerAdapter extends AbstractLifecycleAdapter {
 
     @Override
     protected void doStop() throws Exception {
-        // RDR-017 P3 (gate O1): a lifecycle stop is a CLEAN shutdown — checkpoint + truncate the WAL
-        // (compaction) so the next start recovers nothing. The crash path (abort in doStart) calls
-        // close() directly, retaining the WAL for recovery.
+        // RDR-017 P3 (gate O1): a lifecycle stop is a CLEAN shutdown — checkpoint, then compact the WAL to
+        // the departures that no commit or abort closed; with none it is truncated and the next start
+        // recovers nothing. The crash path (abort in doStart) calls close() directly, retaining the WAL.
         // Luciferase-n6jrh.2: clean shutdown additionally requires the migration executor to have
-        // fully terminated — otherwise an in-flight migration's ENTITY_DEPARTURE half-bracket
-        // would be truncated away (silent entity loss) or a late commit would hit a closed WAL.
+        // fully terminated — otherwise a late commit or abort would hit a closed WAL.
         // When the gate fails, degrade to the crash-safe close, retaining the WAL for recovery.
         var gate = cleanShutdownGate;
         if (gate == null || gate.getAsBoolean()) {
             persistenceManager.closeClean();
         } else {
             log.warn("Clean-shutdown gate failed (migrator not fully drained) — closing WAL "
-                     + "crash-safe and retaining it for recovery instead of truncating");
+                     + "crash-safe and retaining it for recovery instead of compacting it");
             persistenceManager.close();
         }
     }

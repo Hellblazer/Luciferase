@@ -17,7 +17,6 @@
 package com.hellblazer.luciferase.portal.mesh.spatial;
 
 import com.hellblazer.luciferase.lucien.tetree.Tet;
-import com.hellblazer.luciferase.portal.mesh.explorer.RequiresJavaFX;
 import javafx.scene.Group;
 import javafx.scene.shape.MeshView;
 import javafx.scene.transform.Transform;
@@ -31,7 +30,6 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
-@RequiresJavaFX
 public class ScaledCellViewsTest {
     
     private ScaledCellViews scaledCellViews;

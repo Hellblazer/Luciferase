@@ -65,6 +65,9 @@ public class GhostLayer<Key extends SpatialKey<Key>, ID extends EntityID, Conten
     
     // Thread safety
     private final ReadWriteLock lock;
+
+    // The ghosts installed by replaceRankGhosts, by identity, which clearAllButReplaced keeps; guarded by the write lock
+    private final Set<GhostElement<Key, ID, Content>> replaced = Collections.newSetFromMap(new IdentityHashMap<>());
     
     /**
      * Creates a new ghost layer.
@@ -160,14 +163,15 @@ public class GhostLayer<Key extends SpatialKey<Key>, ID extends EntityID, Conten
             if (list == null) {
                 return false;
             }
-            boolean removed = list.remove(element);
-            if (removed) {
+            var index = list.indexOf(element);
+            if (index >= 0) {
+                replaced.remove(list.remove(index));
                 numGhostElements.decrementAndGet();
                 if (list.isEmpty()) {
                     ghostElements.remove(key);
                 }
             }
-            return removed;
+            return index >= 0;
         } finally {
             lock.writeLock().unlock();
         }
@@ -188,6 +192,7 @@ public class GhostLayer<Key extends SpatialKey<Key>, ID extends EntityID, Conten
             if (list == null) {
                 return 0;
             }
+            list.forEach(replaced::remove);
             numGhostElements.addAndGet(-list.size());
             return list.size();
         } finally {
@@ -349,11 +354,97 @@ public class GhostLayer<Key extends SpatialKey<Key>, ID extends EntityID, Conten
             remoteElements.clear();
             globalTreeToGhostTree.clear();
             processOffsets.clear();
+            replaced.clear();
             numGhostElements.set(0);
             numRemoteElements.set(0);
         } finally {
             lock.writeLock().unlock();
         }
+    }
+
+    /**
+     * Put {@code ghosts} in place of every ghost owned by {@code ownerRank}, in one step: a reader sees what was there
+     * or what is given, never some of each.
+     *
+     * @throws RuntimeException if a ghost cannot be held in this layer, which is then as it was
+     */
+    void replaceRankGhosts(int ownerRank, List<GhostElement<Key, ID, Content>> ghosts) {
+        lock.writeLock().lock();
+        try {
+            // Whatever can refuse a ghost does so here, before anything is removed
+            requireOrderable(ghosts);
+            removeOwnedBy(ownerRank);
+            for (var ghost : ghosts) {
+                addGhostElement(ghost);
+                replaced.add(ghost);
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /** Remove every ghost owned by {@code ownerRank}. */
+    void dropRankGhosts(int ownerRank) {
+        lock.writeLock().lock();
+        try {
+            removeOwnedBy(ownerRank);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Clear as {@link #clear()} does, keeping the ghosts that {@link #replaceRankGhosts} installed: a rebuild of the
+     * local layer cannot make again what another rank published.
+     */
+    void clearAllButReplaced() {
+        lock.writeLock().lock();
+        try {
+            var kept = getAllGhostElements().stream().filter(replaced::contains).toList();
+            clear();
+            for (var ghost : kept) {
+                addGhostElement(ghost);
+                replaced.add(ghost);
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Throw, having changed nothing, unless every ghost's key can be ordered with the others and with those held: a key
+     * of another kind of index cannot. Caller holds the write lock.
+     */
+    private void requireOrderable(List<GhostElement<Key, ID, Content>> ghosts) {
+        var incoming = new TreeSet<Key>();
+        for (var ghost : ghosts) {
+            incoming.add(ghost.getSpatialKey());
+        }
+        if (!incoming.isEmpty() && !ghostElements.isEmpty()) {
+            ghostElements.firstKey().compareTo(incoming.first());
+        }
+    }
+
+    /** Caller holds the write lock. */
+    private void removeOwnedBy(int ownerRank) {
+        var removed = new AtomicLong();
+        var lists = ghostElements.values().iterator();
+        while (lists.hasNext()) {
+            var list = lists.next();
+            list.removeIf(ghost -> {
+                if (ghost.getOwnerRank() != ownerRank) {
+                    return false;
+                }
+                replaced.remove(ghost);
+                removed.incrementAndGet();
+                return true;
+            });
+            if (list.isEmpty()) {
+                lists.remove();
+            }
+        }
+        processOffsets.remove(ownerRank);
+        numGhostElements.addAndGet(-removed.get());
     }
     
     /**

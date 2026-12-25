@@ -41,7 +41,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * - Updates ghost positions via dead reckoning on each tick
  * - Read-only access to ghosts (doesn't modify spatial index)
  * - Thread-safe concurrent access to entity collections
- * - Performance overhead < 5% for 100 ghosts
+ * - The cost of a live ghost per frame is bounded by {@code VolumeAnimatorGhostTest.testNoPerformanceRegression}
+ *   (400 ns: received again, ticked and read; performance tag)
  * <p>
  * USAGE:
  * <pre>

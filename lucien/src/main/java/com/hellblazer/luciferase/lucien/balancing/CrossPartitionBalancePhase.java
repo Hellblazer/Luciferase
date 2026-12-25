@@ -21,23 +21,36 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.forest.Forest;
+import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * Implements Phase 3 of parallel balancing: O(log P) cross-partition refinement protocol.
+ * Implements Phase 3 of parallel balancing: the cross-partition refinement protocol.
  *
  * <p>This class coordinates distributed tree balancing across multiple partitions using
- * an iterative refinement protocol. The algorithm executes ceil(log₂(P)) refinement rounds
- * where P is the total number of partitions, ensuring O(log P) complexity.
+ * an iterative refinement protocol. Rounds run until every partition reports itself balanced, up to
+ * {@link BalanceConfiguration#maxRounds()} of them; the number is not derived from the number of partitions.
  *
  * <p>Each refinement round:
  * <ol>
@@ -48,6 +61,33 @@ import java.util.stream.Stream;
  *   <li>Synchronizes all partitions via barrier</li>
  *   <li>Checks convergence (no more refinements needed)</li>
  * </ol>
+ *
+ * <p>A round waits for its neighbours no longer than {@link BalanceConfiguration#timeoutPerRound()}, its own local work
+ * apart. Three quarters of that, from when the requests are sent, are for the responses. A request still unanswered
+ * then is cancelled; one that failed or was cancelled is counted in {@link BalanceMetrics#requestsUnanswered()} and
+ * logged. The round proceeds with the responses it has, and the next round finds the violations again and asks again.
+ * The ghost re-synchronization that follows the local subdivisions has the last quarter and whatever the responses left
+ * of theirs, so a silent neighbour does not use up its time. One that fails or is not complete in that time is counted
+ * by rank in {@link BalanceMetrics#resyncsUnanswered()} and run again in the next round. A round that sent a request or
+ * ran a re-synchronization is not locally balanced, so a silent neighbour never yields a convergence claim.
+ *
+ * <p>Where this partition has another's ghosts only as of its last fetch from it, {@link #setGhostRefetch} is set, and
+ * every round after the first fetches before it looks for violations: a partition that subdivided in a round published
+ * before the barrier that ended it, so the next round's fetch sees it, and no agreement between partitions is needed.
+ * Such a fetch is not a re-synchronization in the sense above, so a round that only fetched can be locally balanced; one
+ * whose fetch was not complete cannot. Nor can the first round, whose ghosts no barrier orders after the other
+ * partitions' publications, so a balance takes at least two rounds. The fetch has up to a quarter of the round, which
+ * comes out of the wait for the responses.
+ *
+ * <p>A round ends with the registry's barrier and all-reduce, which wait for every other partition. They are waited for
+ * no longer than {@link BalanceConfiguration#endOfRoundFactor()} times {@link BalanceConfiguration#timeoutPerRound()};
+ * if they have not returned by then the call is interrupted and the balance is a failure. The number given to the
+ * barrier counts on from one balance to the next, so a late arrival at a round of an abandoned balance does not meet a
+ * round of the next one. The count belongs to the instance: use one phase, or one balancer, per registry, since two on
+ * one registry give the same numbers.
+ *
+ * <p>{@link #execute} reports success only when the partitions converged; otherwise the result is a failure whose
+ * message says why.
  *
  * <p>Based on the p4est parallel AMR algorithm (Burstedde et al., SIAM 2011).
  *
@@ -74,9 +114,16 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     private volatile TwoOneBalanceChecker<Key, ID, Content> balanceChecker;
 
     // Luciferase-m27q (S9): hook invoked once per round after local subdivisions to re-synchronize the ghost layer
-    // before the next balance-check, so a stale ghost cannot hide a violation on either side. Default is a no-op
-    // (single-partition / tests that re-sync externally); cross-partition wiring sets a real ghost refresh.
-    private volatile Runnable ghostResync = () -> { };
+    // before the next balance-check. Default is a no-op (single-partition / tests that re-sync externally);
+    // cross-partition wiring sets the ghost manager's refresh. What that refresh delivers is its channel's.
+    private volatile GhostResync ghostResync = remaining -> DistributedGhostManager.SyncOutcome.COMPLETE;
+    // The fetch run at the start of each round after the first; null where ghosts are delivered without being asked for
+    private volatile GhostResync ghostRefetch;
+
+    // How many balances this instance has been asked to run, for the numbers given to the barrier
+    private final AtomicInteger balances = new AtomicInteger();
+    // Set while a re-synchronization is owed: by a run that ended without a complete one
+    private volatile boolean resyncPending;
 
     /**
      * Create a new cross-partition balance phase.
@@ -122,14 +169,33 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     }
 
     /**
-     * Set the ghost re-synchronization hook (Luciferase-m27q, S9). Invoked once per round, after this partition's
-     * local subdivisions, so the ghost layer reflects the adapted tree before the next balance-check — closing the
-     * stale-ghost / undetected-violation hazard. Defaults to a no-op.
+     * Set the ghost re-synchronization hook (Luciferase-m27q, S9). Invoked after this partition's local subdivisions,
+     * and again in each later round until it reports itself complete, so that the ranks' ghosts can be brought up to
+     * date before the next balance-check. Defaults to a no-op.
+     *
+     * <p>A complete outcome says only what the hook's transport says. Over a
+     * {@link com.hellblazer.luciferase.lucien.forest.ghost.PublishingGhostChannel}, {@code GrpcGhostChannel} among
+     * them, this partition's ghosts of each rank are what that rank had published when it was asked. A partition that
+     * subdivides publishes in this hook, and the others see that only when they fetch again: set
+     * {@link #setGhostRefetch} as well, or a partition that subdivides nothing keeps the ghosts it started with.
      *
      * @param ghostResync the re-sync action (must not be null)
      */
-    public void setGhostResync(Runnable ghostResync) {
+    public void setGhostResync(GhostResync ghostResync) {
         this.ghostResync = Objects.requireNonNull(ghostResync, "ghostResync cannot be null");
+    }
+
+    /**
+     * Set the fetch that every round after the first starts with, for a transport that hands this partition another
+     * rank's ghosts only when it asks, as a
+     * {@link com.hellblazer.luciferase.lucien.forest.ghost.PublishingGhostChannel} does. Setting it also means that the
+     * first round claims no balance, and that a response's ghosts are not added beside ghosts already held. Unset by
+     * default. {@link DefaultParallelBalancer} sets it over a publishing channel.
+     *
+     * @param ghostRefetch brings this partition's ghosts of the other ranks up to date
+     */
+    public void setGhostRefetch(GhostResync ghostRefetch) {
+        this.ghostRefetch = Objects.requireNonNull(ghostRefetch, "ghostRefetch cannot be null");
     }
 
     /**
@@ -143,15 +209,17 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     }
 
     /**
-     * Execute O(log P) refinement rounds for cross-partition balance.
+     * Execute refinement rounds for cross-partition balance.
      *
-     * <p>The algorithm performs ceil(log₂(P)) rounds where P is the total partition count,
-     * or terminates early if:
+     * <p>Rounds are run until:
      * <ul>
      *   <li>Convergence is detected (no more refinements needed)</li>
      *   <li>Maximum rounds configured is reached</li>
-     *   <li>Timeout per round is exceeded</li>
+     *   <li>The thread is interrupted while waiting for the other partitions; the result is a failure and the interrupt
+     *   is kept</li>
+     *   <li>The other partitions do not end a round in time; the result is a failure</li>
      * </ul>
+     * The result is also a failure when the rounds run out before the partitions converge, for whatever reason.
      *
      * @param forest the forest to balance
      * @param initiatorRank the rank of the partition initiating balance
@@ -160,6 +228,23 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
      * @throws NullPointerException if forest is null
      */
     public BalanceResult execute(Forest<Key, ID, Content> forest, int initiatorRank, int totalPartitions) {
+        return execute(forest, initiatorRank, totalPartitions, false);
+    }
+
+    /**
+     * As {@link #execute(Forest, int, int)}, for a caller whose ghost exchange did not complete: with
+     * {@code resyncOwed} the first round runs the re-synchronization hook whether or not it subdivides anything.
+     */
+    BalanceResult execute(Forest<Key, ID, Content> forest, int initiatorRank, int totalPartitions, boolean resyncOwed) {
+        return execute(forest, initiatorRank, totalPartitions, resyncOwed, balances.incrementAndGet());
+    }
+
+    /**
+     * As {@link #execute(Forest, int, int, boolean)}, for a caller that counts its own balances: {@code balance} is the
+     * number of this one, from 1, and every partition has to give the same one to the same balance.
+     */
+    BalanceResult execute(Forest<Key, ID, Content> forest, int initiatorRank, int totalPartitions, boolean resyncOwed,
+                          int balance) {
         Objects.requireNonNull(forest, "forest cannot be null");
 
         log.info("Starting cross-partition balance: initiator={}, partitions={}", initiatorRank, totalPartitions);
@@ -171,8 +256,13 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
 
         var metrics = new BalanceMetrics();
         var startTime = clock.currentTimeMillis();
+        var totalRefinements = 0;
+        var owed = resyncOwed || resyncPending;
 
         try {
+            // The exchange's own deadline has to reach as far as a round does
+            exchange.setRequestTimeout(config.timeoutPerRound());
+
             // Luciferase-uhsn (B10b — D2): iterate until a global Allreduce-LAND reports EVERY partition is locally
             // balanced (no 2:1 violations this round), mirroring t8_forest_balance's `while (!done_global)`. The
             // round count is therefore data-driven — a balanced forest converges in one round — NOT a fixed
@@ -180,34 +270,39 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             log.debug("Executing cross-partition balance via Allreduce-LAND convergence (maxRounds={})",
                      config.maxRounds());
 
-            var totalRefinements = 0;
             var converged = false;
+            RefinementRoundResult last = null;
 
             for (int round = 1; round <= config.maxRounds(); round++) {
-                var roundResult = executeRefinementRound(round);
+                var roundResult = executeRefinementRound(round, owed, metrics);
                 totalRefinements += roundResult.refinementsApplied();
                 metrics.recordRound(java.time.Duration.ofMillis(roundResult.roundTimeMillis()));
+                last = roundResult;
+                owed = roundResult.owed();
+                if (roundResult.interrupted()) {
+                    return new BalanceResult(false, metrics.snapshot(), totalRefinements,
+                                             "Interrupted waiting for refinement responses at round " + round);
+                }
+                if (roundResult.resync().interrupted()) {
+                    return new BalanceResult(false, metrics.snapshot(), totalRefinements,
+                                             "Interrupted during ghost resync at round " + round);
+                }
 
-                // Synchronize after each round
+                // Synchronize after each round, and terminate globally: logical-AND every partition's "I am locally
+                // balanced" flag. A round that did not end for every partition claims nothing, so it is a failure
+                // (BalanceResult has no converged flag of its own to carry the shortfall).
+                boolean globallyConverged;
                 try {
-                    registry.barrier(round);
-                    log.trace("Barrier synchronization complete for round {}", round);
+                    globallyConverged = endRound(round, (balance - 1) * config.maxRounds() + round,
+                                                 roundResult.locallyBalanced());
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     log.warn("Interrupted while synchronizing at round {}", round);
-                }
-
-                // Global termination: logical-AND every partition's "I am locally balanced" flag.
-                boolean globallyConverged;
-                try {
-                    globallyConverged = registry.allReduceConverged(roundResult.locallyBalanced());
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    log.warn("Interrupted during Allreduce convergence at round {}", round);
-                    // Convergence was abandoned — do NOT report success (which would mask the shortfall, since
-                    // BalanceResult has no converged flag of its own). Surface it as a failure.
-                    return BalanceResult.failure(metrics.snapshot(),
-                        "Interrupted during Allreduce convergence at round " + round);
+                    return new BalanceResult(false, metrics.snapshot(), totalRefinements,
+                                             "Interrupted while synchronizing at round " + round);
+                } catch (TimeoutException e) {
+                    log.warn(e.getMessage());
+                    return new BalanceResult(false, metrics.snapshot(), totalRefinements, e.getMessage());
                 }
                 if (globallyConverged) {
                     log.info("Converged after {} rounds (global Allreduce-LAND)", round);
@@ -220,11 +315,61 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             log.info("Cross-partition balance complete: refinements={}, converged={}, time={}ms",
                     totalRefinements, converged, elapsed);
 
+            if (!converged) {
+                var message = String.format("Balance did not converge in %d rounds; in the last of them %s",
+                                            config.maxRounds(), shortfall(last));
+                log.warn(message);
+                return new BalanceResult(false, metrics.snapshot(), totalRefinements, message);
+            }
+
             return BalanceResult.success(metrics.snapshot(), totalRefinements);
 
         } catch (Exception e) {
             log.error("Cross-partition balance failed", e);
-            return BalanceResult.failure(metrics.snapshot(), e.getMessage());
+            return new BalanceResult(false, metrics.snapshot(), totalRefinements, e.getMessage());
+        } finally {
+            resyncPending = owed;
+        }
+    }
+
+    /** Whether the last run ended with a ghost re-synchronization still owed. */
+    boolean resyncOwed() {
+        return resyncPending;
+    }
+
+    /**
+     * How long the end of a round is waited for: {@link BalanceConfiguration#endOfRoundFactor()} round timeouts.
+     * Another partition may still be in the ghost exchange that precedes the rounds, in its round, or at local work.
+     */
+    Duration roundEndWait() {
+        return BoundedCall.times(config.timeoutPerRound(), config.endOfRoundFactor());
+    }
+
+    /**
+     * The barrier and the all-reduce that end a round, waited for no longer than {@link #roundEndWait()}. The registry
+     * blocks and another partition may never arrive, so they run on a thread of their own, which is interrupted when
+     * this one stops waiting.
+     *
+     * @param round   the round of this balance
+     * @param barrier the number the barrier is given
+     * @return whether every partition reported itself balanced
+     */
+    private boolean endRound(int round, int barrier, boolean locallyBalanced)
+    throws InterruptedException, TimeoutException {
+        var wait = roundEndWait();
+        var abandoned = new AtomicBoolean();
+        try {
+            return BoundedCall.within(wait, "balance-round-end-" + barrier, abandoned, () -> {
+                registry.barrier(barrier);
+                // Nobody waits for this thread any more: it casts no vote
+                if (abandoned.get()) {
+                    throw new InterruptedException("abandoned after the barrier of round " + round);
+                }
+                log.trace("Barrier synchronization complete for round {}", round);
+                return registry.allReduceConverged(locallyBalanced);
+            });
+        } catch (TimeoutException e) {
+            throw new TimeoutException("The partitions did not end round " + round + " within " + wait);
         }
     }
 
@@ -242,11 +387,16 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
      * </ol>
      *
      * @param roundNumber the current round number
+     * @param resyncOwed whether the ghost re-synchronization has to run even if this round subdivides nothing
+     * @param metrics where requests sent, requests unanswered and re-synchronizations unanswered are counted
      * @return the result of this refinement round
      */
-    private RefinementRoundResult executeRefinementRound(int roundNumber) {
+    private RefinementRoundResult executeRefinementRound(int roundNumber, boolean resyncOwed, BalanceMetrics metrics) {
         log.debug("Executing refinement round {}", roundNumber);
         var startTime = clock.nanoTime();
+        // Set once the round may have changed a tree: from then on a failure leaves a re-synchronization owed
+        var adapting = false;
+        var applied = new AtomicInteger();
 
         try {
             // No forest context => nothing to detect; the partition is trivially locally balanced
@@ -254,7 +404,27 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             if (balanceChecker == null || forest == null || ghostLayer == null) {
                 log.warn("Forest context not set; round {} has no violations to process", roundNumber);
                 var elapsed0 = Math.max(1L, (clock.nanoTime() - startTime) / 1_000_000L);
-                return new RefinementRoundResult(0, true, elapsed0);
+                return new RefinementRoundResult(0, true, false, elapsed0, List.of(), List.of(), false,
+                                                 DistributedGhostManager.SyncOutcome.COMPLETE, resyncOwed, null);
+            }
+
+            // Over a transport that only hands over what is asked for, ask: every other rank published what it did in
+            // the rounds before this one ahead of the barrier that ended the last of them
+            var fetch = ghostRefetch;
+            var fetched = DistributedGhostManager.SyncOutcome.COMPLETE;
+            var fetchTook = Duration.ZERO;
+            var owedAtStart = resyncOwed;
+            if (fetch != null && roundNumber > 1) {
+                var from = clock.nanoTime();
+                fetched = resync(fetch, roundNumber, resyncReserve(), metrics);
+                fetchTook = Duration.ofNanos(clock.nanoTime() - from);
+                if (fetched.interrupted()) {
+                    var elapsedMs = Math.max(1L, (clock.nanoTime() - startTime) / 1_000_000L);
+                    return new RefinementRoundResult(0, false, false, elapsedMs, List.of(), List.of(), false, fetched,
+                                                     resyncOwed, null);
+                }
+                // It publishes as well as fetches, so a complete one pays what was owed
+                owedAtStart = resyncOwed && !fetched.complete();
             }
 
             // Phase 1: detect 2:1 violations. "Locally balanced" iff none remain (the Allreduce-LAND input). Every
@@ -264,7 +434,6 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             // unresolved violations stays locally-unbalanced every round and the loop runs to the maxRounds safety
             // cap — convergence of a genuinely unbalanced forest only becomes reachable once m27q applies refinements.
             var violations = balanceChecker.findViolations(ghostLayer, forest);
-            var locallyBalanced = violations.isEmpty();
 
             // Phase 2: build per-target-rank requests. Grouping ALL violations by sourceRank and routing each group
             // through createRefinementRequests applies D3 (ghost-coarser -> remote request keyed by that rank;
@@ -286,21 +455,31 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
                 }
             }
 
-            // Phase 3: send each request to its target (ghost-owner) rank carrying REAL boundary keys (this replaces
-            // the prior inline send that shipped empty key lists), collect responses.
-            var responses = new ArrayList<RefinementResponse<Key, ID, Content>>();
+            // Phase 3: send each request to its target (ghost-owner) rank carrying REAL boundary keys, all of them
+            // before waiting on any, so that a silent rank uses none of another's time.
+            var pending = new LinkedHashMap<Integer, CompletableFuture<RefinementResponse<Key, ID, Content>>>();
+            var unsent = new ArrayList<Integer>();
             for (var entry : requestsByRank.entrySet()) {
                 var targetRank = entry.getKey();
                 var req = entry.getValue();
                 try {
-                    var response = exchange.requestRefinementAsync(
-                        targetRank, req.requesterTreeId(), req.roundNumber(), req.treeLevel(),
-                        req.boundaryKeys()).get();
-                    responses.add(response);
+                    pending.put(targetRank, exchange.requestRefinementAsync(
+                        targetRank, req.requesterTreeId(), req.roundNumber(), req.treeLevel(), req.boundaryKeys()));
+                    metrics.recordRefinementRequested();
                 } catch (Exception e) {
                     log.warn("Round {}: request to rank {} failed: {}", roundNumber, targetRank, e.getMessage());
+                    unsent.add(targetRank);
                 }
             }
+            // The wait starts now that the requests are out: finding the violations does not use up the neighbours' time
+            var sentAt = pending.isEmpty() ? 0L : clock.nanoTime();
+            var answers = awaitResponses(roundNumber, pending,
+                                         pending.isEmpty() ? Duration.ZERO : requestWait(fetchTook));
+            var waited = pending.isEmpty() ? Duration.ZERO : Duration.ofNanos(clock.nanoTime() - sentAt);
+            answers.unanswered().forEach(rank -> metrics.recordRequestUnanswered());
+            answers.failed().forEach(rank -> metrics.recordRequestUnanswered());
+            unsent.forEach(rank -> metrics.recordRequestUnanswered());
+            var responses = answers.responses();
 
             // Phase 4: apply returned domain ghost elements (the remote's refined children become finer local
             // ghosts). This stays ghost-only — the LOCAL SpatialIndex refinement is Phase 5.
@@ -308,10 +487,25 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
 
             // Phase 5 (Luciferase-m27q, B10c): consume the local refinement queue — for violations where the LOCAL
             // element is the coarser side (createRefinementRequests routed these to the queue, not the wire),
-            // subdivide the local node by one level so the next round sees it balanced. Trigger ghost re-sync once
-            // after the local adapt so the stale-ghost / undetected-violation hazard (partition-balance S9) is closed
-            // before the next balance-check.
-            var localSubdivides = applyLocalRefinements(roundNumber);
+            // subdivide the local node by one level so the next round sees it balanced. The ghost re-sync hook runs
+            // once after the local adapt (partition-balance S9), before the next balance-check.
+            adapting = true;
+            applyLocalRefinements(roundNumber, applied);
+            var localSubdivides = applied.get();
+
+            // Re-synchronize the ghosts after a local adapt or while one is owed
+            var resync = fetched;
+            var due = localSubdivides > 0 || owedAtStart;
+            var resynced = !answers.interrupted() && due;
+            if (resynced) {
+                resync = resync(ghostResync, roundNumber, resyncWait(fetchTook.plus(waited)), metrics);
+            }
+            // An interrupted round does not run it and still owes it
+            var owed = resynced ? !resync.complete() : due;
+            // The neighbours may still be judging by the ghosts this round replaced, or had not yet been given them when
+            // it started, so it claims nothing
+            var judgedCurrent = fetch == null || (roundNumber > 1 && fetched.complete());
+            var locallyBalanced = violations.isEmpty() && !resynced && !resyncOwed && judgedCurrent;
 
             log.debug("Refinement round {}: {} violations, {} remote requests, {} responses, {} local subdivides, "
                      + "locallyBalanced={}",
@@ -322,14 +516,143 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             // refinementsApplied counts ACTUAL local subdivisions this round (review MEDIUM-1) — not the violation
             // count — so totalRefinements / converged() reflect work done, and a round that drains keys but cannot
             // subdivide any of them (see applyLocalRefinements warn) is distinguishable from real progress.
-            return new RefinementRoundResult(localSubdivides, locallyBalanced, elapsedMs);
+            var failed = new ArrayList<>(unsent);
+            failed.addAll(answers.failed());
+            Collections.sort(failed);
+            return new RefinementRoundResult(localSubdivides, locallyBalanced, !violations.isEmpty(), elapsedMs,
+                                             answers.unanswered(), failed, answers.interrupted(), resync, owed,
+                                             null);
 
         } catch (Exception e) {
             log.error("Error in refinement round {}", roundNumber, e);
             var elapsedMs = Math.max(1L, (clock.nanoTime() - startTime) / 1_000_000L);
             // On error, do not claim convergence — let the loop continue up to maxRounds.
-            return new RefinementRoundResult(0, false, elapsedMs);
+            var owed = resyncOwed || adapting;
+            return new RefinementRoundResult(applied.get(), false, false, elapsedMs, List.of(), List.of(), false,
+                                             owed ? notRun(e) : DistributedGhostManager.SyncOutcome.COMPLETE, owed,
+                                             String.valueOf(e.getMessage()));
         }
+    }
+
+    /**
+     * Wait for the responses of a round. A request still unanswered after the wait is cancelled, which releases the
+     * transport's call, and its rank is reported, as is the rank of a failed request.
+     *
+     * @param roundNumber current round (logging only)
+     * @param pending the requests sent, by target rank
+     * @param wait how long to wait for all of them together
+     * @return the responses, the ranks that did not answer in time or failed, and whether the wait was interrupted
+     */
+    private Answers<Key, ID, Content> awaitResponses(
+        int roundNumber, Map<Integer, CompletableFuture<RefinementResponse<Key, ID, Content>>> pending,
+        Duration wait) {
+        var interrupted = false;
+        try {
+            CompletableFuture.allOf(pending.values().toArray(CompletableFuture<?>[]::new))
+                             .get(TimeUnit.NANOSECONDS.convert(wait), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException | ExecutionException | CancellationException e) {
+            // each request is examined below
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            interrupted = true;
+        }
+
+        var responses = new ArrayList<RefinementResponse<Key, ID, Content>>();
+        var unanswered = new ArrayList<Integer>();
+        var failed = new ArrayList<Integer>();
+        for (var entry : pending.entrySet()) {
+            var rank = entry.getKey();
+            var future = entry.getValue();
+            if (!future.isDone() && future.cancel(true)) {
+                if (interrupted) {
+                    log.warn("Round {}: interrupted; request to rank {} cancelled", roundNumber, rank);
+                } else {
+                    unanswered.add(rank);
+                    log.warn("Round {}: rank {} did not answer within {}; request cancelled", roundNumber, rank, wait);
+                }
+                continue;
+            }
+            try {
+                responses.add(future.join());
+            } catch (CompletionException | CancellationException e) {
+                log.warn("Round {}: request to rank {} failed: {}", roundNumber, rank, e.getMessage());
+                failed.add(rank);
+            }
+        }
+        return new Answers<>(responses, List.copyOf(unanswered), List.copyOf(failed), interrupted);
+    }
+
+    /** The part of a round kept for the re-synchronization, whatever the requests take. */
+    private Duration resyncReserve() {
+        return config.timeoutPerRound().dividedBy(4);
+    }
+
+    /** How long the responses of a round are waited for. */
+    private Duration requestWait() {
+        return config.timeoutPerRound().minus(resyncReserve());
+    }
+
+    /** {@link #requestWait()}, less the time the fetch at the start of the round took of its quarter. */
+    private Duration requestWait(Duration fetchTook) {
+        var reserve = resyncReserve();
+        return requestWait().minus(fetchTook.compareTo(reserve) < 0 ? fetchTook : reserve);
+    }
+
+    /** How long the re-synchronization has, after {@code waited} on the fetch and the responses. */
+    private Duration resyncWait(Duration waited) {
+        var left = config.timeoutPerRound().minus(waited);
+        var reserve = resyncReserve();
+        return left.compareTo(reserve) < 0 ? reserve : left;
+    }
+
+    /** Run a re-synchronization hook, counting the ranks it did not reach. */
+    private DistributedGhostManager.SyncOutcome resync(GhostResync hook, int roundNumber, Duration wait,
+                                                       BalanceMetrics metrics) {
+        DistributedGhostManager.SyncOutcome outcome;
+        try {
+            outcome = Objects.requireNonNull(hook.resync(wait), "the ghost resync reported no outcome");
+        } catch (RuntimeException e) {
+            log.warn("Round {}: ghost resync failed", roundNumber, e);
+            return notRun(e);
+        }
+        outcome.timedOut().forEach(rank -> metrics.recordResyncUnanswered());
+        outcome.failed().forEach(rank -> metrics.recordResyncUnanswered());
+        return outcome;
+    }
+
+    private static DistributedGhostManager.SyncOutcome notRun(Exception e) {
+        return new DistributedGhostManager.SyncOutcome(List.of(), List.of(), false, String.valueOf(e.getMessage()));
+    }
+
+    /** Why the last round left the partitions unconverged. */
+    private String shortfall(RefinementRoundResult last) {
+        var reasons = new ArrayList<String>();
+        if (!last.unanswered().isEmpty()) {
+            reasons.add("rank(s) " + last.unanswered() + " did not answer within " + requestWait());
+        }
+        if (!last.failed().isEmpty()) {
+            reasons.add("request(s) to rank(s) " + last.failed() + " failed");
+        }
+        var resync = last.resync();
+        if (!resync.timedOut().isEmpty()) {
+            reasons.add("ghost resync to rank(s) " + resync.timedOut() + " was not completed in the round's time");
+        }
+        if (!resync.failed().isEmpty()) {
+            reasons.add("ghost resync to rank(s) " + resync.failed() + " failed");
+        }
+        if (resync.error() != null) {
+            reasons.add("ghost resync could not run: " + resync.error());
+        }
+        if (last.error() != null) {
+            reasons.add("the round failed: " + last.error());
+        }
+        if (reasons.isEmpty()) {
+            reasons.add(last.violations() ? "2:1 violations remain" : "the partitions did not all report balanced");
+        }
+        if (ghostRefetch != null && config.maxRounds() < 2) {
+            reasons.add("over a publishing channel the first round claims no balance, so maxRounds must be at least 2");
+        }
+        return String.join("; ", reasons);
     }
 
     /**
@@ -339,26 +662,42 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
      * is the side that must refine) to {@link TwoOneBalanceChecker#drainLocalRefinements}. Here we drain that queue
      * and call {@link SpatialIndex#subdivide} on the owning tree for each key, refining the coarse node by one level
      * so the next round's {@code findViolations} sees the boundary balanced. If any node was actually refined, the
-     * ghost re-sync hook runs once (S9) so a stale ghost cannot mask a violation before the next balance-check.
+     * caller runs the ghost re-sync hook (S9) so a stale ghost cannot mask a violation before the next
+     * balance-check.
      *
      * @param roundNumber current round (logging only)
-     * @return the number of nodes actually subdivided this round
+     * @param applied     counts each node as it is subdivided, so that a failure part way leaves the count
      */
-    private int applyLocalRefinements(int roundNumber) {
+    private void applyLocalRefinements(int roundNumber, AtomicInteger applied) {
         if (balanceChecker == null || forest == null) {
-            return 0;
+            return;
         }
         var localKeys = balanceChecker.drainLocalRefinements();
         if (localKeys.isEmpty()) {
-            return 0;
+            return;
         }
-        int subdivided = 0;
         for (var key : localKeys) {
             for (var tree : forest.getAllTrees()) {
+                // A split tree's entities are in its children, and its index takes no writes
+                if (tree.isSubdivided()) {
+                    continue;
+                }
                 var index = tree.getSpatialIndex();
                 if (index.containsSpatialKey(key)) {
-                    if (index.subdivide(key)) {
-                        subdivided++;
+                    boolean refined;
+                    try {
+                        refined = index.subdivide(key);
+                    } catch (IllegalStateException e) {
+                        // A tree removed, merged away or split since the listing has an index that takes no writes
+                        if (forest.getTree(tree.getTreeId()) == tree && !tree.isSubdivided()) {
+                            throw e;
+                        }
+                        log.warn("Round {}: tree {} is not refined: it has been removed or split since the trees "
+                                 + "were listed", roundNumber, tree.getTreeId(), e);
+                        continue;
+                    }
+                    if (refined) {
+                        applied.incrementAndGet();
                     } else {
                         // subdivide() forces geometric refinement (Luciferase-7gnh2), so the single-octant case is
                         // now resolvable. A false here means the key is absent, already at maxDepth, or the index
@@ -371,12 +710,8 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
                 }
             }
         }
-        if (subdivided > 0) {
-            ghostResync.run(); // S9: refresh ghosts after the local adapt, before the next balance-check
-        }
         log.debug("Round {}: drained {} local refinement key(s), subdivided {}", roundNumber, localKeys.size(),
-                  subdivided);
-        return subdivided;
+                  applied.get());
     }
 
     /**
@@ -543,7 +878,9 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
         // Process each domain ghost element with per-element guard
         for (var ghost : ghosts) {
             try {
-                ghostLayer.addGhostElement(ghost);
+                if (!addResponseGhost(ghost)) {
+                    continue;
+                }
                 addedCount++;
 
                 log.trace("Added ghost element: key={}, entityId={}, ownerRank={}",
@@ -582,7 +919,9 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             // Apply each already-deserialized domain ghost element with per-element guard
             for (var ghost : response.ghostElements()) {
                 try {
-                    ghostLayer.addGhostElement(ghost);
+                    if (!addResponseGhost(ghost)) {
+                        continue;
+                    }
                     appliedCount++;
                     log.trace("Applied ghost element from response");
                 } catch (Exception e) {
@@ -595,7 +934,40 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     }
 
     /**
+     * Add a ghost that a response brought. Where ghosts are fetched ({@link #setGhostRefetch}), one of an entity its
+     * rank already has a ghost of in that cell is left out: the fetch has given it.
+     */
+    private boolean addResponseGhost(GhostElement<Key, ID, Content> ghost) {
+        if (ghostRefetch != null && ghostLayer.getGhostElements(ghost.getSpatialKey())
+                                              .stream()
+                                              .anyMatch(held -> held.getOwnerRank() == ghost.getOwnerRank()
+                                                                && held.getEntityId().equals(ghost.getEntityId()))) {
+            return false;
+        }
+        ghostLayer.addGhostElement(ghost);
+        return true;
+    }
+
+    /**
      * Result of a single refinement round.
      */
-    private record RefinementRoundResult(int refinementsApplied, boolean locallyBalanced, long roundTimeMillis) {}
+    private record RefinementRoundResult(int refinementsApplied, boolean locallyBalanced, boolean violations,
+                                         long roundTimeMillis, List<Integer> unanswered, List<Integer> failed,
+                                         boolean interrupted, DistributedGhostManager.SyncOutcome resync, boolean owed,
+                                         String error) {}
+
+    /** Re-synchronizes the ghost layer of this partition with the others. */
+    @FunctionalInterface
+    public interface GhostResync {
+        /**
+         * @param remaining what the round has left for this; wait no longer, and cancel what was not answered
+         * @return what became of the synchronization
+         */
+        DistributedGhostManager.SyncOutcome resync(Duration remaining);
+    }
+
+    /** What the requests of a round brought back. */
+    private record Answers<Key extends SpatialKey<Key>, ID extends EntityID, Content>(
+        List<RefinementResponse<Key, ID, Content>> responses, List<Integer> unanswered, List<Integer> failed,
+        boolean interrupted) {}
 }

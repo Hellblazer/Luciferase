@@ -1,5 +1,6 @@
 package com.hellblazer.luciferase.portal.web;
 
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.io.VOLLoader;
 import com.hellblazer.luciferase.portal.web.dto.*;
@@ -840,7 +841,9 @@ public class SpatialInspectorServer {
      * Start the server.
      */
     public void start() {
-        reaperExecutor.scheduleAtFixedRate(this::runReaper, REAPER_PERIOD_MS, REAPER_PERIOD_MS, TimeUnit.MILLISECONDS);
+        reaperExecutor.scheduleAtFixedRate(new PeriodicTask("Session reaper", log, () -> clock.currentTimeMillis(),
+                                                            this::runReaper),
+                                           REAPER_PERIOD_MS, REAPER_PERIOD_MS, TimeUnit.MILLISECONDS);
         app.start(bindHost, port);
         var actualPort = app.port();
         log.info("=".repeat(70));

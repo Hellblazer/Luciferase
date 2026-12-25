@@ -41,8 +41,11 @@ import java.util.function.Function;
 public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<ID> {
 
     protected final int      maxEntitiesBeforeSplit;
-    protected final List<ID> entityIds;
+    protected final CopyOnWriteArrayList<ID> entityIds;
     protected       byte     childrenMask = 0;
+
+    // The entities this node holds because their bounds span its cell (see addSpanningEntity); null while it holds none
+    private java.util.Set<ID> spanning = null;
 
     // A split the index declined because every entity mapped to one child (see recordDeclinedSplit). Read and written
     // only under the index's write lock, like the rest of the node's structure.
@@ -99,6 +102,9 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
      * Add an entity the way {@link #addEntity} does, but keep the record of a declined split. Only the insert at this
      * node's own position uses it: that caller compares the new entity's child cell with the record afterwards
      * ({@link #shouldRetrySplit}), so the record stays valid.
+     * <p>
+     * A node lists an entity once however often it is added: an insert under an id the node has, and a split retried
+     * after a failure, add it again.
      *
      * @return whether the node is now over its split threshold
      */
@@ -106,7 +112,7 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
         if (entityId == null) {
             throw new IllegalArgumentException("Entity ID cannot be null");
         }
-        entityIds.add(entityId);
+        entityIds.addIfAbsent(entityId);
         invalidateBoundsUnion();
         return shouldSplit();
     }
@@ -177,6 +183,23 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     }
 
     /**
+     * Add an entity that is held here because its bounds cover part of this node's cell. A split keeps it here: moving
+     * it to the child at its position would take it out of the other cells it covers.
+     */
+    public void addSpanningEntity(ID entityId) {
+        addEntity(entityId);
+        if (spanning == null) {
+            spanning = new java.util.HashSet<>(4);
+        }
+        spanning.add(entityId);
+    }
+
+    /** Whether the entity was added by {@link #addSpanningEntity}. */
+    public boolean isSpanning(ID entityId) {
+        return spanning != null && spanning.contains(entityId);
+    }
+
+    /**
      * Clear a bit in the children mask when a child is removed
      *
      * @param childIndex the child index (0-7)
@@ -199,6 +222,7 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
     public void clearEntities() {
         entityIds.clear();
         invalidateBoundsUnion();
+        spanning = null;
         clearDeclinedSplit();
     }
 
@@ -280,6 +304,9 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
         var removed = entityIds.remove(entityId);
         if (removed) {
             invalidateBoundsUnion();
+            if (spanning != null) {
+                spanning.remove(entityId);
+            }
         }
         // Removing an entity cannot make a declined split possible: the rest still share one child. But a node that
         // has shrunk to under half the declined count is a different node for the doubling rule, so start over.

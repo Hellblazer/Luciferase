@@ -73,6 +73,11 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
             return TreeBalancer.BalancingAction.NONE;
         }
 
+        // A split node is neither split again nor merged away: its subtree is balanced node by node
+        if (node.hasChildren()) {
+            return TreeBalancer.BalancingAction.NONE;
+        }
+
         var level = nodeIndex.getLevel();
         var entityCount = node.getEntityCount();
 
@@ -110,7 +115,10 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
             maxDepthFound = Math.max(maxDepthFound, level);
             
             if (entityCount == 0) {
-                emptyNodes++;
+                // A split node holds nothing by design: it is not an empty node to clean up or merge
+                if (!node.hasChildren()) {
+                    emptyNodes++;
+                }
             } else if (entityCount < balancingStrategy.getMergeThreshold(level, maxEntitiesPerNode)) {
                 underpopulatedNodes++;
             } else if (entityCount > balancingStrategy.getSplitThreshold(level, maxEntitiesPerNode)) {
@@ -147,12 +155,19 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
             return false;
         }
 
+        // A split node cannot be merged away: its children would be left under a node that no longer says it is split
+        if (nodeIndices.stream().anyMatch(octree::hasChildren)) {
+            return false;
+        }
+
         // Collect all entities from nodes to be merged
         var allEntities = new HashSet<ID>();
+        var spanning = new HashSet<ID>();
         for (var nodeIndex : nodeIndices) {
             var node = octree.getSpatialIndex().get(nodeIndex);
             if (node != null && !node.isEmpty()) {
                 allEntities.addAll(node.getEntityIds());
+                node.getEntityIds().stream().filter(node::isSpanning).forEach(spanning::add);
             }
         }
 
@@ -162,7 +177,7 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
                 octree.getSpatialIndex().remove(nodeIndex);
                 octree.getSortedSpatialIndices().remove(nodeIndex);
             }
-            becomeLeafIfChildless(parentIndex);
+            octree.pruneNode(parentIndex);
             return true;
         }
 
@@ -173,7 +188,11 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
 
         // Add all entities to parent
         for (var entityId : allEntities) {
-            parentNode.addEntity(entityId);
+            if (spanning.contains(entityId)) {
+                parentNode.addSpanningEntity(entityId);
+            } else {
+                parentNode.addEntity(entityId);
+            }
             entityManager.addEntityLocation(entityId, parentIndex);
         }
 
@@ -185,18 +204,10 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
                 entityManager.removeEntityLocation(entityId, nodeIndex);
             }
         }
-        becomeLeafIfChildless(parentIndex);
+        octree.pruneNode(parentIndex);
 
         // Record merge operation if strategy supports it
         return true;
-    }
-
-    /** A node with no cells left below it is a leaf again, and takes entities inserted at its level. */
-    private void becomeLeafIfChildless(MortonKey parentIndex) {
-        var parent = octree.getSpatialIndex().get(parentIndex);
-        if (parent != null && octree.getChildNodes(parentIndex).isEmpty()) {
-            parent.setHasChildren(false);
-        }
     }
 
     /**
@@ -206,8 +217,8 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
      * The unit is consistent across both operation types:
      * <ul>
      *   <li>SPLIT: +1 (one split of a parent, regardless of how many children were created).
-     *       After a successful split the now-empty parent is removed from the spatial index —
-     *       all entities have been redistributed to children and {@code getChildNodesInIndex}
+     *       After a successful split the parent stays in the spatial index as a split node: all entities
+     *       have been redistributed to children and {@code getChildNodesInIndex}
      *       probes child octants directly (it does not rely on the parent key being present).</li>
      *   <li>MERGE: +1 (one merge collapse of N siblings into their parent).</li>
      * </ul>
@@ -242,11 +253,8 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
                     if (!children.isEmpty()) {
                         // +1 logical split operation (unit: one node operation, not child count)
                         modifications++;
-                        // splitNode redistributed all parent entities into children and
-                        // cleared the parent node; remove the now-empty parent so it doesn't
-                        // persist in the spatial index inflating traversals and stats.
-                        octree.getSpatialIndex().remove(rootNodeIndex);
-                        octree.getSortedSpatialIndices().remove(rootNodeIndex);
+                        // The parent stays, empty and marked as split, so that an insert at its key goes down to a
+                        // child. Removed, it would be re-created as a leaf above the children.
                         // Recursively balance the newly created children
                         for (var child : children) {
                             modifications += rebalanceSubtreeImpl(child, visited);
@@ -406,81 +414,16 @@ public class OctreeBalancer<ID extends EntityID> implements TreeBalancer<MortonK
         }
 
         var node = octree.getSpatialIndex().get(nodeIndex);
-        if (node == null || node.isEmpty()) {
+        // Nothing to move: an empty or already split node, or one that holds only spanning entities
+        if (node == null || node.hasChildren() || node.getEntityIds().stream().allMatch(node::isSpanning)) {
             return Collections.emptyList();
         }
 
-        // Get entities to redistribute
-        var entities = new HashSet<>(node.getEntityIds());
+        // Proceed with the split however the entities distribute, as the forced refinement does: further splits
+        // handle deeper refinement if they cluster in one octant
+        octree.handleNodeSubdivision(nodeIndex, nodeLevel, node, true);
 
-        // Calculate child coordinates
-        var parentCoords = MortonCurve.decode(nodeIndex.getMortonCode());
-        var parentCellSize = Constants.lengthAtLevel(nodeLevel);
-        var childCellSize = parentCellSize / 2;
-        var childLevel = (byte) (nodeLevel + 1);
-
-        // Create child nodes
-        var createdChildren = new ArrayList<MortonKey>();
-        var childEntityMap = new HashMap<MortonKey, Set<ID>>();
-
-        // Distribute entities to children based on their positions
-        for (var entityId : entities) {
-            var pos = entityManager.getEntityPosition(entityId);
-            if (pos == null) {
-                continue;
-            }
-
-            // Determine which child octant this entity belongs to
-            var octant = 0;
-            if (pos.x >= parentCoords[0] + childCellSize) {
-                octant |= 1;
-            }
-            if (pos.y >= parentCoords[1] + childCellSize) {
-                octant |= 2;
-            }
-            if (pos.z >= parentCoords[2] + childCellSize) {
-                octant |= 4;
-            }
-
-            var childX = parentCoords[0] + ((octant & 1) != 0 ? childCellSize : 0);
-            var childY = parentCoords[1] + ((octant & 2) != 0 ? childCellSize : 0);
-            var childZ = parentCoords[2] + ((octant & 4) != 0 ? childCellSize : 0);
-
-            var childIndex = new MortonKey(MortonCurve.encode(childX, childY, childZ), (byte) (nodeLevel + 1));
-            childEntityMap.computeIfAbsent(childIndex, k -> new HashSet<>()).add(entityId);
-        }
-
-        // Proceed with split regardless of how entities distribute
-        // This allows the tree structure to evolve. Further splits will handle
-        // deeper refinement if entities cluster in a single octant.
-
-        // Create child nodes and add entities
-        for (var entry : childEntityMap.entrySet()) {
-            var childIndex = entry.getKey();
-            var childEntities = entry.getValue();
-
-            if (!childEntities.isEmpty()) {
-                var childNode = octree.getSpatialIndex().computeIfAbsent(childIndex, k -> {
-                    return new SpatialNodeImpl<>(maxEntitiesPerNode);
-                });
-
-                for (var entityId : childEntities) {
-                    childNode.addEntity(entityId);
-                    entityManager.addEntityLocation(entityId, childIndex);
-                }
-
-                createdChildren.add(childIndex);
-            }
-        }
-
-        // Clear parent node and update entity locations
-        node.clearEntities();
-        node.setHasChildren(true);
-        for (var entityId : entities) {
-            entityManager.removeEntityLocation(entityId, nodeIndex);
-        }
-
-        return createdChildren;
+        return getChildNodesInIndex(nodeIndex);
     }
 
     protected Set<MortonKey> findSiblings(MortonKey nodeIndex) {

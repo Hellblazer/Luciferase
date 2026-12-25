@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.lucien.occlusion;
 
+import com.hellblazer.luciferase.lucien.internal.GateAccess;
+import com.hellblazer.luciferase.lucien.internal.GatedReadWriteLock;
 import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.FrameManager;
@@ -92,6 +94,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     private final FrustumGeometry<Key, ID, Content>      callback;
     private final FrustumCullProvider<Key, ID, Content>  cullProvider;
     private final DSOCConfiguration                      config;
+    private final int                                    bufferWidth;
+    private final int                                    bufferHeight;
 
     private final FrameManager                              frameManager;
     private final VisibilityStateManager<ID>                visibilityManager;
@@ -177,6 +181,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         this.callback = callback;
         this.cullProvider = cullProvider;
         this.config = config;
+        this.bufferWidth = bufferWidth;
+        this.bufferHeight = bufferHeight;
         if (config.isEnabled()) {
             this.frameManager = new FrameManager(clock);
             this.visibilityManager = new VisibilityStateManager<>(config);
@@ -192,6 +198,21 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             this.visibilityManager = null;
             this.occlusionCuller = null;
         }
+    }
+
+    /** The configuration this controller was built with. */
+    public DSOCConfiguration getConfig() {
+        return config;
+    }
+
+    /** The Z-buffer width this controller was asked for. */
+    public int getBufferWidth() {
+        return bufferWidth;
+    }
+
+    /** The Z-buffer height this controller was asked for. */
+    public int getBufferHeight() {
+        return bufferHeight;
     }
 
     /** Whether DSOC is enabled by configuration and has not been auto-disabled. */
@@ -446,6 +467,37 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         }
     }
 
+    /**
+     * What puts back everything DSOC holds for {@code entityId} now, which a write of the entity drops: its deferred
+     * move, the hidden state and TBV that hold the deferral, and the flag that it needs an update. For a write that is
+     * undone: run it once the entity is where it is now. Both are done under the index's write lock.
+     */
+    public Runnable snapshot(ID entityId) {
+        if (visibilityManager == null) {
+            return () -> {
+            }; // configured off: nothing is held
+        }
+        var move = pendingFor(entityId);
+        var ended = endedDeferrals.contains(entityId);
+        var visibility = visibilityManager.snapshot(entityId);
+        var flag = occlusionCuller.snapshotEntity(entityId);
+        return () -> {
+            visibility.run();
+            flag.run();
+            var entity = core.entityManager().getEntity(entityId);
+            if (move == null || entity == null) {
+                return;
+            }
+            // Writing the position back counted as a write: the move is about the entity as it is now
+            deferredMoves.put(entityId, new DeferredMove(move.stored(), entity.positionVersion(), move.position(),
+                                                         move.level()));
+            if (ended) {
+                endedDeferrals.add(entityId);
+            }
+            drainedWhileDisabled = false;
+        };
+    }
+
     /** The index was cleared: nothing is pending, and DSOC holds nothing for any entity. */
     public void forgetAllDeferred() {
         deferredMoves.clear();
@@ -458,14 +510,36 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         }
     }
 
+    private static final GateAccess GATES = GateAccess.forLibrary(java.lang.invoke.MethodHandles.lookup());
+
     private final java.util.concurrent.atomic.AtomicBoolean unknownLockLogged = new java.util.concurrent.atomic.AtomicBoolean();
 
     /**
+     * Take the write lock to apply deferred moves, after {@link #mayTakeWriteLock}. The wait for it may outlast the
+     * tree of the index, which then takes no writes.
+     *
+     * @return false, holding nothing, when the index takes none any more
+     */
+    private boolean lockForMoves() {
+        if (core.lock() instanceof GatedReadWriteLock gated) {
+            return gated.lockWriteUnlessRefused();
+        }
+        core.lock().writeLock().lock();
+        return true;
+    }
+
+    /**
      * Whether this thread can take the index's write lock: it cannot while it holds the read lock (a read lock cannot
-     * be upgraded, the thread would wait for itself), and it is not known to be able to when the lock is not a
+     * be upgraded, the thread would wait for itself) or once the index's tree has left its forest, and it is not known
+     * to be able to when the lock is not a
      * {@link java.util.concurrent.locks.ReentrantReadWriteLock}, whose hold count says so.
      */
     private boolean mayTakeWriteLock() {
+        // An index that takes no writes, its tree gone or split, is culled as it stands
+        var gate = GATES.gate(core.lock());
+        if (gate != null && gate.refusal() != null) {
+            return false;
+        }
         if (core.lock() instanceof java.util.concurrent.locks.ReentrantReadWriteLock rw) {
             return rw.getReadHoldCount() == 0;
         }
@@ -487,7 +561,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             return;
         }
         var write = core.lock().writeLock();
-        write.lock();
+        if (!lockForMoves()) {
+            return;
+        }
         try {
             applyLocked(new ArrayList<>(ids));
         } finally {
@@ -541,7 +617,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             return;
         }
         var write = core.lock().writeLock();
-        write.lock();
+        if (!lockForMoves()) {
+            return;
+        }
         try {
             if (!deferredMoves.isEmpty()) {
                 applyLocked(new ArrayList<>(deferredMoves.keySet()));
@@ -572,7 +650,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             return;
         }
         var write = core.lock().writeLock();
-        write.lock();
+        if (!lockForMoves()) {
+            return;
+        }
         try {
             var ids = new ArrayList<ID>();
             for (var id : deferredMoves.keySet()) {

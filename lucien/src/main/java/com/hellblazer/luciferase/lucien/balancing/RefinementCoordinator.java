@@ -22,25 +22,32 @@ import com.hellblazer.luciferase.lucien.entity.EntityID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
- * Coordinates refinement across all partitions in O(log P) rounds.
+ * Coordinates refinement across partitions in rounds, until every partition reports itself balanced or the caller's
+ * maximum number of rounds has run. The number of rounds is not derived from the number of partitions.
+ *
+ * <p>The cross-partition phase of a balance, {@link CrossPartitionBalancePhase}, has its own round loop and does not go
+ * through {@link #coordinateRefinement}; that method is a harness for one snapshot of requests.
  *
  * <p>This class orchestrates the distributed refinement protocol by:
  * <ul>
- *   <li>Executing ceil(log₂(P)) refinement rounds</li>
+ *   <li>Sending, in each round, the requests for that round's butterfly partner, if there is one</li>
  *   <li>Coordinating communication with neighbor partitions</li>
  *   <li>Managing barrier synchronization for round completion</li>
  *   <li>Tracking convergence across all partitions</li>
  * </ul>
  *
- * <p>Based on the p4est parallel AMR algorithm's O(log P) refinement protocol.
+ * <p>Based on the p4est parallel AMR algorithm.
  *
  * <p>Thread-safe: Uses thread-safe exchange and request manager.
  *
@@ -59,6 +66,9 @@ public class RefinementCoordinator<Key extends SpatialKey<Key>, ID extends Entit
     private final RefinementRequestManager requestManager;
     private final int myRank;
     private final int totalPartitions;
+
+    private volatile Duration roundEndWait = BoundedCall.times(BalanceConfiguration.DEFAULT_TIMEOUT_PER_ROUND,
+                                                               BalanceConfiguration.DEFAULT_END_OF_ROUND_FACTOR);
 
     /**
      * Per-partner refinement requests for the current round, keyed by target (partner) rank (Luciferase-uhsn, B10b —
@@ -129,23 +139,24 @@ public class RefinementCoordinator<Key extends SpatialKey<Key>, ID extends Entit
     }
 
     /**
-     * Coordinate refinement across all partitions in O(log P) rounds.
+     * Coordinate refinement across partitions in rounds.
      *
-     * <p>The algorithm executes up to ceil(log₂(P)) rounds, where P is the total
-     * partition count. Each round:
+     * <p>The algorithm executes up to {@code maxRounds} rounds. Each round:
      * <ol>
      *   <li>Executes refinement round with all neighbors</li>
      *   <li>Synchronizes partitions via barrier</li>
      *   <li>Checks for convergence</li>
      * </ol>
      *
-     * <p>Terminates early if convergence is detected or maxRounds is reached.
+     * <p>Terminates early if convergence is detected or maxRounds is reached. The barrier and the all-reduce are each
+     * waited for no longer than {@link #setRoundEndWait} allows.
      *
      * @param totalPartitions the total number of partitions
      * @param maxRounds the maximum number of rounds to execute
      * @param initiatorRank the rank of the initiating partition
      * @param registry the partition registry for barrier synchronization
      * @return the coordination result with statistics
+     * @throws IllegalStateException if the partitions did not end a round in time
      */
     public CoordinationResult coordinateRefinement(int totalPartitions, int maxRounds, int initiatorRank,
                                                    ParallelBalancer.PartitionRegistry registry) {
@@ -177,13 +188,8 @@ public class RefinementCoordinator<Key extends SpatialKey<Key>, ID extends Entit
             // Locally balanced this round iff we pushed no requests AND applied no refinements from responses.
             var locallyBalanced = !hadRequests && roundResult.refinementsApplied() == 0;
 
-            boolean globallyConverged;
-            try {
-                globallyConverged = registry.allReduceConverged(locallyBalanced);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("Allreduce convergence interrupted at round " + round, e);
-            }
+            boolean globallyConverged = atTheEndOf(round, "balance-all-reduce-" + round,
+                                                   () -> registry.allReduceConverged(locallyBalanced));
 
             log.debug("Completed refinement round {}: refinements={}, locallyBalanced={}, globallyConverged={}",
                      round, roundResult.refinementsApplied(), locallyBalanced, globallyConverged);
@@ -319,13 +325,39 @@ public class RefinementCoordinator<Key extends SpatialKey<Key>, ID extends Entit
     public void synchronizePartitions(int roundNumber, ParallelBalancer.PartitionRegistry registry) {
         log.debug("Synchronizing partitions at round {}", roundNumber);
 
-        try {
+        atTheEndOf(roundNumber, "balance-barrier-" + roundNumber, () -> {
             registry.barrier(roundNumber);
             log.trace("Barrier synchronization complete for round {}", roundNumber);
+            return null;
+        });
+    }
+
+    /**
+     * Set how long the barrier and the all-reduce that end a round are waited for, three times
+     * {@link BalanceConfiguration#DEFAULT_TIMEOUT_PER_ROUND} unless set.
+     *
+     * @param wait the wait, positive
+     */
+    public void setRoundEndWait(Duration wait) {
+        Objects.requireNonNull(wait, "wait cannot be null");
+        if (wait.isNegative() || wait.isZero()) {
+            throw new IllegalArgumentException("wait must be positive: " + wait);
+        }
+        this.roundEndWait = wait;
+    }
+
+    /** A call that waits for the other partitions, waited for no longer than the end of a round is. */
+    private <T> T atTheEndOf(int roundNumber, String threadName, Callable<T> call) {
+        var wait = roundEndWait;
+        try {
+            return BoundedCall.within(wait, threadName, call);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("Interrupted while synchronizing at round {}", roundNumber);
-            throw new RuntimeException("Barrier synchronization interrupted", e);
+            throw new RuntimeException("Barrier synchronization interrupted at round " + roundNumber, e);
+        } catch (TimeoutException e) {
+            throw new IllegalStateException(
+            "The partitions did not end round " + roundNumber + " within " + wait, e);
         }
     }
 

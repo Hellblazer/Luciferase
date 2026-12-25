@@ -1,6 +1,6 @@
 # dependency:analyze allowlist
 
-**Last Updated**: 2026-12-20
+**Last Updated**: 2026-12-23
 **Status**: Current
 
 `maven-dependency-plugin` is pinned to 3.9.0 in the root `pluginManagement`. Version 3.7.0 stops at the first Java 25 class file (major 69).
@@ -26,6 +26,7 @@ The analyzer reads bytecode references. It misses a dependency that is used only
 | `org.junit.jupiter:junit-jupiter` | Aggregator for api, engine and params. The analyzer sees only the api and params classes. Every module with tests declares it. |
 | `org.openjdk.jmh:jmh-generator-annprocess` | Annotation processor; no source references it. |
 | `ch.qos.logback:logback-classic` | SLF4J backend, bound at run time by the `ServiceLoader`. |
+| `org.yaml:snakeyaml` | Optional dependency of `liquibase-core` that it needs at run time: without it, `Liquibase.update` of an XML change log fails with `NoClassDefFoundError`. Test scope in simulation, for the member identity on disk (RDR-025 phase 1). |
 | `org.openjfx:javafx-graphics` (render), `org.openjfx:javafx-controls`, `org.openjfx:javafx-swing` (portal) | The classes sit in the platform-classifier jar; the declaration resolves the plain jar, which the analyzer reports unused. Render declares `javafx-graphics` because it imports only `javafx.scene.shape`. |
 | `org.lwjgl:lwjgl`, `org.lwjgl:lwjgl-opengl`, `org.lwjgl:lwjgl-glfw` | render's `${lwjgl.natives}` jars hold native libraries that LWJGL unpacks and loads at run time; the analyzer reports them unused. The pattern has no classifier segment, so it also covers the plain jars. |
 | `io.grpc:grpc-netty-shaded` | gRPC transport, found through `ManagedChannelProvider` and `NameResolverProvider` service files. lucien-distributed declares it at compile scope (`TlsTransport` builds the TLS context on it, RDR-005); simulation declares it too. |

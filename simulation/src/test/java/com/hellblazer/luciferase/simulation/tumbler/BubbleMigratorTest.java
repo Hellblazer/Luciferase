@@ -65,14 +65,15 @@ class BubbleMigratorTest {
         var walDir = Files.createTempDirectory("rdr016-r2-wal");
         try (var pm = new PersistenceManager(UUID.randomUUID(), walDir) {
             @Override
-            public void logMigrationCommit(UUID entityId) throws IOException {
+            public void logMigrationCommit(Collection<UUID> entityIds) throws IOException {
                 throw new IOException("simulated WAL commit-log failure");
             }
         }) {
             migrator.setPersistenceManager(pm);
 
             var sourceBubble = new Bubble(UUID.randomUUID(), (byte) 5, 16L, mock(Transport.class));
-            sourceBubble.addEntity("e1", new Point3f(1f, 0f, 0f), "content1");
+            // A UUID: the log takes no other, and any other id fails at the departure, before the commit is reached.
+            sourceBubble.addEntity(UUID.randomUUID().toString(), new Point3f(1f, 0f, 0f), "content1");
             var targetBubble = new Bubble(UUID.randomUUID(), (byte) 5, 16L, mock(Transport.class));
             migrator.setBubbleTransferFactory((tgtServerId, src) -> targetBubble);
 
@@ -82,6 +83,7 @@ class BubbleMigratorTest {
             assertThat(result.success())
                 .as("MIGRATION_COMMIT WAL failure must abort the migration (RDR-016 R2)")
                 .isFalse();
+            assertThat(result.message()).contains("simulated WAL commit-log failure");
             assertThat(sourceBubble.entityCount())
                 .as("source must remain authoritative (not closed) when commit logging fails")
                 .isEqualTo(1);

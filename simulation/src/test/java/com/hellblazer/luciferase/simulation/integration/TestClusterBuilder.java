@@ -39,6 +39,7 @@ import com.hellblazer.delos.stereotomy.identifier.SelfAddressingIdentifier;
 import com.hellblazer.delos.stereotomy.mem.MemKERL;
 import com.hellblazer.delos.stereotomy.mem.MemKeyStore;
 import com.hellblazer.delos.utils.Utils;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 import java.security.SecureRandom;
@@ -47,6 +48,7 @@ import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -60,6 +62,9 @@ import java.util.stream.IntStream;
  * - Clean shutdown via close() method
  * <p>
  * Based on Delos E2ETest.java pattern.
+ * <p>
+ * For the CHOAM cluster of RDR-025 phase 1 the builder also takes the identities and the KERL from the caller and the
+ * routers from a {@link RouterFactory}, and a started cluster can stop one member and start it again.
  *
  * @author hal.hildebrand
  */
@@ -67,6 +72,26 @@ public class TestClusterBuilder {
 
     private static final int    DEFAULT_BIAS  = 2;
     private static final double DEFAULT_P_BYZ = 0.1;
+
+    /**
+     * Makes the router of one member. Members that are to reach each other are made with the same prefix.
+     */
+    @FunctionalInterface
+    public interface RouterFactory {
+        Router router(String prefix, ControlledIdentifierMember member);
+    }
+
+    /** The in-process router of Delos's own tests. */
+    public static RouterFactory localRouters(MeterRegistry registry) {
+        return (prefix, member) -> new LocalServer(prefix, member).router(
+        ServerConnectionCache.newBuilder()
+                             .setTarget(200)
+                             .setMetrics(new MicrometerServerConnectionCacheMetrics(registry)));
+    }
+
+    /** One member's view and the two routers it runs on. */
+    private record Node(View view, Router communications, Router gateway) {
+    }
 
     /**
      * Test cluster with Views, Routers, Members, and lifecycle management.
@@ -78,19 +103,88 @@ public class TestClusterBuilder {
         private final Map<Digest, ControlledIdentifierMember>  members;
         private final KERL.AppendKERL                          kerl;
         private final int                                      cardinality;
+        private final Function<ControlledIdentifierMember, Node> nodes;
+        private final Set<Integer>                             stopped = new TreeSet<>();
 
-        TestCluster(List<View> views,
-                    List<Router> communications,
-                    List<Router> gateways,
-                    Map<Digest, ControlledIdentifierMember> members,
-                    KERL.AppendKERL kerl,
-                    int cardinality) {
-            this.views = views;
-            this.communications = communications;
-            this.gateways = gateways;
+        private TestCluster(List<Node> built,
+                            Map<Digest, ControlledIdentifierMember> members,
+                            KERL.AppendKERL kerl,
+                            Function<ControlledIdentifierMember, Node> nodes) {
+            this.views = new ArrayList<>(built.stream().map(Node::view).toList());
+            this.communications = new ArrayList<>(built.stream().map(Node::communications).toList());
+            this.gateways = new ArrayList<>(built.stream().map(Node::gateway).toList());
             this.members = members;
             this.kerl = kerl;
-            this.cardinality = cardinality;
+            this.cardinality = members.size();
+            this.nodes = nodes;
+        }
+
+        /** The member at the index, in the order of {@link #getViews()}. */
+        public ControlledIdentifierMember member(int index) {
+            return getMember(index);
+        }
+
+        /** The router that the view at the index runs on; other services of the member can use it too. */
+        public Router communications(int index) {
+            return communications.get(index);
+        }
+
+        /** Stop the member's view and close its routers. The other members then accuse and remove it. */
+        public void stopMember(int index) {
+            if (!stopped.add(index)) {
+                return;
+            }
+            views.get(index).stop();
+            communications.get(index).close(Duration.ofSeconds(0));
+            gateways.get(index).close(Duration.ofSeconds(0));
+        }
+
+        /**
+         * Start a stopped member again with a new view and new routers. The view is not started; register its
+         * listeners and then call {@link #join(int, Duration)}.
+         *
+         * @param index  the stopped member
+         * @param member the identity to start with: the old one, rebuilt, keeps the member's digest; a new one is a new
+         *               member that takes the old one's place in this cluster
+         */
+        public View replaceMember(int index, ControlledIdentifierMember member) {
+            if (!stopped.remove(index)) {
+                throw new IllegalStateException("Member " + index + " is running");
+            }
+            var previous = new ArrayList<>(members.keySet());
+            var order = new LinkedHashMap<Digest, ControlledIdentifierMember>();
+            for (int i = 0; i < previous.size(); i++) {
+                var next = i == index ? member : members.get(previous.get(i));
+                order.put(next.getId(), next);
+            }
+            members.clear();
+            members.putAll(order);
+            var node = nodes.apply(member);
+            views.set(index, node.view());
+            communications.set(index, node.communications());
+            gateways.set(index, node.gateway());
+            return node.view();
+        }
+
+        /** Start the view made by {@link #replaceMember}, seeded by a running member. */
+        public void join(int index, Duration gossipDuration) throws InterruptedException {
+            var seed = IntStream.range(0, views.size())
+                                .filter(i -> i != index && !stopped.contains(i))
+                                .mapToObj(i -> new Seed(getMember(i).getIdentifier().getIdentifier(), "0"))
+                                .findFirst()
+                                .orElseThrow(() -> new IllegalStateException("No member is running"));
+            views.get(index).start(() -> {
+            }, gossipDuration, List.of(seed));
+        }
+
+        /** Wait until every running view counts exactly the given number of active members. */
+        public boolean awaitActive(int count, Duration timeout) {
+            return Utils.waitForCondition((int) timeout.toMillis(), 20, () -> IntStream.range(0, views.size())
+                                                                                  .filter(i -> !stopped.contains(i))
+                                                                                  .allMatch(i -> views.get(i)
+                                                                                                      .getContext()
+                                                                                                      .activeCount()
+                                                                                  == count));
         }
 
         public List<View> getViews() {
@@ -128,25 +222,25 @@ public class TestClusterBuilder {
          * @return true if cluster stabilized successfully
          */
         public boolean bootstrapAndStart(Duration gossipDuration, int timeoutSeconds) throws InterruptedException {
-            // Create seeds from first member
-            var seeds = members.values()
-                               .stream()
-                               .map(m -> new Seed(m.getIdentifier().getIdentifier(), "0"))
-                               .limit(1)
-                               .toList();
+            // A member stopped before this is left out; it can join later with replaceMember and join
+            var starting = IntStream.range(0, views.size()).filter(i -> !stopped.contains(i)).boxed().toList();
+            var first = starting.getFirst();
+
+            // Create seeds from the first member that starts
+            var seeds = List.of(new Seed(getMember(first).getIdentifier().getIdentifier(), "0"));
 
             // Bootstrap first node (seed node)
             var countdown = new AtomicReference<>(new CountDownLatch(1));
-            views.get(0).start(() -> countdown.get().countDown(), gossipDuration, Collections.emptyList());
+            views.get(first).start(() -> countdown.get().countDown(), gossipDuration, Collections.emptyList());
 
             if (!countdown.get().await(timeoutSeconds, TimeUnit.SECONDS)) {
                 return false;  // Kernel did not bootstrap
             }
 
             // Start remaining views with seed
-            countdown.set(new CountDownLatch(views.size() - 1));
-            views.subList(1, views.size())
-                 .forEach(v -> v.start(() -> countdown.get().countDown(), gossipDuration, seeds));
+            countdown.set(new CountDownLatch(starting.size() - 1));
+            starting.subList(1, starting.size())
+                    .forEach(i -> views.get(i).start(() -> countdown.get().countDown(), gossipDuration, seeds));
 
             if (!countdown.get().await(timeoutSeconds, TimeUnit.SECONDS)) {
                 return false;  // Views did not start
@@ -154,7 +248,7 @@ public class TestClusterBuilder {
 
             // Wait for full stabilization
             return Utils.waitForCondition(timeoutSeconds * 1000, 100, () ->
-                views.stream().allMatch(view -> view.getContext().activeCount() == cardinality)
+                starting.stream().allMatch(i -> views.get(i).getContext().activeCount() == starting.size())
             );
         }
 
@@ -173,14 +267,7 @@ public class TestClusterBuilder {
 
         @Override
         public void close() {
-            // Stop views
-            views.forEach(View::stop);
-
-            // Close communications
-            communications.forEach(r -> r.close(Duration.ofSeconds(0)));
-
-            // Close gateways
-            gateways.forEach(r -> r.close(Duration.ofSeconds(0)));
+            IntStream.range(0, views.size()).forEach(this::stopMember);
         }
     }
 
@@ -188,6 +275,9 @@ public class TestClusterBuilder {
     private int    bias        = DEFAULT_BIAS;
     private double pByz        = DEFAULT_P_BYZ;
     private byte[] seed        = new byte[]{6, 6, 6};
+    private List<ControlledIdentifierMember> identities;
+    private KERL.AppendKERL                  identityKerl;
+    private RouterFactory                    routerFactory;
 
     /**
      * Set the number of nodes in the cluster.
@@ -222,6 +312,23 @@ public class TestClusterBuilder {
     }
 
     /**
+     * Use these identities instead of generating them; the KERL has to hold the key events of every one of them, and of
+     * any that later replaces one.
+     */
+    public TestClusterBuilder identities(List<ControlledIdentifierMember> identities, KERL.AppendKERL kerl) {
+        this.identities = List.copyOf(identities);
+        this.identityKerl = kerl;
+        this.cardinality = identities.size();
+        return this;
+    }
+
+    /** How the routers are made. The default is {@link #localRouters}. */
+    public TestClusterBuilder routers(RouterFactory routerFactory) {
+        this.routerFactory = routerFactory;
+        return this;
+    }
+
+    /**
      * Build the test cluster.
      * <p>
      * Creates all Views and Routers but does NOT start them.
@@ -231,35 +338,42 @@ public class TestClusterBuilder {
      */
     public TestCluster build() {
         try {
-            // Use deterministic entropy for reproducible tests
-            var entropy = SecureRandom.getInstance("SHA1PRNG");
-            entropy.setSeed(seed);
+            var registry = new SimpleMeterRegistry();
+            var routers = routerFactory != null ? routerFactory : localRouters(registry);
+            final KERL.AppendKERL kerl;
+            final List<ControlledIdentifierMember> built;
+            if (identities != null) {
+                kerl = identityKerl;
+                built = identities.stream().sorted(Comparator.comparing(ControlledIdentifierMember::getId)).toList();
+            } else {
+                // Use deterministic entropy for reproducible tests
+                var entropy = SecureRandom.getInstance("SHA1PRNG");
+                entropy.setSeed(seed);
 
-            // Create Stereotomy identity manager
-            var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
-            var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
+                // Create Stereotomy identity manager
+                kerl = new MemKERL(DigestAlgorithm.DEFAULT);
+                var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
 
-            // Generate controlled identifiers (one per node)
-            Map<Digest, ControlledIdentifier<SelfAddressingIdentifier>> identities =
-                IntStream.range(0, cardinality)
-                         .mapToObj(i -> stereotomy.newIdentifier())
-                         .collect(Collectors.toMap(
-                             controlled -> controlled.getIdentifier().getDigest(),
-                             controlled -> controlled,
-                             (a, b) -> a,
-                             TreeMap::new
-                         ));
+                // Generate controlled identifiers (one per node)
+                Map<Digest, ControlledIdentifier<SelfAddressingIdentifier>> generated =
+                    IntStream.range(0, cardinality)
+                             .mapToObj(i -> stereotomy.newIdentifier())
+                             .collect(Collectors.toMap(
+                                 controlled -> controlled.getIdentifier().getDigest(),
+                                 controlled -> controlled,
+                                 (a, b) -> a,
+                                 TreeMap::new
+                             ));
+                built = generated.values().stream().map(ControlledIdentifierMember::new).toList();
+            }
 
-            // Create members from identities
-            var members = identities.values()
-                                    .stream()
-                                    .map(ControlledIdentifierMember::new)
-                                    .collect(Collectors.toMap(
-                                        m -> m.getId(),
-                                        m -> m,
-                                        (a, b) -> a,
-                                        LinkedHashMap::new
-                                    ));
+            var members = built.stream()
+                               .collect(Collectors.toMap(
+                                   ControlledIdentifierMember::getId,
+                                   m -> m,
+                                   (a, b) -> a,
+                                   LinkedHashMap::new
+                               ));
 
             // Build parameters
             var parameters = Parameters.newBuilder()
@@ -273,39 +387,22 @@ public class TestClusterBuilder {
                                            .setpByz(pByz)
                                            .setCardinality(cardinality);
 
-            // Create views and routers
-            var views = new ArrayList<View>();
-            var communications = new ArrayList<Router>();
-            var gateways = new ArrayList<Router>();
-            var registry = new SimpleMeterRegistry();
-
             // Unique prefixes for this cluster
             var prefix = UUID.randomUUID().toString();
             var gatewayPrefix = UUID.randomUUID().toString();
 
-            for (var member : members.values()) {
+            Function<ControlledIdentifierMember, Node> nodes = member -> {
                 DynamicContext<Participant> context = ctxBuilder.build();
                 var metrics = new MicrometerFireflyMetrics(context.getId(), registry);
 
-                // Create communication router (LocalServer for in-process)
-                var comms = new LocalServer(prefix, member).router(
-                    ServerConnectionCache.newBuilder()
-                                         .setTarget(200)
-                                         .setMetrics(new MicrometerServerConnectionCacheMetrics(registry))
-                );
+                // Create communication router
+                var comms = routers.router(prefix, member);
 
                 // Create gateway router (for view changes)
-                var gateway = new LocalServer(gatewayPrefix, member).router(
-                    ServerConnectionCache.newBuilder()
-                                         .setTarget(200)
-                                         .setMetrics(new MicrometerServerConnectionCacheMetrics(registry))
-                );
+                var gateway = routers.router(gatewayPrefix, member);
 
                 comms.start();
-                communications.add(comms);
-
                 gateway.start();
-                gateways.add(gateway);
 
                 // Create View with gateway (matches E2ETest pattern)
                 var view = new View(
@@ -320,10 +417,10 @@ public class TestClusterBuilder {
                     DigestAlgorithm.DEFAULT,
                     metrics
                 );
-                views.add(view);
-            }
+                return new Node(view, comms, gateway);
+            };
 
-            return new TestCluster(views, communications, gateways, members, kerl, cardinality);
+            return new TestCluster(members.values().stream().map(nodes).toList(), members, kerl, nodes);
 
         } catch (Exception e) {
             throw new RuntimeException("Failed to build test cluster", e);

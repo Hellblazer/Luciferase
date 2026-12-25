@@ -55,6 +55,11 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
             return TreeBalancer.BalancingAction.NONE;
         }
 
+        // A split node is neither split again nor merged away: its subtree is balanced node by node
+        if (node.hasChildren()) {
+            return TreeBalancer.BalancingAction.NONE;
+        }
+
         var level = nodeIndex.getLevel();
         var entityCount = node.getEntityCount();
 
@@ -92,7 +97,10 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
             maxDepthFound = Math.max(maxDepthFound, level);
             
             if (entityCount == 0) {
-                emptyNodes++;
+                // A split node holds nothing by design: it is not an empty node to clean up or merge
+                if (!node.hasChildren()) {
+                    emptyNodes++;
+                }
             } else if (entityCount < balancingStrategy.getMergeThreshold(level, maxEntitiesPerNode)) {
                 underpopulatedNodes++;
             } else if (entityCount > balancingStrategy.getSplitThreshold(level, maxEntitiesPerNode)) {
@@ -130,12 +138,19 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
             return false;
         }
 
+        // A split node cannot be merged away: its children would be left under a node that no longer says it is split
+        if (tetIndices.stream().anyMatch(tetree::hasChildren)) {
+            return false;
+        }
+
         // Collect all entities from nodes to be merged
         Set<ID> allEntities = new HashSet<>();
+        Set<ID> spanning = new HashSet<>();
         for (TetreeKey<? extends TetreeKey<?>> tetIndex : tetIndices) {
             SpatialNodeImpl<ID> node = tetree.getSpatialIndex().get(tetIndex);
             if (node != null && !node.isEmpty()) {
                 allEntities.addAll(node.getEntityIds());
+                node.getEntityIds().stream().filter(node::isSpanning).forEach(spanning::add);
             }
         }
 
@@ -145,7 +160,7 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
                 tetree.getSpatialIndex().remove(tetIndex);
                 tetree.getSortedSpatialIndices().remove(tetIndex);
             }
-            becomeLeafIfChildless(parentIndex);
+            tetree.pruneNode(parentIndex);
             return true;
         }
 
@@ -157,7 +172,11 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
 
         // Add all entities to parent
         for (ID entityId : allEntities) {
-            parentNode.addEntity(entityId);
+            if (spanning.contains(entityId)) {
+                parentNode.addSpanningEntity(entityId);
+            } else {
+                parentNode.addEntity(entityId);
+            }
             entityManager.addEntityLocation(entityId, parentIndex);
         }
 
@@ -169,18 +188,10 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
                 entityManager.removeEntityLocation(entityId, tetIndex);
             }
         }
-        becomeLeafIfChildless(parentIndex);
+        tetree.pruneNode(parentIndex);
 
         // Record merge operation if strategy supports it
         return true;
-    }
-
-    /** A node with no cells left below it is a leaf again, and takes entities inserted at its level. */
-    private void becomeLeafIfChildless(TetreeKey<? extends TetreeKey<?>> parentIndex) {
-        var parent = tetree.getSpatialIndex().get(parentIndex);
-        if (parent != null && tetree.getChildNodes(parentIndex).isEmpty()) {
-            parent.setHasChildren(false);
-        }
     }
 
     /**
@@ -190,8 +201,8 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
      * The unit is consistent across both operation types:
      * <ul>
      *   <li>SPLIT: +1 (one split of a parent, regardless of how many children were created).
-     *       After a successful split the now-empty parent is removed from the spatial index —
-     *       all entities have been redistributed to children and {@code getChildNodesInIndex}
+     *       After a successful split the parent stays in the spatial index as a split node: all entities
+     *       have been redistributed to children and {@code getChildNodesInIndex}
      *       probes child tet keys directly (it does not rely on the parent key being present).</li>
      *   <li>MERGE: +1 (one merge collapse of N siblings into their parent).</li>
      * </ul>
@@ -226,11 +237,8 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
                     if (!children.isEmpty()) {
                         // +1 logical split operation (unit: one node operation, not child count)
                         modifications++;
-                        // splitNode redistributed all parent entities into children and
-                        // cleared the parent node; remove the now-empty parent so it doesn't
-                        // persist in the spatial index inflating traversals and stats.
-                        tetree.getSpatialIndex().remove(rootNodeIndex);
-                        tetree.getSortedSpatialIndices().remove(rootNodeIndex);
+                        // The parent stays, empty and marked as split, so that an insert at its key goes down to a
+                        // child. Removed, it would be re-created as a leaf above the children.
                         for (var child : children) {
                             modifications += rebalanceSubtreeImpl(child, visited);
                         }
@@ -307,80 +315,37 @@ public class TetreeBalancer<ID extends EntityID> implements TreeBalancer<TetreeK
         }
 
         SpatialNodeImpl<ID> node = tetree.getSpatialIndex().get(tetIndex);
-        if (node == null || node.isEmpty()) {
+        if (node == null || node.isEmpty() || node.hasChildren()) {
             return Collections.emptyList();
         }
 
-        // Get entities to redistribute
-        Set<ID> entities = new HashSet<>(node.getEntityIds());
-
+        // A level 0 node has the cells of all six root trees below it
         var childCells = Tetree.childCells(Tet.tetrahedron(tetIndex));
 
-        // Create child nodes
-        List<TetreeKey<? extends TetreeKey<?>>> createdChildren = new ArrayList<>();
-        Map<TetreeKey<? extends TetreeKey<?>>, Set<ID>> childEntityMap = new HashMap<>();
-
-        // Distribute entities to children based on their positions
-        for (ID entityId : entities) {
+        // Splitting won't help when every entity goes to one child, or none would move
+        if (node.getEntityIds().stream().allMatch(node::isSpanning)) {
+            return Collections.emptyList();
+        }
+        var targets = new HashSet<Integer>();
+        for (ID entityId : node.getEntityIds()) {
             var pos = entityManager.getEntityPosition(entityId);
             if (pos == null) {
                 continue;
             }
-
-            // Find which child contains this position
-            for (var child : childCells) {
-                if (child.contains(pos)) {
-                    TetreeKey<? extends TetreeKey<?>> childIndex = child.tmIndex();
-                    childEntityMap.computeIfAbsent(childIndex, k -> new HashSet<>()).add(entityId);
-                    break; // Entity placed in correct child
-                }
-            }
-        }
-
-        // Check if all entities map to the same child - if so, don't split
-        if (childEntityMap.size() <= 1) {
-            // All entities map to the same cell as the parent - splitting won't help
-            return Collections.emptyList();
-        }
-
-        // Create child nodes and add entities
-        for (Map.Entry<TetreeKey<? extends TetreeKey<?>>, Set<ID>> entry : childEntityMap.entrySet()) {
-            TetreeKey<? extends TetreeKey<?>> childIndex = entry.getKey();
-            Set<ID> childEntities = entry.getValue();
-
-            if (!childEntities.isEmpty()) {
-                SpatialNodeImpl<ID> childNode = tetree.getSpatialIndex().computeIfAbsent(childIndex, k -> {
-                    tetree.getSortedSpatialIndices().add(childIndex);
-                    return new SpatialNodeImpl<>(maxEntitiesPerNode);
-                });
-
-                for (ID entityId : childEntities) {
-                    childNode.addEntity(entityId);
-                    entityManager.addEntityLocation(entityId, childIndex);
-                }
-
-                createdChildren.add(childIndex);
-            }
-        }
-
-        // Clear parent node and update entity locations
-        node.clearEntities();
-
-        // Mark parent node as having children
-        for (TetreeKey<? extends TetreeKey<?>> childTetIndex : createdChildren) {
             for (int i = 0; i < childCells.size(); i++) {
-                if (childCells.get(i).tmIndex().equals(childTetIndex)) {
-                    node.setChildBit(i % TetreeConnectivity.CHILDREN_PER_TET);
+                if (childCells.get(i).contains(pos)) {
+                    targets.add(i);
                     break;
                 }
             }
         }
-
-        for (ID entityId : entities) {
-            entityManager.removeEntityLocation(entityId, tetIndex);
+        if (targets.size() <= 1) {
+            return Collections.emptyList();
         }
 
-        return createdChildren;
+        tetree.handleNodeSubdivision(tetIndex, nodeLevel, node, true);
+
+        return getChildNodesInIndex(tetIndex);
     }
 
     protected Set<TetreeKey<? extends TetreeKey<?>>> findSiblings(TetreeKey<? extends TetreeKey<?>> tetIndex) {

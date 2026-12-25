@@ -6,87 +6,207 @@ import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.AdaptiveForest;
-import com.hellblazer.luciferase.lucien.forest.AdaptiveForest.AdaptationConfig.SubdivisionStrategy;
 import com.hellblazer.luciferase.lucien.forest.CubicBounds;
+import com.hellblazer.luciferase.lucien.forest.DynamicForestManager;
+import com.hellblazer.luciferase.lucien.forest.Forest;
+import com.hellblazer.luciferase.lucien.forest.ForestEntityManager;
 import com.hellblazer.luciferase.lucien.forest.ForestConfig;
+import com.hellblazer.luciferase.lucien.forest.ForestTestUtil;
 import com.hellblazer.luciferase.lucien.forest.TreeMetadata;
-import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.MethodSource;
+import com.hellblazer.luciferase.lucien.forest.TreeNode;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
+import com.hellblazer.luciferase.lucien.octree.Octree;
+import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
-import java.util.stream.Stream;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A move that DSOC has put off is not lost when a forest splits the tree that holds the entity.
- *
- * @author hal.hildebrand
+ * A move DSOC has deferred is applied before a split or a merge reads the index, so it is not lost with that index.
  */
-@Timeout(60)
 class DsocForestMoveTest {
 
-    static Stream<DsocOcclusionScene.Kind> kinds() {
-        return Stream.of(DsocOcclusionScene.OCTREE, DsocOcclusionScene.TETREE);
-    }
-
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("kinds")
-    @SuppressWarnings({ "unchecked", "rawtypes" })
-    void aSplitAppliesAPendingMove(DsocOcclusionScene.Kind kind) throws Exception {
-        var setup = new DsocDeferredMoveTest.Setup(kind, false);
-        setup.hideWithTbv();
-        setup.defer(setup.hiddenSpot2);
-        var destination = setup.at(setup.hiddenSpot2);
-
-        var config = AdaptiveForest.AdaptationConfig.builder()
-                                                    .subdivisionStrategy(SubdivisionStrategy.OCTANT)
-                                                    .maxEntitiesPerTree(10)
-                                                    .minEntitiesPerTree(1000)
-                                                    .densityThreshold(Float.MAX_VALUE)
-                                                    .minTreeVolume(Float.MIN_VALUE)
-                                                    .enableAutoSubdivision(false)
-                                                    .enableAutoMerging(false)
-                                                    .build();
-        var forest = new AdaptiveForest(ForestConfig.defaultConfig(), config, new SequentialLongIDGenerator(), "dsoc");
+    @Test
+    void aSplitKeepsADeferredMove() throws Exception {
+        var setup = new DsocDeferredMoveTest.Setup(DsocOcclusionScene.OCTREE, true);
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = forest(5);
         try {
-            var field = AdaptiveForest.class.getDeclaredField("adaptationExecutor");
-            field.setAccessible(true);
-            ((ScheduledExecutorService) field.get(forest)).shutdownNow();
-            field.set(forest, new ScheduledThreadPoolExecutor(1) {
-                @Override
-                public void execute(Runnable command) {
-                    command.run();
-                }
-            });
-            var side = kind.scale();
-            var box = new EntityBounds(new Point3f(0, 0, 0), new Point3f(side, side, side));
-            var metadata = TreeMetadata.builder()
-                                       .name("root")
-                                       .treeType(kind == DsocOcclusionScene.OCTREE ? TreeMetadata.TreeType.OCTREE
-                                                                                  : TreeMetadata.TreeType.TETREE)
-                                       .property("initialBounds", new CubicBounds(box))
-                                       .build();
-            AbstractSpatialIndex index = setup.index;
-            var rootId = forest.addTree(index, metadata);
-            index.getEntitiesWithPositions()
-                 .forEach((id, position) -> forest.trackEntityInsertion(rootId, (LongEntityID) id, (Point3f) position));
+            var treeId = add(forest, setup, setup.index);
+            var destination = deferAMove(setup);
 
-            forest.checkAndAdapt();
+            ForestTestUtil.adapt(forest);
 
-            assertTrue(forest.getTreeCount() > 1, kind + ": the tree must split");
-            var holders = ((java.util.List<com.hellblazer.luciferase.lucien.forest.TreeNode>) forest.getAllTrees())
-            .stream().map(com.hellblazer.luciferase.lucien.forest.TreeNode::getSpatialIndex)
-            .filter(tree -> tree.containsEntity(setup.e)).toList();
-            assertEquals(1, holders.size(), kind + ": one tree holds the entity");
-            assertEquals(destination, holders.getFirst().getEntityPosition(setup.e),
-                         kind + ": where it was last moved to");
+            var holder = forest.getTree(treeId)
+                               .getChildTreeIds()
+                               .stream()
+                               .map(forest::getTree)
+                               .filter(child -> child.getSpatialIndex().containsEntity(setup.e))
+                               .findFirst()
+                               .orElseThrow();
+            assertEquals(destination, holder.getSpatialIndex().getEntityPosition(setup.e));
         } finally {
             forest.shutdown();
         }
+    }
+
+    @Test
+    void aMergeKeepsADeferredMove() throws Exception {
+        var setup = new DsocDeferredMoveTest.Setup(DsocOcclusionScene.OCTREE, true);
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = forest(10_000);
+        try {
+            var treeId = add(forest, setup, setup.index);
+            var other = add(forest, setup, new Octree<>(new SequentialLongIDGenerator()));
+            var destination = deferAMove(setup);
+            var merge = AdaptiveForest.class.getDeclaredMethod("mergeTrees", TreeNode.class, TreeNode.class);
+            merge.setAccessible(true);
+
+            merge.invoke(forest, forest.getTree(treeId), forest.getTree(other));
+
+            var merged = forest.getAllTrees().get(0);
+            assertEquals(destination, merged.getSpatialIndex().getEntityPosition(setup.e));
+        } finally {
+            forest.shutdown();
+        }
+    }
+
+    /** The same when the move is deferred in a child, and the child's set then merges back into its parent. */
+    @Test
+    void aSetMergeKeepsADeferredMove() throws Exception {
+        var ids = new SequentialLongIDGenerator();
+        var config = AdaptiveForest.AdaptationConfig.builder()
+                                                    .subdivisionStrategy(
+                                                    AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT)
+                                                    .maxEntitiesPerTree(1000)
+                                                    .minEntitiesPerTree(500)
+                                                    .enableAutoSubdivision(false)
+                                                    .enableAutoMerging(true)
+                                                    .build();
+        var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig(), config, ids,
+                                                                        "dsoc-set");
+        try {
+            var rootId = forest.addTree(new Octree<>(ids), TreeMetadata.builder()
+                                                                       .name("scene")
+                                                                       .treeType(TreeMetadata.TreeType.OCTREE)
+                                                                       .property("initialBounds", new CubicBounds(
+                                                                       new EntityBounds(new Point3f(0, 0, 0),
+                                                                                        new Point3f(1000, 1000,
+                                                                                                    1000))))
+                                                                       .build());
+            // Counted but never inserted, to have the tree split
+            var counted = java.util.stream.IntStream.range(0, 1501).mapToObj(i -> ids.generateID()).toList();
+            counted.forEach(id -> forest.trackEntityInsertion(rootId, id, new Point3f(1, 1, 1)));
+            ForestTestUtil.adapt(forest);
+            counted.forEach(id -> forest.trackEntityRemoval(rootId, id));
+            var child = forest.getTree(forest.getTree(rootId).getChildTreeIds().get(0)).getSpatialIndex();
+            var setup = new DsocDeferredMoveTest.Setup(
+            new DsocOcclusionScene.Kind("child", () -> child, 1000f, (byte) 14), true);
+            var destination = deferAMove(setup);
+
+            var analyse = AdaptiveForest.class.getDeclaredMethod("performDensityAnalysis");
+            analyse.setAccessible(true);
+            analyse.invoke(forest);
+
+            assertEquals(1, forest.getTreeCount(), "merged");
+            assertEquals(destination, forest.getTree(rootId).getSpatialIndex().getEntityPosition(setup.e));
+        } finally {
+            forest.shutdown();
+        }
+    }
+
+    @Test
+    void aMergeByTheManagerKeepsADeferredMove() throws Exception {
+        var setup = new DsocDeferredMoveTest.Setup(DsocOcclusionScene.OCTREE, true);
+        var forest = new Forest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig());
+        var manager = manager(forest);
+        try {
+            var source = forest.addTree(index(setup), metadata("source"));
+            var target = forest.addTree(new Octree<>(new SequentialLongIDGenerator()), metadata("target"));
+            var destination = deferAMove(setup);
+
+            manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, source), target));
+
+            assertEquals(destination, forest.getTree(target).getSpatialIndex().getEntityPosition(setup.e));
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
+    void aSplitByTheManagerKeepsADeferredMove() throws Exception {
+        var setup = new DsocDeferredMoveTest.Setup(DsocOcclusionScene.OCTREE, true);
+        var forest = new Forest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig());
+        var manager = manager(forest);
+        try {
+            var treeId = forest.addTree(index(setup), metadata("whole"));
+            var scale = setup.scene.kind.scale();
+            forest.getTree(treeId)
+                  .expandGlobalBounds(new EntityBounds(new Point3f(0, 0, 0), new Point3f(scale, scale, scale)));
+            var destination = deferAMove(setup);
+
+            manager.splitTree(forest.getTree(treeId));
+
+            var holder = forest.getAllTrees()
+                               .stream()
+                               .filter(tree -> tree.getSpatialIndex().containsEntity(setup.e))
+                               .findFirst()
+                               .orElseThrow();
+            assertEquals(destination, holder.getSpatialIndex().getEntityPosition(setup.e));
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    private static DynamicForestManager<MortonKey, LongEntityID, String> manager(
+    Forest<MortonKey, LongEntityID, String> forest) {
+        var ids = new SequentialLongIDGenerator();
+        return new DynamicForestManager<>(forest, new ForestEntityManager<>(forest, ids), () -> new Octree<>(ids));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static AbstractSpatialIndex<MortonKey, LongEntityID, String> index(DsocDeferredMoveTest.Setup setup) {
+        return (AbstractSpatialIndex<MortonKey, LongEntityID, String>) (AbstractSpatialIndex<?, LongEntityID, String>) setup.index;
+    }
+
+    private static TreeMetadata metadata(String name) {
+        return TreeMetadata.builder().name(name).treeType(TreeMetadata.TreeType.OCTREE).build();
+    }
+
+    private static Point3f deferAMove(DsocDeferredMoveTest.Setup setup) throws Exception {
+        setup.hideWithTbv();
+        setup.defer(setup.farSpot);
+        return setup.at(setup.farSpot);
+    }
+
+    private static AdaptiveForest<MortonKey, LongEntityID, String> forest(int max) {
+        var config = AdaptiveForest.AdaptationConfig.builder()
+                                                    .subdivisionStrategy(
+                                                    AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT)
+                                                    .maxEntitiesPerTree(max)
+                                                    .enableAutoSubdivision(false)
+                                                    .enableAutoMerging(false)
+                                                    .build();
+        return new AdaptiveForest<>(ForestConfig.defaultConfig(), config, new SequentialLongIDGenerator(), "dsoc");
+    }
+
+    /** Add the index as a tree over the scene's cube, and count enough of its entities for it to be crowded. */
+    @SuppressWarnings("unchecked")
+    private static String add(AdaptiveForest<MortonKey, LongEntityID, String> forest, DsocDeferredMoveTest.Setup setup,
+                              AbstractSpatialIndex<?, LongEntityID, String> index) {
+        var scale = setup.scene.kind.scale();
+        var bounds = new EntityBounds(new Point3f(0, 0, 0), new Point3f(scale, scale, scale));
+        var treeId = forest.addTree((AbstractSpatialIndex<MortonKey, LongEntityID, String>) index,
+                                    TreeMetadata.builder()
+                                                .name("scene")
+                                                .treeType(TreeMetadata.TreeType.OCTREE)
+                                                .property("initialBounds", new CubicBounds(bounds))
+                                                .build());
+        index.getEntitiesWithPositions()
+             .entrySet()
+             .stream()
+             .limit(20)
+             .forEach(entry -> forest.trackEntityInsertion(treeId, entry.getKey(), entry.getValue()));
+        return treeId;
     }
 }

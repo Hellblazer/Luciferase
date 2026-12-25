@@ -471,22 +471,18 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
             throw new IllegalArgumentException("DAG must use absolute addressing");
         }
 
-        // Release old buffers if exist (re-upload). Untrack + reset to 0 to match the dispose path: the old
-        // handle was tracked by createRawBuffer; releasing without untracking would leave a freed handle in
-        // trackedRawHandles for dispose() to double-free (Luciferase-qe8p0).
+        // Release old buffers if any (re-upload). releaseRawBuffer also stops tracking them: a freed handle left
+        // tracked would be freed again by dispose() (Luciferase-qe8p0).
         if (clNodeBuffer != 0) {
-            clReleaseMemObject(clNodeBuffer);
-            untrackRawHandle(clNodeBuffer);
+            releaseRawBuffer(clNodeBuffer);
             clNodeBuffer = 0;
         }
         if (clChildPointersBuffer != 0) {
-            clReleaseMemObject(clChildPointersBuffer);
-            untrackRawHandle(clChildPointersBuffer);
+            releaseRawBuffer(clChildPointersBuffer);
             clChildPointersBuffer = 0;
         }
         if (clPageBasesBuffer != 0) {
-            clReleaseMemObject(clPageBasesBuffer);
-            untrackRawHandle(clPageBasesBuffer);
+            releaseRawBuffer(clPageBasesBuffer);
             clPageBasesBuffer = 0;
         }
 
@@ -779,32 +775,22 @@ public class DAGOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUnified, D
         return (colorValue << 24) | (colorValue << 16) | (colorValue << 8) | 0xFF;
     }
 
-    /** Test-only (Luciferase-qe8p0): tracked raw cl_mem handle count, for double-free regression assertions. */
-    int trackedRawHandleCountForTest() {
-        return trackedRawHandleCount();
-    }
-
     @Override
     protected void disposeTypeSpecificBuffers() {
-        // These buffers are allocated via createRawBuffer (uploadDataBuffers), which TRACKS them in the
-        // base class's trackedRawHandles. Releasing here without untrackRawHandle leaves the handle tracked,
-        // so dispose()'s defensive release loop frees it AGAIN — a double-free that aborts the native OpenCL
-        // driver (Luciferase-qe8p0: exit 133 on init+upload+dispose). Untrack immediately after release.
+        // uploadDataBuffers made these with createRawBuffer, which tracks them; releaseRawBuffer frees each one and stops
+        // tracking it, so dispose() does not free it again (Luciferase-qe8p0: exit 133 on init+upload+dispose).
         if (clNodeBuffer != 0) {
-            clReleaseMemObject(clNodeBuffer);
-            untrackRawHandle(clNodeBuffer);
+            releaseRawBuffer(clNodeBuffer);
             clNodeBuffer = 0;
         }
 
         // Phase 4.2.2a: Release the child-pointer and far-pointer buffers
         if (clChildPointersBuffer != 0) {
-            clReleaseMemObject(clChildPointersBuffer);
-            untrackRawHandle(clChildPointersBuffer);
+            releaseRawBuffer(clChildPointersBuffer);
             clChildPointersBuffer = 0;
         }
         if (clPageBasesBuffer != 0) {
-            clReleaseMemObject(clPageBasesBuffer);
-            untrackRawHandle(clPageBasesBuffer);
+            releaseRawBuffer(clPageBasesBuffer);
             clPageBasesBuffer = 0;
         }
 

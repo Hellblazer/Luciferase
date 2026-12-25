@@ -73,7 +73,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * }
  * </pre>
  * <p>
- * <strong>Thread Safety:</strong> All operations are thread-safe using ConcurrentHashMap.
+ * <strong>Thread Safety:</strong> All operations are thread-safe. Reads use ConcurrentHashMap; adding, expiring and
+ * removing a ghost take one lock.
  *
  * @author hal.hildebrand
  */
@@ -180,12 +181,12 @@ public class GhostStateManager {
     private final Map<StringEntityID, GhostState> ghostStates;
 
     /**
-     * Guards the admission decision (size check) and the subsequent insert in {@link #updateGhost}
-     * so they are atomic. Without this, two threads inserting distinct new entities can both pass the
-     * {@code size() >= maxGhosts} check before either inserts, exceeding the declared limit
-     * (Luciferase-0frcy.65).
+     * Held by everything that adds, expires or removes a ghost, so that each changes {@link #ghostStates}, the
+     * lifecycle machine and the dead reckoning estimator as one step. It keeps the size check in {@link #updateGhost}
+     * atomic with the insert (Luciferase-0frcy.65), and keeps an expiry or a removal from taking a ghost whose update
+     * is half applied (Luciferase-8znoq.71).
      */
-    private final Object admissionLock = new Object();
+    private final Object ghostLock = new Object();
 
     /**
      * Performance metrics (optional, null-safe).
@@ -231,12 +232,18 @@ public class GhostStateManager {
      * @param maxGhosts      maximum number of ghosts to track
      */
     public GhostStateManager(java.util.function.Supplier<BubbleBounds> boundsSupplier, int maxGhosts) {
+        this(boundsSupplier, maxGhosts, new GhostLifecycleStateMachine()); // 500ms TTL, 300ms staleness threshold
+    }
+
+    /** For tests that act while the lifecycle machine is part way through a step. */
+    GhostStateManager(java.util.function.Supplier<BubbleBounds> boundsSupplier, int maxGhosts,
+                      GhostLifecycleStateMachine lifecycle) {
         // The supplier may return null: a bubble that holds no entity has no bounds (Luciferase-59ui2). Ghost
         // positions are then not clamped.
         this.boundsSupplier = Objects.requireNonNull(boundsSupplier, "boundsSupplier must not be null");
         this.maxGhosts = maxGhosts;
         this.deadReckoning = new DeadReckoningEstimator();
-        this.lifecycle = new GhostLifecycleStateMachine(); // 500ms TTL, 300ms staleness threshold (STALE precedes EXPIRED)
+        this.lifecycle = Objects.requireNonNull(lifecycle, "lifecycle must not be null");
         this.ghostStates = new ConcurrentHashMap<>();
 
         log.debug("GhostStateManager initialized with bounds {} and max ghosts {}", boundsSupplier.get(), maxGhosts);
@@ -272,29 +279,26 @@ public class GhostStateManager {
         var ghostEntity = createGhostEntity(entityId, position, velocity, sourceBubbleId, timestamp, event.lamportClock());
         var newState = new GhostState(ghostEntity, velocity);
 
-        // Atomic admission + insert (Luciferase-0frcy.65): the size check and the put must be
-        // performed under a single lock, otherwise concurrent inserts of distinct new entities can
-        // each pass the size guard and drive ghostStates past maxGhosts.
-        boolean isNewGhost;
-        synchronized (admissionLock) {
-            boolean present = ghostStates.containsKey(entityId);
-            if (!present && ghostStates.size() >= maxGhosts) {
+        synchronized (ghostLock) {
+            // The size check and the put are one step: concurrent inserts of distinct new entities would otherwise
+            // each pass the guard and drive ghostStates past maxGhosts (Luciferase-0frcy.65)
+            var isNewGhost = !ghostStates.containsKey(entityId);
+            if (isNewGhost && ghostStates.size() >= maxGhosts) {
                 log.warn("Max ghost limit ({}) reached, dropping update for {}", maxGhosts, LogText.bounded(String.valueOf(entityId)));
                 return;
             }
-            isNewGhost = !present;
             ghostStates.put(entityId, newState);
-        }
 
-        // Update lifecycle state (creates if new, updates if existing)
-        if (isNewGhost) {
-            lifecycle.onCreate(entityId.toDebugString(), sourceBubbleId, timestamp);
-        }
-        lifecycle.onUpdate(entityId.toDebugString(), timestamp);
+            // Update lifecycle state (creates if new, updates if existing)
+            if (isNewGhost) {
+                lifecycle.onCreate(entityId.toDebugString(), sourceBubbleId, timestamp);
+            }
+            lifecycle.onUpdate(entityId.toDebugString(), timestamp);
 
-        // Notify dead reckoning estimator of authoritative update
-        var adapter = new GhostStateAdapter(newState, entityId);
-        deadReckoning.onAuthoritativeUpdate(adapter, position);
+            // Notify dead reckoning estimator of authoritative update
+            var adapter = new GhostStateAdapter(newState, entityId);
+            deadReckoning.onAuthoritativeUpdate(adapter, position);
+        }
 
         log.debug("Updated ghost {} from bubble {} at position {} with velocity {}",
                  LogText.bounded(String.valueOf(entityId)), sourceBubbleId, position, velocity);
@@ -362,19 +366,23 @@ public class GhostStateManager {
 
         // Delegate staleness detection to lifecycle state machine
 
-        // Use the exact set of IDs the lifecycle just expired to target our removals,
-        // instead of rescanning ghostStates and re-querying lifecycle.getState() — the
-        // latter is weakly consistent under concurrent expiry and could both miss and
-        // double-visit keys (Luciferase-0frcy.102). removeGhost()'s null-check makes the
-        // targeted removal idempotent.
-        var expiredIds = lifecycle.expireStaleGhostsReturningIds(currentTime);
+        // Under the lock from the expiry to the last removal: an update in between would be removed with the ghost it
+        // replaced
+        synchronized (ghostLock) {
+            // Use the exact set of IDs the lifecycle just expired to target our removals,
+            // instead of rescanning ghostStates and re-querying lifecycle.getState() — the
+            // latter is weakly consistent under concurrent expiry and could both miss and
+            // double-visit keys (Luciferase-0frcy.102). removeGhost()'s null-check makes the
+            // targeted removal idempotent.
+            var expiredIds = lifecycle.expireStaleGhostsReturningIds(currentTime);
 
-        if (!expiredIds.isEmpty()) {
-            var expiredDebugStrings = new HashSet<>(expiredIds);
-            for (var entityId : ghostStates.keySet()) {
-                if (expiredDebugStrings.contains(entityId.toDebugString())) {
-                    removeGhost(entityId);
-                    log.debug("Culled stale ghost {} at time {}", LogText.bounded(String.valueOf(entityId)), currentTime);
+            if (!expiredIds.isEmpty()) {
+                var expiredDebugStrings = new HashSet<>(expiredIds);
+                for (var entityId : ghostStates.keySet()) {
+                    if (expiredDebugStrings.contains(entityId.toDebugString())) {
+                        removeGhost(entityId);
+                        log.debug("Culled stale ghost {} at time {}", LogText.bounded(String.valueOf(entityId)), currentTime);
+                    }
                 }
             }
         }
@@ -426,11 +434,13 @@ public class GhostStateManager {
     public void removeGhost(StringEntityID entityId) {
         var startNanos = clock.nanoTime();  // Metrics: record start time
 
-        var removed = ghostStates.remove(entityId);
-        if (removed != null) {
-            deadReckoning.clearEntity(entityId);
-            lifecycle.remove(entityId.toDebugString());
-            log.debug("Removed ghost {}", LogText.bounded(String.valueOf(entityId)));
+        synchronized (ghostLock) {
+            var removed = ghostStates.remove(entityId);
+            if (removed != null) {
+                deadReckoning.clearEntity(entityId);
+                lifecycle.remove(entityId.toDebugString());
+                log.debug("Removed ghost {}", LogText.bounded(String.valueOf(entityId)));
+            }
         }
 
         // Metrics: record latency
@@ -449,6 +459,11 @@ public class GhostStateManager {
     public boolean isStale(StringEntityID entityId, long currentTime) {
         // Delegate to lifecycle state machine
         return lifecycle.isStale(entityId.toDebugString(), currentTime);
+    }
+
+    /** How many ghosts the dead reckoning estimator holds a track for. */
+    int getTrackedPredictionCount() {
+        return deadReckoning.getTrackedEntityCount();
     }
 
     /**
@@ -527,13 +542,11 @@ public class GhostStateManager {
         if (bounds == null) {
             return position;  // no bounds, nothing to clamp to
         }
-        // Check if already within bounds
-        if (bounds.contains(position)) {
+        // Containment and clamping are both in RDGCS, so convert once
+        var rdgPos = bounds.toRDG(position);
+        if (bounds.contains(rdgPos)) {
             return position;
         }
-
-        // Convert to RDGCS for clamping
-        var rdgPos = bounds.toRDG(position);
         var rdgMin = bounds.rdgMin();
         var rdgMax = bounds.rdgMax();
 

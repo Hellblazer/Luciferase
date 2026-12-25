@@ -3,13 +3,16 @@
 
 Used by .github/workflows/weekly-integration.yml, once per test step. Red (exit 1) when the
 step verified too little (no test executed, any skipped, fewer executed than
-MIN_EXECUTED_TESTS, fewer report files than MIN_REPORT_FILES, a report that does not
+MIN_EXECUTED_TESTS, a count other than EXACT_EXECUTED_TESTS where that is set, fewer report files than MIN_REPORT_FILES, a report that does not
 parse, a skipped or cancelled step, a failed step whose reports show no failing test),
 and red on any test failure while
 FAIL_ON_TEST_FAILURE is "true".
 
 Environment: REPORT_GLOB, MIN_EXECUTED_TESTS, MIN_REPORT_FILES (required); STEP_OUTCOME,
-REPORT_TITLE, REPORT_LABEL, FAIL_ON_TEST_FAILURE, GITHUB_STEP_SUMMARY (optional).
+REPORT_TITLE, REPORT_LABEL, FAIL_ON_TEST_FAILURE, EXACT_EXECUTED_TESTS, GITHUB_STEP_SUMMARY
+(optional).
+
+weekly-javafx.yml uses it too, and sets EXACT_EXECUTED_TESTS.
 """
 import glob, os, sys
 import xml.etree.ElementTree as ET
@@ -20,6 +23,8 @@ label = os.environ.get("REPORT_LABEL", "failsafe")
 fail_on_test_failure = os.environ.get("FAIL_ON_TEST_FAILURE", "false") == "true"
 min_executed = int(os.environ["MIN_EXECUTED_TESTS"])
 min_files = int(os.environ["MIN_REPORT_FILES"])
+exact = os.environ.get("EXACT_EXECUTED_TESTS")
+exact = int(exact) if exact else None
 report_glob = os.environ["REPORT_GLOB"]
 
 total = skipped = failed = 0
@@ -60,6 +65,8 @@ if skipped > 0:
     harness.append(f"{skipped} test(s) skipped (check that CI=false reached the test JVM)")
 if 0 < executed < min_executed:
     harness.append(f"only {executed} executed, floor is {min_executed}")
+if exact is not None and executed != exact:
+    harness.append(f"{executed} executed, expected exactly {exact} (the census of the tagged tests)")
 if len(reports) < min_files:
     harness.append(f"only {len(reports)} report file(s), floor is {min_files}")
 if outcome in ("skipped", "cancelled"):

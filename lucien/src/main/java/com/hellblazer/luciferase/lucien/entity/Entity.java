@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.collision.CollisionShape;
 
 import javax.vecmath.Point3f;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLongFieldUpdater;
@@ -52,6 +53,8 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     private volatile EntityBounds   bounds;
     private volatile CollisionShape collisionShape;
     private volatile EntityDynamics dynamics; // Optional dynamics tracking
+    private          PositionOwner  owner;    // guarded by this
+    private          boolean        managed;  // guarded by this: the write in progress is the owner's
 
     /**
      * Create an entity with content and position
@@ -190,15 +193,73 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
     }
 
     /**
-     * Update the entity's position. Synchronized on this entity: {@code EntityManager} holds that monitor to change the
-     * position together with the record of whether the entity is in the nodes of it, and {@code DsocController} holds
-     * it while it applies a deferred move, so that a write made during the apply waits for it and is not overwritten by
-     * the older move. Lock order: an index's write lock, then this monitor, which is otherwise the innermost but for
-     * the manager's away record.
+     * Update the entity's position. The write is made under this entity's monitor: {@code EntityManager} holds that
+     * monitor to change the position together with the record of whether the entity is in the nodes of it, and
+     * {@code DsocController} holds it while it applies a deferred move, so that a write made during the apply waits for
+     * it and is not overwritten by the older move. Lock order: an index's write lock, then this monitor, which is
+     * otherwise the innermost but for the manager's away record and the lock of its record of boxes (BoxGrid), in that
+     * order.
+     * <p>
+     * A call from outside the manager moves no nodes, so the manager that holds this entity records it as away from
+     * them, as for {@link EntityManager#updateEntityPosition}, and tells its change listeners.
      */
-    public synchronized void setPosition(Point3f newPosition) {
-        this.position = new Point3f(newPosition);
-        POSITION_VERSION.incrementAndGet(this);
+    public void setPosition(Point3f newPosition) {
+        Objects.requireNonNull(newPosition, "newPosition cannot be null");
+        PositionOwner told = null;
+        synchronized (this) {
+            var holder = owner;
+            if (holder != null) {
+                var direct = !managed;
+                holder.writing(position, newPosition, direct && !newPosition.equals(position));
+                told = direct ? holder : null;
+            }
+            try {
+                this.position = new Point3f(newPosition);
+                POSITION_VERSION.incrementAndGet(this);
+            } finally {
+                if (holder != null) {
+                    holder.wrote();
+                }
+            }
+        }
+        if (told != null) {
+            told.written(); // outside the monitor: a listener may take an index's lock
+        }
+    }
+
+    /** The manager's own write, which keeps the away record itself and tells the listeners itself. */
+    synchronized void writeManaged(Point3f newPosition) {
+        managed = true;
+        try {
+            setPosition(newPosition);
+        } finally {
+            managed = false;
+        }
+    }
+
+    /** Name the manager that holds this entity, before the entity is published by it. */
+    synchronized void heldBy(PositionOwner holder) {
+        holder.writing(null, position, false);
+        try {
+            this.owner = holder;
+        } finally {
+            holder.wrote();
+        }
+    }
+
+    /** What the holder of an entity is told of the writes of its position. */
+    interface PositionOwner {
+        /**
+         * Before {@code to} is written over {@code from}, null for a new entity; {@code unfiled} says the entity's nodes
+         * are not moved with it. {@link #wrote} follows the write.
+         */
+        void writing(Point3f from, Point3f to, boolean unfiled);
+
+        /** After the write that {@link #writing} announced, still under the entity's monitor. */
+        void wrote();
+
+        /** After a write that did not come from the owner. */
+        void written();
     }
 
     /**

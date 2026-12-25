@@ -1,0 +1,99 @@
+/*
+ * Copyright (C) 2026 Hal Hildebrand. All rights reserved.
+ *
+ * This file is part of the Luciferase.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.luciferase.simulation.consensus.choam;
+
+import com.hellblazer.delos.utils.Utils;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * RDR-025 phase 1, E4: what a client's timeout says about a transaction. The submissions use
+ * {@code Session.submit(message, timeout)}, which sends one signed transaction, again if a member refuses it for the
+ * moment, and never makes a second one. The counts under load are in {@code LoadMeasurementTest}.
+ *
+ * @author hal.hildebrand
+ */
+class E4RepeatsAndLossesTest {
+
+    private static final Logger        log           = LoggerFactory.getLogger(E4RepeatsAndLossesTest.class);
+    private static final Duration      WAIT          = Duration.ofSeconds(20);
+    private static final Duration      GIVE_UP       = Duration.ofMillis(1);
+
+    /**
+     * A submission that the client gave up on stays queued and is applied later. Not every one: CHOAM drops some at the
+     * end of a view.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aSubmissionTheClientGaveUpOnIsStillApplied(@WorkDirectory Path dir) throws Exception {
+        try (var cluster = ChoamCluster.builder(dir).start()) {
+            var node = cluster.node(0);
+            var timedOut = new ArrayList<Long>();
+            for (long id = 0; id < 20; id++) {
+                var future = node.submit(id, 64, GIVE_UP);
+                if (gaveUp(future)) {
+                    timedOut.add(id);
+                }
+            }
+            assertTrue(!timedOut.isEmpty(), "no submission timed out");
+
+            cluster.awaitApplied(cluster.nodes(), timedOut, Duration.ofSeconds(10));
+            var applied = timedOut.stream().filter(node.ledger()::contains).count();
+            log.info("E4 gave up on {} of 20 submissions, {} of them were applied afterwards", timedOut.size(), applied);
+            assertTrue(applied > 0, "no submission the client gave up on was applied: " + cluster.states());
+        }
+    }
+
+    /**
+     * What a source does that submits a batch again with the same identifier until it is recorded: the batch can be
+     * applied twice.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aBatchSubmittedAgainAfterATimeoutIsAppliedTwice(@WorkDirectory Path dir) throws Exception {
+        try (var cluster = ChoamCluster.builder(dir).start()) {
+            var node = cluster.node(0);
+            var again = new ArrayList<Long>();
+            for (long id = 0; id < 5; id++) {
+                if (gaveUp(node.submit(id, 64, GIVE_UP))) {
+                    node.submit(id, 64, WAIT);
+                    again.add(id);
+                }
+            }
+            assertTrue(!again.isEmpty(), "no submission timed out");
+
+            assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20, () -> {
+                var applications = node.ledger().applications();
+                return again.stream().anyMatch(id -> applications.getOrDefault(id, List.of()).size() == 2);
+            }), "nothing was applied twice: " + node.ledger().applications());
+        }
+    }
+
+    private static boolean gaveUp(java.util.concurrent.CompletableFuture<Long> future) throws InterruptedException {
+        try {
+            future.get(WAIT.toMillis(), TimeUnit.MILLISECONDS);
+            return false;
+        } catch (java.util.concurrent.ExecutionException e) {
+            return e.getCause() instanceof TimeoutException;
+        } catch (TimeoutException e) {
+            throw new AssertionError("the client's timeout did not fire", e);
+        }
+    }
+}

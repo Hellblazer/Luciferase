@@ -10,6 +10,7 @@ package com.hellblazer.luciferase.simulation.viz.render;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hellblazer.luciferase.common.concurrent.LoggedTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -324,8 +325,8 @@ public class EntityStreamConsumer implements AutoCloseable {
         // Defer the reconnect via the scheduler instead of parking a virtual thread on
         // Thread.sleep (Luciferase-0frcy.120). The actual connect runs on the virtual-thread
         // pool so blocking I/O stays off the single scheduler thread.
-        reconnectScheduler.schedule(() -> {
-            virtualThreadPool.submit(() -> {
+        reconnectScheduler.schedule(new LoggedTask("Reconnect to " + upstream, log, () -> {
+            virtualThreadPool.submit(new LoggedTask("Reconnect to " + upstream, log, () -> {
                 var upstreamConfig = upstreams.stream()
                     .filter(u -> u.uri().equals(upstream))
                     .findFirst()
@@ -337,8 +338,8 @@ public class EntityStreamConsumer implements AutoCloseable {
                     state.reconnectPending.set(false);
                     connect(upstreamConfig);
                 }
-            });
-        }, backoffMs, TimeUnit.MILLISECONDS);
+            }));
+        }), backoffMs, TimeUnit.MILLISECONDS);
     }
 
     /**
@@ -348,11 +349,11 @@ public class EntityStreamConsumer implements AutoCloseable {
         // Defer the circuit-breaker re-check via the scheduler instead of parking a
         // virtual thread on a 5-minute Thread.sleep (Luciferase-0frcy.120). No thread is
         // held for the timeout window, and tests can advance it via the injected scheduler.
-        reconnectScheduler.schedule(() -> {
+        reconnectScheduler.schedule(new LoggedTask("Circuit breaker check of " + upstream, log, () -> {
             if (running.get()) {
                 reconnectWithBackoff(upstream);
             }
-        }, CIRCUIT_BREAKER_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        }), CIRCUIT_BREAKER_TIMEOUT_MS, TimeUnit.MILLISECONDS);
     }
 
     /**

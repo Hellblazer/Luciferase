@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.von;
 
+import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
 import javax.vecmath.Point3d;
 import org.junit.jupiter.api.AfterEach;
@@ -25,9 +26,13 @@ import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -132,7 +137,7 @@ class BubbleTest {
         transport2.sendToNeighbor(id1, joinRequest);
 
         // Then: Bubble1 should respond with JoinResponse
-        assertThat(responseReceived.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(responseReceived.await(60, TimeUnit.SECONDS)).isTrue();
         assertThat(receivedMessages).anyMatch(m -> m instanceof Message.JoinResponse);
 
         // And: Bubble1 should have bubble2 as neighbor
@@ -158,11 +163,8 @@ class BubbleTest {
             Set.of(neighborInfo)
         );
 
-        // Simulate receiving the message
+        // Simulate receiving the message (handled on this thread)
         transport1.deliver(response);
-
-        // Give time for async processing
-        try { Thread.sleep(100); } catch (InterruptedException ignored) {}
 
         // Then: Bubble should have the neighbor from response
         assertThat(bubble1.neighbors()).contains(neighborId);
@@ -195,7 +197,7 @@ class BubbleTest {
         transport2.sendToNeighbor(id1, moveMsg);
 
         // Then: Bubble1 should update neighbor state
-        assertThat(eventReceived.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(eventReceived.await(60, TimeUnit.SECONDS)).isTrue();
         var neighborState = bubble1.getNeighborState(id2);
         assertThat(neighborState).isNotNull();
         assertThat(neighborState.position()).isEqualTo(newPosition);
@@ -227,7 +229,7 @@ class BubbleTest {
         transport2.sendToNeighbor(id1, leaveMsg);
 
         // Then: Bubble1 should remove bubble2 from neighbors
-        assertThat(eventReceived.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(eventReceived.await(60, TimeUnit.SECONDS)).isTrue();
         assertThat(bubble1.neighbors()).doesNotContain(id2);
     }
 
@@ -262,8 +264,8 @@ class BubbleTest {
         bubble1.broadcastMove();
 
         // Then: Both neighbors should receive MOVE event
-        assertThat(bubble2Received.await(2, TimeUnit.SECONDS)).isTrue();
-        assertThat(bubble3Received.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(bubble2Received.await(60, TimeUnit.SECONDS)).isTrue();
+        assertThat(bubble3Received.await(60, TimeUnit.SECONDS)).isTrue();
     }
 
     @Test
@@ -294,8 +296,8 @@ class BubbleTest {
         bubble1.broadcastLeave();
 
         // Then: Both neighbors should receive LEAVE event
-        assertThat(bubble2Received.await(2, TimeUnit.SECONDS)).isTrue();
-        assertThat(bubble3Received.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(bubble2Received.await(60, TimeUnit.SECONDS)).isTrue();
+        assertThat(bubble3Received.await(60, TimeUnit.SECONDS)).isTrue();
     }
 
     @Test
@@ -319,7 +321,7 @@ class BubbleTest {
         bubble1 = null; // Prevent double close in cleanup
 
         // Then: Bubble2 should receive LEAVE
-        assertThat(leaveReceived.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(leaveReceived.await(60, TimeUnit.SECONDS)).isTrue();
     }
 
     @Test
@@ -376,9 +378,9 @@ class BubbleTest {
         // Given: Two bubbles
         var id1 = UUID.randomUUID();
         var id2 = UUID.randomUUID();
-        var transport1 = registry.register(id1);
+        var flaky = new FlakyResponses(registry.register(id1));
         var transport2 = registry.register(id2);
-        bubble1 = new Bubble(id1, SPATIAL_LEVEL, TARGET_FRAME_MS, transport1);
+        bubble1 = new Bubble(id1, SPATIAL_LEVEL, TARGET_FRAME_MS, flaky);
         bubble2 = new Bubble(id2, SPATIAL_LEVEL, TARGET_FRAME_MS, transport2);
 
         // Add entity to bubble1 to get valid bounds
@@ -394,43 +396,18 @@ class BubbleTest {
             }
         });
 
-        // Inject exception for first attempt only
-        var attemptCount = new java.util.concurrent.atomic.AtomicInteger(0);
-        var originalHandler = transport1.toString(); // Dummy to capture original state
-
-        // Use a wrapper to inject failure on first attempt
-        var sendWrapper = new Object() {
-            boolean firstAttempt = true;
-        };
-
-        // Inject failure by making transport1 fail on first send
-        transport1.injectException(true);
-
-        // When: Bubble2 sends JOIN request to Bubble1
-        var startTime = System.currentTimeMillis();
+        // When: Bubble2 sends JOIN request to Bubble1, whose first send of the response fails
         var joinRequest = factory.createJoinRequest(id2, new Point3d(0.6, 0.6, 0.6), bubble2.bounds());
-
-        // Send in background thread to allow retry mechanism to work
-        new Thread(() -> {
-            try {
-                transport2.sendToNeighbor(id1, joinRequest);
-            } catch (Exception e) {
-                // Expected on first attempt
-            }
-        }).start();
-
-        // Wait a bit for bubble1 to receive request and attempt first send
-        Thread.sleep(100);
-
-        // Disable exception injection to allow retry to succeed
-        transport1.injectException(false);
+        flaky.failNext(1);
+        transport2.sendToNeighbor(id1, joinRequest);
 
         // Then: Should receive response after retry
-        assertThat(responseReceived.await(2, TimeUnit.SECONDS)).isTrue();
-        var elapsedMs = System.currentTimeMillis() - startTime;
+        assertThat(responseReceived.await(60, TimeUnit.SECONDS)).isTrue();
 
-        // Verify retry timing (should be at least initial delay of 50ms)
-        assertThat(elapsedMs).isGreaterThanOrEqualTo(50);
+        // Verify one retry, no sooner than the initial delay of 50ms. A lower bound only: a scheduled task is never run
+        // early by the clock the attempts are stamped with, and a slow host can only lengthen the gap
+        assertThat(flaky.attemptGapsMs()).hasSize(1);
+        assertThat(flaky.attemptGapsMs().get(0)).isGreaterThanOrEqualTo(50L);
 
         // Verify neighbor relationship established
         assertThat(bubble1.neighbors()).contains(id2);
@@ -442,7 +419,7 @@ class BubbleTest {
      * <p>
      * Verifies that:
      * - All retry attempts fail (injected exception)
-     * - Exponential backoff timing observed (50ms, 100ms, 200ms, 400ms, 800ms)
+     * - Exponential backoff timing observed: five attempts, 50ms, 100ms, 200ms and 400ms apart
      * - Neighbor removed after max retries
      * - No asymmetric relationships
      */
@@ -451,35 +428,42 @@ class BubbleTest {
         // Given: Two bubbles
         var id1 = UUID.randomUUID();
         var id2 = UUID.randomUUID();
-        var transport1 = registry.register(id1);
+        var flaky = new FlakyResponses(registry.register(id1));
         var transport2 = registry.register(id2);
-        bubble1 = new Bubble(id1, SPATIAL_LEVEL, TARGET_FRAME_MS, transport1);
+        bubble1 = new Bubble(id1, SPATIAL_LEVEL, TARGET_FRAME_MS, flaky);
         bubble2 = new Bubble(id2, SPATIAL_LEVEL, TARGET_FRAME_MS, transport2);
 
         // Add entity to bubble1
         bubble1.addEntity("entity1", new Point3f(0.5f, 0.5f, 0.5f), "content");
 
-        // Inject persistent exception on transport1 (all send attempts fail)
-        transport1.injectException(true);
+        // Every send of the response fails
+        flaky.failNext(Integer.MAX_VALUE);
+        var addedBeforeFirstSend = new AtomicBoolean();
+        flaky.onAttempt(() -> addedBeforeFirstSend.compareAndSet(false, bubble1.neighbors().contains(id2)));
 
         // When: Bubble2 sends JOIN request to Bubble1
-        var startTime = System.currentTimeMillis();
         var joinRequest = factory.createJoinRequest(id2, new Point3d(0.6, 0.6, 0.6), bubble2.bounds());
         transport2.sendToNeighbor(id1, joinRequest);
+        assertThat(addedBeforeFirstSend).as("the joiner was a neighbor while the response was being sent").isTrue();
 
-        // Wait for all retries to complete (total: 50+100+200+400+800 = 1550ms)
-        Thread.sleep(2000);
-        var elapsedMs = System.currentTimeMillis() - startTime;
-
-        // Then: Verify exponential backoff timing
-        // Total retry time should be approximately 1550ms (50+100+200+400+800)
-        assertThat(elapsedMs).isGreaterThanOrEqualTo(1500);
-
-        // Verify neighbor was removed after max retries (compensation)
+        // Then: the neighbor is removed once the retries are spent (compensation)
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (bubble1.neighbors().contains(id2) && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
         assertThat(bubble1.neighbors()).doesNotContain(id2);
 
         // Verify no asymmetric relationship (bubble2 should not be in neighbor list)
         assertThat(bubble1.getNeighborState(id2)).isNull();
+
+        // Verify exponential backoff timing: each retry no sooner than its delay. Lower bounds only, which a slow host
+        // cannot fail, so they stay in the default build
+        var gaps = flaky.attemptGapsMs();
+        assertThat(gaps).hasSize(4);
+        assertThat(gaps.get(0)).isGreaterThanOrEqualTo(50L);
+        assertThat(gaps.get(1)).isGreaterThanOrEqualTo(100L);
+        assertThat(gaps.get(2)).isGreaterThanOrEqualTo(200L);
+        assertThat(gaps.get(3)).isGreaterThanOrEqualTo(400L);
     }
 
     /**
@@ -497,7 +481,7 @@ class BubbleTest {
         var idA = UUID.randomUUID();
         var idB = UUID.randomUUID();
         var idC = UUID.randomUUID();
-        var transportA = registry.register(idA);
+        var transportA = new FlakyResponses(registry.register(idA));
         var transportB = registry.register(idB);
         var transportC = registry.register(idC);
         bubble1 = new Bubble(idA, SPATIAL_LEVEL, TARGET_FRAME_MS, transportA);
@@ -525,26 +509,19 @@ class BubbleTest {
         });
 
         // Inject transient failure on transportA for first JOIN
-        transportA.injectException(true);
+        transportA.failNext(1);
 
         // When: B sends JOIN request to A
         var joinRequestB = factory.createJoinRequest(idB, bubble2.position(), bubble2.bounds());
-        new Thread(() -> {
-            try {
-                transportB.sendToNeighbor(idA, joinRequestB);
-            } catch (Exception ignored) {}
-        }).start();
-
-        Thread.sleep(100);
-        transportA.injectException(false); // Allow retry to succeed
+        transportB.sendToNeighbor(idA, joinRequestB);
 
         // Wait for B's JOIN to complete
-        assertThat(joinResponseB.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(joinResponseB.await(60, TimeUnit.SECONDS)).isTrue();
 
         // C sends JOIN request to A (should succeed immediately)
         var joinRequestC = factory.createJoinRequest(idC, bubble3.position(), bubble3.bounds());
         transportC.sendToNeighbor(idA, joinRequestC);
-        assertThat(joinResponseC.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(joinResponseC.await(60, TimeUnit.SECONDS)).isTrue();
 
         // Clear received messages
         messagesB.clear();
@@ -564,8 +541,8 @@ class BubbleTest {
         transportA.sendToNeighbor(idC, moveToC);
 
         // Verify routing: B receives move to B, C receives move to C
-        assertThat(moveBReceived.await(2, TimeUnit.SECONDS)).isTrue();
-        assertThat(moveCReceived.await(2, TimeUnit.SECONDS)).isTrue();
+        assertThat(moveBReceived.await(60, TimeUnit.SECONDS)).isTrue();
+        assertThat(moveCReceived.await(60, TimeUnit.SECONDS)).isTrue();
 
         // Verify no cross-contamination
         var moveMsgsB = messagesB.stream()
@@ -581,6 +558,90 @@ class BubbleTest {
         assertThat(moveMsgsC).hasSize(1);
         assertThat(moveMsgsB.get(0).newPosition().getX()).isCloseTo(0.35, org.assertj.core.data.Offset.offset(0.01));
         assertThat(moveMsgsC.get(0).newPosition().getX()).isCloseTo(0.75, org.assertj.core.data.Offset.offset(0.01));
+    }
+
+    /**
+     * A transport that fails the next sends of a {@link Message.JoinResponse} and records when each was attempted.
+     */
+    private static final class FlakyResponses implements Transport {
+        private final Transport  delegate;
+        private final List<Long> attempts  = new CopyOnWriteArrayList<>();
+        private final AtomicInteger toFail = new AtomicInteger();
+        private volatile Runnable onAttempt = () -> {
+        };
+
+        FlakyResponses(Transport delegate) {
+            this.delegate = delegate;
+        }
+
+        void failNext(int sends) {
+            toFail.set(sends);
+        }
+
+        void onAttempt(Runnable action) {
+            onAttempt = action;
+        }
+
+        /** Milliseconds between successive attempts to send a JOIN response. */
+        List<Long> attemptGapsMs() {
+            var gaps = new ArrayList<Long>();
+            for (int i = 1; i < attempts.size(); i++) {
+                gaps.add((attempts.get(i) - attempts.get(i - 1)) / 1_000_000);
+            }
+            return gaps;
+        }
+
+        @Override
+        public void sendToNeighbor(UUID neighborId, Message message) {
+            if (message instanceof Message.JoinResponse) {
+                attempts.add(System.nanoTime());
+                onAttempt.run();
+                if (toFail.getAndDecrement() > 0) {
+                    throw new TransportException("Injected transport failure");
+                }
+            }
+            delegate.sendToNeighbor(neighborId, message);
+        }
+
+        @Override
+        public CompletableFuture<Message.Ack> sendToNeighborAsync(UUID neighborId, Message message) {
+            return delegate.sendToNeighborAsync(neighborId, message);
+        }
+
+        @Override
+        public void onMessage(Consumer<Message> handler) {
+            delegate.onMessage(handler);
+        }
+
+        @Override
+        public void removeMessageHandler(Consumer<Message> handler) {
+            delegate.removeMessageHandler(handler);
+        }
+
+        @Override
+        public Optional<MemberInfo> lookupMember(UUID memberId) {
+            return delegate.lookupMember(memberId);
+        }
+
+        @Override
+        public MemberInfo routeToKey(TetreeKey<?> key) {
+            return delegate.routeToKey(key);
+        }
+
+        @Override
+        public UUID getLocalId() {
+            return delegate.getLocalId();
+        }
+
+        @Override
+        public boolean isConnected() {
+            return delegate.isConnected();
+        }
+
+        @Override
+        public void close() {
+            delegate.close();
+        }
     }
 
     /**

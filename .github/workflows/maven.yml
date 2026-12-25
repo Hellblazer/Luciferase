@@ -88,7 +88,7 @@ jobs:
           scripts/test-check-build-status.sh
           scripts/test-perf-baseline-check.sh
           scripts/test-check-selfhosted-workflows.sh
-          python3 -I scripts/check_selfhosted_workflows.py --expect-selfhosted 1
+          python3 -I scripts/check_selfhosted_workflows.py --expect-selfhosted 2
           scripts/check-ci-coverage.sh
 
       - uses: graalvm/setup-graalvm@v1

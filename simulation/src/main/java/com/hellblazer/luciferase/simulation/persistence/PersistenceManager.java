@@ -17,17 +17,23 @@
 
 package com.hellblazer.luciferase.simulation.persistence;
 
+import com.hellblazer.luciferase.common.concurrent.FailureLog;
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -40,7 +46,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * to provide durable state management with crash recovery.
  *
  * FEATURES:
- * - Clean-shutdown checkpoint + truncate compaction (closeClean; no periodic checkpoint — RDR-019 gate O1)
+ * - Clean-shutdown checkpoint and compaction (closeClean; no periodic checkpoint — RDR-019 gate O1): the log is
+ *   truncated when nothing is open, else it keeps the open departures
  * - Batch fsync for non-critical events (every 100ms)
  * - Immediate fsync for critical events (migration commit)
  * - Recovery from crash with integrity validation
@@ -66,6 +73,9 @@ public class PersistenceManager implements AutoCloseable {
     private final AtomicBoolean schedulersStarted = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private volatile Clock clock = Clock.system();
+    private final PeriodicTask batchFlushTask;
+    private final FailureLog   compactionFailures;
+    private long               compactionRetryAtMs = Long.MIN_VALUE;      // scheduler thread only
     private volatile long compactionThresholdBytes = DEFAULT_COMPACTION_THRESHOLD_BYTES;
     // Churn guard for the size trigger: once a compaction prunes nothing, suppress further auto-compaction
     // until retainedLogBytes() exceeds this mark (set to the log size at the no-op). 0 = not suppressed.
@@ -110,6 +120,13 @@ public class PersistenceManager implements AutoCloseable {
         this.nodeId = Objects.requireNonNull(nodeId, "nodeId must not be null");
         this.recoverySink = Objects.requireNonNull(recoverySink, "recoverySink must not be null");
         this.writeAheadLog = new WriteAheadLog(nodeId, logDirectory);
+        this.batchFlushTask = PeriodicTask.reportingEachChange("Batch flush for node " + nodeId, log,
+                                                               () -> clock.currentTimeMillis(), () -> {
+                                                                   writeAheadLog.flush();
+                                                                   maybeCompact();
+                                                               }, writeAheadLog::inDoubt, writeAheadLog::isClosed);
+        this.compactionFailures = FailureLog.oncePerInterval("Auto-compaction for node " + nodeId, log,
+                                                             () -> clock.currentTimeMillis());
         this.executor = Executors.newScheduledThreadPool(1, r -> {
             var thread = new Thread(r, "PersistenceManager-" + nodeId);
             thread.setDaemon(true);
@@ -124,18 +141,17 @@ public class PersistenceManager implements AutoCloseable {
         // RDR-019 (Luciferase-punhr, gate O1): there is NO periodic checkpoint scheduler. A periodic
         // checkpoint at the live sequence with no durable snapshot behind it silently bounded recovery
         // replay (recover() skipped events at/below the checkpoint), dropping in-flight migrations on
-        // restart. The ONLY checkpoint is closeClean()'s, which is structurally always followed by
-        // truncate() — so every checkpoint is truncation-backed and recovery can safely full-replay
-        // the retained log.
+        // restart. The ONLY checkpoint is closeClean()'s. closeClean() truncates when nothing is open and
+        // otherwise keeps the open departures; replay is full either way, so no checkpoint bounds it.
         //
         // Precise hazard (Phase 1 vs Phase 2): under Phase 1 full-replay, a mid-run checkpoint() call is
         // harmless on its own — it only updates the metadata sequence and does NOT bound replay
         // (EventRecovery.recover always reads the full log). The data-loss regression returns only if a
-        // mid-run/periodic checkpoint AND a checkpoint-bounded replay are present together. Phase 2
-        // (compaction) re-introduces a bounded replay for compaction-backed logs; at that point any
-        // checkpoint() that is NOT backed by truncate() (clean shutdown) or a compaction watermark will
-        // again silently drop events. Do NOT re-introduce a periodic/mid-run checkpoint, and when Phase 2
-        // lands, audit every checkpoint() call to ensure it is compaction- or truncation-backed.
+        // mid-run/periodic checkpoint AND a checkpoint-bounded replay are present together. Not every
+        // checkpoint is backed by truncation or compaction: a clean stop that keeps open departures leaves
+        // them below its checkpoint. That is safe because replay is full. Compaction removes records from
+        // the disk and bounds nothing by the checkpoint. Do NOT re-introduce a periodic/mid-run checkpoint,
+        // and do NOT bound replay by one.
         log.info("PersistenceManager constructed for node {} at {} (schedulers idle until startSchedulers())",
                  nodeId, logDirectory);
     }
@@ -259,20 +275,73 @@ public class PersistenceManager implements AutoCloseable {
      * Log migration commit (critical event - fsync immediately).
      *
      * @param entityId Entity being committed
-     * @throws IOException if log write fails
+     * @throws IOException if the write fails, or the force after it. Either way the record is cut back out of the log,
+     *                     unless that fails too
      */
     public void logMigrationCommit(UUID entityId) throws IOException {
         Objects.requireNonNull(entityId, "entityId must not be null");
+        logMigrationCommit(List.of(entityId));
+    }
 
-        var event = createEvent("MIGRATION_COMMIT");
-        event.put("entityId", entityId.toString());
+    /**
+     * Log the commit of one migration of several entities, as ONE record: the log holds the commit of all of them or of
+     * none. The record is forced to disk before this returns. A commit record in the log is terminal (RDR-019): recovery
+     * reads its entities as departed.
+     *
+     * @param entityIds entities being committed, at least one
+     * @throws IOException if the write fails, or the force after it. Either way the record is cut back out of the log;
+     *                     if the cut-back fails too it stays there, and this throws a
+     *                     {@link WriteAheadLog.RecordLeftInLogException}
+     */
+    public void logMigrationCommit(Collection<UUID> entityIds) throws IOException {
+        // Durably or not at all: the caller rolls back when this throws, so the record must not stay.
+        writeAheadLog.appendDurably(migrationOutcome("MIGRATION_COMMIT", entityIds));
+        log.debug("Logged MIGRATION_COMMIT: {} entities (fsynced)", entityIds.size());
+    }
 
-        writeAheadLog.append(event);
+    /**
+     * @return whether the record of that failure is still in the log. Every later write, rotation or close tries to cut
+     * it out first.
+     */
+    public boolean stillInLog(WriteAheadLog.RecordLeftInLogException failure) {
+        return writeAheadLog.stillInLog(failure);
+    }
 
-        // Critical event - fsync immediately
+    /**
+     * Log the rollback of a migration, as one record, forced to disk: the departures it names are not moves, neither
+     * completed nor open, and a commit record before it is cancelled.
+     *
+     * @param entityIds entities whose departure is cancelled, at least one
+     * @throws IOException if the write fails: the record is then not in the log (unless the cut-back also fails) and the
+     *                     departures stay open. Or if the force after it fails: the record is then in the log, where
+     *                     recovery reads it, but a power loss may lose it
+     */
+    public void logMigrationAbort(Collection<UUID> entityIds) throws IOException {
+        // Written, then forced, not appendDurably: the rollback happens whatever this throws, so a record that could not
+        // be forced is still better left in the file.
+        writeAheadLog.append(migrationOutcome("MIGRATION_ABORT", entityIds));
         writeAheadLog.flush();
+        log.debug("Logged MIGRATION_ABORT: {} entities (fsynced)", entityIds.size());
+    }
 
-        log.debug("Logged MIGRATION_COMMIT: entity={} (fsynced)", entityId);
+    private Map<String, Object> migrationOutcome(String type, Collection<UUID> entityIds) {
+        Objects.requireNonNull(entityIds, "entityIds must not be null");
+        if (entityIds.isEmpty()) {
+            throw new IllegalArgumentException("entityIds must not be empty");
+        }
+
+        var event = createEvent(type);
+        event.put("entityIds", entityIds.stream().map(UUID::toString).toList());
+        return event;
+    }
+
+    /**
+     * Force everything logged so far to disk.
+     *
+     * @throws IOException if the force fails
+     */
+    public void force() throws IOException {
+        writeAheadLog.flush();
     }
 
     /**
@@ -319,17 +388,16 @@ public class PersistenceManager implements AutoCloseable {
 
     /**
      * Compact the write-ahead log: bound replay cost by pruning whole, completed migration cycles
-     * (a {@code ENTITY_DEPARTURE}+{@code MIGRATION_COMMIT} pair) from the retained log, while
-     * guaranteeing no in-flight (uncommitted) migration is ever dropped.
+     * (a {@code ENTITY_DEPARTURE} and the {@code MIGRATION_COMMIT} or {@code MIGRATION_ABORT} that closes it) from the
+     * retained log, while guaranteeing no open migration is ever dropped.
      * <p>
      * <b>RDR-019 Phase 2 (gate S2) crash-safety contract</b> — the implementation (Luciferase-0ejd2) MUST:
      * <ul>
      *   <li><b>Seal the active segment first</b> (roll to a fresh segment) and then compact ONLY sealed
      *       segments — never rewrite the live segment the batch-flush scheduler is appending to
      *       (concurrent-write data loss).</li>
-     *   <li>Prune only WHOLE completed migration cycles per entity ({@code DEPARTURE}+{@code COMMIT}) —
-     *       never a partial pair, and never a trailing in-flight {@code DEPARTURE} with no matching
-     *       {@code COMMIT} (cycle-aware: an entity that re-migrates keeps its in-flight cycle).</li>
+     *   <li>Prune only closed migration cycles per entity — never an open {@code DEPARTURE}, one with no later
+     *       {@code COMMIT} or {@code ABORT} (an entity that re-migrates keeps its open cycle).</li>
      *   <li>Retain non-migration event types ({@code DEFERRED_UPDATE}, {@code VIEW_SYNC_ACK}, consensus)
      *       conservatively (gate O3).</li>
      *   <li><b>Gate S1 (Luciferase-gg28h) — ACCEPTED GAP, no recency watermark.</b> Completed pairs are
@@ -428,40 +496,52 @@ public class PersistenceManager implements AutoCloseable {
     }
 
     /**
-     * Clean-shutdown close (RDR-017 P3, gate O1): checkpoint at the current sequence, truncate the WAL
-     * segments, then close.
+     * Clean-shutdown close (RDR-017 P3, gate O1): checkpoint at the current sequence, compact the log to what is still
+     * open, then close. The log is truncated when nothing is open.
      * <p>
      * <b>Why this is safe under RDR-019 full-replay.</b> Recovery always FULL-replays the retained log
-     * (it does NOT skip pre-checkpoint events). Truncation after the checkpoint is safe not because
-     * recovery skips events, but because the truncated log is <em>empty</em> — so a full replay reads
-     * zero events. The checkpoint metadata survives truncate() to carry the high-water sequence forward
-     * (see {@link WriteAheadLog#truncate()} / {@code restoreSequenceCounter}). This is the only
-     * truncation-backed checkpoint in the system (gate O1).
+     * (it does NOT skip pre-checkpoint events), so the checkpoint bounds nothing: what a clean stop removes is removed
+     * from disk. The checkpoint metadata survives to carry the high-water sequence forward
+     * (see {@link WriteAheadLog#truncate()} / {@code restoreSequenceCounter}).
      * <p>
-     * <b>Retention semantics.</b> A clean shutdown leaves a pristine WAL: the next start recovers nothing
-     * (a cleanly-stopped node has no in-flight migrations — the caller is expected to have drained the
-     * migrator first, RDR-017 P2). This is distinct from {@link #close()} (the crash-safe path), which
-     * flushes and closes WITHOUT checkpoint/truncate so a crash retains the full WAL tail for recovery.
-     * Use this from the lifecycle stop path; use {@link #close()} on abort/error paths.
+     * <b>Retention semantics.</b> A clean shutdown drops every closed migration and every other record, and keeps only
+     * departures that no commit or abort record closed: with the migrator drained first (RDR-017 P2) those come from an
+     * earlier run that died in the middle of a move, or from a rollback whose abort could not be written. With none, the
+     * log is left empty and the next start recovers nothing. This is distinct from {@link #close()} (the crash-safe
+     * path), which flushes and closes WITHOUT checkpoint or compaction so a crash retains the full WAL tail for
+     * recovery. Use this from the lifecycle stop path; use {@link #close()} on abort/error paths.
+     * <p>
+     * If a failed record is still in the log and cannot be cut out, nothing is checkpointed or compacted: this closes
+     * as {@link #close()} does, after an ERROR.
+     * <p>
+     * A stop whose checkpoint or compaction fails closes the manager all the same, and then throws.
      * <p>
      * Idempotent: a no-op if the manager is already closed.
      *
-     * @throws IOException if checkpoint, truncate, or close fails
+     * @throws IOException if checkpoint, truncate, or close fails; a failure to close after one of the others is
+     *                     suppressed in it
      */
     public void closeClean() throws IOException {
         if (closed.get()) {
             return;
         }
-        checkpoint();
-        writeAheadLog.truncate();
-        close();
+        try (Closeable closing = this::close) {
+            if (!writeAheadLog.cutBackFailedRecord()) {
+                // Nothing further is written, so that the failed record stays the last one in the log.
+                log.error("Node {} is stopping with a failed record in its log; not compacting", nodeId);
+                return;
+            }
+            checkpoint();
+            writeAheadLog.truncateKeepingOpenDepartures();
+        }
     }
 
     /**
      * Crash-safe close: flush and close WITHOUT checkpoint/truncate, so a crash retains the full WAL for
      * recovery. For clean lifecycle shutdown use {@link #closeClean()} (checkpoint + truncate compaction).
      *
-     * @throws IOException if close fails
+     * @throws IOException if the flush or the log's close fails. The log is closed either way; when both fail, the
+     *                     second is suppressed in the first
      */
     @Override
     public void close() throws IOException {
@@ -484,10 +564,18 @@ public class PersistenceManager implements AutoCloseable {
         }
 
         // Final flush and close WAL
-        writeAheadLog.flush();
-        writeAheadLog.close();
+        try (var wal = writeAheadLog) {
+            if (wal.cutBackFailedRecord()) {
+                wal.flush();
+            }
+        }
 
         log.info("PersistenceManager closed for node {}", nodeId);
+    }
+
+    /** The log this manager writes, for tests that inject faults into it. */
+    WriteAheadLog writeAheadLog() {
+        return writeAheadLog;
     }
 
     // ========== Private Helper Methods ==========
@@ -501,14 +589,20 @@ public class PersistenceManager implements AutoCloseable {
     }
 
     private void startBatchFlushScheduler() {
-        executor.scheduleAtFixedRate(() -> {
-            try {
-                writeAheadLog.flush();
-                maybeCompact();
-            } catch (IOException e) {
-                log.error("Batch flush failed", e);
-            }
-        }, BATCH_FLUSH_INTERVAL_MS, BATCH_FLUSH_INTERVAL_MS, TimeUnit.MILLISECONDS);
+        executor.scheduleAtFixedRate(this::batchFlush, BATCH_FLUSH_INTERVAL_MS, BATCH_FLUSH_INTERVAL_MS,
+                                     TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * One tick of the batch-flush scheduler. An exception does not end the schedule, and is reported by
+     * {@link PeriodicTask}: once, then counted, so that it does not bury the ERROR naming the entities of a commit in
+     * doubt. A changed {@code IOException}, or another commit left in the log, is reported at once. An
+     * {@link Error} is logged and does end the schedule. A tick that meets the closed log of a closed manager is not
+     * reported. {@link #close()} flushes and throws what fails, except when the log holds a failed record that cannot
+     * be cut out: it then does not flush, and {@link WriteAheadLog#close()} logs the ERROR.
+     */
+    void batchFlush() {
+        batchFlushTask.run();
     }
 
     /**
@@ -517,7 +611,7 @@ public class PersistenceManager implements AutoCloseable {
      * bound replay. Disabled when the threshold is {@code <= 0}. Invoked from the batch-flush scheduler,
      * so it runs on the same single scheduler thread (never concurrently with itself); {@code compact()}
      * seals the active segment and is synchronized on the WAL, so it is safe against in-flight appends
-     * (gate S2). A clean shutdown compacts maximally via {@code closeClean()}'s checkpoint+truncate.
+     * (gate S2). A clean shutdown compacts maximally in {@code closeClean()}: all but the open departures goes.
      */
     private void maybeCompact() {
         var threshold = compactionThresholdBytes;
@@ -535,8 +629,13 @@ public class PersistenceManager implements AutoCloseable {
         if (suppressCompactionUntilBytes > 0 && retained <= suppressCompactionUntilBytes) {
             return;
         }
+        // A failed attempt has already sealed a segment, so the next one waits a minute
+        if (clock.currentTimeMillis() < compactionRetryAtMs) {
+            return;
+        }
         try {
             var stats = writeAheadLog.compactCompletedMigrations();
+            compactionFailures.succeeded();
             if (stats.prunedEvents() > 0) {
                 suppressCompactionUntilBytes = 0;
                 log.info("Auto-compaction (size trigger) for node {}: pruned {} events, retained {}",
@@ -545,8 +644,14 @@ public class PersistenceManager implements AutoCloseable {
                 // Nothing prunable now; suppress until the log grows beyond its current size.
                 suppressCompactionUntilBytes = writeAheadLog.retainedLogBytes();
             }
-        } catch (IOException e) {
-            log.error("Auto-compaction failed for node {}", nodeId, e);
+        } catch (IOException | RuntimeException e) {
+            // As for the flush: an unchecked exception against the closed log is only the manager shutting down
+            if (!(e instanceof IOException) && writeAheadLog.isClosed()) {
+                log.debug("Auto-compaction for node {} met the closed log", nodeId, e);
+                return;
+            }
+            compactionRetryAtMs = clock.currentTimeMillis() + FailureLog.REPORT_INTERVAL_MS;
+            compactionFailures.failed(e);
         }
     }
 

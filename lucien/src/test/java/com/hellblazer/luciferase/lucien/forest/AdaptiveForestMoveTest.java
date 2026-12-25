@@ -24,6 +24,7 @@ import java.util.Random;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,8 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The move of an entity from one tree of an adaptive forest to another: a query of the forest made while the entity is
- * in neither tree waits and finds it once, and what the entity carries goes with it.
+ * The move of an entity from one tree of an adaptive forest to another: a query of the forest made while a split is
+ * taking the entity out of its old tree waits and finds it once, and what the entity carries goes with it.
  *
  * @author hal.hildebrand
  */
@@ -83,7 +84,8 @@ class AdaptiveForestMoveTest {
             var moved = new AtomicReference<LongEntityID>();
             var found = new AtomicReference<List<LongEntityID>>();
             var asking = new AtomicReference<Thread>();
-            forest.betweenTakingAndPlacing = id -> {
+            var waited = new AtomicBoolean();
+            forest.duringHandOver = id -> {
                 if (asking.get() != null) {
                     return;
                 }
@@ -92,11 +94,13 @@ class AdaptiveForestMoveTest {
                 asking.set(thread);
                 thread.start();
                 awaitDoneOrWaiting(thread);
+                waited.set(thread.isAlive());
             };
 
             forest.checkAndAdapt();
 
             assertNotNull(asking.get(), "an entity moved");
+            assertTrue(waited.get(), "the query waited for the hand over");
             asking.get().join(TimeUnit.SECONDS.toMillis(10));
             assertNotNull(found.get(), "the query answered");
             assertEquals(1, Collections.frequency(found.get(), moved.get()), "times " + moved.get() + " is in "

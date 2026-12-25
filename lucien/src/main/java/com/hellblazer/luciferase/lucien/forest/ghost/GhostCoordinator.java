@@ -29,6 +29,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -85,6 +86,13 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
     private volatile GhostBoundaryDetector<Key, ID, Content>     ghostBoundaryDetector;
     private DistributedGhostManager<Key, ID, Content>            distributedGhostManager;
     private NeighborDetector<Key>                                neighborDetector;
+
+    // What was asked of synchronization, given to every manager setupDistributedGhosts creates: the timeout, null if
+    // none was, and auto-sync. The monitor keeps a set from falling between the creation of a manager and its
+    // publication; it is held for field writes only.
+    private final Object                                         syncSettingsMonitor = new Object();
+    private Duration                                             syncTimeout;
+    private boolean                                              autoSync = true;
 
     // Local partition rank (Luciferase-8ggq). Captured from setupDistributedGhosts and re-applied to every
     // (re)constructed GhostBoundaryDetector so a post-setup setGhostType/setGhostCreationAlgorithm cannot silently
@@ -313,20 +321,22 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
     }
 
     /**
-     * Rebuild the ghost boundary set (atomically, under the write lock) and then flush it to peers (outside the
-     * lock). Note (Luciferase-cfg4o): the network flush reflects the boundary set as of the lock release —
-     * mutations made between unlock and flush are captured by the next adaptation cycle, not this one.
+     * Rebuild the ghost boundary set (atomically, under the write lock) and then synchronize with the peers, after
+     * releasing this method's own hold of the lock. A caller that holds the write lock already, as
+     * {@code finalizeBulkLoading} does, holds it through the synchronization, network calls included, for up to the sync
+     * timeout. Note (Luciferase-cfg4o): what is sent reflects the index as of the synchronization — mutations made
+     * after it are captured by the next adaptation cycle.
      */
     public void triggerGhostUpdateAfterAdaptation() {
         if (ghostType == GhostType.NONE || ghostBoundaryDetector == null) {
             return;
         }
-        // Rebuild the ghost boundary set UNDER the write lock, but run the (blocking) network sync OUTSIDE it
+        // Rebuild the ghost boundary set UNDER the write lock, and take no hold of it for the (blocking) network sync
         // (Luciferase-cfg4o). Previously updateGhostLayer() locked its rebuild but
         // distributedGhostManager.updateDistributedGhostLayer() ran unlocked, so its two-phase clear-then-populate
         // could tear under concurrent mutation. Holding the lock across the whole distributed update would instead
-        // freeze ALL index readers/writers for a network round-trip (the auto-sync .join()) — a liveness hazard.
-        // Split it: the rebuild (atomic, needs the lock) then the sync (network I/O, must NOT hold the lock).
+        // freeze ALL index readers/writers for a network round-trip — a liveness hazard. So the two are split. A
+        // caller that already holds the write lock keeps it through both.
         log.debug("Triggering ghost update after tree adaptation");
         core.lock().writeLock().lock();
         try {
@@ -338,7 +348,7 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
             core.lock().writeLock().unlock();
         }
         if (distributedGhostManager != null) {
-            distributedGhostManager.synchronizeIfDue(); // network flush, no lock held
+            distributedGhostManager.synchronizeIfDue(); // network calls; under the write lock only if the caller holds it
         }
     }
 
@@ -360,8 +370,20 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
             // than rebuild a detached detector, so the rank cannot be silently lost.
             this.currentRank = currentRank;
             ghostBoundaryDetector.setCurrentRank(currentRank);
-            this.distributedGhostManager = new DistributedGhostManager<>(facade, ghostChannel, ghostBoundaryDetector);
-            this.distributedGhostManager.setClock(clock);
+            // A second setup replaces the manager: what the first published and fetched goes with it
+            if (distributedGhostManager != null) {
+                distributedGhostManager.retire();
+            }
+            var manager = new DistributedGhostManager<>(facade, ghostChannel, ghostBoundaryDetector,
+                                                        core.lock().readLock());
+            manager.setClock(clock);
+            synchronized (syncSettingsMonitor) {
+                if (syncTimeout != null) {
+                    manager.setSyncTimeout(syncTimeout);
+                }
+                manager.setAutoSyncEnabled(autoSync);
+                this.distributedGhostManager = manager;
+            }
             log.info("Distributed ghost management enabled for rank {} tree {}", currentRank, treeId);
         } finally {
             core.lock().writeLock().unlock();
@@ -405,13 +427,43 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
 
     public void synchronizeDistributedGhosts() {
         if (distributedGhostManager != null) {
-            distributedGhostManager.synchronizeWithAllProcesses();
+            distributedGhostManager.synchronizeOrThrow();
+        }
+    }
+
+    /** {@link DistributedGhostManager#publish}, if distributed ghosts are set up. */
+    public void publishDistributedGhosts() {
+        if (distributedGhostManager != null) {
+            distributedGhostManager.publish();
+        }
+    }
+
+    /** {@link DistributedGhostManager#republish}, if distributed ghosts are set up. */
+    public void republishDistributedGhosts() {
+        var manager = distributedGhostManager;
+        if (manager != null) {
+            manager.republish();
         }
     }
 
     public void setDistributedGhostAutoSync(boolean enabled) {
-        if (distributedGhostManager != null) {
-            distributedGhostManager.setAutoSyncEnabled(enabled);
+        synchronized (syncSettingsMonitor) {
+            autoSync = enabled;
+            var manager = distributedGhostManager;
+            if (manager != null) {
+                manager.setAutoSyncEnabled(enabled);
+            }
+        }
+    }
+
+    public void setDistributedGhostSyncTimeout(Duration timeout) {
+        DistributedGhostManager.requirePositive(timeout);
+        synchronized (syncSettingsMonitor) {
+            syncTimeout = timeout;
+            var manager = distributedGhostManager;
+            if (manager != null) {
+                manager.setSyncTimeout(timeout);
+            }
         }
     }
 
