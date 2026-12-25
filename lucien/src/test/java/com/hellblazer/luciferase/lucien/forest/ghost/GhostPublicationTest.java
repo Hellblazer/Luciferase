@@ -13,6 +13,7 @@ import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.ghost.PublishingGhostChannel.Publication;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -132,6 +133,26 @@ class GhostPublicationTest {
         assertEquals(Set.of(11L), ghostsOf(manager, 1));
         assertEquals(Set.of(), ghostsOf(manager, 2));
         assertTrue(manager.isSyncOwed());
+    }
+
+    @Test
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    void aPublicationWithAKeyThisLayerCannotHoldChangesNothing() {
+        var manager = manager(1, 2);
+        channel.answer(1, 1L, ghost(1, 11), ghost(1, 13));
+        channel.answer(2, 1L, ghost(2, 21));
+        manager.synchronizeWithAllProcesses(WAIT);
+        // A key of a tetrahedral index among the Morton keys of this one
+        var stray = (GhostElement<MortonKey, LongEntityID, String>) (GhostElement) new GhostElement(
+        TetreeKey.getRoot(), new LongEntityID(14), "stray", new Point3f(1, 1, 1), 1, 0L);
+        channel.answer(1, 2L, ghost(1, 12), stray);
+
+        var outcome = manager.synchronizeWithAllProcesses(WAIT);
+
+        assertEquals(List.of(1), outcome.failed(), outcome::toString);
+        assertEquals(Set.of(11L, 13L), ghostsOf(manager, 1));
+        assertEquals(Set.of(21L), ghostsOf(manager, 2));
+        assertEquals(3, manager.getGhostLayer().getNumGhostElements());
     }
 
     @Test

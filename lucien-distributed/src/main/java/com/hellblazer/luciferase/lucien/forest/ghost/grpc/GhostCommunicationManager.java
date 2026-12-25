@@ -87,7 +87,9 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
 
     // What this rank has published, by tree: what a request for a tree is answered from, ahead of ghostLayers
     private final Map<Long, PublishedGhostLayer<Key, ID, Content>> publications = new ConcurrentHashMap<>();
-    // Guards lastPublicationVersion, so that a later publication has a higher version
+    // Which channel publishes each tree; guarded by publicationMonitor
+    private final Map<Long, Object> publishers = new HashMap<>();
+    // Guards publishers and lastPublicationVersion, so that a later publication has a higher version
     private final Object publicationMonitor = new Object();
     private long lastPublicationVersion = Long.MIN_VALUE;
     private volatile Clock clock = Clock.system();
@@ -278,18 +280,35 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
     /**
      * Publish a tree's boundary in place of what was published of it before. Its version is the clock's time in
      * milliseconds, or one more than the last version published by this manager where the clock has not passed it.
+     *
+     * @throws IllegalStateException if another publisher publishes this tree and has not withdrawn it
      */
-    void publishGhosts(long treeId, com.hellblazer.luciferase.lucien.forest.ghost.GhostType ghostType,
+    void publishGhosts(long treeId, Object publisher, com.hellblazer.luciferase.lucien.forest.ghost.GhostType ghostType,
                        List<GhostElement<Key, ID, Content>> boundary) {
         synchronized (publicationMonitor) {
+            var holder = publishers.putIfAbsent(treeId, publisher);
+            if (holder != null && holder != publisher) {
+                throw new IllegalStateException(
+                "tree " + treeId + " is already published by another channel of this communication manager: one channel "
+                + "publishes each tree, so shut its ghost manager down first");
+            }
             lastPublicationVersion = Math.max(clock.currentTimeMillis(), lastPublicationVersion + 1);
             publications.put(treeId, new PublishedGhostLayer<>(ghostType, lastPublicationVersion, boundary));
         }
     }
 
-    /** Stop answering for a tree from a publication. */
-    void withdrawGhosts(long treeId) {
-        publications.remove(treeId);
+    /** Stop answering for a tree from a publication, if it is {@code publisher} that publishes it. */
+    void withdrawGhosts(long treeId, Object publisher) {
+        synchronized (publicationMonitor) {
+            if (publishers.remove(treeId, publisher)) {
+                publications.remove(treeId);
+            }
+        }
+    }
+
+    /** {@link GhostServiceClient#forgetRank} on the embedded client. */
+    void forgetRank(int rank) {
+        client.forgetRank(rank);
     }
 
     /** {@link GhostServiceClient#fetchPublicationAsync} on the embedded client. */

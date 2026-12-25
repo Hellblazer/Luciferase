@@ -632,6 +632,22 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
     }
     
     /**
+     * Close the connection to a rank and forget it: the next call to the rank asks the service discovery where it is.
+     * Calls already out on the closed connection run on to their end.
+     *
+     * @param targetRank the rank to forget
+     */
+    public void forgetRank(int targetRank) {
+        // The channel goes first: a stub being made from it is waited for below, and removed with the rest
+        var channel = channels.remove(targetRank);
+        blockingStubs.remove(targetRank);
+        asyncStubs.remove(targetRank);
+        if (channel != null) {
+            channel.shutdown();
+        }
+    }
+
+    /**
      * Gets or creates a blocking stub for the specified rank.
      */
     private GhostExchangeGrpc.GhostExchangeBlockingStub getBlockingStub(int targetRank) {

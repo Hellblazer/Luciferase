@@ -365,10 +365,14 @@ public class GhostLayer<Key extends SpatialKey<Key>, ID extends EntityID, Conten
     /**
      * Put {@code ghosts} in place of every ghost owned by {@code ownerRank}, in one step: a reader sees what was there
      * or what is given, never some of each.
+     *
+     * @throws RuntimeException if a ghost cannot be held in this layer, which is then as it was
      */
     void replaceRankGhosts(int ownerRank, List<GhostElement<Key, ID, Content>> ghosts) {
         lock.writeLock().lock();
         try {
+            // Whatever can refuse a ghost does so here, before anything is removed
+            requireOrderable(ghosts);
             removeOwnedBy(ownerRank);
             for (var ghost : ghosts) {
                 addGhostElement(ghost);
@@ -404,6 +408,20 @@ public class GhostLayer<Key extends SpatialKey<Key>, ID extends EntityID, Conten
             }
         } finally {
             lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Throw, having changed nothing, unless every ghost's key can be ordered with the others and with those held: a key
+     * of another kind of index cannot. Caller holds the write lock.
+     */
+    private void requireOrderable(List<GhostElement<Key, ID, Content>> ghosts) {
+        var incoming = new TreeSet<Key>();
+        for (var ghost : ghosts) {
+            incoming.add(ghost.getSpatialKey());
+        }
+        if (!incoming.isEmpty() && !ghostElements.isEmpty()) {
+            ghostElements.firstKey().compareTo(incoming.first());
         }
     }
 

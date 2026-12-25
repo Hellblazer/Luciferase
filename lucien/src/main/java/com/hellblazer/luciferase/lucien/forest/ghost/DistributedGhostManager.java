@@ -755,7 +755,11 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
     /**
      * Remove a process rank (e.g., if it becomes unavailable). Over a {@link PublishingGhostChannel} the rank's ghosts
      * are dropped from the ghost layer and the version held of it is forgotten, so a rank added again is taken whatever
-     * its version.
+     * its version, and the channel {@link PublishingGhostChannel#forget forgets} how it reached the rank, so that one
+     * added again is found where it is then.
+     *
+     * <p>A rank that restarted has to be removed and added again by every rank that holds ghosts of it, when the
+     * deployment's membership says it left and came back (a Fireflies view change, where Fireflies is the membership).
      *
      * @param rank the process rank to remove
      */
@@ -767,6 +771,10 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
             if (rank != currentRank && ghostChannel instanceof PublishingGhostChannel) {
                 localGhostManager.getGhostLayer().dropRankGhosts(rank);
             }
+        }
+        // Outside the monitor: closing a connection is the transport's business and may take its time
+        if (rank != currentRank && ghostChannel instanceof PublishingGhostChannel<Key, ID, Content> publishing) {
+            publishing.forget(rank);
         }
         log.debug("Removed process rank: {}", rank);
     }

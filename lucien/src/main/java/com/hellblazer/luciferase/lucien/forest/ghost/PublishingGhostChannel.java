@@ -60,4 +60,14 @@ extends GhostChannel<Key, ID, Content> {
 
     /** Stop answering fetches with a publication. */
     void withdraw();
+
+    /**
+     * Let go of whatever is kept in order to reach {@code rank}, so that a later fetch from it finds it afresh.
+     * {@link DistributedGhostManager#removeKnownProcess} calls this: a rank removed and added again is reached where it
+     * is then. Does nothing by default.
+     *
+     * @param rank the rank that was removed
+     */
+    default void forget(int rank) {
+    }
 }

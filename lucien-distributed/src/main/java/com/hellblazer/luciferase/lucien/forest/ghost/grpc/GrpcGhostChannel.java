@@ -116,7 +116,7 @@ public class GrpcGhostChannel<Key extends SpatialKey<Key>, ID extends EntityID, 
 
     @Override
     public void publish(List<GhostElement<Key, ID, Content>> boundary) {
-        communicationManager.publishGhosts(treeId, ghostType, boundary);
+        communicationManager.publishGhosts(treeId, this, ghostType, boundary);
     }
 
     @Override
@@ -126,7 +126,12 @@ public class GrpcGhostChannel<Key extends SpatialKey<Key>, ID extends EntityID, 
 
     @Override
     public void withdraw() {
-        communicationManager.withdrawGhosts(treeId);
+        communicationManager.withdrawGhosts(treeId, this);
+    }
+
+    @Override
+    public void forget(int rank) {
+        communicationManager.forgetRank(rank);
     }
 
     /**

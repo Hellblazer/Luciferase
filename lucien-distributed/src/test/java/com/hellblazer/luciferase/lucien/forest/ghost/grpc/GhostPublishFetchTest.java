@@ -10,7 +10,9 @@ import com.hellblazer.luciferase.common.grpc.GrpcServerHardening;
 import com.hellblazer.luciferase.common.grpc.PeerVerifier;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.distributed.RankBounds;
+import com.hellblazer.luciferase.lucien.BulkOperationConfig;
 import com.hellblazer.luciferase.lucien.distributed.TestCertificates;
+import com.hellblazer.luciferase.lucien.entity.EntityData;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.ghost.ContentSerializer;
@@ -29,12 +31,15 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -297,6 +302,147 @@ class GhostPublishFetchTest {
     }
 
     @Test
+    void aRankThatRejoinsAtANewAddressIsReachedOnceItIsRemovedAndAddedAgain() throws Exception {
+        var asker = node(0, new Text());
+        var publisher = node(1, new Text());
+        publisher.cell(1, 1);
+        publisher.ownedBy(0, 0);
+        publisher.manager.publish();
+        asker.manager.addKnownProcess(1);
+        assertTrue(asker.sync().complete());
+
+        // Rank 1 goes, and comes back on another port
+        publisher.comm.shutdown();
+        var moved = node(1, new Text());
+        moved.entity(1, 200, "moved");
+        moved.ownedBy(0, 0);
+        moved.manager.publish();
+        assertEquals(List.of(1), asker.sync().failed(), "the connection held is to where rank 1 was");
+
+        asker.manager.removeKnownProcess(1);
+        asker.manager.addKnownProcess(1);
+
+        var outcome = asker.sync();
+        assertTrue(outcome.complete(), outcome::toString);
+        assertEquals(1, asker.ghosts().size());
+        assertTrue(asker.ghosts().iterator().next().endsWith("moved"), asker.ghosts()::toString);
+    }
+
+    @Test
+    void aSecondChannelOfAManagerCannotPublishATreeAlreadyPublished() throws Exception {
+        var asker = node(0, new Text());
+        var publisher = node(1, new Text());
+        publisher.cell(1, 1);
+        publisher.ownedBy(0, 0);
+        publisher.manager.publish();
+        asker.manager.addKnownProcess(1);
+        var second = new GrpcGhostChannel<>(publisher.comm, 1, TREE, GhostType.FACES);
+
+        var refused = assertThrows(IllegalStateException.class, () -> second.publish(List.of()));
+
+        assertTrue(refused.getMessage().contains("already published by another channel"), refused::getMessage);
+        second.withdraw(); // of nothing it published
+        assertTrue(asker.sync().complete());
+        assertEquals(1, asker.ghosts().size(), "the first channel's publication stands");
+        publisher.manager.shutdown();
+        second.publish(List.of());
+        assertTrue(asker.sync().complete());
+        assertTrue(asker.ghosts().isEmpty());
+    }
+
+    /** What a rank answers with when its publication cannot be taken. */
+    private enum Refusal {
+        UNPUBLISHED, STALE, OVERSIZED
+    }
+
+    @ParameterizedTest
+    @EnumSource(Refusal.class)
+    void aBulkWriteRefusedByAPeersPublicationStoresNothingAndNoPeerSeesIt(Refusal refusal) throws Exception {
+        var writer = writer(refusal);
+
+        assertThrows(CompletionException.class,
+                     () -> writer.octree.insertBatch(List.of(position(2, 0, 0), position(4, 0, 0)),
+                                                     List.of("batch", "batch"), LEVEL));
+
+        assertEquals(1, writer.octree.entityCount());
+        var reader = node(2, new Text());
+        reader.manager.addKnownProcess(0);
+        assertTrue(reader.sync().complete());
+        assertEquals(List.of("standing"), reader.manager.getGhostLayer()
+                                                        .getAllGhostElements()
+                                                        .stream()
+                                                        .map(GhostElement::getContent)
+                                                        .toList(), "what rank 0 publishes is what it holds");
+    }
+
+    @ParameterizedTest
+    @EnumSource(Refusal.class)
+    void insertAllThrowsItsEntrysFailureAheadOfAPeersRefusedPublication(Refusal refusal) throws Exception {
+        var writer = writer(refusal);
+        // Two entries are a batch that tells the ghost layer
+        writer.octree.configureBulkOperations(new BulkOperationConfig().withBatchSize(2));
+
+        var alone = assertThrows(CompletionException.class,
+                                 () -> writer.octree.insertAll(List.of(entry(2, 2, position(2, 0, 0)),
+                                                                       entry(3, 4, position(4, 0, 0)))));
+
+        assertEquals(3, writer.octree.entityCount(), "insertAll keeps what it stored: " + alone.getMessage());
+        var refused = assertThrows(IllegalArgumentException.class,
+                                   () -> writer.octree.insertAll(List.of(entry(4, 5, position(5, 0, 0)),
+                                                                         entry(5, 6, new Point3f(-1, -1, -1)))));
+        assertEquals(List.of(CompletionException.class),
+                     Arrays.stream(refused.getSuppressed()).map(Object::getClass).toList());
+    }
+
+    private static EntityData<LongEntityID, String> entry(long order, long id, Point3f position) {
+        return new EntityData<>(new LongEntityID(id), position, LEVEL, "entry " + order, null);
+    }
+
+    /**
+     * Rank 0 as an index with distributed ghosts and one entity, whose one other rank, rank 1, is as {@code refusal}
+     * says.
+     */
+    private Writer writer(Refusal refusal) throws Exception {
+        var asker = node(0, new Text(), refusal == Refusal.OVERSIZED ? 4_000
+                                                                     : GrpcServerHardening.DEFAULT_MAX_INBOUND_MESSAGE_BYTES);
+        var peer = node(1, new Text());
+        peer.cell(1, 1);
+        peer.ownedBy(0, 0);
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        octree.setGhostType(GhostType.FACES);
+        octree.setupDistributedGhosts(asker.channel(), ContentSerializer.STRING_SERIALIZER, LongEntityID.class, 0, TREE);
+        // Cells 0 and 3 are rank 1's, so what is at 1, 2 and 4 is on the boundary
+        octree.setElementOwner(key(0, 0, 0), 1);
+        octree.setElementOwner(key(3, 0, 0), 1);
+        octree.insert(new LongEntityID(1_000), position(1, 0, 0), LEVEL, "standing");
+        octree.addDistributedProcess(1);
+        switch (refusal) {
+            case UNPUBLISHED -> {
+            }
+            case STALE -> {
+                peer.comm.setClock(new TestClock(10_000L));
+                peer.manager.publish();
+                octree.synchronizeDistributedGhosts();
+                var restarted = node(1, new Text());
+                restarted.comm.setClock(new TestClock(5_000L));
+                restarted.ownedBy(0, 0);
+                restarted.manager.publish();
+                asker.comm.forgetRank(1); // reaches the one that started again
+                // A synchronization that is refused is owed, so the next write runs one
+                assertThrows(CompletionException.class, octree::synchronizeDistributedGhosts);
+            }
+            case OVERSIZED -> {
+                peer.entity(1, 100, "x".repeat(5_000));
+                peer.manager.publish();
+            }
+        }
+        return new Writer(octree);
+    }
+
+    private record Writer(Octree<LongEntityID, String> octree) {
+    }
+
+    @Test
     void aReplyLargerThanTheAskersBoundFailsWholeAndNamesTheBound() throws Exception {
         var asker = node(0, new Text(), 4_000);
         var publisher = node(1, new Text());
@@ -530,6 +676,11 @@ class GhostPublishFetchTest {
         @Override
         public void withdraw() {
             to.get().withdraw();
+        }
+
+        @Override
+        public void forget(int rank) {
+            to.get().forget(rank);
         }
 
         @Override
