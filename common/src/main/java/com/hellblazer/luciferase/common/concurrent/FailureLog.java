@@ -38,6 +38,9 @@ import java.util.function.LongSupplier;
  * {@code IOException} whose class, message or detail differs from the last one logged, or that follows a success, is
  * logged at ERROR at once. Every other exception is treated as above.
  * <p>
+ * {@link #oncePerIntervalAtWarn} is for something whose failure is not an error of its owner: what
+ * {@link #oncePerInterval} logs at ERROR is logged at WARN.
+ * <p>
  * The minute is measured on the clock given, and the state is the instance's. Thread-safe.
  */
 public final class FailureLog {
@@ -68,6 +71,7 @@ public final class FailureLog {
     private final Logger       log;
     private final LongSupplier nowMillis;
     private final boolean      eachChange;
+    private final boolean      atWarn;    // what would be an ERROR line is a WARN
 
     private final Map<Origin, Reported> reported = new HashMap<>();
     private String  lastIo;           // under eachChange, the IOException last logged, null after a success
@@ -77,11 +81,12 @@ public final class FailureLog {
     private String  latest;           // the latest of the counted failures
     private boolean recoveryOwed;     // a failure has been reported and no success since
 
-    private FailureLog(String name, Logger log, LongSupplier nowMillis, boolean eachChange) {
+    private FailureLog(String name, Logger log, LongSupplier nowMillis, boolean eachChange, boolean atWarn) {
         this.name = name;
         this.log = log;
         this.nowMillis = nowMillis;
         this.eachChange = eachChange;
+        this.atWarn = atWarn;
     }
 
     /**
@@ -92,7 +97,18 @@ public final class FailureLog {
      * @param nowMillis the owner's clock
      */
     public static FailureLog oncePerInterval(String name, Logger log, LongSupplier nowMillis) {
-        return new FailureLog(name, log, nowMillis, false);
+        return new FailureLog(name, log, nowMillis, false, false);
+    }
+
+    /**
+     * As {@link #oncePerInterval}, with WARN where that one has ERROR.
+     *
+     * @param name      what is being done, as the subject of each log line
+     * @param log       the owner's logger
+     * @param nowMillis the owner's clock
+     */
+    public static FailureLog oncePerIntervalAtWarn(String name, Logger log, LongSupplier nowMillis) {
+        return new FailureLog(name, log, nowMillis, false, true);
     }
 
     /**
@@ -103,7 +119,7 @@ public final class FailureLog {
      * @param nowMillis the owner's clock
      */
     public static FailureLog eachChange(String name, Logger log, LongSupplier nowMillis) {
-        return new FailureLog(name, log, nowMillis, true);
+        return new FailureLog(name, log, nowMillis, true, false);
     }
 
     /** Report or count a failure. */
@@ -130,7 +146,11 @@ public final class FailureLog {
         var now = nowMillis.getAsLong();
         if (isNews(e, detail, now)) {
             beginWindow(now);
-            log.error("{} failed{}{}", name, detail, context, e);
+            if (atWarn) {
+                log.warn("{} failed{}{}", name, detail, context, e);
+            } else {
+                log.error("{} failed{}{}", name, detail, context, e);
+            }
         } else {
             count(e + detail, now);
         }
@@ -146,7 +166,11 @@ public final class FailureLog {
         var now = nowMillis.getAsLong();
         if (isNews(new Origin(Set.of(), which), now)) {
             beginWindow(now);
-            log.error("{}", line);
+            if (atWarn) {
+                log.warn("{}", line);
+            } else {
+                log.error("{}", line);
+            }
         } else {
             count(line, now);
         }

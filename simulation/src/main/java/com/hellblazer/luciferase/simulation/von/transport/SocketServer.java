@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.von.transport;
 
+import com.hellblazer.luciferase.common.concurrent.FailureLog;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.von.TransportVonMessage;
 import org.slf4j.Logger;
@@ -99,6 +100,8 @@ public class SocketServer {
     private final Clock clock;
     private final long frameDeadlineMs;
     private final Set<Socket> clientSockets = Collections.synchronizedSet(new java.util.HashSet<>());
+    /** Connections closed because their read timeout could not be set: one WARN, then a sum once a minute. */
+    private final FailureLog readTimeoutFailures;
     private volatile ServerSocket serverSocket;
     private volatile boolean running = false;
     /** An Error has ended the accept loop: the connections already open are still served. */
@@ -163,6 +166,8 @@ public class SocketServer {
                                                + "(Clock.fixed() does not)", e);
         }
         this.frameDeadlineMs = frameDeadlineMs;
+        this.readTimeoutFailures = FailureLog.oncePerIntervalAtWarn("Setting a connection's read timeout", log,
+                                                                    clock::currentTimeMillis);
         this.bindAddress = bindAddress;
         this.messageHandler = messageHandler;
         this.maxConnections = maxConnections;
@@ -222,12 +227,14 @@ public class SocketServer {
                     // inside a frame the frame deadline applies and the failure is a VonWireException (TOO_SLOW).
                     try {
                         clientSocket.setSoTimeout(READ_TIMEOUT_MS);
+                        readTimeoutFailures.succeeded();
                     } catch (SocketException e) {
                         // setSoTimeout can fail if the peer closed immediately after accept;
                         // close the orphan so it is not leaked (it was not yet tracked). It is this
                         // connection's failure, not the listener's, so the next one is accepted at once.
-                        log.warn("Closing a connection from {} whose read timeout could not be set: {}",
-                                 clientSocket.getRemoteSocketAddress(), bounded(e.getMessage()));
+                        readTimeoutFailures.failedWithout("read timeout", "Closing a connection from "
+                        + clientSocket.getRemoteSocketAddress() + " whose read timeout could not be set: "
+                        + bounded(e.getMessage()));
                         clientSocket.close();
                         continue;
                     }

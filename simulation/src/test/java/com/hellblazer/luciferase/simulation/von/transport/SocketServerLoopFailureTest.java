@@ -5,6 +5,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.hellblazer.luciferase.common.concurrent.FailureLog;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
@@ -175,6 +176,52 @@ class SocketServerLoopFailureTest {
         }
     }
 
+    /** A listener that keeps handing out such connections gets one line, then one a minute, not one for each. */
+    @Test
+    void connectionsWhoseReadTimeoutCannotBeSetAreNotLoggedOneByOne() throws Exception {
+        var time = new TestClock(1_000L);
+        server.shutdown();
+        server = new SocketServer(ProcessAddress.localhost("server", 0), msg -> {}, 8, time, 10_000);
+        server.start();
+        var field = field("serverSocket");
+        var real = (ServerSocket) field.get(server);
+        var gone = mock(Socket.class);
+        doThrow(new SocketException("injected")).when(gone).setSoTimeout(anyInt());
+        var accepts = new AtomicInteger();
+        var later = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var failing = mock(ServerSocket.class);
+        when(failing.accept()).thenAnswer(invocation -> {
+            var accept = accepts.incrementAndGet();
+            if (accept == 4) {
+                later.await();
+            }
+            if (accept <= 4) {
+                return gone;
+            }
+            release.await();
+            throw new SocketException("released");
+        });
+        field.set(server, failing);
+        try (var client = new Socket("127.0.0.1", real.getLocalPort())) {  // ends the accept under way
+            await().atMost(Duration.ofSeconds(10)).until(() -> accepts.get() == 4);
+            assertEquals(1, warnings().size(), warnings().toString());
+
+            time.advance(FailureLog.REPORT_INTERVAL_MS);
+            later.countDown();
+            await().atMost(Duration.ofSeconds(10)).until(() -> accepts.get() == 5);
+
+            var lines = warnings();
+            assertEquals(2, lines.size(), lines.toString());
+            assertTrue(lines.get(1).contains("3 more failures since the last report"), lines.get(1));
+            assertEquals(List.of(), errors());
+        } finally {
+            field.set(server, real);
+            later.countDown();
+            release.countDown();
+        }
+    }
+
     @Test
     void anErrorThatEndsTheAcceptLoopIsLoggedAndTheServerNoLongerRuns() throws Exception {
         var field = field("serverSocket");
@@ -197,6 +244,10 @@ class SocketServerLoopFailureTest {
         var field = SocketServer.class.getDeclaredField(name);
         field.setAccessible(true);
         return field;
+    }
+
+    private List<String> warnings() {
+        return log.list.stream().filter(e -> e.getLevel() == Level.WARN).map(ILoggingEvent::getFormattedMessage).toList();
     }
 
     private List<String> errors() {
