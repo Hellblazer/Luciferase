@@ -232,6 +232,32 @@ class EnhancedOpenCLKernelTest {
 
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
     @Test
+    @DisplayName("An empty source is refused before it reaches the driver")
+    void testEmptySourceIsRefused() {
+        try (var kernel = EnhancedOpenCLKernel.create("emptySource")) {
+            var exception = assertThrows(ComputeKernel.KernelCompilationException.class,
+                                         () -> kernel.compile("", "multiplyArray"));
+
+            assertTrue(exception.getMessage().contains("source is empty"), exception.getMessage());
+            assertFalse(kernel.isCompiled());
+        }
+    }
+
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    @Test
+    @DisplayName("A source with a NUL is refused, not built up to the NUL")
+    void testSourceWithNulIsRefused() {
+        try (var kernel = EnhancedOpenCLKernel.create("nulSource")) {
+            var exception = assertThrows(ComputeKernel.KernelCompilationException.class,
+                                         () -> kernel.compile(TEST_KERNEL_SOURCE + "\0 not OpenCL", "multiplyArray"));
+
+            assertInstanceOf(IllegalArgumentException.class, exception.getCause());
+            assertFalse(kernel.isCompiled());
+        }
+    }
+
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true")
+    @Test
     @DisplayName("Kernel handle available after compilation")
     void testKernelHandleAvailability() throws Exception {
         try (var kernel = EnhancedOpenCLKernel.create("handleTest")) {
