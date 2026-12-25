@@ -175,10 +175,9 @@ public final class ESVTOpenCLRenderer extends AbstractOpenCLRenderer<ESVTNodeUni
 
     @Override
     protected void uploadDataBuffers(ESVTData data) {
-        // Release old node buffer if exists (G4: include untrackRawHandle to prevent double-free on dispose)
+        // Release old node buffer if any
         if (clNodeBuffer != 0) {
-            clReleaseMemObject(clNodeBuffer);
-            untrackRawHandle(clNodeBuffer);
+            releaseRawBuffer(clNodeBuffer);
             clNodeBuffer = 0;
         }
 
@@ -188,8 +187,7 @@ public final class ESVTOpenCLRenderer extends AbstractOpenCLRenderer<ESVTNodeUni
 
         // Upload far-pointer table (arg slot always bound; may be a 4-byte stub when empty)
         if (clFarPointerBuffer != 0) {
-            clReleaseMemObject(clFarPointerBuffer);
-            untrackRawHandle(clFarPointerBuffer);
+            releaseRawBuffer(clFarPointerBuffer);
             clFarPointerBuffer = 0;
         }
         var farPointers = data.farPointers();
@@ -211,10 +209,9 @@ public final class ESVTOpenCLRenderer extends AbstractOpenCLRenderer<ESVTNodeUni
             clFarPointerBuffer = createEmptyRawBuffer(Integer.BYTES, CL_MEM_READ_ONLY);
         }
 
-        // Upload contour data if present (G4: include untrackRawHandle to prevent double-free on dispose)
+        // Upload contour data if present
         if (clContourBuffer != 0) {
-            clReleaseMemObject(clContourBuffer);
-            untrackRawHandle(clContourBuffer);
+            releaseRawBuffer(clContourBuffer);
             clContourBuffer = 0;
         }
 
@@ -309,18 +306,15 @@ public final class ESVTOpenCLRenderer extends AbstractOpenCLRenderer<ESVTNodeUni
     protected void disposeTypeSpecificBuffers() {
         // Release raw OpenCL buffers
         if (clNodeBuffer != 0) {
-            clReleaseMemObject(clNodeBuffer);
-            untrackRawHandle(clNodeBuffer);
+            releaseRawBuffer(clNodeBuffer);
             clNodeBuffer = 0;
         }
         if (clFarPointerBuffer != 0) {
-            clReleaseMemObject(clFarPointerBuffer);
-            untrackRawHandle(clFarPointerBuffer);
+            releaseRawBuffer(clFarPointerBuffer);
             clFarPointerBuffer = 0;
         }
         if (clContourBuffer != 0) {
-            clReleaseMemObject(clContourBuffer);
-            untrackRawHandle(clContourBuffer);
+            releaseRawBuffer(clContourBuffer);
             clContourBuffer = 0;
         }
 

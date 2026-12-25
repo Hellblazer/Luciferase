@@ -556,10 +556,8 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
      *
      * <p>The returned handle is recorded in the base-class tracking list so that
      * {@link #dispose()} can release it defensively even if the subclass's
-     * {@link #disposeTypeSpecificBuffers()} omits the release. Subclasses that
-     * release the handle themselves (via {@code clReleaseMemObject}) should call
-     * {@link #untrackRawHandle(long)} immediately after to avoid a double-free in
-     * {@code dispose()}.
+     * {@link #disposeTypeSpecificBuffers()} omits the release. A subclass releases
+     * the handle itself with {@link #releaseRawBuffer(long)}.
      *
      * @param data  source data
      * @param flags OpenCL buffer flags (e.g. {@code CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR})
@@ -596,6 +594,31 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
             trackedRawHandles.add(clMem);
             return clMem;
         }
+    }
+
+    /**
+     * Release a raw buffer this renderer made and stop tracking it, so that {@link #dispose()} does not release it
+     * again.
+     *
+     * @param clMem raw cl_mem handle
+     */
+    protected final void releaseRawBuffer(long clMem) {
+        releaseMemObject(clMem);
+        untrackRawHandle(clMem);
+    }
+
+    /** The one call that frees a raw buffer of this renderer. A test overrides it to see what is freed. */
+    protected void releaseMemObject(long clMem) {
+        int error = clReleaseMemObject(clMem);
+        if (error != CL_SUCCESS) {
+            log.error("Error {} releasing raw buffer handle 0x{} in {}", error, Long.toHexString(clMem),
+                      getRendererName());
+        }
+    }
+
+    /** The raw cl_mem handles held now, for test assertions. */
+    protected List<Long> rawHandles() {
+        return new ArrayList<>(trackedRawHandles);
     }
 
     /**
@@ -683,7 +706,7 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
         // ConcurrentModificationException if a release path (now or in future) untracks during cleanup.
         for (long handle : new ArrayList<>(trackedRawHandles)) {
             try {
-                clReleaseMemObject(handle);
+                releaseMemObject(handle);
                 log.debug("Defensively released tracked raw buffer handle 0x{} in {}",
                         Long.toHexString(handle), getRendererName());
             } catch (Throwable t) {

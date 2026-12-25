@@ -170,13 +170,11 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
     protected void uploadDataBuffers(ESVOOctreeData data) {
         // Release old buffers if they exist
         if (clNodeBuffer != 0) {
-            clReleaseMemObject(clNodeBuffer);
-            untrackRawHandle(clNodeBuffer);
+            releaseRawBuffer(clNodeBuffer);
             clNodeBuffer = 0;
         }
         if (clFarPointerBuffer != 0) {
-            clReleaseMemObject(clFarPointerBuffer);
-            untrackRawHandle(clFarPointerBuffer);
+            releaseRawBuffer(clFarPointerBuffer);
             clFarPointerBuffer = 0;
         }
 
@@ -370,13 +368,11 @@ public final class ESVOOpenCLRenderer extends AbstractOpenCLRenderer<ESVONodeUni
             cpuNormalBuffer = null;
         }
         if (clNodeBuffer != 0) {
-            clReleaseMemObject(clNodeBuffer);
-            untrackRawHandle(clNodeBuffer);
+            releaseRawBuffer(clNodeBuffer);
             clNodeBuffer = 0;
         }
         if (clFarPointerBuffer != 0) {
-            clReleaseMemObject(clFarPointerBuffer);
-            untrackRawHandle(clFarPointerBuffer);
+            releaseRawBuffer(clFarPointerBuffer);
             clFarPointerBuffer = 0;
         }
     }
