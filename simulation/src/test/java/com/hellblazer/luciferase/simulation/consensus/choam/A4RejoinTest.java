@@ -10,7 +10,6 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -43,7 +42,7 @@ class A4RejoinTest {
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void aMemberThatStartsBeforeAnyCheckpointCatchesUp(@TempDir Path dir) throws Exception {
+    void aMemberThatStartsBeforeAnyCheckpointCatchesUp(@WorkDirectory Path dir) throws Exception {
         try (var scenario = RejoinScenario.awayFromTheStart(dir, ChoamSettings.standard())) {
             scenario.load(8);
 
@@ -61,7 +60,7 @@ class A4RejoinTest {
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void aMemberThatAnchorsOnACheckpointBlockCatchesUp(@TempDir Path dir) throws Exception {
+    void aMemberThatAnchorsOnACheckpointBlockCatchesUp(@WorkDirectory Path dir) throws Exception {
         try (var restored = new LogWatch("com.hellblazer.delos.choam.CHOAM");
              var scenario = RejoinScenario.awayFromTheStart(dir, CHECKPOINTING)) {
             scenario.load(8);

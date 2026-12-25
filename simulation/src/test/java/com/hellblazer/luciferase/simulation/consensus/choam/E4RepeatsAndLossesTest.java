@@ -10,7 +10,6 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -43,7 +42,7 @@ class E4RepeatsAndLossesTest {
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void aSubmissionTheClientGaveUpOnIsStillApplied(@TempDir Path dir) throws Exception {
+    void aSubmissionTheClientGaveUpOnIsStillApplied(@WorkDirectory Path dir) throws Exception {
         try (var cluster = ChoamCluster.builder(dir).start()) {
             var node = cluster.node(0);
             var timedOut = new ArrayList<Long>();
@@ -68,7 +67,7 @@ class E4RepeatsAndLossesTest {
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void aBatchSubmittedAgainAfterATimeoutIsAppliedTwice(@TempDir Path dir) throws Exception {
+    void aBatchSubmittedAgainAfterATimeoutIsAppliedTwice(@WorkDirectory Path dir) throws Exception {
         try (var cluster = ChoamCluster.builder(dir).start()) {
             var node = cluster.node(0);
             var again = new ArrayList<Long>();

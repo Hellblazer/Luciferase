@@ -68,7 +68,7 @@ final class RejoinScenario implements AutoCloseable {
         var scenario = new RejoinScenario(dir, settings);
         scenario.cluster.startViews();
         scenario.cluster.startChoam();
-        scenario.cluster.requireActive(WAIT);
+        scenario.cluster.requireActive(ChoamCluster.FIRST_START);
         return scenario;
     }
 
@@ -81,7 +81,7 @@ final class RejoinScenario implements AutoCloseable {
         scenario.cluster.startViews();
         scenario.stopMember();
         scenario.cluster.startChoam();
-        scenario.cluster.requireActive(WAIT);
+        scenario.cluster.requireActive(ChoamCluster.FIRST_START);
         return scenario;
     }
 

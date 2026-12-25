@@ -10,7 +10,6 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.security.SecureRandom;
@@ -20,6 +19,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -35,7 +35,7 @@ class ChoamClusterTest {
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void fourNodesDrivenByFirefliesViewsKeepOneLog(@TempDir Path dir) throws Exception {
+    void fourNodesDrivenByFirefliesViewsKeepOneLog(@WorkDirectory Path dir) throws Exception {
         try (var cluster = ChoamCluster.builder(dir).start()) {
             var ids = new ArrayList<Long>();
             for (long id = 0; id < 20; id++) {
@@ -60,7 +60,7 @@ class ChoamClusterTest {
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void onDelos051FourMembersOnBiasTwoFormNoGroup(@TempDir Path dir) throws Exception {
+    void onDelos051FourMembersOnBiasTwoFormNoGroup(@WorkDirectory Path dir) throws Exception {
         try (var cluster = ChoamCluster.builder(dir).bias(2).build()) {
             cluster.startViews();
             var context = cluster.node(0).view().getContext();
@@ -79,7 +79,7 @@ class ChoamClusterTest {
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void aMemberRebuiltFromItsFilesKeepsItsIdentity(@TempDir Path dir) throws Exception {
+    void aMemberRebuiltFromItsFilesKeepsItsIdentity(@WorkDirectory Path dir) throws Exception {
         var files = dir.resolve("identity");
         final var created = DiskIdentity.create(files, new SecureRandom());
         var id = created.member().getId();
@@ -99,5 +99,26 @@ class ChoamClusterTest {
                            cluster.states());
             }
         }
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void closeReturnsOnlyWhenEveryDelosThreadHasEndedAndNothingReachesAClosedKerl(@WorkDirectory Path dir)
+    throws Exception {
+        var files = dir.resolve("identity");
+        DiskIdentity.create(files, new SecureRandom()).close();
+        var disk = DiskIdentity.load(files, new SecureRandom());
+        var before = ClusterThreads.ids();
+        List<ClusterThreads.Live> alive;
+        try (disk; var cluster = ChoamCluster.builder(dir).diskMember(disk).start()) {
+            assertTrue(cluster.submitUntilApplied(cluster.running(), cluster.nodes(), List.of(1L), WAIT),
+                       cluster.states());
+            assertFalse(ClusterThreads.delosStartedSince(before).isEmpty(),
+                        "a running cluster has threads to be seen");
+            cluster.close();
+            alive = ClusterThreads.delosStartedSince(before);
+        }
+        assertAll(() -> assertEquals(List.of(), alive, "Delos threads alive after close()"),
+                  () -> assertEquals(List.of(), disk.usesAfterClose(), "calls on the closed KERL"));
     }
 }

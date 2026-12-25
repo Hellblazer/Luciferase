@@ -23,6 +23,8 @@ import liquibase.resource.ClassLoaderResourceAccessor;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -31,6 +33,9 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -52,12 +57,41 @@ final class DiskIdentity implements AutoCloseable {
 
     private final Connection                 connection;
     private final KERL.AppendKERL            kerl;
+    private final Watched                    watched;
     private final ControlledIdentifierMember member;
 
-    private DiskIdentity(Connection connection, KERL.AppendKERL kerl, ControlledIdentifierMember member) {
+    private DiskIdentity(Connection connection, Watched watched, ControlledIdentifierMember member) {
         this.connection = connection;
-        this.kerl = kerl;
+        this.kerl = watched.kerl;
+        this.watched = watched;
         this.member = member;
+    }
+
+    /** The KERL as its users see it, recording every call made after the identity was closed. */
+    private static final class Watched {
+        private final KERL.AppendKERL kerl;
+        private final AtomicBoolean   closed     = new AtomicBoolean();
+        private final List<String>    afterClose = new CopyOnWriteArrayList<>();
+
+        private Watched(KERL.AppendKERL database) {
+            this.kerl = (KERL.AppendKERL) Proxy.newProxyInstance(KERL.AppendKERL.class.getClassLoader(),
+                                                                 new Class<?>[] { KERL.AppendKERL.class },
+                                                                 (proxy, method, args) -> {
+                if (closed.get() && method.getDeclaringClass() != Object.class) {
+                    afterClose.add(method.getName() + " by thread #" + Thread.currentThread().threadId());
+                }
+                try {
+                    return method.invoke(database, args);
+                } catch (InvocationTargetException e) {
+                    throw e.getCause();
+                }
+            });
+        }
+    }
+
+    /** The calls made on the KERL after {@link #close()}, each of which reached a shut down database. */
+    List<String> usesAfterClose() {
+        return List.copyOf(watched.afterClose);
     }
 
     /** Make a new identity and write it into the empty directory. */
@@ -81,10 +115,10 @@ final class DiskIdentity implements AutoCloseable {
                 liquibase.update((String) null);
             }
             connection = open(dir);
-            var kerl = new UniKERLDirect(connection, DigestAlgorithm.DEFAULT);
-            var identifier = new StereotomyImpl(keyStore, kerl, entropy).newIdentifier();
+            var watched = new Watched(new UniKERLDirect(connection, DigestAlgorithm.DEFAULT));
+            var identifier = new StereotomyImpl(keyStore, watched.kerl, entropy).newIdentifier();
             Files.write(dir.resolve(IDENTIFIER), identifier.getIdentifier().toIdent().toByteArray());
-            return new DiskIdentity(connection, kerl, new ControlledIdentifierMember(identifier));
+            return new DiskIdentity(connection, watched, new ControlledIdentifierMember(identifier));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         } catch (Exception e) {
@@ -101,11 +135,11 @@ final class DiskIdentity implements AutoCloseable {
             }
             var keyStore = new FileKeyStore(keys, PASSWORD, dir.resolve(KEYSTORE).toFile());
             var connection = open(dir);
-            var kerl = new UniKERLDirect(connection, DigestAlgorithm.DEFAULT);
+            var watched = new Watched(new UniKERLDirect(connection, DigestAlgorithm.DEFAULT));
             var identifier = (SelfAddressingIdentifier) Identifier.from(
             Ident.parseFrom(Files.readAllBytes(dir.resolve(IDENTIFIER))));
-            var controlled = new StereotomyImpl(keyStore, kerl, entropy).controlOf(identifier);
-            return new DiskIdentity(connection, kerl, new ControlledIdentifierMember(controlled));
+            var controlled = new StereotomyImpl(keyStore, watched.kerl, entropy).controlOf(identifier);
+            return new DiskIdentity(connection, watched, new ControlledIdentifierMember(controlled));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         } catch (Exception e) {
@@ -123,6 +157,7 @@ final class DiskIdentity implements AutoCloseable {
 
     @Override
     public void close() {
+        watched.closed.set(true);
         try (Statement statement = connection.createStatement()) {
             // Close the file database, so that a later load opens the files and not a live instance of them
             statement.execute("SHUTDOWN");

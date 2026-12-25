@@ -10,7 +10,6 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -41,7 +40,7 @@ class E5RejoinSignatureTest {
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void aMemberRestartedFromItsStoresTakesUpItsSeatAgain(@TempDir Path dir) throws Exception {
+    void aMemberRestartedFromItsStoresTakesUpItsSeatAgain(@WorkDirectory Path dir) throws Exception {
         try (var creator = new LogWatch("com.hellblazer.delos.ethereal.Creator");
              var producer = new LogWatch("com.hellblazer.delos.choam.Producer");
              var choam = new LogWatch("com.hellblazer.delos.choam.CHOAM");

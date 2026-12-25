@@ -10,7 +10,6 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -65,7 +64,7 @@ class E1DecisionTimeTest {
     }
 
     @Test
-    void decisionTimes(@TempDir Path dir) throws Exception {
+    void decisionTimes(@WorkDirectory Path dir) throws Exception {
         var out = Path.of("target", "choam-measurements");
         Files.createDirectories(out);
         try (var csv = new PrintWriter(Files.newBufferedWriter(out.resolve("e1.csv")), true)) {
@@ -119,7 +118,7 @@ class E1DecisionTimeTest {
      * submits with {@code Session.submit(Message, Duration)}, which signs one transaction and never makes a second.
      */
     @Test
-    void whatBecomesOfTheUndecided(@TempDir Path dir) throws Exception {
+    void whatBecomesOfTheUndecided(@WorkDirectory Path dir) throws Exception {
         var out = Path.of("target", "choam-measurements");
         Files.createDirectories(out);
         var lines = new ArrayList<String>();

@@ -50,6 +50,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -72,6 +75,20 @@ import java.util.stream.IntStream;
  * Each node's view change listener hands CHOAM a change only while its members are still the members of the node's
  * view, because Fireflies delivers changes on their own threads and in no fixed order.
  * <p>
+ * {@link #close} closes the stores only after every node is stopped, every node's two schedulers have terminated and no
+ * thread with a Delos frame that started since the cluster was built is left. Delos has no method that says so: neither
+ * {@code View} nor {@code CHOAM} has a way to await its end, {@code View}'s scheduler is private and only shut down, not
+ * awaited, and gossip and much else runs on virtual threads that nothing keeps a handle to. So the harness reaches the
+ * scheduler by reflection and reads the threads from the JDK's thread dump.
+ * <p>
+ * The founders of a new chain start together (Delos-ohau). On Delos 0.5.2 a new chain never becomes active if one of
+ * its founders comes up long after the others: of four, a last one 3 s late was still taken in and one 6 s or more late
+ * never, at a 10 ms gossip interval, as the Delos session measured it. So {@link Builder#build} does all the setup of
+ * every member and {@link #startChoam} then starts them one right after another, and whatever starts a new chain waits
+ * {@link #FIRST_START} for it. A first start that hangs is not repaired member by member: it is started again, all
+ * founders at once, from empty stores, which here means a new cluster. A member that joins or restarts once the chain
+ * exists is not affected.
+ * <p>
  * The contexts use bias 3, which gives four rings and so a committee of four with a majority of three. The builder's
  * own default of bias 2 gives three rings and a committee of three, below the four that genesis needs.
  *
@@ -81,9 +98,12 @@ final class ChoamCluster implements AutoCloseable {
 
     static final int    BIAS  = 3;
     static final double P_BYZ = 0.1;
+    /** How long a new chain may take to become active: a hang guard, not a performance bound. */
+    static final Duration FIRST_START = Duration.ofSeconds(60);
 
     private static final Logger   log          = LoggerFactory.getLogger(ChoamCluster.class);
     private static final Duration FF_GOSSIP    = Duration.ofMillis(10);
+    private static final Duration ENDS_WITHIN  = Duration.ofSeconds(10);
     private static final Digest   GENESIS_VIEW = DigestAlgorithm.DEFAULT.getOrigin().prefix("phase-1".hashCode());
 
     /** One CHOAM node: a member, its Fireflies view, its CHOAM instance and its ledger. */
@@ -247,6 +267,7 @@ final class ChoamCluster implements AutoCloseable {
     private final int                            bias;
     private final List<Node>                     nodes = new ArrayList<>();
     private final String                         previousHome;
+    private final Set<Long>                      threadsBefore;
     private       int                            incarnation;
     private final AtomicLong                     probes = new AtomicLong(1L << 40);
     private final Map<Long, Integer>             submissions = new ConcurrentHashMap<>();
@@ -262,6 +283,7 @@ final class ChoamCluster implements AutoCloseable {
         this.feedViews = feedViews;
         // CHOAM's Session creates a directory in the user's home
         this.previousHome = System.setProperty("user.home", workDirectory.toString());
+        this.threadsBefore = ClusterThreads.ids();
         var builder = new TestClusterBuilder().identities(identities, kerl).bias(bias).pByz(P_BYZ);
         if (routers != null) {
             builder.routers(routers);
@@ -351,7 +373,7 @@ final class ChoamCluster implements AutoCloseable {
             var cluster = build();
             cluster.startViews();
             cluster.startChoam();
-            cluster.requireActive(Duration.ofSeconds(30));
+            cluster.requireActive(FIRST_START);
             return cluster;
         }
     }
@@ -468,7 +490,12 @@ final class ChoamCluster implements AutoCloseable {
 
     private Node rejoin(int index, ControlledIdentifierMember member, boolean generateGenesis, boolean keepStores)
     throws InterruptedException {
-        closeBlockStore(nodes.get(index));
+        var stopped = nodes.get(index);
+        require(stopped.stopped, "Only a stopped node can join again: " + stopped.member.getId());
+        // its threads cannot be told from those of the running nodes, so only its schedulers can be waited for
+        var running = awaitSchedulers(stopped, System.nanoTime() + ENDS_WITHIN.toNanos());
+        require(running.isEmpty(), "Not terminated " + ENDS_WITHIN + " after the node was stopped: " + running);
+        closeBlockStore(stopped);
         var view = fireflies.replaceMember(index, member);
         var node = new Node(index, member, view, generateGenesis, keepStores);
         nodes.set(index, node);
@@ -646,18 +673,81 @@ final class ChoamCluster implements AutoCloseable {
 
     private boolean closed;
 
-    /** Stop every node and close its block store. A member's identity on disk is closed only after this. */
+    /**
+     * Stop every node, wait until what the cluster runs has ended, and only then close the block stores. A member's
+     * identity on disk is closed only after this.
+     *
+     * @throws IllegalStateException naming the schedulers and threads that are still running after ten seconds; the
+     *                               block stores are then left open
+     */
     @Override
     public void close() {
         if (closed) {
             return;
         }
         closed = true;
-        nodes.forEach(n -> n.choam.stop());
-        fireflies.close();
-        nodes.forEach(this::closeBlockStore);
-        if (previousHome != null) {
-            System.setProperty("user.home", previousHome);
+        try {
+            nodes.forEach(n -> n.choam.stop());
+            fireflies.close();
+            var deadline = System.nanoTime() + ENDS_WITHIN.toNanos();
+            var running = new ArrayList<String>();
+            nodes.forEach(n -> running.addAll(awaitSchedulers(n, deadline)));
+            awaitThreadsEnded(deadline).forEach(t -> running.add(t.toString()));
+            if (!running.isEmpty()) {
+                throw new IllegalStateException("Still running %s after every node was stopped, block stores left open:%n%s".formatted(
+                ENDS_WITHIN, String.join(System.lineSeparator(), running)));
+            }
+            nodes.forEach(this::closeBlockStore);
+        } finally {
+            if (previousHome != null) {
+                System.setProperty("user.home", previousHome);
+            }
         }
+    }
+
+    /** Wait for a stopped node's CHOAM and View schedulers; the names of those not terminated by the deadline. */
+    private List<String> awaitSchedulers(Node node, long deadline) {
+        var running = new ArrayList<String>();
+        if (!terminates(node.choam.getScheduler(), deadline)) {
+            running.add("the CHOAM scheduler of " + node.member.getId());
+        }
+        if (!terminates(viewScheduler(node.view), deadline)) {
+            running.add("the View scheduler of " + node.member.getId());
+        }
+        return running;
+    }
+
+    private static boolean terminates(ExecutorService scheduler, long deadline) {
+        // stop() of a CHOAM or View that was never started leaves its scheduler open
+        scheduler.shutdown();
+        try {
+            return scheduler.awaitTermination(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return scheduler.isTerminated();
+        }
+    }
+
+    private static ExecutorService viewScheduler(View view) {
+        try {
+            var field = View.class.getDeclaredField("scheduler");
+            field.setAccessible(true);
+            return (ExecutorService) field.get(view);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot reach the scheduler of a View", e);
+        }
+    }
+
+    /** Wait for the cluster's Delos threads to end; those still alive at the deadline. */
+    private List<ClusterThreads.Live> awaitThreadsEnded(long deadline) {
+        var alive = new AtomicReference<>(ClusterThreads.delosStartedSince(threadsBefore));
+        var remaining = (int) Math.max(0, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
+        if (!alive.get().isEmpty()) {
+            Utils.waitForCondition(remaining, 20, () -> {
+                alive.set(ClusterThreads.delosStartedSince(threadsBefore));
+                return alive.get().isEmpty();
+            });
+        }
+        return alive.get();
     }
 }

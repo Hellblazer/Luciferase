@@ -10,7 +10,6 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.security.SecureRandom;
@@ -37,7 +36,7 @@ class E3MembershipLossTest {
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void aSplitOfTwoAndTwoDecidesNothingAndGoesOnWithTheSameLogOnceHealed(@TempDir Path dir) throws Exception {
+    void aSplitOfTwoAndTwoDecidesNothingAndGoesOnWithTheSameLogOnceHealed(@WorkDirectory Path dir) throws Exception {
         var routers = new PartitionableRouters();
         try (var cluster = ChoamCluster.builder(dir).routers(routers).start()) {
             load(cluster, 10);
@@ -60,7 +59,7 @@ class E3MembershipLossTest {
     /** The two that stay are too few to decide, and too few to give a returning member a state to start from. */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void onDelos051TwoOfFourBackWithEmptyStoresAndTheirIdentitiesDoNotGoOn(@TempDir Path dir) throws Exception {
+    void onDelos051TwoOfFourBackWithEmptyStoresAndTheirIdentitiesDoNotGoOn(@WorkDirectory Path dir) throws Exception {
         var files = List.of(dir.resolve("first"), dir.resolve("second"));
         var disks = new ArrayList<DiskIdentity>();
         var reloaded = new ArrayList<DiskIdentity>();
@@ -99,7 +98,7 @@ class E3MembershipLossTest {
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void onDelos051TwoNewIdentitiesAreNotAdmittedInPlaceOfTwoLost(@TempDir Path dir) throws Exception {
+    void onDelos051TwoNewIdentitiesAreNotAdmittedInPlaceOfTwoLost(@WorkDirectory Path dir) throws Exception {
         try (var cluster = ChoamCluster.builder(dir).start()) {
             load(cluster, 10);
             var survivor = cluster.node(0);

@@ -15,7 +15,6 @@ import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -38,7 +37,7 @@ class E6ViewChangeOrderTest {
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void choamDoesNothingUntilItIsGivenAView(@TempDir Path dir) throws Exception {
+    void choamDoesNothingUntilItIsGivenAView(@WorkDirectory Path dir) throws Exception {
         try (var cluster = ChoamCluster.builder(dir).withoutViewFeed().build()) {
             cluster.startViews();
             cluster.startChoam();
@@ -46,7 +45,7 @@ class E6ViewChangeOrderTest {
             assertFalse(cluster.awaitActive(cluster.nodes(), HELD), "active without a view: " + cluster.states());
 
             cluster.nodes().forEach(n -> n.choam().rotateViewKeys(n.received().getLast()));
-            assertTrue(cluster.awaitActive(cluster.nodes(), WAIT),
+            assertTrue(cluster.awaitActive(cluster.nodes(), ChoamCluster.FIRST_START),
                        "a view given after start() did not start it: " + cluster.states());
         }
     }
@@ -56,7 +55,7 @@ class E6ViewChangeOrderTest {
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void anOlderViewChangeGivenLastReplacesTheNewerOne(@TempDir Path dir) throws Exception {
+    void anOlderViewChangeGivenLastReplacesTheNewerOne(@WorkDirectory Path dir) throws Exception {
         try (var cluster = ChoamCluster.builder(dir).withoutViewFeed().build()) {
             cluster.startViews();
             var older = cluster.nodes()

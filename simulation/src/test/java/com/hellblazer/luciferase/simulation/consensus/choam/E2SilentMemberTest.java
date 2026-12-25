@@ -10,7 +10,6 @@ package com.hellblazer.luciferase.simulation.consensus.choam;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -60,7 +59,7 @@ class E2SilentMemberTest {
     private final List<String> lines = new ArrayList<>();
 
     @Test
-    void oneSilentMemberOfFour(@TempDir Path dir) throws Exception {
+    void oneSilentMemberOfFour(@WorkDirectory Path dir) throws Exception {
         for (var timeout : Arrays.stream(System.getProperty("e2.unitTimeouts", "1,2,5,10").split(","))
                                  .map(Integer::valueOf)
                                  .toList()) {
@@ -93,7 +92,7 @@ class E2SilentMemberTest {
     }
 
     @Test
-    void recoveryAfterAMemberIsRemoved(@TempDir Path dir) throws Exception {
+    void recoveryAfterAMemberIsRemoved(@WorkDirectory Path dir) throws Exception {
         var declared = RemovalGate.Matrix.DECLARED;
         var matrix = new RemovalGate.Matrix(numbers("e2.members", declared.members()),
                                             numbers("e2.unitTimeouts", declared.unitTimeouts()),
@@ -132,7 +131,7 @@ class E2SilentMemberTest {
      * reconfigurations happened, and whether the last one still seats the member that stopped.
      */
     @Test
-    void whatReturnsAfterTheNextReconfiguration(@TempDir Path dir) throws Exception {
+    void whatReturnsAfterTheNextReconfiguration(@WorkDirectory Path dir) throws Exception {
         // -De2.members and -De2.shortEpochs narrow the run to one size or one epoch length
         var sizes = System.getProperty("e2.members") == null ? new int[] { 5, 7 }
                                                              : new int[] { Integer.getInteger("e2.members") };

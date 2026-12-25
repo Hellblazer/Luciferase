@@ -11,7 +11,6 @@ import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -55,7 +54,7 @@ class OutcomeMeasurementTest {
 
     /** A4: a running member is stopped, the others go on past checkpoints, and it starts again from its files. */
     @Test
-    void rejoinOfAStoppedMember(@TempDir Path dir) throws Exception {
+    void rejoinOfAStoppedMember(@WorkDirectory Path dir) throws Exception {
         // -Da4.behind narrows the run to some numbers of checkpoints passed
         for (var behind : Arrays.stream(System.getProperty("a4.behind", "0,1,2").split(","))
                                 .map(Integer::valueOf)
@@ -127,7 +126,7 @@ class OutcomeMeasurementTest {
      * arm runs the same load for as long with no member joining.
      */
     @Test
-    void aMemberThatNeverAnswers(@TempDir Path dir) throws Exception {
+    void aMemberThatNeverAnswers(@WorkDirectory Path dir) throws Exception {
         for (int run = 0; run < 2 * trials; run++) {
             var joins = run % 2 == 0;
             var trial = run / 2 + 1;
@@ -193,7 +192,7 @@ class OutcomeMeasurementTest {
      * CHOAM logs when they do not. Surefire enables assertions; {@code -DenableAssertions=false} runs without them.
      */
     @Test
-    void stoppingARunningMember(@TempDir Path dir) throws Exception {
+    void stoppingARunningMember(@WorkDirectory Path dir) throws Exception {
         var counts = new TreeMap<String, Integer>();
         for (int trial = 1; trial <= trials; trial++) {
             try (var choam = new LogWatch("com.hellblazer.delos.choam");
@@ -233,7 +232,7 @@ class OutcomeMeasurementTest {
      * ({@code -DenableAssertions=false}): CHOAM checks the size of a view with one.
      */
     @Test
-    void fourFallingToThree(@TempDir Path dir) throws Exception {
+    void fourFallingToThree(@WorkDirectory Path dir) throws Exception {
         var counts = new TreeMap<String, Integer>();
         for (int trial = 1; trial <= trials; trial++) {
             var files = dir.resolve(trial + "-identity");
@@ -329,7 +328,7 @@ class OutcomeMeasurementTest {
      * came back, whether it applies them itself, and whether they reject its prevotes.
      */
     @Test
-    void afterTheSignatureMessage(@TempDir Path dir) throws Exception {
+    void afterTheSignatureMessage(@WorkDirectory Path dir) throws Exception {
         for (int trial = 1; trial <= trials; trial++) {
             // every other trial stops the member before the group has decided anything
             var loaded = trial % 2 == 1;

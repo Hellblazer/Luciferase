@@ -11,7 +11,6 @@ import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -50,7 +49,7 @@ class LoadMeasurementTest {
     private final int trials = Integer.getInteger("choam.trials", 5);
 
     @Test
-    void repeatsAndLossesUnderLoad(@TempDir Path dir) throws Exception {
+    void repeatsAndLossesUnderLoad(@WorkDirectory Path dir) throws Exception {
         var lines = new ArrayList<String>();
         // short views, with a checkpoint in each, and long views with none
         var shapes = Map.of("short views", CHECKPOINTING, "long views", ChoamSettings.standard());
