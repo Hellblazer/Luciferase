@@ -427,10 +427,12 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * Bulk insert with full {@link EntityData} records (handles both bounded and unbounded). Routes through
      * single-insert for small batches; for batches at/above {@link com.hellblazer.luciferase.lucien.BulkOperationConfig#getBatchSize()}
      * it flips bulk-loading on, drives the inserts, and flushes via {@code finalizeBulkLoading}. It does not roll back
-     * the list: on a throw the entries before the failing one stay stored, and the failing one is not stored, or keeps
-     * what it was before. The ghost update of a large list, outside a caller's bulk load, follows the inserts: when it
-     * fails, as when a rank does not answer within the ghost sync timeout, this throws with every entry stored.
-     * Inserting the same list again completes it.
+     * the list: on a throw the entries before the failing one stay stored, the failing one is not stored, or keeps what
+     * it was before, and those after it are not tried. Inserting the same list again files the stored entries again,
+     * where they are, and fails at the same entry unless what refused it has changed; an entry that has moved in between
+     * would then be held at both positions. The ghost update of a large list, outside a caller's bulk load, follows the
+     * inserts: when it fails, as when a rank does not answer within the ghost sync timeout, this throws with every entry
+     * stored, and inserting the same list again stores nothing new and runs the update again.
      */
     public void insertAll(List<EntityData<ID, Content>> entities) {
         if (entities == null || entities.isEmpty()) {

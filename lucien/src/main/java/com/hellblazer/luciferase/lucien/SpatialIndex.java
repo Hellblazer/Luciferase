@@ -401,6 +401,14 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * batch still stored. A caller has no public way to detect a standing batch: what tells it apart is internal to the
      * library.
      *
+     * <p>
+     * With {@code deferSubdivision} the batch puts its splits off until it has stored: its own
+     * {@link #finalizeBulkLoading} makes them before this returns, under the same hold of the write lock. A batch
+     * inside the caller's own bulk load ({@link #enableBulkLoading}), whatever {@code deferSubdivision} says, returns
+     * with them outstanding: the nodes over the split threshold are not split, hold all their entities, and are queried
+     * as they are until the caller calls {@link #finalizeBulkLoading}. Nodes are also split during a load each time
+     * 10,000 of them are waiting. A batch that goes to the stack-based builder defers nothing.
+     *
      * @param positions the positions of entities to insert
      * @param contents  the contents to store (must be same length as positions)
      * @param level     the refinement level for all insertions

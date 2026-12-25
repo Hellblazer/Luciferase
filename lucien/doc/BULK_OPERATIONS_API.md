@@ -61,10 +61,15 @@ failure is thrown, with the batch still stored. A caller has no public way to de
 call made directly, or to a parallel insert small enough to be one batch; a region of a larger one holds the gate until
 it is done.
 
-`insertAll` takes the caller's ids and does not roll back the list: the entries before the failing one stay stored, and
-the failing one is not stored, or keeps what it was before. The ghost update of a large list, outside a bulk load,
-follows the inserts; when it fails, `insertAll` throws with every entry stored. Inserting the same list again completes
-it.
+`insertAll` takes the caller's ids and does not roll back the list: the entries before the failing one stay stored,
+the failing one is not stored, or keeps what it was before, and those after it are not tried. Inserting the same list
+again files the stored entries again, where they are, which holds none of them twice, and then fails at the same entry
+unless what refused it has changed. An entry that has moved since the first call would then be held at its old and its
+new position.
+
+The ghost update of a large list, outside a bulk load, follows the inserts; when it fails, `insertAll` throws with every
+entry stored. Inserting the same list again then adds nothing: it runs the update again, which fails while a rank does
+not answer.
 
 What a change listener throws during a single insert, an update, a removal, a node split or a rebalance is thrown once
 that change is made, so it does not leave a node half split. The listener is still called as each record changes.
