@@ -21,13 +21,17 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
+import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.hellblazer.luciferase.simulation.ghost.GhostLifecycleStateMachine.State;
 import static org.junit.jupiter.api.Assertions.*;
@@ -452,5 +456,43 @@ class GhostLifecycleStateMachineTest {
         public void onGhostExpired(String entityId) {
             expireCount.incrementAndGet();
         }
+    }
+
+    /**
+     * The scan and the removal are two steps, and an update can land between them (Luciferase-8znoq.71): the ghost is
+     * removed only if it is still expired when it is removed.
+     */
+    @Test
+    @Timeout(60)
+    void aGhostUpdatedBetweenTheExpiryScanAndTheRemovalIsKept() throws InterruptedException {
+        var scanned = new CountDownLatch(1);
+        var updated = new CountDownLatch(1);
+        var machine = new GhostLifecycleStateMachine() {
+            @Override
+            public List<String> findExpired(long currentTime) {
+                var expired = super.findExpired(currentTime);
+                scanned.countDown();
+                try {
+                    assertTrue(updated.await(10, TimeUnit.SECONDS), "the update never ran");
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+                return expired;
+            }
+        };
+        var bubble = UUID.randomUUID();
+        machine.onCreate("updated", bubble, 1000L);
+        machine.onCreate("silent", bubble, 1000L);
+        var removed = new AtomicReference<List<String>>();
+        var expiry = Thread.ofPlatform().daemon().start(() -> removed.set(machine.expireStaleGhostsReturningIds(2000L)));
+
+        assertTrue(scanned.await(10, TimeUnit.SECONDS), "the scan never ran");
+        machine.onUpdate("updated", 2000L);
+        updated.countDown();
+        assertTrue(expiry.join(Duration.ofSeconds(10)), "the expiry did not finish");
+
+        assertEquals(List.of("silent"), removed.get());
+        assertNotNull(machine.getLifecycleState("updated"), "an updated ghost was removed");
+        assertNull(machine.getLifecycleState("silent"));
     }
 }
