@@ -36,6 +36,11 @@ import java.util.stream.Stream;
  * one contiguous range of the key order, so whether any node is below a cell is one lookup per occupied level. The
  * level 0 node, the root cube, has its own key and is tested on its own.
  *
+ * <p>The descent depends on the set of keys alone, not on the shape of the tree: a node with no entity, a node above
+ * others and a node with no node above it are all found. A ray makes about eight cell tests for each level down to the
+ * nodes it comes near, so on a tree of a few hundred deep nodes or fewer it does more work than testing every node
+ * would.
+ *
  * <p>A node is reported by the tree's node test ({@link Tetree#getRayNodeIntersectionDistance}), whatever path led to
  * it. The descent knows nothing of entity bounds: {@link Tetree#getRayTraversalOrder} adds the nodes whose boxes reach
  * out of their cells.
@@ -60,8 +65,14 @@ public class TetreeSFCRayTraversal<ID extends EntityID, Content> {
      */
     public Stream<TetreeKey<? extends TetreeKey<?>>> traverseRay(Ray3D ray) {
         var hits = new ArrayList<Hit>();
-        forEachNodeNear(ray, Float.POSITIVE_INFINITY, key -> false,
-                        (key, distance) -> hits.add(new Hit(key, distance)));
+        var lock = tree.readLock();
+        lock.lock();
+        try {
+            forEachNodeNear(ray, Float.POSITIVE_INFINITY, key -> false,
+                            (key, distance) -> hits.add(new Hit(key, distance)));
+        } finally {
+            lock.unlock();
+        }
         hits.sort((a, b) -> {
             var byDistance = Float.compare(a.distance(), b.distance());
             return byDistance != 0 ? byDistance : a.key().compareTo(b.key());
@@ -71,11 +82,12 @@ public class TetreeSFCRayTraversal<ID extends EntityID, Content> {
 
     /**
      * Report each node whose cell the ray meets, once, with the distance at which it enters the cell, unordered. Cells
-     * entered beyond {@code maxDistance} are left out, and the nodes {@code skip} accepts are not tested.
+     * entered beyond {@code maxDistance} are left out, and the nodes {@code skip} accepts are not tested. The caller
+     * holds the index's read lock.
      */
     void forEachNodeNear(Ray3D ray, float maxDistance, Predicate<TetreeKey<? extends TetreeKey<?>>> skip,
                          BiConsumer<TetreeKey<? extends TetreeKey<?>>, Float> report) {
-        var keys = tree.getSortedSpatialIndices();
+        var keys = tree.liveKeys();
         var levels = TetreeKey.occupiedLevels(keys);
         if (!levels.isEmpty() && levels.getFirst() == 0) {
             test(keys.first(), ray, maxDistance, skip, report);

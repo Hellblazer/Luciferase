@@ -33,6 +33,7 @@ import javax.vecmath.Point3i;
 import javax.vecmath.Tuple3f;
 import javax.vecmath.Tuple3i;
 import java.util.*;
+import java.util.concurrent.locks.Lock;
 import java.util.stream.Stream;
 
 /**
@@ -54,6 +55,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     
     // Neighbor finder instance (lazily initialized)
     private TetreeNeighborFinder neighborFinder;
+
+    // A ray query scans once the bounded entities pass one for each this many nodes; see boxedScanLimit
+    private static final int NODES_PER_BOXED_ENTITY = 32;
 
     // The descent behind the ray queries
     private final TetreeSFCRayTraversal<ID, Content> rayTraversal = new TetreeSFCRayTraversal<>(this);
@@ -1537,12 +1541,15 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      * The order of the offsets from the anchor that makes each tetrahedron type of its cube, the order
      * {@link Tet#contains12DOP} tests: {a, b, c} is offset a &ge; offset b &ge; offset c, with x, y, z numbered 0 to 2.
      */
-    private static final int[][] TYPE_ORDER = { { 0, 2, 1 }, { 0, 1, 2 }, { 1, 0, 2 }, { 1, 2, 0 }, { 2, 1, 0 },
+    static final int[][] TYPE_ORDER = { { 0, 2, 1 }, { 0, 1, 2 }, { 1, 0, 2 }, { 1, 2, 0 }, { 2, 1, 0 },
                                                 { 2, 0, 1 } };
 
     /**
      * The distance at which the ray enters the node's tetrahedron grown by the point-hit radius. The level 0 node is the
      * root cube.
+     *
+     * <p>A ray query leaves out, untested, every node below a cell the ray does not come near, judged at that radius. A
+     * subclass that overrides this to reach farther is not asked about those nodes.
      */
     @Override
     protected float getRayNodeIntersectionDistance(TetreeKey<? extends TetreeKey<?>> nodeIndex, Ray3D ray) {
@@ -1567,39 +1574,61 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      * {@inheritDoc}
      *
      * <p>The nodes whose cells the ray meets are found by descent ({@link TetreeSFCRayTraversal}). A node holding a
-     * bounded entity is also tested on the union of its entities' bounds, which may reach anywhere, so those are found
-     * from the bounded entities. The cost of that is linear in the cells that hold bounded entities.
+     * bounded entity is also tested on the union of its entities' bounds, which may reach anywhere, so those nodes are
+     * found from the bounded entities, at a cost linear in the bounded entities and the cells they are filed in. Past
+     * {@link #boxedScanLimit} of those, every node is tested instead
+     * ({@link AbstractSpatialIndex#getRayTraversalOrder}). Both give the same nodes in the same order.
      */
     @Override
     public Stream<TetreeKey<? extends TetreeKey<?>>> getRayTraversalOrder(Ray3D ray) {
-        var near = new ArrayList<RayReach<TetreeKey<? extends TetreeKey<?>>>>();
-        // a node with a box is tested on its cell and its union; any other on its cell alone, as the descent finds it
-        var boxed = new HashSet<>(nodesThatMayHoldBoxes());
-        for (var key : boxed) {
-            addIfNear(near, key, getRayReachDistance(key, ray), ray);
-        }
-        // with every node a candidate already, the descent has nothing to add
-        if (boxed.isEmpty() || boxed.size() < spatialIndex.size()) {
+        lock.readLock().lock();
+        try {
+            var boxed = nodesHoldingBoxes();
+            if (boxed == null) {
+                return super.getRayTraversalOrder(ray);
+            }
+            var near = new ArrayList<RayReach<TetreeKey<? extends TetreeKey<?>>>>();
+            // a node with a box is tested on its cell and its union; any other on its cell, as the descent finds it
+            for (var key : boxed) {
+                addIfNear(near, key, getRayReachDistance(key, ray), ray);
+            }
             rayTraversal.forEachNodeNear(ray, ray.maxDistance(), boxed::contains,
                                          (key, cellEntry) -> addIfNear(near, key, cellEntry, ray));
+            // key order first: the sort by distance is stable, so ties are in key order
+            near.sort((a, b) -> a.key().compareTo(b.key()));
+            return nearestFirst(near);
+        } finally {
+            lock.readLock().unlock();
         }
-        // key order first: the sort by distance is stable, so ties are in key order
-        near.sort((a, b) -> a.key().compareTo(b.key()));
-        return nearestFirst(near);
     }
 
-    /** The keys of the nodes that may hold a bounded entity; all of them when that many cells hold one. */
-    private Collection<TetreeKey<? extends TetreeKey<?>>> nodesThatMayHoldBoxes() {
+    /**
+     * The most bounded entities, counted once for each cell they are filed in, for which a ray query finds their nodes
+     * one by one. Each costs about twenty times what the scan of one node costs, and the two ways broke even between one
+     * bounded entity for 12 nodes and one for 24 (3,000 to 100,000 nodes, bounded entities spread one to a node), so
+     * the limit sits below that. Entities that share a node cost less, and would break even later.
+     */
+    int boxedScanLimit() {
+        return spatialIndex.size() / NODES_PER_BOXED_ENTITY;
+    }
+
+    /**
+     * The nodes holding a bounded entity, or {@code null} when there are more than {@link #boxedScanLimit} of them: a
+     * scan of every node is then the cheaper way.
+     */
+    private Set<TetreeKey<? extends TetreeKey<?>>> nodesHoldingBoxes() {
         var ids = entityManager.entitiesGivenBounds();
-        long cells = 0;
-        for (var id : ids) {
-            cells += entityManager.getEntitySpanCount(id);
+        var limit = boxedScanLimit();
+        if (ids.size() > limit) {
+            return null;
         }
-        if (cells > 0 && cells >= spatialIndex.size()) {
-            return spatialIndex.keySet();
-        }
-        var keys = new ArrayList<TetreeKey<? extends TetreeKey<?>>>();
+        var keys = new HashSet<TetreeKey<? extends TetreeKey<?>>>();
+        long pairs = 0;
         for (var id : ids) {
+            pairs += entityManager.getEntitySpanCount(id);
+            if (pairs > limit) {
+                return null;
+            }
             for (var key : entityManager.getEntityLocations(id)) {
                 if (spatialIndex.containsKey(key)) {
                     keys.add(key);
@@ -1607,6 +1636,15 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             }
         }
         return keys;
+    }
+
+    /** The index's keys, a live view; {@link #getSortedSpatialIndices} copies them all. Read under {@link #readLock}. */
+    NavigableSet<TetreeKey<? extends TetreeKey<?>>> liveKeys() {
+        return spatialIndex.navigableKeySet();
+    }
+
+    Lock readLock() {
+        return lock.readLock();
     }
 
     /**

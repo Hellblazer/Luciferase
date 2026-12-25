@@ -102,11 +102,25 @@ extends com.hellblazer.luciferase.lucien.SpatialIndexGeometry<ID>,
 
     /**
      * As {@link #rayEntry(Ray3D, float, float, float, float, float, float, int[])}, with the ordering planes moved
-     * out by {@code orderSlacks} times their usual slack. A cell's grown region can poke out of the grown region of a
-     * cell that holds it, at a sharp corner, by up to two slacks; a bound over everything inside a cell takes three.
+     * out by {@code orderSlacks} times their usual slack, which is 1.5 times the reach r of the box.
+     *
+     * <p>A bound over everything inside a tetrahedron A needs more than one slack, because the grown region of a
+     * tetrahedron D inside A can poke out of the grown region of A at a sharp corner. Two slacks are enough, at any
+     * depth. D lies in A, so D's box lies in A's and only A's two ordering planes can be crossed. For one of them,
+     * a &ge; b in A's offsets, let f be offset a minus offset b measured from A's corner, and u the offsets from D's
+     * corner, so that f = f(D's corner) + u_a - u_b, and f &ge; 0 on D. If D orders a before b, D's own two planes,
+     * each moved out by its slack, give u_a - u_b &ge; -2 slacks, and D's corner, a vertex of D, has f &ge; 0. If D
+     * orders b before a, D has a vertex one edge h from its corner along b and not along a, so f(D's corner) &ge; h, and
+     * D's grown box gives u_a - u_b &ge; -(h + 2r). Either way f &ge; -2 slacks. D is compared with A directly, so
+     * nothing adds up over the levels between them. A bound that takes three keeps one slack for rounding.
+     *
+     * @throws IllegalArgumentException if {@code orderSlacks} is less than 1
      */
     static float rayEntry(Ray3D ray, float minX, float minY, float minZ, float maxX, float maxY, float maxZ,
                           int[] order, int orderSlacks) {
+        if (orderSlacks < 1) {
+            throw new IllegalArgumentException("Order slacks must be at least 1, got: " + orderSlacks);
+        }
         var origin = ray.origin();
         var direction = ray.direction();
         double enter = 0;

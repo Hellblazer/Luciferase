@@ -493,10 +493,12 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     public void setEntityBounds(ID entityId, EntityBounds bounds) {
         if (bounds != null) {
             anyBounds = true;
-            givenBounds.add(entityId);
         }
         var entity = entities.get(entityId);
         if (entity != null) {
+            if (bounds != null) {
+                givenBounds.add(entityId);
+            }
             entity.setBounds(bounds);
             boundsChanged(entityId);
             changed(entityId);
@@ -509,10 +511,12 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     public void setEntityCollisionShape(ID entityId, CollisionShape shape) {
         if (shape != null) {
             anyBounds = true; // a collision shape gives the entity the bounds of its AABB
-            givenBounds.add(entityId);
         }
         var entity = entities.get(entityId);
         if (entity != null) {
+            if (shape != null) {
+                givenBounds.add(entityId);
+            }
             entity.setCollisionShape(shape);
             boundsChanged(entityId);
             changed(entityId);

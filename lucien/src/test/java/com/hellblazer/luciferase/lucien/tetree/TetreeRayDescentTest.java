@@ -4,6 +4,7 @@ package com.hellblazer.luciferase.lucien.tetree;
 import com.hellblazer.luciferase.lucien.BulkOperationConfig;
 import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.Ray3D;
+import com.hellblazer.luciferase.lucien.collision.SphereShape;
 import com.hellblazer.luciferase.lucien.cull.CullGeometry;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
@@ -18,10 +19,16 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Point3i;
 import javax.vecmath.Vector3f;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.NavigableSet;
 import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -159,6 +166,61 @@ class TetreeRayDescentTest {
         assertTrue(met > 50_000, "rays met the cells: " + met);
     }
 
+    /**
+     * Two ordering slacks cover every cell below a cell, at depths up to 21, and one does not: the grown region of a
+     * cell pokes out of that of a cell holding it at a sharp corner. See CullGeometry.rayEntry.
+     */
+    @Test
+    void theSubtreeBoundNeedsTwoSlacksAndNoMore() {
+        var tree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var random = new Random(13);
+        var met = 0;
+        var shortWithOne = 0;
+        var deepest = 0;
+        for (int i = 0; i < 4000; i++) {
+            var path = new ArrayList<Tet>();
+            var cells = Tetree.childCells(new Tet(0, 0, 0, (byte) 0, (byte) 0));
+            var cell = cells.get(random.nextInt(cells.size()));
+            path.add(cell);
+            var level = 14 + random.nextInt(8);
+            while (cell.l() < level) {
+                cell = cell.child(random.nextInt(8));
+                path.add(cell);
+            }
+            deepest = Math.max(deepest, cell.l());
+            var node = cell.tmIndex();
+            var corners = cell.coordinates();
+            for (int r = 0; r < 100; r++) {
+                var ray = grazing(corners, random);
+                var entry = tree.getRayNodeIntersectionDistance(node, ray);
+                if (entry == Float.MAX_VALUE) {
+                    continue;
+                }
+                met++;
+                for (var above : path) {
+                    var below = cell;
+                    assertTrue(bound(above, ray, 2) <= entry,
+                               () -> ray + " meets " + below + " at " + entry + " but two slacks miss it in " + above);
+                    if (bound(above, ray, 1) > entry) {
+                        shortWithOne++;
+                    }
+                }
+            }
+        }
+        assertEquals(21, deepest);
+        assertTrue(met > 50_000, "rays met the cells: " + met);
+        assertTrue(shortWithOne > 0, "one slack covered every cell, so this test tells nothing");
+        var ray = new Ray3D(new Point3f(1, 2, 3), new Vector3f(1, 0, 0));
+        assertThrows(IllegalArgumentException.class, () -> bound(new Tet(0, 0, 0, (byte) 0, (byte) 0), ray, 0));
+    }
+
+    /** The entry into the cell's grown region, its ordering planes moved out by {@code slacks} slacks. */
+    private static float bound(Tet cell, Ray3D ray, int slacks) {
+        var edge = cell.length();
+        return CullGeometry.rayEntry(ray, cell.x(), cell.y(), cell.z(), cell.x() + edge, cell.y() + edge,
+                                     cell.z() + edge, Tetree.TYPE_ORDER[cell.type()], slacks);
+    }
+
     /** A ray that passes within a few times the growth of a corner of the cell, or along one of its edges. */
     private static Ray3D grazing(Point3i[] corners, Random random) {
         var at = corners[random.nextInt(4)];
@@ -187,13 +249,11 @@ class TetreeRayDescentTest {
 
     /**
      * A tree of clustered points: the clusters are at sizes from the whole domain down to a few units, so the nodes are
-     * on many levels. One in {@code boxEvery} entities has bounds, many reaching far out of its cell; 0 for none.
+     * on many levels, levels 20 and 21 among them. One in {@code boxEvery} entities is inserted with bounds, many
+     * reaching far out of its cell, and some are given bounds or a shape after insertion; 0 for none.
      */
-    private static Tetree<LongEntityID, String> build(Build build, int boxEvery, Random random) {
-        var ids = new SequentialLongIDGenerator();
-        var tree = build == Build.SPANNING ? new Tetree<LongEntityID, String>(ids, 4, (byte) 21,
-                                                                              EntitySpanningPolicy.withSpanning())
-                                           : new Tetree<LongEntityID, String>(ids, 4, (byte) 21);
+    private static Limited build(Build build, int boxEvery, Random random) {
+        var tree = build == Build.SPANNING ? new Limited(EntitySpanningPolicy.withSpanning()) : new Limited();
         var clusters = new float[][] { { 0, DOMAIN * 0.9f }, { DOMAIN * 0.5f, 5000 }, { DOMAIN - 600, 500 },
                                        { 1000, 40 } };
         var positions = new ArrayList<Point3f>();
@@ -237,6 +297,27 @@ class TetreeRayDescentTest {
                 new Point3f(Math.max(0, at.x - half), Math.max(0, at.y - half), Math.max(0, at.z - half)),
                 new Point3f(at.x + half, at.y + half, at.z + half));
                 tree.insert(new LongEntityID(10_000 + i), at, level, "box" + i, bounds);
+            }
+        }
+        for (int i = 0; i < 40; i++) {
+            var at = positions.get(random.nextInt(positions.size()));
+            tree.insert(new Point3f(at.x + random.nextFloat() * 8, at.y + random.nextFloat() * 8,
+                                    at.z + random.nextFloat() * 8), (byte) (20 + i % 2), "deep" + i);
+        }
+        if (boxEvery > 0) {
+            var placed = new ArrayList<>(tree.getEntitiesWithPositions().entrySet());
+            placed.sort((a, b) -> Long.compare(a.getKey().getValue(), b.getKey().getValue()));
+            for (int i = 3; i < placed.size(); i += 29) {
+                var id = placed.get(i).getKey();
+                var at = placed.get(i).getValue();
+                var half = 1 + random.nextFloat() * 2000;
+                if (i % 2 == 0) {
+                    tree.getEntityManager().setEntityCollisionShape(id, new SphereShape(at, half));
+                } else {
+                    tree.getEntityManager().setEntityBounds(id, new EntityBounds(
+                    new Point3f(Math.max(0, at.x - half), Math.max(0, at.y - half), Math.max(0, at.z - half)),
+                    new Point3f(at.x + half, at.y + half, at.z + half)));
+                }
             }
         }
         // removals leave holes: nodes whose ancestors and siblings are gone
@@ -293,15 +374,21 @@ class TetreeRayDescentTest {
             var random = new Random(build.ordinal() * 100L + boxEvery);
             var tree = build(build, boxEvery, random);
             var keys = new ArrayList<>(tree.getSortedSpatialIndices());
-            levels = Math.max(levels, TetreeKey.occupiedLevels(tree.getSortedSpatialIndices()).size());
+            var occupied = TetreeKey.occupiedLevels(tree.getSortedSpatialIndices());
+            assertTrue(occupied.contains((byte) 20) && occupied.contains((byte) 21), "deep nodes: " + occupied);
+            levels = Math.max(levels, occupied.size());
             var traversal = new TetreeSFCRayTraversal<>(tree);
             for (int r = 0; r < 400; r++) {
                 var ray = ray(keys, random);
                 var cells = scanCells(tree, ray);
                 assertEquals(cells, traversal.traverseRay(ray).toList(), () -> "cells, boxes " + boxEvery + ": " + ray);
                 var reach = scanReach(tree, ray);
-                assertEquals(reach, tree.getRayTraversalOrder(ray).toList(),
-                             () -> "reach, boxes " + boxEvery + ": " + ray);
+                // the nodes holding boxes found one by one, however many, and whatever the tree chooses itself
+                for (var limit : new int[] { Integer.MAX_VALUE, -1 }) {
+                    tree.limit = limit;
+                    assertEquals(reach, tree.getRayTraversalOrder(ray).toList(),
+                                 () -> "reach, boxes " + boxEvery + ", limit " + limit + ": " + ray);
+                }
                 rays++;
                 hits += reach.size();
             }
@@ -361,6 +448,190 @@ class TetreeRayDescentTest {
 
         assertTrue(!tested.isEmpty());
         assertEquals(new java.util.HashSet<>(tested).size(), tested.size(), "nodes tested: " + tested);
+    }
+
+    /** A grid of points, one to a node, and boxes given to the first {@code boxed} of them. */
+    private static Limited grid(int boxed) {
+        var tree = new Limited();
+        var random = new Random(17);
+        for (int i = 0; i < 960; i++) {
+            var at = new Point3f(1000 * (i % 10) + 500, 1000 * (i / 10 % 10) + 500, 1000 * (i / 100) + 500);
+            tree.insert(new LongEntityID(i), at, (byte) 15, "p" + i);
+        }
+        assertEquals(960, tree.nodeCount());
+        for (int i = 0; i < boxed; i++) {
+            var at = tree.getEntityManager().getEntityPosition(new LongEntityID(i));
+            var half = 100 + random.nextFloat() * 3000;
+            tree.getEntityManager().setEntityBounds(new LongEntityID(i), new EntityBounds(
+            new Point3f(at.x - 100, at.y - 100, at.z - 100), new Point3f(at.x + half, at.y + half, at.z + half)));
+        }
+        return tree;
+    }
+
+    @Test
+    void theAnswerIsTheSameJustBelowAtAndJustAboveTheScanLimit() {
+        assertEquals(30, grid(0).boxedScanLimit());
+        for (var boxed : new int[] { 29, 30, 31 }) {
+            var tree = grid(boxed);
+            var keys = new ArrayList<>(tree.getSortedSpatialIndices());
+            var random = new Random(boxed);
+            var hits = 0L;
+            for (int r = 0; r < 400; r++) {
+                var ray = ray(keys, random);
+                var reach = scanReach(tree, ray);
+                assertEquals(reach, tree.getRayTraversalOrder(ray).toList(), () -> boxed + " boxed: " + ray);
+                hits += reach.size();
+            }
+            assertTrue(hits > 500, "rays met nodes: " + hits);
+        }
+    }
+
+    @Test
+    void aHeavilyBoxedTreeIsScannedAndALightlyBoxedOneDescended() {
+        var ray = new Ray3D(new Point3f(0, 500, 500), new Vector3f(1, 0, 0));
+        for (var boxed : new int[] { 1, 30 }) {
+            var tree = grid(boxed);
+            tree.cellTests = 0;
+            assertTrue(tree.getRayTraversalOrder(ray).count() > 0);
+            assertTrue(tree.cellTests > 0, boxed + " boxed of 960 nodes: descended");
+        }
+        for (var boxed : new int[] { 31, 960 }) {
+            var tree = grid(boxed);
+            tree.cellTests = 0;
+            tree.nodeTests = 0;
+            assertTrue(tree.getRayTraversalOrder(ray).count() > 0);
+            assertEquals(0, tree.cellTests, boxed + " boxed of 960 nodes: scanned");
+            assertEquals(960, tree.nodeTests, "each node tested once");
+        }
+    }
+
+    /** The limit is on the cells the boxed entities are filed in, so one entity filed in many cells counts for many. */
+    @Test
+    void oneBoxFiledInMoreCellsThanTheLimitIsScanned() {
+        var tree = new Limited(EntitySpanningPolicy.withSpanning());
+        tree.insert(new LongEntityID(1), new Point3f(5000, 5000, 5000), (byte) 14, "wide",
+                    new EntityBounds(new Point3f(4000, 4000, 4000), new Point3f(6000, 6000, 6000)));
+        var filed = tree.getEntityManager().getEntitySpanCount(new LongEntityID(1));
+        assertTrue(filed > tree.boxedScanLimit(), filed + " cells, limit " + tree.boxedScanLimit());
+        tree.cellTests = 0;
+
+        assertTrue(tree.getRayTraversalOrder(new Ray3D(new Point3f(0, 5000, 5000), new Vector3f(1, 0, 0))).count() > 0);
+
+        assertEquals(0, tree.cellTests, "scanned");
+    }
+
+    /** A query reads the index's keys in place, under the read lock, and copies none of them. */
+    @Test
+    void aQueryCopiesNoKeysAndHoldsTheReadLock() {
+        var tree = grid(3);
+        var traversal = new TetreeSFCRayTraversal<>(tree);
+        var ray = new Ray3D(new Point3f(0, 500, 500), new Vector3f(1, 0, 0));
+        tree.keyCopies = 0;
+
+        tree.unlockedTests = 0;
+        assertTrue(tree.getRayTraversalOrder(ray).count() > 0);
+        assertTrue(traversal.traverseRay(ray).count() > 0);
+        assertTrue(tree.rayIntersectAll(ray).size() > 0);
+        assertTrue(tree.rayIntersectFirst(ray).isPresent());
+
+        assertEquals(0, tree.keyCopies, "copies of the key set");
+        assertEquals(0, tree.unlockedTests, "cells tested without the read lock");
+    }
+
+    /** What finds the nodes holding boxes: the entities that have been given bounds or a shape, and are still there. */
+    @Test
+    void theEntitiesGivenBoundsAreKept() {
+        var tree = new Tetree<LongEntityID, String>(new SequentialLongIDGenerator(), 4, (byte) 21);
+        var manager = tree.getEntityManager();
+        var at = new Point3f(9000, 9000, 9000);
+        var box = new EntityBounds(new Point3f(8000, 8000, 8000), new Point3f(10_000, 10_000, 10_000));
+        LongEntityID inserted = new LongEntityID(1), bounded = new LongEntityID(2), shaped = new LongEntityID(3),
+        point = new LongEntityID(4), absent = new LongEntityID(5);
+        tree.insert(inserted, at, (byte) 15, "inserted", box);
+        for (var id : List.of(bounded, shaped, point)) {
+            tree.insert(id, at, (byte) 15, "point");
+        }
+        assertEquals(Set.of(inserted), manager.entitiesGivenBounds());
+
+        manager.setEntityBounds(bounded, box);
+        assertEquals(Set.of(inserted, bounded), manager.entitiesGivenBounds());
+        tree.setCollisionShape(shaped, new SphereShape(at, 50));
+        assertEquals(Set.of(inserted, bounded, shaped), manager.entitiesGivenBounds());
+        manager.setEntityBounds(absent, box);
+        manager.setEntityCollisionShape(absent, new SphereShape(at, 50));
+        assertEquals(Set.of(inserted, bounded, shaped), manager.entitiesGivenBounds(), "no entity, nothing kept");
+
+        tree.removeEntity(bounded);
+        assertEquals(Set.of(inserted, shaped), manager.entitiesGivenBounds());
+        tree.clear();
+        assertTrue(manager.entitiesGivenBounds().isEmpty());
+    }
+
+    /** A box given after insertion reaches a ray that comes nowhere near the entity's cell. */
+    @Test
+    void aBoxGivenAfterInsertionIsFound() {
+        for (var shape : new boolean[] { false, true }) {
+            var tree = grid(0);
+            var id = new LongEntityID(0);
+            var at = tree.getEntityManager().getEntityPosition(id);
+            // along z, 2,000 beyond the grid in x: it meets no node's cell
+            var ray = new Ray3D(new Point3f(12_000, at.y, 0), new Vector3f(0, 0, 1));
+            assertTrue(tree.rayIntersectAll(ray).isEmpty());
+
+            if (shape) {
+                tree.setCollisionShape(id, new SphereShape(at, 12_000));
+            } else {
+                tree.getEntityManager().setEntityBounds(id, new EntityBounds(at, 12_000, 100, 100));
+            }
+            tree.cellTests = 0;
+
+            assertTrue(tree.rayIntersectAll(ray).stream().anyMatch(h -> h.entityId().equals(id)),
+                       "shape " + shape);
+            assertFalse(tree.cellTests == 0, "found by the descent's path, not by a scan");
+        }
+    }
+
+    /** A tree that counts what a query does, and whose scan limit a test can set. */
+    private static final class Limited extends Tetree<LongEntityID, String> {
+        private int limit = -1;
+        private int nodeTests;
+        private int cellTests;
+        private int keyCopies;
+        private int unlockedTests;
+
+        Limited() {
+            super(new SequentialLongIDGenerator(), 4, (byte) 21);
+        }
+
+        Limited(EntitySpanningPolicy spanning) {
+            super(new SequentialLongIDGenerator(), 4, (byte) 21, spanning);
+        }
+
+        @Override
+        int boxedScanLimit() {
+            return limit < 0 ? super.boxedScanLimit() : limit;
+        }
+
+        @Override
+        public NavigableSet<TetreeKey<? extends TetreeKey<?>>> getSortedSpatialIndices() {
+            keyCopies++;
+            return super.getSortedSpatialIndices();
+        }
+
+        @Override
+        protected float getRayNodeIntersectionDistance(TetreeKey<? extends TetreeKey<?>> nodeIndex, Ray3D ray) {
+            nodeTests++;
+            if (((ReentrantReadWriteLock) lock).getReadHoldCount() == 0) {
+                unlockedTests++;
+            }
+            return super.getRayNodeIntersectionDistance(nodeIndex, ray);
+        }
+
+        @Override
+        float getRaySubtreeEntryDistance(Tet cell, Ray3D ray) {
+            cellTests++;
+            return super.getRaySubtreeEntryDistance(cell, ray);
+        }
     }
 
     /** Counts the ray tests the traversal makes: those of nodes and those of the cells it decides whether to enter. */

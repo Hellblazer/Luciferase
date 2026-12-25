@@ -25,7 +25,10 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -54,11 +57,13 @@ class QueryReachTest {
         private final AtomicInteger tried    = new AtomicInteger();
         private final AtomicInteger boxTests = new AtomicInteger();
         private final AtomicInteger unionWork = new AtomicInteger();
+        private final List<Object>  tested    = new ArrayList<>(); // the Tetree's cell tests, by node
 
         private void reset() {
             reads.set(0);
             unions.set(0);
             tried.set(0);
+            tested.clear();
             boxTests.set(0);
             unionWork.set(0);
         }
@@ -112,6 +117,7 @@ class QueryReachTest {
                     @Override
                     protected float getRayNodeIntersectionDistance(TetreeKey<? extends TetreeKey<?>> node, Ray3D ray) {
                         counts.boxTests.incrementAndGet();
+                        counts.tested.add(node);
                         return super.getRayNodeIntersectionDistance(node, ray);
                     }
                 };
@@ -248,8 +254,9 @@ class QueryReachTest {
     }
 
     /**
-     * One pass: a ray tests each node's box once. With a box in the index it reads each node's union once; with none it
-     * reads no union at all.
+     * One pass: a ray tests a node's cell at most once, and with no box in the index it reads no union. With a box in
+     * the index a scanning index tests every node and reads every union; the Tetree descends, and reads only the union
+     * of the node holding the box.
      */
     @ParameterizedTest
     @EnumSource(Index.class)
@@ -282,6 +289,12 @@ class QueryReachTest {
             var tests = counts.boxTests.get();
             assertTrue(tests > 0 && tests < nodes / 10, "cell tests " + tests + " of " + nodes + " nodes");
             assertEquals(1, counts.unions.get(), "the union of the one node holding a box, read once");
+            assertEquals(new HashSet<>(counts.tested).size(), counts.tested.size(), "a node tested twice");
+            // toward the box, so that the descent meets the node the box already found
+            counts.reset();
+            index.rayIntersectAll(new Ray3D(new Point3f(100, 100, 0), new Vector3f(29_900, 29_900, 30_000)));
+            assertTrue(!counts.tested.isEmpty());
+            assertEquals(new HashSet<>(counts.tested).size(), counts.tested.size(), "a node tested twice");
         } else {
             assertEquals(nodes, counts.boxTests.get(), "a box in the index: each node's cell tested once");
             assertEquals(nodes, counts.unions.get(), "and its union read once");
