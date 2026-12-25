@@ -9,13 +9,20 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 
-/** The errors {@link AdaptiveForest} logs between construction and {@link #close}. */
+/** The errors, or those of another level, {@link AdaptiveForest} logs between construction and {@link #close}. */
 final class LoggedErrors implements AutoCloseable {
 
     private final Logger                      logger   = (Logger) LoggerFactory.getLogger(AdaptiveForest.class);
     private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
 
+    private final Level level;
+
     LoggedErrors() {
+        this(Level.ERROR);
+    }
+
+    LoggedErrors(Level level) {
+        this.level = level;
         appender.start();
         logger.addAppender(appender);
     }
@@ -23,8 +30,19 @@ final class LoggedErrors implements AutoCloseable {
     List<String> messages() {
         return List.copyOf(appender.list)
                    .stream()
-                   .filter(event -> event.getLevel() == Level.ERROR)
+                   .filter(event -> event.getLevel() == level)
                    .map(ILoggingEvent::getFormattedMessage)
+                   .toList();
+    }
+
+    /** As {@link #messages}, each with the message of the exception logged with it, if any. */
+    List<String> messagesWithCauses() {
+        return List.copyOf(appender.list)
+                   .stream()
+                   .filter(event -> event.getLevel() == level)
+                   .map(event -> event.getThrowableProxy() == null ? event.getFormattedMessage()
+                                                                   : event.getFormattedMessage() + ": "
+                   + event.getThrowableProxy().getMessage())
                    .toList();
     }
 

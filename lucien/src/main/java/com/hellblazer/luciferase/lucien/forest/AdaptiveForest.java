@@ -25,11 +25,8 @@ import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.entity.EntityIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostType;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
-import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.prism.Prism;
-import com.hellblazer.luciferase.lucien.prism.PrismSubdivisionStrategy;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
-import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
@@ -59,6 +56,9 @@ import java.util.stream.Collectors;
  *   back into the tree they were split from; two trees that are not children of a split may merge with each other
  * - Adaptive partitioning based on spatial distribution patterns
  * - Background adaptation with minimal impact on queries
+ * 
+ * The indexes of the trees a split or a merge creates come from the forest's {@link ForestIndexFactory}; give one to
+ * the constructor for trees whose index is a class of your own.
  * 
  * @param <Key> The spatial key type
  * @param <ID> The entity ID type
@@ -243,13 +243,13 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     /** The k-means seed of a forest that is not given one. */
     private static final long DEFAULT_KMEANS_SEED = 42L;
 
-    /** The kinds of index a split or a merge can build an empty one of. */
-    private static final Set<Class<?>> COPYABLE_INDEXES = Set.of(Octree.class, Tetree.class, SFCArrayIndex.class,
-                                                                  PyramidIndex.class, Prism.class);
-
     private final long                 kMeansSeed;
+    /** Makes the index of every tree a split or a merge creates. */
+    private final ForestIndexFactory<ID, Content> indexFactory;
     /** The split refusal last logged for each tree, so that one is logged when it appears or changes. */
     private final Map<String, String>  reportedSplitRefusals = new ConcurrentHashMap<>();
+    // The reasons whose throwable a merge refusal asked for from outside has been logged with
+    private final Set<String>          reportedMergeThrows   = ConcurrentHashMap.newKeySet();
     /** The pairs of trees whose refused merge has been logged. */
     private final Set<Set<String>>     reportedMergeRefusals = ConcurrentHashMap.newKeySet();
 
@@ -279,7 +279,27 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      */
     public AdaptiveForest(ForestConfig forestConfig, AdaptationConfig adaptationConfig,
                          EntityIDGenerator<ID> idGenerator, String forestId, long kMeansSeed) {
-        this(forestConfig, adaptationConfig, idGenerator, forestId, newAdaptationExecutor(), kMeansSeed);
+        this(forestConfig, adaptationConfig, idGenerator, forestId, kMeansSeed,
+             ForestIndexFactory.stock(idGenerator));
+    }
+
+    /**
+     * Create an adaptive forest whose splits and merges get their indexes from {@code indexFactory}, for trees whose
+     * index is a class of the caller's own.
+     */
+    public AdaptiveForest(ForestConfig forestConfig, AdaptationConfig adaptationConfig,
+                         EntityIDGenerator<ID> idGenerator, ForestIndexFactory<ID, Content> indexFactory) {
+        this(forestConfig, adaptationConfig, idGenerator, java.util.UUID.randomUUID().toString(), DEFAULT_KMEANS_SEED,
+             indexFactory);
+    }
+
+    /**
+     * Create an adaptive forest with specified configuration, forest ID, k-means seed and index factory.
+     */
+    public AdaptiveForest(ForestConfig forestConfig, AdaptationConfig adaptationConfig,
+                         EntityIDGenerator<ID> idGenerator, String forestId, long kMeansSeed,
+                         ForestIndexFactory<ID, Content> indexFactory) {
+        this(forestConfig, adaptationConfig, idGenerator, forestId, newAdaptationExecutor(), kMeansSeed, indexFactory);
     }
 
     /**
@@ -288,14 +308,17 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      */
     AdaptiveForest(ForestConfig forestConfig, AdaptationConfig adaptationConfig, EntityIDGenerator<ID> idGenerator,
                    String forestId, ScheduledExecutorService adaptationExecutor) {
-        this(forestConfig, adaptationConfig, idGenerator, forestId, adaptationExecutor, DEFAULT_KMEANS_SEED);
+        this(forestConfig, adaptationConfig, idGenerator, forestId, adaptationExecutor, DEFAULT_KMEANS_SEED,
+             ForestIndexFactory.stock(idGenerator));
     }
 
     private AdaptiveForest(ForestConfig forestConfig, AdaptationConfig adaptationConfig,
                            EntityIDGenerator<ID> idGenerator, String forestId,
-                           ScheduledExecutorService adaptationExecutor, long kMeansSeed) {
+                           ScheduledExecutorService adaptationExecutor, long kMeansSeed,
+                           ForestIndexFactory<ID, Content> indexFactory) {
         super(forestConfig);
         this.kMeansSeed = kMeansSeed;
+        this.indexFactory = Objects.requireNonNull(indexFactory, "indexFactory cannot be null");
         this.adaptationConfig = Objects.requireNonNull(adaptationConfig);
         this.idGenerator = Objects.requireNonNull(idGenerator);
         this.forestId = Objects.requireNonNull(forestId);
@@ -676,7 +699,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                         reportSplitRefusal(treeId, refusal);
                         continue;
                     }
-                    reportedSplitRefusals.remove(treeId);
                     considerSubdivision(treeId);
                 } catch (Throwable e) {
                     log.error("Adaptation failed in forest [{}]", forestId, e);
@@ -715,7 +737,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      *
      * @return for each of the others, by tree ID, why it cannot be; empty if all can
      */
-    private Map<String, String> checkAdaptationTriggers() {
+    private Map<String, Refusal> checkAdaptationTriggers() {
         beginAdaptation();
         try {
             // Choose the trees before queueing any of them. A subdivision adds regions for its children while this
@@ -728,7 +750,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                                     .map(region -> region.treeId)
                                     .filter(treeId -> !isSplit(treeId))
                                     .toList();
-            var refused = new LinkedHashMap<String, String>();
+            var refused = new LinkedHashMap<String, Refusal>();
             for (var treeId : due) {
                 var tree = getTree(treeId);
                 if (tree == null) {
@@ -736,7 +758,6 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 }
                 var refusal = splitRefusal(tree);
                 if (refusal == null) {
-                    reportedSplitRefusals.remove(treeId);
                     submitAdaptation(() -> considerSubdivision(treeId));
                 } else {
                     refused.put(treeId, refusal);
@@ -748,20 +769,29 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         }
     }
 
-    private void reportSplitRefusal(String treeId, String refusal) {
-        if (!refusal.equals(reportedSplitRefusals.put(treeId, refusal))) {
-            log.error(refusal);
+    /**
+     * Why a tree is not split or merged, and what was thrown to make it so, if anything was. The reason names the class
+     * of what was thrown and not its message, so that it reads the same at every attempt and is logged once.
+     */
+    private record Refusal(String reason, Throwable thrown) {
+    }
+
+    /** Log why a tree is not split, once until it is split or its reason changes. */
+    private void reportSplitRefusal(String treeId, Refusal refusal) {
+        if (!refusal.reason().equals(reportedSplitRefusals.put(treeId, refusal.reason()))) {
+            log.error(refusal.reason(), refusal.thrown());
         }
     }
 
     /** Why the tree cannot be split by this forest's strategy, or null if it can. */
-    private String splitRefusal(TreeNode<Key, ID, Content> tree) {
+    private Refusal splitRefusal(TreeNode<Key, ID, Content> tree) {
         var prefix = "Tree " + tree.getTreeId() + " cannot be split: ";
-        var kind = tree.getSpatialIndex().getClass();
-        if (!COPYABLE_INDEXES.contains(kind)) {
-            return prefix + "the forest cannot make child trees with an index of kind " + kind.getName();
+        var unsupported = supportRefusal("the forest cannot make child trees", tree.getSpatialIndex());
+        if (unsupported != null) {
+            return new Refusal(prefix + unsupported.reason(), unsupported.thrown());
         }
-        return tetSplitRefusal(tree.getTreeId(), tree.getTreeBounds());
+        var tetrahedra = tetSplitRefusal(tree.getTreeId(), tree.getTreeBounds());
+        return tetrahedra == null ? null : new Refusal(tetrahedra, null);
     }
 
     private boolean isSplit(String treeId) {
@@ -913,6 +943,10 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             subdivided = new ForestEvent.TreeSubdivided(clock().currentTimeMillis(), forestId, treeId,
                                                         children.stream().map(TreeNode::getTreeId).toList(),
                                                         split.strategy(), determineChildShape(children));
+        } catch (IndexFailure e) {
+            reportSplitRefusal(treeId, new Refusal("Tree " + treeId + " is not split: " + e.getMessage(),
+                                                   e.getCause()));
+            return;
         } finally {
             if (subdivided == null) {
                 undoSplit(treeNode);
@@ -933,6 +967,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             region.splitChildren = subdivided.childIds();
         }
         handOver(parent, children);
+        reportedSplitRefusals.remove(parent.getTreeId());
         subdivisionCount.incrementAndGet();
 
         // Trigger ghost updates for all affected trees after subdivision
@@ -1226,10 +1261,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
 
         // Create 8 child trees
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>(8);
+        var indexes = newIndexes(parentTree, ForestIndexFactory.Kind.SAME_AS_SOURCE, 8);
 
         for (int i = 0; i < 8; i++) {
             var childBounds = createOctantBounds(bounds, i);
-            var childTree = createChildTree(parentTree, childBounds, i);
+            var childTree = createChildTree(parentTree, childBounds, i, indexes.get(i));
             childTrees.add(childTree);
         }
 
@@ -1273,8 +1309,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         var bounds1 = createBinarySplitBounds(bounds, axis, false);
         var bounds2 = createBinarySplitBounds(bounds, axis, true);
 
-        var child1 = createChildTree(parentTree, bounds1, 0);
-        var child2 = createChildTree(parentTree, bounds2, 1);
+        var indexes = newIndexes(parentTree, ForestIndexFactory.Kind.SAME_AS_SOURCE, 2);
+        var child1 = createChildTree(parentTree, bounds1, 0, indexes.get(0));
+        var child2 = createChildTree(parentTree, bounds2, 1, indexes.get(1));
 
         var childTrees = Arrays.asList(child1, child2);
 
@@ -1332,8 +1369,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         // Create child trees based on clusters
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>();
 
+        var indexes = newIndexes(parentTree, ForestIndexFactory.Kind.SAME_AS_SOURCE, clusters.size());
         for (int i = 0; i < clusters.size(); i++) {
-            childTrees.add(createChildTree(parentTree, calculateClusterBounds(clusters.get(i)), i));
+            childTrees.add(createChildTree(parentTree, calculateClusterBounds(clusters.get(i)), i, indexes.get(i)));
         }
         
         // Redistribute entities based on clustering
@@ -1391,11 +1429,12 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         // Create 6 child trees (one per type)
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>(6);
         var childBounds = new ArrayList<TetrahedralBounds>(6);
+        var indexes = newIndexes(parentTree, tetKind(parentTree), 6);
 
         for (byte type = 0; type < 6; type++) {
             var tet = new Tet(anchorX, anchorY, anchorZ, tetLevel, type);
             var tetBounds = new TetrahedralBounds(tet);
-            var childTree = createChildTreeWithBounds(parentTree, tetBounds, type);
+            var childTree = createChildTreeWithBounds(parentTree, tetBounds, type, indexes.get(type));
             childTrees.add(childTree);
             childBounds.add(tetBounds);
         }
@@ -1424,11 +1463,12 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         // 2. Create 8 child trees
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>(8);
         var childBounds = new ArrayList<TetrahedralBounds>(8);
+        var indexes = newIndexes(parentTree, tetKind(parentTree), 8);
 
         for (int i = 0; i < 8; i++) {
             var childTet = beyChildren[i];
             var childTetBounds = new TetrahedralBounds(childTet);
-            var childTree = createChildTreeWithBounds(parentTree, childTetBounds, i);
+            var childTree = createChildTreeWithBounds(parentTree, childTetBounds, i, indexes.get(i));
             childTrees.add(childTree);
             childBounds.add(childTetBounds);
         }
@@ -1447,28 +1487,14 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * @param parentTree the parent tree
      * @param bounds the bounds for the child (CubicBounds or TetrahedralBounds)
      * @param childIndex the index of this child
+     * @param childSpatialIndex the child's index, from {@link #newIndexes}
      * @return the new child tree
      */
-    @SuppressWarnings("unchecked")
     private TreeNode<Key, ID, Content> createChildTreeWithBounds(
             TreeNode<Key, ID, Content> parentTree,
             TreeBounds bounds,
-            int childIndex) {
-
-        // Determine tree type based on bounds type
-        AbstractSpatialIndex<Key, ID, Content> childSpatialIndex;
-
-        var parentIndex = parentTree.getSpatialIndex();
-        if (parentIndex.getClass() == Tetree.class) {
-            childSpatialIndex = emptyIndexLike(parentIndex);
-        } else {
-            // A cube's tetrahedra go into Tetrees with the node capacity, depth, spanning and other settings of the
-            // cube's index, all but its subdivision strategy, which is for another kind of key
-            childSpatialIndex = (AbstractSpatialIndex<Key, ID, Content>) new Tetree<ID, Content>(
-            idGenerator, parentIndex.getMaxEntitiesPerNode(), parentIndex.getMaxDepth(),
-            parentIndex.getSpanningPolicy());
-            childSpatialIndex.adoptSettings(parentIndex);
-        }
+            int childIndex,
+            AbstractSpatialIndex<Key, ID, Content> childSpatialIndex) {
 
         // Create metadata for child
         var parentMetadata = parentTree.getMetadata("metadata");
@@ -1706,7 +1732,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                     var refusal = indexRefusal(pair);
                     if (refusal != null) {
                         if (reportedMergeRefusals.add(Set.of(tree1Id, tree2Id))) {
-                            log.error("Trees {} and {} are not merged: {}", tree1Id, tree2Id, refusal);
+                            log.error("Trees {} and {} are not merged: {}", tree1Id, tree2Id, refusal.reason(),
+                                      refusal.thrown());
                         }
                         continue;
                     }
@@ -1724,12 +1751,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     /**
      * Create a child tree
      */
-    @SuppressWarnings("unchecked")
-    private TreeNode<Key, ID, Content> createChildTree(TreeNode<Key, ID, Content> parentTree, 
-                                                      EntityBounds bounds, int childIndex) {
-        // A child has the parent's kind of index, configured as the parent's is
-        var childSpatialIndex = emptyIndexLike(parentTree.getSpatialIndex());
-        
+    private TreeNode<Key, ID, Content> createChildTree(TreeNode<Key, ID, Content> parentTree,
+                                                      EntityBounds bounds, int childIndex,
+                                                      AbstractSpatialIndex<Key, ID, Content> childSpatialIndex) {
         // Create metadata for child
         var parentMetadata = parentTree.getMetadata("metadata");
         var cubicBounds = new CubicBounds(bounds);
@@ -1865,7 +1889,12 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         if (!areConnected(trees)) {
             return "their regions neither overlap nor touch";
         }
-        var refusal = indexRefusal(trees);
+        var index = indexRefusal(trees);
+        if (index != null && index.thrown() != null && reportedMergeThrows.add(index.reason())) {
+            // The caller gets the reason alone, so what was thrown is logged here
+            log.warn(index.reason(), index.thrown());
+        }
+        var refusal = index == null ? null : index.reason();
         if (refusal == null) {
             refusal = sizeRefusal(trees);
         }
@@ -1888,7 +1917,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * them, so they have to agree: there is no ground for preferring any. No two may hold the same entity. Whether
      * their space can be merged is {@link #spaceRefusal}'s to say.
      */
-    private String indexRefusal(List<TreeNode<Key, ID, Content>> trees) {
+    private Refusal indexRefusal(List<TreeNode<Key, ID, Content>> trees) {
         var first = trees.get(0).getSpatialIndex();
         for (var tree : trees.subList(1, trees.size())) {
             var refusal = mergeSettingsRefusal(first, tree.getSpatialIndex());
@@ -1901,20 +1930,42 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             var ids = tree.getSpatialIndex().getEntitiesWithPositions().keySet();
             var shared = ids.stream().filter(held::contains).findFirst();
             if (shared.isPresent()) {
-                return (trees.size() == 2 ? "both hold entity " : "more than one of them holds entity ") + shared.get();
+                var both = trees.size() == 2 ? "both hold entity " : "more than one of them holds entity ";
+                return new Refusal(both + shared.get(), null);
             }
             held.addAll(ids);
         }
         return null;
     }
 
-    /** As {@link #settingsRefusal}, and a merge builds a new index, which it can only of the kinds it knows. */
-    private String mergeSettingsRefusal(AbstractSpatialIndex<Key, ID, Content> first,
+    /** As {@link #settingsRefusal}, and a merge builds a new index, which the factory has to support. */
+    private Refusal mergeSettingsRefusal(AbstractSpatialIndex<Key, ID, Content> first,
                                         AbstractSpatialIndex<Key, ID, Content> second) {
-        if (first.getClass() == second.getClass() && !COPYABLE_INDEXES.contains(first.getClass())) {
-            return "a merged tree cannot be built with an index of kind " + first.getClass().getName();
+        if (first.getClass() == second.getClass()) {
+            var unsupported = supportRefusal("a merged tree cannot be built", first);
+            if (unsupported != null) {
+                return unsupported;
+            }
         }
-        return settingsRefusal(first, second);
+        var settings = settingsRefusal(first, second);
+        return settings == null ? null : new Refusal(settings, null);
+    }
+
+    /**
+     * Why the factory is not to be asked for an index like this one, or null if it says it supports it. Callers that
+     * insert reach this, so a throw from {@code supports} stays here.
+     */
+    private Refusal supportRefusal(String cannot, AbstractSpatialIndex<Key, ID, Content> index) {
+        var refused = cannot + " with an index of kind " + index.getClass().getName() + ": ";
+        try {
+            return indexFactory.supports(index) ? null : new Refusal(
+            refused + "give the AdaptiveForest a ForestIndexFactory that supports it", null);
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) {
+            return new Refusal(refused + "the ForestIndexFactory failed when asked whether it supports it, it threw "
+                               + e.getClass().getName(), e);
+        }
     }
 
     /** How the kind or settings of these two indexes differ, or null if they do not. */
@@ -1924,6 +1975,20 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             return "their indexes are of different kinds, " + first.getClass().getName() + " and "
             + second.getClass().getName();
         }
+        var built = constructionRefusal(first, second);
+        if (built != null) {
+            return built;
+        }
+        if (!first.getSubdivisionStrategy().hasSameSettings(second.getSubdivisionStrategy())) {
+            return "their indexes differ in subdivision strategy";
+        }
+        var setting = first.differingSetting(second);
+        return setting == null ? null : "their indexes differ in " + setting;
+    }
+
+    /** How these two indexes differ in what an index is given when it is built, or null if they do not. */
+    private static String constructionRefusal(AbstractSpatialIndex<?, ?, ?> first,
+                                              AbstractSpatialIndex<?, ?, ?> second) {
         if (first instanceof Prism<?, ?> prism && second instanceof Prism<?, ?> other
         && prism.getWorldSize() != other.getWorldSize()) {
             return "their Prism indexes differ in world size";
@@ -1938,11 +2003,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         if (!first.getSpanningPolicy().equals(second.getSpanningPolicy())) {
             return "their indexes differ in spanning policy";
         }
-        if (!first.getSubdivisionStrategy().hasSameSettings(second.getSubdivisionStrategy())) {
-            return "their indexes differ in subdivision strategy";
-        }
-        var setting = first.differingSetting(second);
-        return setting == null ? null : "their indexes differ in " + setting;
+        return null;
     }
 
     /** The cap a set merge has: no merge makes a tree the next few insertions would split again. */
@@ -1957,36 +2018,102 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         : "together they hold more than " + mergeCap() + " entities, half the split threshold";
     }
 
-    /** An empty index of the kind of {@code like}, configured as it is. */
+    /**
+     * A cube's tetrahedra go into Tetrees, with the settings of the cube's index, all but its subdivision strategy,
+     * which is for another kind of key.
+     */
+    private static ForestIndexFactory.Kind tetKind(TreeNode<?, ?, ?> parent) {
+        return parent.getSpatialIndex() instanceof Tetree ? ForestIndexFactory.Kind.SAME_AS_SOURCE
+                                                          : ForestIndexFactory.Kind.TETREE;
+    }
+
+    /** The indexes of a split, all made and checked before the first child is added: a failure changes nothing. */
+    private List<AbstractSpatialIndex<Key, ID, Content>> newIndexes(TreeNode<Key, ID, Content> parent,
+                                                                    ForestIndexFactory.Kind kind, int count) {
+        var made = new ArrayList<AbstractSpatialIndex<Key, ID, Content>>(count);
+        for (int i = 0; i < count; i++) {
+            made.add(newIndex(parent.getSpatialIndex(), kind, made));
+        }
+        return made;
+    }
+
+    /**
+     * A new index from the forest's factory for a child or a merge of {@code source}'s tree, given its settings.
+     *
+     * @param made the indexes already made for the same split
+     * @throws IndexFailure if the factory throws, or what it returns cannot take the source's entities with its
+     *                      settings
+     */
     @SuppressWarnings("unchecked")
-    private AbstractSpatialIndex<Key, ID, Content> emptyIndexLike(AbstractSpatialIndex<Key, ID, Content> like) {
-        if (!COPYABLE_INDEXES.contains(like.getClass())) {
-            throw new IllegalStateException("Unknown spatial index type: " + like.getClass());
+    private AbstractSpatialIndex<Key, ID, Content> newIndex(AbstractSpatialIndex<Key, ID, Content> source,
+                                                           ForestIndexFactory.Kind kind,
+                                                           List<AbstractSpatialIndex<Key, ID, Content>> made) {
+        var refused = "the ForestIndexFactory made no usable index for one of kind " + source.getClass().getName()
+        + ": ";
+        AbstractSpatialIndex<Key, ID, Content> index;
+        String fault;
+        try {
+            index = (AbstractSpatialIndex<Key, ID, Content>) indexFactory.create(source, kind);
+            fault = prepare(this, source, index, kind, made);
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) {
+            throw new IndexFailure(refused + "making it threw " + e.getClass().getName(), e);
         }
-        var capacity = like.getMaxEntitiesPerNode();
-        var depth = like.getMaxDepth();
-        var spanning = like.getSpanningPolicy();
-        if (like instanceof Prism<?, ?> prism) {
-            // A Prism has a fixed capacity and spanning policy, and takes its strategy when it is built
-            var strategy = (PrismSubdivisionStrategy<ID, Content>) (Object) like.getSubdivisionStrategy().copy();
-            var empty = (AbstractSpatialIndex<Key, ID, Content>) (Object) new Prism<ID, Content>(
-            idGenerator, prism.getWorldSize(), depth, strategy);
-            empty.adoptSettings(like);
-            return empty;
+        if (fault != null) {
+            throw new IndexFailure(refused + fault, null);
         }
-        Object built;
-        if (like instanceof Octree) {
-            built = new Octree<ID, Content>(idGenerator, capacity, depth, spanning);
-        } else if (like instanceof Tetree) {
-            built = new Tetree<ID, Content>(idGenerator, capacity, depth, spanning);
-        } else if (like instanceof SFCArrayIndex) {
-            built = new SFCArrayIndex<ID, Content>(idGenerator, capacity, depth, spanning);
-        } else {
-            built = new PyramidIndex<ID, Content>(idGenerator, capacity, depth, spanning);
+        return index;
+    }
+
+    /**
+     * Give {@code source}'s settings to an index made to take some of its entities.
+     *
+     * @param forest the forest the index is to go in
+     * @param made   the indexes already made for the same split
+     * @return why the index cannot be used, or null if it can. An index that is refused before the settings are given
+     *         to it is left as it was, since it may be one in use.
+     */
+    static <Key extends SpatialKey<Key>, ID extends EntityID, Content> String prepare(
+    Forest<Key, ID, Content> forest, AbstractSpatialIndex<Key, ID, Content> source,
+    AbstractSpatialIndex<Key, ID, Content> index, ForestIndexFactory.Kind kind,
+    List<AbstractSpatialIndex<Key, ID, Content>> made) {
+        if (index == null) {
+            return "it returned null";
         }
-        var empty = (AbstractSpatialIndex<Key, ID, Content>) built;
-        empty.adoptSettings(like);
-        return empty;
+        if (index.entityCount() != 0) {
+            return "the index it returned holds entities";
+        }
+        if (made.stream().anyMatch(other -> other == index)) {
+            return "it returned one index more than once";
+        }
+        if (forest.getAllTrees().stream().anyMatch(tree -> tree.getSpatialIndex() == index)) {
+            return "the index it returned is already in the forest";
+        }
+        var tetree = kind == ForestIndexFactory.Kind.TETREE;
+        var wanted = tetree ? Tetree.class : source.getClass();
+        if (tetree ? !wanted.isInstance(index) : index.getClass() != wanted) {
+            return "the index it returned, a " + index.getClass().getName() + ", is not a " + wanted.getName();
+        }
+        var built = constructionRefusal(source, index);
+        if (built != null) {
+            return built;
+        }
+        index.adoptSettings(source);
+        // A Tetree made for a cube is of another class: the cube's index has nothing of its own to compare it in
+        var setting = tetree ? source.differingBaseSetting(index) : source.differingSetting(index);
+        if ("DSOC".equals(setting)) {
+            // The source's DSOC has just been given to it, so this is one the source does not have
+            return "the index it returned has DSOC enabled and the source has not, and the forest does not turn it off";
+        }
+        return setting == null ? null : "their indexes differ in " + setting;
+    }
+
+    /** No index for a split or a merge: the factory threw, or returned one that cannot be used. */
+    private static final class IndexFailure extends RuntimeException {
+        private IndexFailure(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     private static TreeMetadata.TreeType treeTypeOf(AbstractSpatialIndex<?, ?, ?> index) {
@@ -2151,7 +2278,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * Merge two trees that are not children of a split into one
      *
      * @return false if the two hold more than half the split threshold between them, their space cannot be merged
-     *         ({@link #planMerge}), or an entity could not be copied; either way both trees are as they were
+     *         ({@link #planMerge}), the index factory made no usable index, or an entity could not be copied; either way
+     *         both trees are as they were
      */
     @SuppressWarnings("unchecked")
     private boolean mergeTrees(TreeNode<Key, ID, Content> tree1, TreeNode<Key, ID, Content> tree2) {
@@ -2171,7 +2299,16 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         sources.forEach(source -> source.getSpatialIndex().applyDeferredMoves());
 
         // Create new merged tree, with the kind of index the two have
-        var mergedIndex = emptyIndexLike(tree1.getSpatialIndex());
+        AbstractSpatialIndex<Key, ID, Content> mergedIndex;
+        try {
+            mergedIndex = newIndex(tree1.getSpatialIndex(), ForestIndexFactory.Kind.SAME_AS_SOURCE, List.of());
+        } catch (IndexFailure e) {
+            if (reportedMergeRefusals.add(Set.of(tree1.getTreeId(), tree2.getTreeId()))) {
+                log.error("Trees {} and {} are not merged: {}", tree1.getTreeId(), tree2.getTreeId(), e.getMessage(),
+                          e.getCause());
+            }
+            return false;
+        }
 
         // Use simple naming - the hash-based ID will ensure uniqueness
         var metadata = TreeMetadata.builder()
@@ -2292,8 +2429,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * returns before they are done: wait on {@link #whenAdaptationQuiescent} to see the result. A child that one of
      * them creates is left for the next check, however many entities it holds.
      * <p>
-     * A tree is not split, by any strategy, if its index is not an Octree, Tetree, SFCArrayIndex, PyramidIndex or Prism
-     * itself (a subclass of one included), since the forest cannot make child trees of another kind.
+     * A tree is not split, by any strategy, if the forest's {@link ForestIndexFactory} does not support its index. The
+     * default supports an Octree, Tetree, SFCArrayIndex, PyramidIndex or Prism itself, not a subclass of one, since it
+     * cannot make child trees of another kind.
      * <p>
      * With the TETRAHEDRAL strategy a cube is split into the six tetrahedra of types 0 to 5 at its own level, so it
      * must be a Tetree grid cell: its edge a power of two no larger than 2^20, and each coordinate of its anchor a
@@ -2308,7 +2446,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     public void checkAndAdapt() {
         var refused = checkAdaptationTriggers();
         if (!refused.isEmpty()) {
-            throw new IllegalStateException(String.join("\n", refused.values()));
+            var thrown = refused.values().stream().map(Refusal::thrown).filter(Objects::nonNull).findFirst();
+            throw new IllegalStateException(
+            refused.values().stream().map(Refusal::reason).collect(Collectors.joining("\n")), thrown.orElse(null));
         }
     }
     

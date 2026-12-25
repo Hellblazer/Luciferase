@@ -1,6 +1,6 @@
 # Tetrahedral Hierarchical Forest
 
-**Last Updated**: 2026-12-23
+**Last Updated**: 2026-12-24
 **Status**: Active
 **Owner**: Project Maintainers
 
@@ -31,7 +31,7 @@ Both implement `containsPoint(float x, float y, float z)`, `toAABB()` and `volum
 A `TETRAHEDRAL` forest splits a `CubicBounds` only when it is a Tetree grid cell: a cube whose edge is a power of two from 1 to 2^20, anchored at non-negative multiples of that edge, inside the domain [0, 2^21]. The whole domain is the level 0 cell, which has a tetrahedron of type 0 only, so it is refused. Every other region is refused too; there is no fallback to another strategy.
 
 - `addTree` throws `IllegalArgumentException`, and adds nothing, when the tree's `initialBounds` are not a grid cell.
-- A tree whose index is not an `Octree`, `Tetree`, `SFCArrayIndex`, `PyramidIndex` or `Prism` itself, a subclass of one included, is never split, by this or any other strategy. A cube's tetrahedra are plain `Tetree`s with the node capacity, depth, spanning policy and other settings of the cube's index.
+- A tree whose index the forest's `ForestIndexFactory` does not support is never split, by this or any other strategy. The default factory supports `Octree`, `Tetree`, `SFCArrayIndex`, `PyramidIndex` and `Prism` themselves, not subclasses. A cube's tetrahedra are `Tetree`s (plain ones from the default factory) with the node capacity, depth, spanning policy and other settings of the cube's index. See [Index factory](FOREST_MANAGEMENT_API.md#index-factory).
 - A tree with no bounds, or with bounds changed after it was added, is refused when it is to be split. `checkAndAdapt()` throws `IllegalStateException` after queuing the splits of the other trees. The check after an insertion and the periodic analysis log an error instead: once per tree, and again only if the reason changes or the tree stops being crowded and becomes so again. The tree stays unsplit.
 - A tetrahedron at level 21 is left unsplit.
 

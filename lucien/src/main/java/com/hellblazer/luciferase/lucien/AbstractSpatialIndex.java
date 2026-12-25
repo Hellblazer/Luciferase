@@ -459,10 +459,24 @@ implements SpatialIndex<Key, ID, Content>,
     }
 
     /**
-     * The first setting {@link #adoptSettings} copies, other than the subdivision strategy and the clock, in which
-     * this index and {@code other} differ, or null if they agree on all of them.
+     * The first setting in which this index and {@code other} differ, or null if they agree on all of them. A forest
+     * asks it before it merges two trees, and of each index it builds for a split or a merge. A subclass with settings
+     * of its own overrides it, to report them, and otherwise returns this method's result, which is
+     * {@link #differingBaseSetting}.
+     * <p>
+     * {@code other} can be of another class than this one. An override that reads its own settings checks the type of
+     * {@code other} first.
      */
     public String differingSetting(AbstractSpatialIndex<?, ID, Content> other) {
+        return differingBaseSetting(other);
+    }
+
+    /**
+     * The first setting {@link #adoptSettings} copies, other than the subdivision strategy and the clock, in which
+     * this index and {@code other} differ, or null if they agree on all of them. A forest compares an index of another
+     * class, the {@code Tetree} of a cube's tetrahedron, with this.
+     */
+    public final String differingBaseSetting(AbstractSpatialIndex<?, ID, Content> other) {
         if (!SettingsComparison.same(bulkConfig, other.bulkConfig)) {
             return "bulk operation configuration";
         }
