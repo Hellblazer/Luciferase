@@ -70,7 +70,9 @@ class A4RejoinTest {
     void aMemberThatAnchorsOnACheckpointBlockCatchesUp(@WorkDirectory Path dir) throws Exception {
         try (var restored = new LogWatch("com.hellblazer.delos.choam.CHOAM");
              var scenario = RejoinScenario.absentFromTheStart(dir, CHECKPOINTING)) {
-            scenario.awaitCheckpointAbove(1);
+            // a checkpoint above the block that applied it holds it, whatever other blocks there are
+            var before = scenario.load(1);
+            scenario.awaitCheckpointAbove(scenario.survivor().ledger().height());
             scenario.phase("second checkpoint");
 
             var node = scenario.restart(ON_CHECKPOINT);
@@ -83,6 +85,9 @@ class A4RejoinTest {
                        "no checkpoint was restored: " + node.choam().logState());
             assertEquals(List.of(scenario.anchorHeight()), node.ledger().restoredHeights(),
                          "it restored the checkpoint queued as its anchor");
+            var held = node.ledger().restoredTransactions().getFirst();
+            assertTrue(held.containsAll(before),
+                       "the restored checkpoint does not hold " + before + ": " + held);
             scenario.phase("anchor restored");
             assertCaughtUp(scenario, node);
             scenario.phase("caught up");

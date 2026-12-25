@@ -76,6 +76,11 @@ final class ClusterThreads {
                     .toList();
     }
 
+    /*
+     * A forked JVM has once died with SIGSEGV while taking this dump (Oracle GraalVM 25.0.3, bsd-aarch64), in
+     * java_lang_Thread::get_thread_status under GetThreadSnapshotClosure::do_thread. That is consistent with HotSpot
+     * not checking a virtual thread's carrier for null there. Nothing here can prevent it, only take fewer dumps.
+     */
     private static List<String> dump() {
         try {
             var directory = Files.createTempDirectory("threads-");

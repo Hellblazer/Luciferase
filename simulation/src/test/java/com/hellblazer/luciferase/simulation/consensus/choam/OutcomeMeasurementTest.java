@@ -17,7 +17,6 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -236,7 +235,7 @@ class OutcomeMeasurementTest {
         var counts = new TreeMap<String, Integer>();
         for (int trial = 1; trial <= trials; trial++) {
             var files = dir.resolve(trial + "-identity");
-            var disk = DiskIdentity.create(files, new SecureRandom());
+            var disk = DiskIdentity.create(files, ChoamCluster.entropy(131 + trial));
             DiskIdentity reloaded = null;
             // trials 3 and 4 of every four end an epoch within the 60 seconds, so CHOAM has to reconfigure
             var shortEpochs = (trial - 1) / 2 % 2 == 1;
@@ -280,7 +279,7 @@ class OutcomeMeasurementTest {
 
                 // odd trials bring the same identity back from disk, even trials a new one
                 var same = trial % 2 == 1;
-                reloaded = DiskIdentity.load(files, new SecureRandom());
+                reloaded = DiskIdentity.load(files, ChoamCluster.entropy(161 + trial));
                 var fourth = same ? reloaded.member() : cluster.newIdentity();
                 var id = fourth.getId();
                 var node = cluster.rejoin(gone, fourth, false);
