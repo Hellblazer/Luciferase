@@ -425,14 +425,15 @@
    "annotations": 0,
    "env_reads": 0,
    "disabled": 0,
-   "enabled_if_env": 1,
+   "enabled_if_env": 2,
    "requires_javafx": 0,
    "assumes": 0,
    "conditions": 0,
    "reasons": [
+    "needs an OpenCL device; set RUN_GPU_TESTS=true",
     "needs an OpenCL device; set RUN_GPU_TESTS=true"
    ],
-   "decision": "proposed: needs an OpenCL device that GitHub runners lack. One test carries @EnabledIfEnvironmentVariable(RUN_GPU_TESTS): the ESVO kernel as the benchmarks dispatch it, against the CPU reader at three tree depths. The three tests of the comparison itself read no device and run in CI."
+   "decision": "proposed: needs an OpenCL device that GitHub runners lack. Two tests carry @EnabledIfEnvironmentVariable(RUN_GPU_TESTS): the ESVO and ESVT kernels as the benchmarks dispatch them, against their CPU readers at three tree depths. The tests of the comparison itself and of the GPU disable property read no device and run in CI."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/performance/ESVOvsESVTGPUBenchmark.java": {
    "annotations": 0,
@@ -443,9 +444,9 @@
    "assumes": 1,
    "conditions": 0,
    "reasons": [
-    "GPU not available"
+    "no OpenCL GPU device"
    ],
-   "decision": "proposed: GPU benchmark; @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true) on the class and a device assumption. It has no assertion, so a PR cannot break it; run it by hand when the renderers change."
+   "decision": "proposed: GPU benchmark; @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true) on the class and a device assumption. It fails when a sample of a dispatch differs from the CPU reader, which ESVOKernelHarnessTest checks on a device too; run it by hand when the renderers or kernels change."
   },
   "render/src/test/java/com/hellblazer/luciferase/esvo/performance/RealisticVoxelBenchmark.java": {
    "annotations": 0,
@@ -642,6 +643,21 @@
    "conditions": 0,
    "reasons": [],
    "decision": "proposed: needs a device (OpenCL or OpenGL) or a vendor that GitHub runners lack. 20 @EnabledIfEnvironmentVariable gate(s) on individual tests: RUN_GPU_TESTS (20); a gated test skips unless that variable is set to the named value. The tests of the class that read no device carry no gate and run in CI. The maven.yml test jobs set none of these variables; gpu-shader-validation.yml sets RUN_GPU_TESTS=true for its Mesa steps (the gl-software group and ESVTGPUIntegrationTest only), and the vendor jobs of gpu-vendor-tests.yml are commented out. History: the CI guard came in under Luciferase-41a and the macOS fork crash that device probing causes under Luciferase-vkl96 (both closed)."
+  },
+  "render/src/test/java/com/hellblazer/luciferase/sparse/gpu/OpenCLRendererWorkItemCanaryTest.java": {
+   "annotations": 0,
+   "env_reads": 0,
+   "disabled": 0,
+   "enabled_if_env": 1,
+   "requires_javafx": 0,
+   "assumes": 2,
+   "conditions": 0,
+   "reasons": [
+    "needs an OpenCL device; set RUN_GPU_TESTS=true",
+    "no OpenCL device",
+    "no OpenCL device"
+   ],
+   "decision": "proposed: needs an OpenCL device that GitHub runners lack. The class carries @EnabledIfEnvironmentVariable(RUN_GPU_TESTS): one dispatch of each renderer into a marked buffer, to see that no work item past the last ray writes. AbstractOpenCLRendererDispatchTest runs in CI and checks the guard in the kernel sources and the size of the dispatch."
   },
   "simulation/src/integration-test/java/com/hellblazer/luciferase/simulation/integration/multiprocess/ByzantineNodeTest.java": {
    "annotations": 1,

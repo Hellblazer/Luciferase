@@ -91,7 +91,7 @@ class ESVOKernelHarnessTest {
     void aDisabledGpuIsNotUsed() {
         var before = System.setProperty("gpu.disable", "true");
         try {
-            assertFalse(ESVOKernelHarness.deviceAvailable());
+            assertFalse(ESVOKernelHarness.gpuAvailable());
             var refused = assertThrows(IllegalStateException.class, () -> new ESVOKernelHarness().close());
             assertTrue(refused.getMessage().contains("gpu.disable"), refused.getMessage());
         } finally {
@@ -123,7 +123,7 @@ class ESVOKernelHarnessTest {
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
     void theKernelDoesTheWorkTheBenchmarksTime() {
         assumeTrue(ESVOKernelHarness.disabledReason() == null, ESVOKernelHarness.disabledReason());
-        assertTrue(ESVOKernelHarness.deviceAvailable(), "RUN_GPU_TESTS=true and no OpenCL GPU device");
+        assertTrue(ESVOKernelHarness.gpuAvailable(), "RUN_GPU_TESTS=true and no OpenCL GPU device");
         try (var harness = new ESVOKernelHarness()) {
             for (int depth : new int[] { 4, 6, 8 }) {
                 var data = ESVOKernelHarness.tree(depth);
@@ -142,7 +142,7 @@ class ESVOKernelHarnessTest {
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
     void theTetrahedralKernelDoesTheWorkTheBenchmarkTimes() {
         assumeTrue(ESVOKernelHarness.disabledReason() == null, ESVOKernelHarness.disabledReason());
-        assertTrue(ESVOKernelHarness.deviceAvailable(), "RUN_GPU_TESTS=true and no OpenCL GPU device");
+        assertTrue(ESVOKernelHarness.gpuAvailable(), "RUN_GPU_TESTS=true and no OpenCL GPU device");
         try (var harness = new ESVOKernelHarness()) {
             for (int depth : new int[] { 4, 6, 8 }) {
                 var data = ESVOKernelHarness.tetrahedralTree(depth);

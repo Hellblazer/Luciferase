@@ -106,7 +106,7 @@ final class ESVOKernelHarness implements AutoCloseable {
     }
 
     /** Whether this host has an OpenCL GPU device. A device that is there and does not work is a failure, not a no. */
-    static boolean deviceAvailable() {
+    static boolean gpuAvailable() {
         if (disabledReason() != null) {
             return false;
         }

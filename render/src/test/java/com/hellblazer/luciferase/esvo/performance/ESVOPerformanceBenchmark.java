@@ -31,7 +31,7 @@ public class ESVOPerformanceBenchmark {
         var disabled = ESVOKernelHarness.disabledReason();
         if (disabled != null) {
             log.warn("{}: CPU times only", disabled);
-        } else if (ESVOKernelHarness.deviceAvailable()) {
+        } else if (ESVOKernelHarness.gpuAvailable()) {
             harness = new ESVOKernelHarness(); // a device that does not work fails the benchmark
         } else {
             log.warn("No OpenCL GPU device: CPU times only");

@@ -52,7 +52,7 @@ public class ESVOvsESVTGPUBenchmark {
     void benchmarkESVOvsESVT() {
         var disabled = ESVOKernelHarness.disabledReason();
         Assumptions.assumeTrue(disabled == null, disabled);
-        Assumptions.assumeTrue(ESVOKernelHarness.deviceAvailable(), "no OpenCL GPU device");
+        Assumptions.assumeTrue(ESVOKernelHarness.gpuAvailable(), "no OpenCL GPU device");
         try (var harness = new ESVOKernelHarness()) {
             for (int depth : TREE_DEPTHS) {
                 var octree = ESVOKernelHarness.tree(depth);
