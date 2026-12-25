@@ -10,6 +10,7 @@ import com.hellblazer.luciferase.common.grpc.GrpcServerHardening;
 import com.hellblazer.luciferase.common.grpc.PeerVerifier;
 import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.distributed.RankBounds;
+import com.hellblazer.luciferase.geometry.MortonCurve;
 import com.hellblazer.luciferase.lucien.BulkOperationConfig;
 import com.hellblazer.luciferase.lucien.distributed.TestCertificates;
 import com.hellblazer.luciferase.lucien.entity.EntityData;
@@ -87,6 +88,42 @@ class GhostPublishFetchTest {
         comms.forEach(GhostCommunicationManager::shutdown);
     }
 
+    /** One forest, its ghosts worked out by hand: nothing here comes from the code that finds or builds them. */
+    @Test
+    void aFetchGivesExactlyTheGhostsOfTheCellsOnTheSeam() throws Exception {
+        var publisher = node(0, new Text());
+        var asker = node(1, new Text());
+        publisher.insert(1, 0, 0, 0, "a");
+        publisher.insert(2, 1, 0, 0, "b");
+        publisher.octree.insert(new LongEntityID(3), new Point3f(22_828, 20_580, 20_580), LEVEL, "c"); // beside b
+        publisher.insert(4, 5, 0, 0, "far from the seam");
+        publisher.insert(5, 1, 1, 0, "touches the seam at an edge only");
+        // Rank 1's cells: across a face of cell (1,0,0), and across another of cell (0,0,0)
+        publisher.ownedBy(1, 2);
+        publisher.manager.setElementOwner(key(0, 0, 1), 1);
+        publisher.manager.publish();
+        asker.manager.addKnownProcess(0);
+
+        assertTrue(asker.sync().complete());
+
+        var cell000 = new MortonKey(MortonCurve.encode(20_480, 20_480, 20_480), LEVEL);
+        var cell100 = new MortonKey(MortonCurve.encode(22_528, 20_480, 20_480), LEVEL);
+        assertEquals(Set.of(new Ghost(0, cell000, 1, new Point3f(20_580, 20_580, 20_580), "a"),
+                            new Ghost(0, cell100, 2, new Point3f(22_628, 20_580, 20_580), "b"),
+                            new Ghost(0, cell100, 3, new Point3f(22_828, 20_580, 20_580), "c")),
+                     asker.manager.getGhostLayer()
+                                  .getAllGhostElements()
+                                  .stream()
+                                  .map(g -> new Ghost(g.getOwnerRank(), g.getSpatialKey(), g.getEntityId().getValue(),
+                                                      g.getPosition(), g.getContent()))
+                                  .collect(Collectors.toSet()));
+        assertEquals(3, asker.manager.getGhostLayer().getNumGhostElements());
+    }
+
+    private record Ghost(int owner, MortonKey key, long id, Point3f position, String content) {
+    }
+
+    /** The transport loses and alters nothing: an in-process exchange of the same scan gives the same ghosts. */
     @Test
     void publishAndFetchGivesEveryRankTheGhostsThatAnInProcessExchangeGivesIt() throws Exception {
         var pushed = new ConcurrentHashMap<Integer, Node>();
