@@ -35,7 +35,7 @@ lucien/                      38  Root: abstractions, spatial types, geometry hel
 ├── cull/                     3  Culler, CullGeometry, FrustumCullProvider
 ├── debug/                    4  SpatialIndexDebugger, OctreeDebugger, TetreeDebugger, PrismDebugger
 ├── entity/                  16  Entity, EntityID, EntityManager, EntityLifecycleManager, ID types
-├── forest/                  20  Forest, GridForest, AdaptiveForest, HierarchicalForest, DynamicForestManager
+├── forest/                  22  Forest, GridForest, AdaptiveForest, HierarchicalForest, DynamicForestManager
 │   └── ghost/               12  GhostLayer, GhostBoundaryDetector, GhostCoordinator, GhostChannel, GhostExchange
 ├── geometry/                 1  AABBIntersector
 ├── internal/                 4  EntityCache, ObjectPools, UnorderedPair, VectorAPISupport
@@ -261,7 +261,7 @@ expired ones.
 
 ## Forest
 
-The `forest/` package (20 files) coordinates several spatial indexes. The main types are `Forest` (addTree,
+The `forest/` package (22 files) coordinates several spatial indexes. The main types are `Forest` (addTree,
 findKNearestNeighbors), `TreeMetadata`, `TreeNode`, `ForestConfig`, `GridForest` (with
 `createOctreeGrid(EntityIDGenerator, Point3f origin, Vector3f totalSize, int gridX, int gridY, int gridZ)`),
 `AdaptiveForest`, `HierarchicalForest`, `DynamicForestManager` (with `enableAutoManagement(long intervalMs)`),

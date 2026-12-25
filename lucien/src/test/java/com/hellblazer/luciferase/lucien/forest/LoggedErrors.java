@@ -28,6 +28,17 @@ final class LoggedErrors implements AutoCloseable {
                    .toList();
     }
 
+    /** As {@link #messages}, each with the message of the exception logged with it, if any. */
+    List<String> messagesWithCauses() {
+        return List.copyOf(appender.list)
+                   .stream()
+                   .filter(event -> event.getLevel() == Level.ERROR)
+                   .map(event -> event.getThrowableProxy() == null ? event.getFormattedMessage()
+                                                                   : event.getFormattedMessage() + ": "
+                   + event.getThrowableProxy().getMessage())
+                   .toList();
+    }
+
     @Override
     public void close() {
         logger.detachAppender(appender);

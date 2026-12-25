@@ -1,6 +1,6 @@
 # Forest management API
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-24
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -87,7 +87,7 @@ forest.setClock(clock);
 
 The three-argument constructor assigns a random forest ID. The four-argument form takes the forest ID as a `String`,
 and a five-argument form also takes the seed of the `K_MEANS` strategy (default 42). A k-means split depends only on the
-entity positions and that seed.
+entity positions and that seed. Two further forms take a `ForestIndexFactory` as the last argument (below).
 
 A split or a merge moves every entity the source index holds, whether or not it was tracked, with its content, position,
 bounds, level and collision shape; `ForestEntityManager` follows the move. A move that DSOC has deferred is applied
@@ -102,8 +102,8 @@ from one thread is exposed too while automatic subdivision or merging is on.
 whose bounds contain the position, or failing that the nearest. When a tree is removed, the manager forgets the entities
 it still had in it.
 
-A child tree, or the new tree of a pairwise merge, gets an index of the source's kind (`Octree`, `Tetree`, `SFCArrayIndex`, `PyramidIndex` or
-`Prism`; the tetrahedra of a cube are `Tetree`s) with these settings of the source:
+A child tree, or the new tree of a pairwise merge, gets a new index from the forest's `ForestIndexFactory`, of the
+source's class (the tetrahedra of a cube are `Tetree`s) and with these settings of the source:
 
 - node capacity, maximum depth and spanning policy
 - the subdivision strategy (a copy; not carried to the `Tetree`s of another kind of index, whose keys differ)
@@ -117,10 +117,54 @@ What an index holds or is wired to stays with the source: ghost elements, the di
 owners (bound to a channel, a tree ID and keys of the source), change listeners, a bulk load in progress, and the
 camera, frames and statistics of DSOC.
 
-A tree whose index is not one of those classes itself, a subclass included, is not split, by any strategy:
-`checkAndAdapt()` throws, and the background checks log it once. Two trees are merged pairwise only when their indexes
-are of one
-kind, agree on the settings above other than the clock (and, for `Prism`, on world size) and hold no entity ID in
+### Index factory
+
+The default factory, `ForestIndexFactory.stock(idGenerator)`, supports `Octree`, `Tetree`, `SFCArrayIndex`,
+`PyramidIndex` and `Prism` themselves. A subclass of one, or any other index, needs a factory given to the constructor,
+since the forest cannot know what such a class adds:
+
+```java
+var stock = ForestIndexFactory.<LongEntityID, String>stock(idGenerator);
+var factory = new ForestIndexFactory<LongEntityID, String>() {
+    @Override
+    public AbstractSpatialIndex<?, LongEntityID, String> create(
+    AbstractSpatialIndex<?, LongEntityID, String> source, Kind kind) {
+        if (kind == Kind.SAME_AS_SOURCE && source instanceof MyOctree mine) {
+            return new MyOctree(idGenerator, mine.getMaxEntitiesPerNode(), mine.getMaxDepth(),
+                                mine.getSpanningPolicy(), mine.myOwnSetting());
+        }
+        return stock.create(source, kind);
+    }
+
+    @Override
+    public boolean supports(AbstractSpatialIndex<?, LongEntityID, String> source) {
+        return source instanceof MyOctree || stock.supports(source);
+    }
+};
+var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(
+    ForestConfig.defaultConfig(), adaptation, idGenerator, factory);
+```
+
+- The factory is asked for every index a split or a merge creates, stock ones included, so it hands those it does not
+  make to `stock`. `supports` defaults to true.
+- `Kind.SAME_AS_SOURCE` wants the source's class. `Kind.TETREE` wants a `Tetree` or a subclass of it, for a tetrahedron
+  of a cube whose index is not a `Tetree`; the stock factory makes a plain `Tetree` for any source.
+- The index returned must be new, empty and in no forest, with the source's node capacity, maximum depth, spanning
+  policy and, for `Prism`, world size. The forest then applies `adoptSettings` and requires `differingSetting` to report
+  nothing. A class with settings of its own sets them in the factory and overrides `differingSetting`, so that trees
+  which differ in them are not merged.
+- An index that fails these checks, or a factory that throws, undoes the split, or leaves the two trees unmerged, and
+  the reason is logged. A split is tried again at the next check; a refused merge is logged once.
+- The set merge (below) creates no index: the parent comes back with the one it had.
+- `supports` runs on the caller's thread in `checkAndAdapt`, `trackEntityInsertion` and `DynamicForestManager`, and both
+  methods run on the forest's adaptation thread.
+
+`DynamicForestManager` has its own `Supplier` of indexes for the trees it adds and splits, and `GridForest` and
+`HierarchicalForest` build stock indexes when they create their trees. None of these asks this factory.
+
+A tree whose index the factory does not support is not split, by any strategy: `checkAndAdapt()` throws, naming
+`ForestIndexFactory`, and the background checks log it once. Two trees are merged pairwise only when their indexes
+are supported, are of one kind, agree on the settings above other than the clock (and, for `Prism`, on world size) and hold no entity ID in
 common; any other pair is left alone and logged once. A balancing strategy of a class outside this project agrees only
 with one that `equals` it.
 
