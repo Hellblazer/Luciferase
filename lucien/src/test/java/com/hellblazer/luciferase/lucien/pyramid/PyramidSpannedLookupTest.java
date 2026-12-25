@@ -10,6 +10,7 @@ import com.hellblazer.luciferase.lucien.Plane3D;
 import com.hellblazer.luciferase.lucien.Ray3D;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntityManager;
 import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
@@ -18,8 +19,15 @@ import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.util.AbstractMap;
+import java.util.AbstractSet;
 import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -87,6 +95,122 @@ class PyramidSpannedLookupTest {
 
         assertFalse(index.stoppedShort(key, between, (byte) 10));
         assertTrue(index.stoppedShort(index.calculateSpatialIndex(SHORT, LEVEL), SHORT, LEVEL), "inside a root");
+    }
+
+    /** As at any other point, a box answers at the level it is filed at and not at a finer one. */
+    @Test
+    void aBoxSpannedAboveWhereLocationStopsAnswersAtItsOwnLevel() {
+        var index = index(EntitySpanningPolicy.withSpanning());
+        var id = new LongEntityID(1);
+        var coarse = (byte) 3;
+        index.insert(id, AROUND.getCenter(), coarse, "a", AROUND);
+        assertTrue(index.calculateSpatialIndex(SHORT, LEVEL).getLevel() > coarse, "fixture: stops below the box");
+
+        assertFalse(index.lookup(SHORT, LEVEL).contains(id));
+        assertTrue(index.lookup(SHORT, coarse).contains(id));
+    }
+
+    /**
+     * Where location stops short the lookup reads the spanned boxes and no other entity: the record of entities, which
+     * counts what a walk of it hands out, is not walked.
+     */
+    @Test
+    void aLookupThatStopsShortReadsSpannedBoxesAlone() throws ReflectiveOperationException {
+        var index = index(EntitySpanningPolicy.withSpanning());
+        var records = walkCounted(index.getEntityManager());
+        for (int i = 0; i < 200; i++) {
+            index.insert(new LongEntityID(10 + i), new Point3f(1_500_000 + 50 * i, 1_600_000, 1_900_000), LEVEL, "p");
+        }
+        index.getEntityManager().findEntitiesInRegion(0, 1, 0, 1, 0, 1);
+        assertEquals(200, records.walked.getAndSet(0), "fixture: a walk of the entities is counted");
+        var key = index.calculateSpatialIndex(SHORT, LEVEL);
+        assertTrue(index.stoppedShort(key, SHORT, LEVEL), "fixture: location stops short, " + key);
+
+        assertTrue(index.lookup(SHORT, LEVEL).isEmpty());
+        assertEquals(0, records.walked.get(), "with no spanned box");
+
+        var id = new LongEntityID(1);
+        index.insert(id, AROUND.getCenter(), LEVEL, "a", AROUND);
+        records.walked.set(0);
+        assertEquals(List.of(id), index.lookup(SHORT, LEVEL));
+        assertEquals(0, records.walked.get(), "with one");
+    }
+
+    /** Put a map that counts what walks of it hand out in the place of the manager's record of entities. */
+    @SuppressWarnings("unchecked")
+    private static <K, V> WalkCounted<K, V> walkCounted(Object manager) throws ReflectiveOperationException {
+        var field = EntityManager.class.getDeclaredField("entities");
+        field.setAccessible(true);
+        var counted = new WalkCounted<>((Map<K, V>) field.get(manager));
+        field.set(manager, counted);
+        return counted;
+    }
+
+    /** Every walk of an {@link AbstractMap}, of its keys and values too, goes through its entry set. */
+    private static final class WalkCounted<K, V> extends AbstractMap<K, V> {
+        final         AtomicInteger walked = new AtomicInteger();
+        private final Map<K, V>     records;
+
+        WalkCounted(Map<K, V> records) {
+            this.records = records;
+        }
+
+        @Override
+        public Set<Map.Entry<K, V>> entrySet() {
+            return new AbstractSet<>() {
+                @Override
+                public Iterator<Map.Entry<K, V>> iterator() {
+                    var entries = records.entrySet().iterator();
+                    return new Iterator<>() {
+                        @Override
+                        public boolean hasNext() {
+                            return entries.hasNext();
+                        }
+
+                        @Override
+                        public Map.Entry<K, V> next() {
+                            walked.incrementAndGet();
+                            return entries.next();
+                        }
+                    };
+                }
+
+                @Override
+                public int size() {
+                    return records.size();
+                }
+            };
+        }
+
+        @Override
+        public V get(Object key) {
+            return records.get(key);
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            return records.containsKey(key);
+        }
+
+        @Override
+        public V put(K key, V value) {
+            return records.put(key, value);
+        }
+
+        @Override
+        public V remove(Object key) {
+            return records.remove(key);
+        }
+
+        @Override
+        public int size() {
+            return records.size();
+        }
+
+        @Override
+        public void clear() {
+            records.clear();
+        }
     }
 
     /** The default policy does not span, so its box is looked at through its one node only. */

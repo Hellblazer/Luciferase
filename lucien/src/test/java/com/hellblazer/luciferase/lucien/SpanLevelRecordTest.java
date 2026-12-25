@@ -85,6 +85,20 @@ class SpanLevelRecordTest {
         assertEquals(-1, index.getEntityManager().getSpanLevel(ID), "without one");
     }
 
+    /** The level is kept apart from the entity's record, and goes when the record does. */
+    @Test
+    void aRemovedOrClearedEntityHasNoSpanLevel() {
+        var index = tetree(EntitySpanningPolicy.withSpanning());
+        var box = new EntityBounds(AT, 1_536);
+        index.insert(ID, AT, LEVEL, "a", box);
+        index.removeEntity(ID);
+        assertEquals(-1, index.getEntityManager().getSpanLevel(ID), "removed");
+
+        index.insert(ID, AT, LEVEL, "a", box);
+        index.clear();
+        assertEquals(-1, index.getEntityManager().getSpanLevel(ID), "cleared");
+    }
+
     /** The memory-efficient path files a box two cells wide or less at its centre alone, and records the level. */
     @Test
     void aBoxFiledAtItsCentreIsSpannedByAForestCopyAndASplit() {

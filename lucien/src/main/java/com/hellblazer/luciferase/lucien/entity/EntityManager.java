@@ -80,6 +80,8 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     private final Set<ID> awayFromNodes = ConcurrentHashMap.newKeySet();
     // The boxes of markFoundByBounds, a part of awayFromNodes, apart so that a lookup looks at no other entity
     private final Map<ID, Byte> boundsLevels = new ConcurrentHashMap<>();
+    // The level each spanned entity was spanned at (getSpanLevel); goes with the entity's record
+    private final Map<ID, Byte> spanLevels = new ConcurrentHashMap<>();
 
     /** Refuses a position that the index this manager belongs to cannot hold; none for a manager on its own. */
     private final Consumer<Point3f> positionValidator;
@@ -144,6 +146,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             entities.clear();
             awayFromNodes.clear();
             boundsLevels.clear();
+            spanLevels.clear();
         }
         entityDynamics.clear();
         changed(null);
@@ -183,17 +186,14 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         boundsLevels.forEach(action);
     }
 
-    /** The entities the spanning policy took up whose bounds hold {@code point}. Every entity is looked at. */
-    List<ID> spannedBoxesHolding(Point3f point) {
-        var found = new ArrayList<ID>();
-        for (var held : entities.entrySet()) {
-            var entity = held.getValue();
-            var bounds = entity.getSpanLevel() < 0 ? null : entity.getBounds();
-            if (bounds != null && bounds.intersectsCube(point.x, point.y, point.z, 0)) {
-                found.add(held.getKey());
-            }
-        }
-        return found;
+    /** Whether the spanning policy has taken up any entity. */
+    boolean hasSpanned() {
+        return !spanLevels.isEmpty();
+    }
+
+    /** Each entity the spanning policy took up, with the level it was spanned at. */
+    void forEachSpanned(BiConsumer<? super ID, ? super Byte> action) {
+        spanLevels.forEach(action);
     }
 
     /** Adds the record under the lock a removal takes, so a write that races one leaves no id without an entity. */
@@ -574,6 +574,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             removed = entities.remove(entityId);
             awayFromNodes.remove(entityId);
             boundsLevels.remove(entityId);
+            spanLevels.remove(entityId);
         }
         changed(entityId);
         return removed;
@@ -598,15 +599,19 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * ({@link #getFilingLevel}).
      */
     public byte getSpanLevel(ID entityId) {
-        var entity = entities.get(entityId);
-        return entity != null ? entity.getSpanLevel() : -1;
+        var level = spanLevels.get(entityId);
+        return level != null ? level : -1;
     }
 
     /** Record the level the entity was spanned at; -1 for one the spanning policy did not take up. */
     void setSpanLevel(ID entityId, byte level) {
-        var entity = entities.get(entityId);
-        if (entity != null) {
-            entity.setSpanLevel(level);
+        // Under the lock a removal takes, so that no id without an entity is left here
+        synchronized (awayFromNodes) {
+            if (level < 0) {
+                spanLevels.remove(entityId);
+            } else if (entities.containsKey(entityId)) {
+                spanLevels.put(entityId, level);
+            }
         }
     }
 

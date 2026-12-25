@@ -235,8 +235,8 @@ A `PyramidIndex` spans a box over the leaves of its two root pyramids, and its c
 ways. The roots leave out the points whose z lies between x and y; a box that reaches there is looked at by its bounds
 as a box over the limit is, so `lookup`, the plane queries and the others above find it there, testing such boxes one by
 one. Inside the roots, the location of a point can also stop at a pyramid above the level asked for, where no child
-takes the point; no box is filed under such a key, so `lookup` there looks through every entity for the spanned boxes
-that hold the point.
+takes the point; no box is filed under such a key, so `lookup` there tests each spanned entity's box, and no other
+entity.
 
 A forest move between `PyramidIndex` trees files the box at level 0, and a lookup at its earlier level misses it.
 

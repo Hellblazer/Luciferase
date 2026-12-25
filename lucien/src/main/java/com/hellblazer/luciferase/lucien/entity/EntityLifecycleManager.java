@@ -293,7 +293,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      */
     private List<ID> boxesAt(Key key, Point3f position, byte level) {
         var recorded = core.entityManager().hasBoxesFoundByBounds();
-        var stoppedShort = callback.stoppedShort(key, position, level);
+        var stoppedShort = callback.stoppedShort(key, position, level) && core.entityManager().hasSpanned();
         if (!recorded && !stoppedShort) {
             return List.of();
         }
@@ -310,12 +310,13 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             });
         }
         if (stoppedShort) {
-            for (var entityId : core.entityManager().spannedBoxesHolding(position)) {
-                var spanned = core.entityManager().getSpanLevel(entityId);
-                if (key.equals(callback.calculateSpatialIndex(position, spanned))) {
+            core.entityManager().forEachSpanned((entityId, spanned) -> {
+                var bounds = core.entityManager().getEntityBounds(entityId);
+                if (bounds != null && bounds.intersectsCube(position.x, position.y, position.z, 0) && key.equals(
+                callback.calculateSpatialIndex(position, spanned))) {
                     found.add(entityId);
                 }
-            }
+            });
         }
         return found;
     }
