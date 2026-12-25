@@ -100,6 +100,7 @@ class CrossPartitionPublishedGhostBalanceTest {
         var coarse = rank(1, tetree(), network);
         coarse.index.insert(new Point3f(2800, 2300, 2500), COARSE, "coarse");
         var fineAt = acrossAFaceFrom(coarse.index.getSpatialKeys().iterator().next(), coarse.index);
+        fine.ghosts.setElementOwner(coarse.index.getSpatialKeys().iterator().next(), 1);
         fine.ghosts.publish(); // nothing yet: what the coarse partition's exchange will be given
         network.holdBack(0, network.published.get(0));
         fine.index.insert(fineAt, FINE, "fine");

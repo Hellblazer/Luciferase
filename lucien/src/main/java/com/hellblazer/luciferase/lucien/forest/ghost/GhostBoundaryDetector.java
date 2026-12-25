@@ -225,6 +225,14 @@ public class GhostBoundaryDetector<Key extends SpatialKey<Key>, ID extends Entit
     }
 
     /**
+     * Whether every cell is this rank's own as far as this detector knows: no owner is registered, and this rank is the
+     * one an unregistered cell defaults to. No element is then on a boundary, whatever the index holds.
+     */
+    boolean ownsEveryCell() {
+        return currentRank == 0 && elementOwners.isEmpty();
+    }
+
+    /**
      * Clear all registered element owners (Luciferase-9m31), without touching boundary/processed state. Used by
      * {@link DistributedGhostManager#shutdown()} now that the manager delegates ownership to this detector.
      */

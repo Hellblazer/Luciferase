@@ -336,6 +336,41 @@ class GhostPublicationTest {
     }
 
     @Test
+    void nothingIsPublishedBeforeAnOwnerIsRegistered() {
+        var manager = managerWithoutOwners(1);
+        channel.answer(1, 1L);
+
+        manager.publish();
+        assertTrue(manager.synchronizeWithAllProcesses(WAIT).complete());
+
+        assertEquals(0, channel.published.size(), "an empty publication would be taken in place of a peer's ghosts");
+        manager.setElementOwner(new MortonKey(0, LEVEL), 1);
+        manager.publish();
+        assertEquals(1, channel.published.size());
+    }
+
+    @Test
+    void aSecondSetupDropsWhatTheFirstFetchedAndWithdrawsWhatItPublished() {
+        var standing = new Point3f(10_000, 10_000, 10_000);
+        var octree = boundaryOctree(List.of(standing));
+        octree.insert(standing, LEVEL, "standing");
+        octree.addDistributedProcess(1);
+        channel.answer(1, 1L, ghost(1, 11));
+        octree.synchronizeDistributedGhosts();
+        assertEquals(1, octree.getGhostLayer().getNumGhostElements());
+        var second = new Channel();
+
+        octree.setupDistributedGhosts(second, ContentSerializer.STRING_SERIALIZER, LongEntityID.class, 0, 0L);
+
+        assertTrue(channel.withdrawn);
+        assertEquals(0, octree.getGhostLayer().getNumGhostElements(), "no fetch of the new manager installed it");
+        second.answer(1, 1L, ghost(1, 12));
+        octree.addDistributedProcess(1);
+        octree.synchronizeDistributedGhosts();
+        assertEquals(List.of("ghost 12"), contents(List.copyOf(octree.getGhostLayer().getAllGhostElements())));
+    }
+
+    @Test
     void aPublicationThatFailsLeavesTheSynchronizationOwed() {
         var manager = manager(1);
         channel.publishFailure = new IllegalStateException("cannot publish");
@@ -453,7 +488,14 @@ class GhostPublicationTest {
         return ghosts.stream().map(GhostElement::getContent).toList();
     }
 
+    /** A manager of rank 0 with {@code ranks} to fetch from, and one cell of rank 1's so that it publishes. */
     private DistributedGhostManager<MortonKey, LongEntityID, String> manager(int... ranks) {
+        var manager = managerWithoutOwners(ranks);
+        manager.setElementOwner(new MortonKey(0, LEVEL), 1);
+        return manager;
+    }
+
+    private DistributedGhostManager<MortonKey, LongEntityID, String> managerWithoutOwners(int... ranks) {
         var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
         var detector = new GhostBoundaryDetector<>(octree, octree.getNeighborDetector(), GhostType.FACES,
                                                    GhostAlgorithm.MINIMAL);

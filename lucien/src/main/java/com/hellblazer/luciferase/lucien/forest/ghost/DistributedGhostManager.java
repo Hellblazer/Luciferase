@@ -259,6 +259,12 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
      * with a face neighbor that another rank owns, one ghost per entity. It is read under the boundary lock, if one was
      * given, so it is the boundary between two writes of the index. An entity's content is shared with the index, not
      * copied.
+     *
+     * <p>Nothing is published while no owner is registered at the rank that an unregistered cell defaults to, rank 0:
+     * every cell is then its own and the publication would be empty, which other ranks would take in place of its
+     * ghosts. A fetch from it fails instead, as from a rank that has published nothing. A rank that has registered some
+     * owners and not yet the rest is not told apart from one that has registered all: set owners before the first
+     * publication.
      */
     public void publish() {
         if (!(ghostChannel instanceof PublishingGhostChannel<Key, ID, Content> publishing)) {
@@ -272,6 +278,11 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
         try {
             synchronized (publishMonitor) {
                 if (shutDown) {
+                    return;
+                }
+                if (localGhostManager.ownsEveryCell()) {
+                    log.debug("Rank {} has no owner registered, so nothing is another rank's: not publishing",
+                              currentRank);
                     return;
                 }
                 var boundary = new ArrayList<GhostElement<Key, ID, Content>>();
@@ -877,6 +888,22 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
     public void shutdown() {
         log.info("Shutting down distributed ghost manager for rank {}", currentRank);
 
+        retire();
+
+        // Clear ghost channel
+        ghostChannel.clear();
+
+        // Clear internal state (owners live on the detector after unification — Luciferase-9m31)
+        knownRanks.clear();
+        localGhostManager.clearElementOwners();
+    }
+
+    /**
+     * Take no further part: withdraw what was published and drop what was fetched. Nothing is published or fetched into
+     * the ghost layer afterwards. The channel and the registered owners are left, for the manager that takes this one's
+     * place.
+     */
+    void retire() {
         synchronized (publishMonitor) {
             shutDown = true;
             if (ghostChannel instanceof PublishingGhostChannel<Key, ID, Content> publishing) {
@@ -887,13 +914,6 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
             appliedVersions.keySet().forEach(localGhostManager.getGhostLayer()::dropRankGhosts);
             appliedVersions.clear();
         }
-
-        // Clear ghost channel
-        ghostChannel.clear();
-
-        // Clear internal state (owners live on the detector after unification — Luciferase-9m31)
-        knownRanks.clear();
-        localGhostManager.clearElementOwners();
     }
 
     // Private helper methods
