@@ -271,9 +271,8 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
         try {
             recheck.run();      // reports what a pass throws; the next tick tries again
         } catch (Error e) {
-            synchronized (lock) {
-                timer = null;   // this schedule has ended; the next call to open starts another
-            }
+            // The Error ends this schedule. The calls still open get another, once this run is over.
+            scheduler.schedule(this::startTimerIfNeeded, tickNanos(), TimeUnit.NANOSECONDS);
             throw e;
         }
     }
@@ -324,15 +323,26 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
                 return;
             }
             open.add(call);
-            if (timer == null) {
-                var period = Math.max(1L, streamRecheckNanos);
-                timer = scheduler.scheduleWithFixedDelay(this::recheckOpenCalls, period, period, TimeUnit.NANOSECONDS);
-            }
+            startTimerIfNeeded();
             stale = call.epoch != epoch.get() || holding.get() && holdRunning();
         }
         if (stale) {
             call.cancelRefused();       // created before a refusal, or started during its hold
         }
+    }
+
+    /** Schedule the timed recheck if a call is open and no schedule is live: none yet, or one an Error has ended. */
+    private void startTimerIfNeeded() {
+        synchronized (lock) {
+            if (!open.isEmpty() && (timer == null || timer.isDone())) {
+                var period = tickNanos();
+                timer = scheduler.scheduleWithFixedDelay(this::recheckOpenCalls, period, period, TimeUnit.NANOSECONDS);
+            }
+        }
+    }
+
+    private long tickNanos() {
+        return Math.max(1L, streamRecheckNanos);
     }
 
     private void closed(ReverifyingCall<?, ?> call) {
@@ -349,7 +359,7 @@ public final class ServerReverifyingInterceptor implements ClientInterceptor {
     /** True while the timed recheck is scheduled, which is while a call is open. */
     boolean timerRunning() {
         synchronized (lock) {
-            return timer != null;
+            return timer != null && !timer.isDone();
         }
     }
 

@@ -331,11 +331,15 @@ public class BubbleMigrator {
                 return;
             }
             if (state.timeOut()) {
-                log.warn("Migration of bubble {} to server {} timed out after {}ms; it will not commit",
-                         bubbleId, targetServerId, migrationTimeout.toMillis());
-                result.complete(new MigrationResult(
-                    bubbleId, targetServerId, false,
-                    "Timeout or error: migration timed out after " + migrationTimeout.toMillis() + "ms", 0));
+                try {
+                    log.warn("Migration of bubble {} to server {} timed out after {}ms; it will not commit",
+                             bubbleId, targetServerId, migrationTimeout.toMillis());
+                } finally {
+                    // Nothing else reports a migration that will not commit while its worker is held
+                    result.complete(new MigrationResult(
+                        bubbleId, targetServerId, false,
+                        "Timeout or error: migration timed out after " + migrationTimeout.toMillis() + "ms", 0));
+                }
             } else {
                 log.warn("Migration of bubble {} to server {} is committing after {}ms; its outcome will follow",
                          bubbleId, targetServerId, migrationTimeout.toMillis());

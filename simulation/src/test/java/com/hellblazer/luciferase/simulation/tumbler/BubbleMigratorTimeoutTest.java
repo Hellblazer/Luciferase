@@ -138,10 +138,12 @@ class BubbleMigratorTimeoutTest {
         appender.start();
         logger.addAppender(appender);
         try {
-            migrator.migrate(source, UUID.randomUUID(), UUID.randomUUID());
+            var result = migrator.migrate(source, UUID.randomUUID(), UUID.randomUUID());
             assertTrue(waiting.await(30, TimeUnit.SECONDS));
 
             assertThrows(InternalError.class, deadlines.take()::run);
+            assertTrue(result.isDone(), "it will not commit, so the caller is told now");
+            assertFalse(result.join().success(), result.join().toString());
 
             var errors = appender.list.stream().filter(e -> e.getLevel() == Level.ERROR).toList();
             assertEquals(1, errors.size(), appender.list.toString());

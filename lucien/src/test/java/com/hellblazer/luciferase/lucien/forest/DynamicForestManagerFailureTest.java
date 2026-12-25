@@ -25,6 +25,7 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,7 +47,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class DynamicForestManagerFailureTest {
 
     /** An Octree whose insert throws for the entities in {@link #refused}, unless this index is in {@link #immune}. */
-    static final class RefusingOctree extends Octree<LongEntityID, String> {
+    static class RefusingOctree extends Octree<LongEntityID, String> {
         private final Set<LongEntityID> refused;
         private final Set<Object> immune;
 
@@ -75,6 +76,8 @@ class DynamicForestManagerFailureTest {
 
     private final Set<LongEntityID> refused = ConcurrentHashMap.newKeySet();
     private final Set<Object> immune = ConcurrentHashMap.newKeySet();
+    /** Indexes that cannot be read. */
+    private final Set<Object> broken = ConcurrentHashMap.newKeySet();
     private Forest<MortonKey, LongEntityID, String> forest;
     private ForestEntityManager<MortonKey, LongEntityID, String> entityManager;
     private DynamicForestManager<MortonKey, LongEntityID, String> manager;
@@ -87,7 +90,15 @@ class DynamicForestManagerFailureTest {
         var idGenerator = new SequentialLongIDGenerator();
         entityManager = new ForestEntityManager<>(forest, idGenerator);
         manager = new DynamicForestManager<>(forest, entityManager,
-                                             () -> new RefusingOctree(idGenerator, refused, immune));
+                                             () -> new RefusingOctree(idGenerator, refused, immune) {
+                                                 @Override
+                                                 public Map<LongEntityID, Point3f> getEntitiesWithPositions() {
+                                                     if (broken.contains(this)) {
+                                                         throw new IllegalStateException("cannot be read");
+                                                     }
+                                                     return super.getEntitiesWithPositions();
+                                                 }
+                                             });
         managerLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(DynamicForestManager.class);
         logged = new ListAppender<>();
         logged.start();
@@ -240,5 +251,27 @@ class DynamicForestManagerFailureTest {
         assertEquals(source, locationOf(12));
         assertEquals("e12", entityManager.getEntityContent(moving));
         assertEquals(10, entityManager.getEntityCount());
+    }
+
+    @Test
+    void aSplitOrAMergeThatKeepsFailingIsLoggedOnceForEachTree() {
+        var one = addTree("one", 0);
+        var two = addTree("two", 200);
+        var target = addTree("target", 400);
+        fill(one, 0, 10, 0);
+        fill(two, 10, 10, 200);
+        fill(target, 20, 2, 400);
+        broken.add(forest.getTree(one).getSpatialIndex());
+        broken.add(forest.getTree(two).getSpatialIndex());
+
+        for (var round = 0; round < 2; round++) {
+            assertFalse(manager.splitTree(forest.getTree(one)));
+            assertFalse(manager.splitTree(forest.getTree(two)));
+            assertFalse(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, one), target)));
+        }
+
+        assertEquals(1, loggedErrors("Split failed for tree " + one));
+        assertEquals(1, loggedErrors("Split failed for tree " + two));
+        assertEquals(1, loggedErrors("Merge failed into tree " + target));
     }
 }

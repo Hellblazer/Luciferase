@@ -183,4 +183,21 @@ class ViewStabilityGateTest {
         // close() is idempotent — must not throw on second call
         assertDoesNotThrow(() -> gate.close(), "close() must be idempotent");
     }
+
+    @Test
+    void aWaitInFlightWhenTheGateClosesStillCompletes() {
+        var mockMonitor = mock(FirefliesViewMonitor.class);
+        when(mockMonitor.isViewStable()).thenReturn(false);
+        var clock = new TestClock(1_000L);
+        gate = new ViewStabilityGate(mockMonitor, 5000);
+        gate.setClock(clock);
+        var future = gate.awaitStability();
+
+        gate.close();
+        clock.advance(5000);
+
+        var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                                   () -> future.get(10, TimeUnit.SECONDS));
+        assertInstanceOf(TimeoutException.class, failure.getCause());
+    }
 }

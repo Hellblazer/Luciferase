@@ -12,10 +12,12 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.simulation.behavior.FlockingBehavior;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -75,26 +77,69 @@ class GridMultiBubbleSimulationEntityFailureTest {
         }
     }
 
+    /** Fails for the entities named, and records every entity it is asked about. */
+    private static final class StuckEntities extends FlockingBehavior {
+        private final Set<String> stuck = ConcurrentHashMap.newKeySet();
+        private final Set<String> seen  = ConcurrentHashMap.newKeySet();
+
+        @Override
+        public Vector3f computeVelocity(String entityId, Point3f position, Vector3f velocity,
+                                        com.hellblazer.luciferase.simulation.bubble.EnhancedBubble bubble,
+                                        float deltaTime) {
+            seen.add(entityId);
+            if (stuck.contains(entityId)) {
+                throw new IllegalStateException("test-injected per-entity update failure");
+            }
+            return super.computeVelocity(entityId, position, velocity, bubble, deltaTime);
+        }
+    }
+
     @Test
-    void entityUpdatesThatKeepFailingAreLoggedOnce() {
-        var config = GridConfiguration.DEFAULT_2X2;
+    void eachStuckEntityIsNamedOnceAndAgainWhenItSticksAgain() {
+        var behavior = new StuckEntities();
+        var clock = new TestClock(1_000L);
         var logger = (Logger) LoggerFactory.getLogger(GridMultiBubbleSimulation.class);
         var appender = new ListAppender<ILoggingEvent>();
-        appender.list = new CopyOnWriteArrayList<>();
         appender.start();
-        logger.addAppender(appender);
-        try (var sim = new GridMultiBubbleSimulation(config, 20, WorldBounds.DEFAULT, new ThrowingComputeVelocity())) {
-            sim.start();
-            await("many failures").atMost(Duration.ofSeconds(10)).until(() -> sim.getEntityUpdateFailureCount() > 100);
-            sim.stop();
+        try (var sim = new GridMultiBubbleSimulation(GridConfiguration.DEFAULT_2X2, 20, WorldBounds.DEFAULT,
+                                                     behavior)) {
+            sim.setClock(clock);
+            logger.addAppender(appender);
+            sim.tick();
+            var ids = behavior.seen.stream().sorted().toList();
+            var one = ids.get(0);
+            var two = ids.get(1);
 
-            assertEquals(List.of("Entity update failed"),
-                         appender.list.stream()
-                                      .filter(e -> e.getLevel() == Level.ERROR)
-                                      .map(ILoggingEvent::getFormattedMessage)
-                                      .toList());
+            behavior.stuck.add(one);
+            sim.tick();
+            sim.tick();
+            sim.tick();
+            assertNamed(errors(appender), one);
+
+            behavior.stuck.clear();
+            sim.tick();                              // a tick with no failed entity
+            clock.advance(60_000);
+            behavior.stuck.add(one);
+            sim.tick();
+            assertNamed(errors(appender), one, one);
+
+            behavior.stuck.add(two);
+            sim.tick();
+            assertNamed(errors(appender), one, one, two);
         } finally {
             logger.detachAppender(appender);
+        }
+    }
+
+    private static List<String> errors(ListAppender<ILoggingEvent> log) {
+        return log.list.stream().filter(e -> e.getLevel() == Level.ERROR).map(ILoggingEvent::getFormattedMessage).toList();
+    }
+
+    private static void assertNamed(List<String> errors, String... entities) {
+        assertEquals(entities.length, errors.size(), errors.toString());
+        for (var i = 0; i < entities.length; i++) {
+            assertTrue(errors.get(i).startsWith("Entity update failed for entity " + entities[i] + " (lifetime "),
+                       errors.toString());
         }
     }
 

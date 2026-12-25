@@ -34,6 +34,7 @@ import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
 import com.hellblazer.luciferase.lucien.tetree.BeySubdivision;
 
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -331,6 +332,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         this.adaptationConfig = Objects.requireNonNull(adaptationConfig);
         this.idGenerator = Objects.requireNonNull(idGenerator);
         this.forestId = Objects.requireNonNull(forestId);
+        this.adaptationFailures = FailureLog.oncePerInterval("Adaptation", log,
+                                                             () -> clock().currentTimeMillis());
         this.densityRegions = new ConcurrentHashMap<>();
         this.operationCounter = new AtomicInteger(0);
         this.subdivisionCount = new AtomicInteger(0);
@@ -660,6 +663,15 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     private final FailureLog analysisFailures = FailureLog.oncePerInterval("Density analysis", log,
                                                                            () -> clock().currentTimeMillis());
 
+    /** What an adaptation of one tree that fails puts in the log, and how many have failed. */
+    private final FailureLog adaptationFailures;
+    private final AtomicLong adaptationFailureCount = new AtomicLong();
+
+    private void adaptationFailed(String tree, Throwable e) {
+        adaptationFailureCount.incrementAndGet();
+        adaptationFailures.failed(e, " in forest [" + forestId + "] for " + tree);
+    }
+
     /**
      * Perform comprehensive density analysis across all trees. Runs on the adaptation thread every ten seconds.
      */
@@ -702,6 +714,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 }
             }
             
+            var failuresBefore = adaptationFailureCount.get();
             // Process high density trees
             for (var treeId : highDensityTrees) {
                 try {
@@ -713,7 +726,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                     }
                     considerSubdivision(treeId);
                 } catch (Throwable e) {
-                    log.error("Adaptation failed in forest [{}]", forestId, e);
+                    adaptationFailed("tree " + treeId, e);
                 }
             }
             
@@ -726,6 +739,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 considerMerging(lowDensityTrees);
             }
             
+            if (adaptationFailureCount.get() == failuresBefore) {
+                adaptationFailures.succeeded();
+            }
             analysisFailures.succeeded();
         } catch (Throwable e) {
             // An Error that left this method would end the periodic analysis without a word
@@ -771,7 +787,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 }
                 var refusal = splitRefusal(tree);
                 if (refusal == null) {
-                    submitAdaptation(() -> considerSubdivision(treeId));
+                    submitAdaptation("tree " + treeId, () -> considerSubdivision(treeId));
                 } else {
                     refused.put(treeId, refusal);
                 }
@@ -835,14 +851,14 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         + "whose coordinates are non-negative multiples of the edge.";
     }
 
-    private void submitAdaptation(Runnable adaptation) {
+    private void submitAdaptation(String tree, Runnable adaptation) {
         beginAdaptation();
         try {
             adaptationExecutor.execute(() -> {
                 try {
                     adaptation.run();
                 } catch (Throwable e) {
-                    log.error("Adaptation failed in forest [{}]", forestId, e);
+                    adaptationFailed(tree, e);
                 } finally {
                     endAdaptation();
                 }
@@ -1091,7 +1107,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                     }
                 }
             } catch (Throwable e) {
-                log.error("Adaptation failed in forest [{}]", forestId, e);
+                adaptationFailed("the children of tree " + parent.getTreeId(), e);
             }
         }
     }

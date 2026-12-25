@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -182,6 +183,26 @@ class OneShotTaskFailureTest {
     }
 
     @Test
+    void aJoinResponseThatFailsSaysWhatWasThrownAtEveryAttempt() throws Exception {
+        var log = errorsOf(Bubble.class);
+        var failures = new RuntimeException[5];
+        java.util.Arrays.setAll(failures, i -> new IllegalStateException("injected " + i));
+        var joining = joining(failures);
+        joining.handler().accept(joining.request());
+
+        for (var retry = 0; retry < 4; retry++) {
+            scheduled.get(retry).run();
+        }
+
+        var lines = log.stream()
+                       .filter(e -> e.getFormattedMessage().startsWith("Failed to send JOIN response"))
+                       .toList();
+        assertEquals(5, lines.size(), log.toString());
+        assertEquals(Level.ERROR, lines.get(4).getLevel());
+        lines.forEach(line -> assertNotNull(line.getThrowableProxy(), line.getFormattedMessage()));
+    }
+
+    @Test
     void anErrorInAJoinResponseRetryIsLogged() throws Exception {
         var log = errorsOf(Bubble.class);
         var joining = joining(new Transport.TransportException("unreachable"), new InjectedError());
@@ -295,6 +316,37 @@ class OneShotTaskFailureTest {
                 assertTrue(System.nanoTime() < deadline, "the reconnect's failure is logged: " + log);
                 Thread.onSpinWait();
             }
+        } finally {
+            consumer.close();
+        }
+    }
+
+    @Test
+    void aReconnectThatCannotBeHandedOverIsLogged() throws Exception {
+        var log = errorsOf(EntityStreamConsumer.class);
+        var consumer = consumer();
+        try {
+            var upstream = java.net.URI.create("ws://localhost:1/ws/entities");
+            var stateType = Class.forName(EntityStreamConsumer.class.getName() + "$UpstreamState");
+            var constructor = stateType.getDeclaredConstructors()[0];
+            constructor.setAccessible(true);
+            var state = constructor.newInstance(upstream, "test", null, new java.util.concurrent.atomic.AtomicBoolean(),
+                                                new AtomicInteger(), new java.util.concurrent.atomic.AtomicLong(),
+                                                new java.util.concurrent.atomic.AtomicBoolean(),
+                                                new java.util.concurrent.atomic.AtomicBoolean());
+            var connections = new java.util.concurrent.ConcurrentHashMap<java.net.URI, Object>();
+            connections.put(upstream, state);
+            set(consumer, "connections", connections);
+            var poolField = EntityStreamConsumer.class.getDeclaredField("virtualThreadPool");
+            poolField.setAccessible(true);
+            ((java.util.concurrent.ExecutorService) poolField.get(consumer)).shutdownNow();
+            invoke(consumer, "reconnectWithBackoff", upstream);
+
+            assertThrows(java.util.concurrent.RejectedExecutionException.class, scheduled.get(0)::run);
+
+            var errors = log.stream().filter(e -> e.getLevel() == Level.ERROR).toList();
+            assertEquals(1, errors.size(), log.toString());
+            assertEquals("Reconnect to " + upstream + " failed", errors.get(0).getFormattedMessage());
         } finally {
             consumer.close();
         }

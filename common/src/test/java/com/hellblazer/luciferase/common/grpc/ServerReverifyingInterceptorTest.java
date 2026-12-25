@@ -33,6 +33,7 @@ import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.Status;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.RunnableScheduledFuture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -91,6 +92,7 @@ class ServerReverifyingInterceptorTest {
     private boolean                     verifierThrows;
     private boolean                     verifierErrs;
     private boolean                     resetThrows;
+    private Runnable                    whileVerifying;
 
     @BeforeEach
     void setUp() {
@@ -102,6 +104,12 @@ class ServerReverifyingInterceptorTest {
         vouched.add(a);
         vouched.add(b);
         PeerVerifier verifier = certificate -> {
+            var during = whileVerifying;
+            if (during != null) {
+                whileVerifying = null;
+                during.run();
+                throw new InternalError("injected");
+            }
             if (verifierErrs) {
                 throw new InternalError("injected");
             }
@@ -486,18 +494,76 @@ class ServerReverifyingInterceptorTest {
     }
 
     @Test
-    void anErrorEndingTheTimedRecheckIsLoggedAndTheNextCallStartsAnother() {
+    void anErrorEndingTheTimedRecheckIsLoggedAndTheOpenCallsGetAnother() {
         start().stream(a);
         var log = linesOf(ServerReverifyingInterceptor.class);
+        var timed = livePeriodicTasks().getFirst();
         verifierErrs = true;
 
-        assertThrows(InternalError.class, interceptor::recheckOpenCalls);
+        timed.run();
 
+        assertTrue(timed.isDone(), "the Error ended that schedule");
         assertEquals(List.of("Server re-check threw an Error, which ends its schedule"), errors(log));
-        assertFalse(interceptor.timerRunning(), "the schedule that ended is not counted as running");
+        assertFalse(interceptor.timerRunning(), "a schedule that has ended is not counted as running");
         verifierErrs = false;
+        runQueuedOneShot();
+        assertTrue(interceptor.timerRunning(), "the call still open is rechecked again, with no new call");
+        assertEquals(1, livePeriodicTasks().size());
+    }
+
+    @Test
+    void aCallOpenedDuringTheFailingPassKeepsOneTimer() {
+        var first = start();
+        first.stream(a);
+        var timed = livePeriodicTasks().getFirst();
+        // The last call ends and another opens while the pass is failing
+        whileVerifying = () -> {
+            first.fake.finish(Status.OK);
+            start().stream(a);
+        };
+
+        timed.run();
+        runQueuedOneShot();
         start().stream(a);
-        assertTrue(interceptor.timerRunning());
+
+        assertEquals(1, livePeriodicTasks().size(), "no timer is left behind");
+    }
+
+    @Test
+    void aVerifierAndASessionResetThatKeepFailingAreLoggedOnce() {
+        var log = linesOf(ServerReverifyingInterceptor.class);
+        start().stream(a);
+        verifierThrows = true;
+        resetThrows = true;
+
+        for (var round = 0; round < 3; round++) {
+            interceptor.recheckOpenCalls();
+            clock.advance(HOLD_MILLIS + 1);
+            var next = start();
+            if (next.fake != null) {
+                next.stream(a);
+            }
+        }
+
+        assertTrue(resets.get() >= 2, "the reset failed more than once: " + resets.get());
+        assertEquals(List.of("Server verification failed", "TLS session reset failed"), errors(log));
+    }
+
+    private List<RunnableScheduledFuture<?>> livePeriodicTasks() {
+        return scheduler.getQueue()
+                        .stream()
+                        .<RunnableScheduledFuture<?>>map(task -> (RunnableScheduledFuture<?>) task)
+                        .filter(task -> task.isPeriodic() && !task.isDone())
+                        .toList();
+    }
+
+    private void runQueuedOneShot() {
+        scheduler.getQueue()
+                 .stream()
+                 .<RunnableScheduledFuture<?>>map(task -> (RunnableScheduledFuture<?>) task)
+                 .filter(task -> !task.isPeriodic() && !task.isDone())
+                 .toList()
+                 .forEach(Runnable::run);
     }
 
     @Test

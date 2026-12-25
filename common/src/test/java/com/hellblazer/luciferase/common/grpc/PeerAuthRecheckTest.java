@@ -31,6 +31,7 @@ import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
 import io.grpc.Status;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.RunnableScheduledFuture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -51,6 +52,7 @@ import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -66,6 +68,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PeerAuthRecheckTest {
 
     private static final long INTERVAL_MILLIS = 1_000;
+    private static final long HOUR_NANOS      = 3_600_000_000_000L;
 
     private final TestClock     clock    = new TestClock(5_000_000L);
     private final AtomicBoolean member   = new AtomicBoolean(true);
@@ -79,6 +82,7 @@ class PeerAuthRecheckTest {
         return thread;
     });
     private PeerAuthInterceptor interceptor;
+    private Runnable            whileVerifying;
 
     @AfterEach
     void shutDown() {
@@ -87,6 +91,12 @@ class PeerAuthRecheckTest {
 
     private final PeerVerifier verifier = certificate -> {
         verified.incrementAndGet();
+        var during = whileVerifying;
+        if (during != null) {
+            whileVerifying = null;
+            during.run();
+            throw new InternalError("injected");
+        }
         if (erroring.get()) {
             throw new InternalError("injected");
         }
@@ -301,19 +311,59 @@ class PeerAuthRecheckTest {
     }
 
     @Test
-    void anErrorEndingTheTimedRecheckIsLoggedAndTheNextCallStartsAnother() {
+    void anErrorEndingTheTimedRecheckIsLoggedAndTheOpenCallsGetAnother() {
+        // A recheck interval of an hour: the scheduler runs nothing by itself while the test does
+        interceptor = new PeerAuthInterceptor(verifier, clock, HOUR_NANOS, scheduler);
         open();
         var log = linesOf(PeerAuthInterceptor.class);
+        var timed = livePeriodicTasks().getFirst();
         erroring.set(true);
-        clock.advance(INTERVAL_MILLIS);
+        clock.advance(HOUR_NANOS / 1_000_000);
 
-        assertThrows(InternalError.class, interceptor::recheckOpenCalls);
+        timed.run();
 
+        assertTrue(timed.isDone(), "the Error ended that schedule");
         assertEquals(List.of("Peer re-check threw an Error, which ends its schedule"), errors(log));
-        assertTrue(!interceptor.timerRunning(), "the schedule that ended is not counted as running");
-        erroring.set(false);
+        assertFalse(interceptor.timerRunning(), "a schedule that has ended is not counted as running");
+        runQueuedOneShot();
+        assertTrue(interceptor.timerRunning(), "the call still open is rechecked again, with no new call");
+        assertEquals(1, livePeriodicTasks().size());
+    }
+
+    @Test
+    void aCallOpenedDuringTheFailingPassKeepsOneTimer() {
+        interceptor = new PeerAuthInterceptor(verifier, clock, HOUR_NANOS, scheduler);
+        var first = open();
+        var timed = livePeriodicTasks().getFirst();
+        // The last call ends and another opens while the pass is failing
+        whileVerifying = () -> {
+            first.listener.onComplete();
+            open();
+        };
+        clock.advance(HOUR_NANOS / 1_000_000);
+
+        timed.run();
+        runQueuedOneShot();
         open();
-        assertTrue(interceptor.timerRunning());
+
+        assertEquals(1, livePeriodicTasks().size(), "no timer is left behind");
+    }
+
+    private List<RunnableScheduledFuture<?>> livePeriodicTasks() {
+        return scheduler.getQueue()
+                        .stream()
+                        .<RunnableScheduledFuture<?>>map(task -> (RunnableScheduledFuture<?>) task)
+                        .filter(task -> task.isPeriodic() && !task.isDone())
+                        .toList();
+    }
+
+    private void runQueuedOneShot() {
+        scheduler.getQueue()
+                 .stream()
+                 .<RunnableScheduledFuture<?>>map(task -> (RunnableScheduledFuture<?>) task)
+                 .filter(task -> !task.isPeriodic() && !task.isDone())
+                 .toList()
+                 .forEach(Runnable::run);
     }
 
     @Test

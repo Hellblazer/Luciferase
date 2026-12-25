@@ -121,29 +121,25 @@ class PeriodicTaskTest {
     }
 
     @Test
-    void anotherFailureGetsItsErrorButNotBeforeTheNextInterval() {
+    void eachDifferentFailureGetsItsErrorWhenItFirstAppears() {
         var closed = new IllegalStateException("one");
         var elsewhere = new IllegalStateException("one");       // the same class, thrown from another line
-        thrown.set(closed);
-        task.run();
-        for (var other : new Throwable[] { elsewhere, new IOException("two") }) {
-            thrown.set(other);
-            task.run();
+        var all = new Throwable[] { closed, elsewhere, new IOException("two") };
+        for (var run = 0; run < 2; run++) {
+            for (var failure : all) {
+                thrown.set(failure);
+                task.run();
+            }
         }
+        assertEquals(3, lines(Level.ERROR).size(), appender.list.toString());
         detail.set(": another commit");
         task.run();
-        assertEquals(1, appender.list.size(), appender.list.toString());
+        assertEquals(4, lines(Level.ERROR).size(), appender.list.toString());
+        assertEquals("The task failed: another commit", lines(Level.ERROR).get(3).getFormattedMessage());
 
         now.addAndGet(PeriodicTask.REPORT_INTERVAL_MS);
         task.run();
-        task.run();
-        assertEquals(2, lines(Level.ERROR).size(), appender.list.toString());
-        assertEquals("The task failed: another commit", lines(Level.ERROR).get(1).getFormattedMessage());
-
-        now.addAndGet(PeriodicTask.REPORT_INTERVAL_MS);
-        thrown.set(elsewhere);
-        task.run();
-        assertEquals(3, lines(Level.ERROR).size(), "another line is another failure");
+        assertEquals(4, lines(Level.ERROR).size(), "a known failure without a success between is counted");
     }
 
     @Test
@@ -183,15 +179,15 @@ class PeriodicTaskTest {
     }
 
     @Test
-    void aTaskReportingEachChangeLogsEveryNewFailureAtOnce() {
+    void aTaskReportingEachChangeLogsEveryChangedIOExceptionAtOnce() {
         var changing = PeriodicTask.reportingEachChange("The task", logger, now::get, this::body, detail::get,
                                                         stopping::get);
-        thrown.set(new IllegalStateException("no space left"));
+        thrown.set(new IOException("no space left"));
         changing.run();
         changing.run();
         assertEquals(1, appender.list.size(), "a repeat is held back: " + appender.list);
 
-        thrown.set(new IllegalStateException("read-only file system"));
+        thrown.set(new IOException("read-only file system"));
         changing.run();
         assertEquals(2, lines(Level.ERROR).size(), "another message is another failure");
         detail.set(": another commit");
@@ -201,7 +197,7 @@ class PeriodicTaskTest {
 
         thrown.set(null);
         changing.run();
-        thrown.set(new IllegalStateException("read-only file system"));
+        thrown.set(new IOException("read-only file system"));
         changing.run();
         assertEquals(4, lines(Level.ERROR).size(), "new after a success");
 
@@ -210,5 +206,28 @@ class PeriodicTaskTest {
         changing.run();
         assertEquals(4, lines(Level.ERROR).size(), "the same failure a minute on is summed up");
         assertEquals(1, lines(Level.WARN).size(), appender.list.toString());
+    }
+
+    @Test
+    void anUncheckedFailureOfSuchATaskIsBoundedWhateverItsMessage() {
+        var runs = new AtomicLong();
+        var changing = PeriodicTask.reportingEachChange("The task", logger, now::get, () -> {
+            throw new IllegalStateException("run " + runs.incrementAndGet());
+        }, detail::get, stopping::get);
+
+        for (var run = 0; run < 100; run++) {
+            changing.run();
+        }
+
+        assertEquals(1, appender.list.size(), appender.list.toString());
+    }
+
+    @Test
+    void anIOExceptionWhileTheOwnerIsStoppingIsStillAnError() {
+        stopping.set(true);
+        thrown.set(new IOException("fsync failed"));
+        task.run();
+
+        assertEquals(1, lines(Level.ERROR).size(), appender.list.toString());
     }
 }

@@ -3,46 +3,71 @@ package com.hellblazer.luciferase.common.concurrent;
 
 import org.slf4j.Logger;
 
-import java.util.Arrays;
+import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.LongSupplier;
 
 /**
  * The log lines of something that is done again and again, and can fail every time. A failure is logged at ERROR, with
- * the exception, or else counted; what has been counted is summed up at WARN at most once a minute. The first success
- * after a reported failure is logged at INFO. Which failures get the ERROR depends on the factory:
- * <ul>
- * <li>{@link #oncePerInterval}: at most one ERROR a minute, however often the thing fails and however it alternates
- * with success. After that minute, another failure, or a failure after a success, is logged at ERROR again. A failure
- * is another one when the exception's class, the place it was thrown from or the detail differs; its message is not
- * compared, since it may change on every run.</li>
- * <li>{@link #eachChange}: a failure that differs from the last one logged at ERROR, in the exception's class or
- * message or in the detail, is logged at ERROR at once, and so is a failure after a success. Only a repeat of the same
- * failure with the same detail is held back.</li>
- * </ul>
+ * the exception, the first time it appears; a repeat of it is held back and counted. What has been counted is summed
+ * up at WARN at most once a minute, at the first failure or success after that minute, with the latest of the counted
+ * failures. The first success after a reported failure is logged at INFO.
+ * <p>
+ * Two failures are different when the detail differs, or when the classes of the exception, its causes and its
+ * suppressed exceptions, or the places they were thrown from, differ: the place is the stack down to its first frame in
+ * this project. Messages are not compared, since they may change on every run. A repeat of a failure is logged at ERROR again only once a minute has passed since its last ERROR and
+ * the thing has succeeded in between, so one failure brings at most one ERROR a minute, however it alternates with
+ * success. At most {@value #MAX_DISTINCT} different failures are told apart at a time; any beyond that are treated as
+ * repeats of one another.
+ * <p>
+ * {@link #eachChange} is for something where a change in an {@link IOException} has to be seen at once: an
+ * {@code IOException} whose class, message or detail differs from the last one logged, or that follows a success, is
+ * logged at ERROR at once. Every other exception is treated as above.
+ * <p>
  * The minute is measured on the clock given, and the state is the instance's. Thread-safe.
  */
 public final class FailureLog {
 
     public static final long REPORT_INTERVAL_MS = 60_000;
 
-    /** What tells one failure from another under {@link #oncePerInterval}. */
-    private record Origin(Class<?> type, List<StackTraceElement> thrownFrom, String detail) {
+    static final int MAX_DISTINCT = 1_000;
+
+    private static final String PROJECT = "com.hellblazer.";
+
+    private record Thrown(Class<?> type, List<StackTraceElement> from) {
     }
+
+    /** What tells one failure from another. */
+    private record Origin(Set<Thrown> thrown, String detail) {
+    }
+
+    /** When a failure was last logged at ERROR, and how many successes there had been by then. */
+    private static final class Reported {
+        private long errorMs;
+        private long successesThen;
+    }
+
+    private static final Origin OVERFLOW = new Origin(Set.of(), "");
 
     private final String       name;
     private final Logger       log;
     private final LongSupplier nowMillis;
     private final boolean      eachChange;
 
-    // The failure last logged at ERROR, null before the first (and, under eachChange, after a success); when it was;
-    // when anything was last reported; how often the thing has failed since
-    private Object  errorLogged;
-    private long    errorMs;
-    private long    reportedMs;
-    private long    sinceReport;
-    private boolean succeededSinceError;
-    private boolean recoveryOwed;      // a failure has been reported and no success since
+    private final Map<Origin, Reported> reported = new HashMap<>();
+    private String  lastIo;           // under eachChange, the IOException last logged, null after a success
+    private long    successes;
+    private long    sumMs;            // when the window of the counted failures began
+    private long    counted;
+    private String  latest;           // the latest of the counted failures
+    private boolean recoveryOwed;     // a failure has been reported and no success since
 
     private FailureLog(String name, Logger log, LongSupplier nowMillis, boolean eachChange) {
         this.name = name;
@@ -52,7 +77,7 @@ public final class FailureLog {
     }
 
     /**
-     * For something done often, where a failure that changes must not bring a line each time.
+     * One ERROR a minute for each different failure, whatever its message.
      *
      * @param name      what is being done, as the subject of each log line
      * @param log       the owner's logger
@@ -63,7 +88,7 @@ public final class FailureLog {
     }
 
     /**
-     * For something where each new way of failing, or each new detail, has to be seen at once.
+     * As {@link #oncePerInterval}, and every change in an {@link IOException} is an ERROR at once.
      *
      * @param name      what is being done, as the subject of each log line
      * @param log       the owner's logger
@@ -75,7 +100,7 @@ public final class FailureLog {
 
     /** Report or count a failure. */
     public void failed(Throwable e) {
-        failed(e, "");
+        failed(e, "", "");
     }
 
     /**
@@ -83,46 +108,115 @@ public final class FailureLog {
      *
      * @param detail appended to the ERROR line, and part of what tells one failure from another
      */
-    public synchronized void failed(Throwable e, String detail) {
-        Object current = eachChange ? e + detail : new Origin(e.getClass(), thrownFrom(e), detail);
+    public void failed(Throwable e, String detail) {
+        failed(e, detail, "");
+    }
+
+    /**
+     * Report or count a failure.
+     *
+     * @param detail  appended to the ERROR line, and part of what tells one failure from another
+     * @param context appended to the ERROR line after the detail; not compared, so it may change on every run
+     */
+    public synchronized void failed(Throwable e, String detail, String context) {
         var now = nowMillis.getAsLong();
-        if (errorLogged == null || (eachChange ? !current.equals(errorLogged)
-                                               : now - errorMs >= REPORT_INTERVAL_MS
-                                                 && (succeededSinceError || !current.equals(errorLogged)))) {
-            errorLogged = current;
-            errorMs = now;
-            reportedMs = now;
-            sinceReport = 0;
-            succeededSinceError = false;
+        if (isNews(e, detail, now)) {
+            if (counted == 0) {
+                sumMs = now;
+            }
             recoveryOwed = true;
-            log.error("{} failed{}", name, detail, e);
+            log.error("{} failed{}{}", name, detail, context, e);
             return;
         }
-        sinceReport++;
-        if (now - reportedMs >= REPORT_INTERVAL_MS) {
-            log.warn("{} still failing: {} more failures since the last report: {}", name, sinceReport, e.toString());
-            reportedMs = now;
-            sinceReport = 0;
+        counted++;
+        latest = e + detail;
+        if (now - sumMs >= REPORT_INTERVAL_MS) {
+            log.warn("{} still failing: {} more failures since the last report: {}", name, counted, latest);
+            sumMs = now;
+            counted = 0;
             recoveryOwed = true;
         }
     }
 
     /** It worked. */
     public synchronized void succeeded() {
-        succeededSinceError = true;
+        successes++;
+        lastIo = null;
+        if (counted > 0) {
+            var now = nowMillis.getAsLong();
+            if (now - sumMs >= REPORT_INTERVAL_MS) {
+                log.warn("{} failed {} more times since the last report, the latest: {}", name, counted, latest);
+                sumMs = now;
+                counted = 0;
+            }
+        }
         if (recoveryOwed) {
             log.info("{} succeeds again", name);
             recoveryOwed = false;
         }
-        if (eachChange) {
-            errorLogged = null;
-        }
     }
 
-    /** The frames between the throw and a {@link PeriodicTask}: what called the task says nothing about the failure. */
+    /** True if this failure gets an ERROR, which it is then recorded as having had. */
+    private boolean isNews(Throwable e, String detail, long now) {
+        if (eachChange && e instanceof IOException) {
+            var current = e + detail;
+            if (current.equals(lastIo)) {
+                return false;
+            }
+            lastIo = current;
+            return true;
+        }
+        var origin = origin(e, detail);
+        var last = reported.get(origin);
+        if (last == null && reported.size() >= MAX_DISTINCT) {
+            // Those that would be reported again anyway need not be remembered
+            reported.values().removeIf(r -> r.successesThen != successes && now - r.errorMs >= REPORT_INTERVAL_MS);
+            if (reported.size() >= MAX_DISTINCT) {
+                origin = OVERFLOW;
+                last = reported.get(origin);
+            }
+        }
+        if (last == null) {
+            last = new Reported();
+            reported.put(origin, last);
+        } else if (last.successesThen == successes || now - last.errorMs < REPORT_INTERVAL_MS) {
+            return false;
+        }
+        last.errorMs = now;
+        last.successesThen = successes;
+        return true;
+    }
+
+    private static Origin origin(Throwable e, String detail) {
+        var thrown = new HashSet<Thrown>();
+        var seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+        var pending = new ArrayDeque<Throwable>();
+        pending.add(e);
+        while (!pending.isEmpty()) {
+            var next = pending.poll();
+            if (!seen.add(next)) {
+                continue;
+            }
+            thrown.add(new Thrown(next.getClass(), thrownFrom(next)));
+            if (next.getCause() != null) {
+                pending.add(next.getCause());
+            }
+            Collections.addAll(pending, next.getSuppressed());
+        }
+        return new Origin(thrown, detail);
+    }
+
+    /**
+     * The stack from the throw down to the first frame of this project: where it was thrown, through any library. Who
+     * called that says nothing about the failure.
+     */
     private static List<StackTraceElement> thrownFrom(Throwable e) {
-        return Arrays.stream(e.getStackTrace())
-                     .takeWhile(frame -> !frame.getClassName().equals(PeriodicTask.class.getName()))
-                     .toList();
+        var frames = e.getStackTrace();
+        for (var i = 0; i < frames.length; i++) {
+            if (frames[i].getClassName().startsWith(PROJECT)) {
+                return List.of(frames).subList(0, i + 1);
+            }
+        }
+        return List.of(frames);
     }
 }

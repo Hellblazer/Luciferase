@@ -116,8 +116,8 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
     // throwing entity (logs + continues to the next) so one bad entity never aborts a whole bubble's
     // tick — but that swallow was otherwise invisible. This counts failure EVENTS, not distinct entities:
     // one increment per failing entity per tick, so a single persistently-failing entity contributes one
-    // count every tick (~60/s at 60 Hz). The aggregate flags THAT failures are happening; the per-failure
-    // error log carries entity.id() to identify WHICH entity is stuck.
+    // count every tick (~60/s at 60 Hz). The aggregate flags THAT failures are happening; the ERROR logged when an
+    // entity starts failing names it, and repeats are counted (FailureLog).
     private final AtomicLong entityUpdateFailureCount = new AtomicLong(0);
     // Failures can come at the tick rate, and the circuit breaker stops only an unbroken run of failed ticks
     private final FailureLog tickFailures = FailureLog.oncePerInterval("Simulation tick", log,
@@ -353,8 +353,9 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
      * <p>
      * <b>This counts events, not distinct entities.</b> A single persistently-failing entity adds one count
      * per tick (e.g. ~60/s at 60 Hz), so a large value may be one stuck entity over time, not many entities.
-     * Use it to detect THAT per-entity failures are occurring; consult the error log (which includes the
-     * failing {@code entity.id()}) to identify WHICH entity is stuck. Distinct from a whole-tick failure
+     * Use it to detect THAT per-entity failures are occurring; consult the error log to identify WHICH entity is
+     * stuck: each entity that starts failing gets an ERROR naming it, and repeats of that are counted and summed up
+     * (the DEBUG log names every one). Distinct from a whole-tick failure
      * ({@link #getTickFailureCount()}), which the per-entity catch prevents from propagating.
      */
     public long getEntityUpdateFailureCount() {
@@ -631,6 +632,7 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
             // Update all bubbles. A scheduled tick that stop() gave up waiting for exits here: it does not start
             // another bubble's mutation once the simulation is stopped.
             int totalEntities = 0;
+            var entityFailuresBefore = entityUpdateFailureCount.get();
             for (int row = 0; row < gridConfig.rows(); row++) {
                 for (int col = 0; col < gridConfig.columns(); col++) {
                     if (scheduled && !running.get()) {
@@ -641,6 +643,9 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
                                          gridConfig.cellMax(new BubbleCoordinate(row, col)));
                     totalEntities += bubble.entityCount();
                 }
+            }
+            if (entityUpdateFailureCount.get() == entityFailuresBefore) {
+                entityUpdateFailures.succeeded();
             }
 
             // Migration commit + ghost sync, both under snapshotLock so a concurrent getAllEntities()
@@ -686,8 +691,8 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
             long total = tickFailureCount.incrementAndGet();
             metrics.recordFailedTick();
             long consecutive = consecutiveTickFailures.incrementAndGet();
-            tickFailures.failed(e);
-            log.debug("Tick failures: lifetime={}, consecutive={}/{}", total, consecutive, MAX_CONSECUTIVE_TICK_FAILURES);
+            tickFailures.failed(e, "", " (lifetime failures=" + total + ", consecutive=" + consecutive + "/"
+                                       + MAX_CONSECUTIVE_TICK_FAILURES + ")");
 
             if (consecutive >= MAX_CONSECUTIVE_TICK_FAILURES) {
                 // Order matters for observers polling both flags: clear running first, then set failed, so a
@@ -700,7 +705,7 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
                     task.cancel(false);  // safe from the scheduler thread; false = don't self-interrupt
                 }
                 log.error("GridMultiBubbleSimulation circuit-break: {} consecutive tick failures — halting "
-                          + "(terminal FAILED state). Last error: {}", consecutive, e.getMessage());
+                          + "(terminal FAILED state). Last error: {}", consecutive, e.getMessage(), e);
             }
         }
     }
@@ -752,7 +757,8 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
                 // whole bubble's tick. Count it (Luciferase-nqk13) so the otherwise-silent swallow is
                 // observable via getEntityUpdateFailureCount().
                 long failures = entityUpdateFailureCount.incrementAndGet();
-                entityUpdateFailures.failed(e);
+                entityUpdateFailures.failed(e, " for entity " + entity.id(),
+                                            " (lifetime entity-update failures=" + failures + ")");
                 log.debug("Failed to update entity {} (lifetime entity-update failures={})", entity.id(), failures);
             }
         }

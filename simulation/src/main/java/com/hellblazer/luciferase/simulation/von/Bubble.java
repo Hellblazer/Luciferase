@@ -692,7 +692,7 @@ public class Bubble extends EnhancedBubble implements Node {
             if (attemptCount >= MAX_JOIN_RETRIES - 1) {
                 // Max retries exceeded - perform compensation
                 log.error("Failed to send JOIN response to {} after {} attempts: {}. Removing neighbor.",
-                         joinerId, attemptCount + 1, LogText.bounded(e.getMessage()));
+                         joinerId, attemptCount + 1, LogText.bounded(e.getMessage()), LogText.loggable(e));
                 compensateFailedJoin(joinerId);
             } else {
                 // Schedule retry with exponential backoff
@@ -700,7 +700,8 @@ public class Bubble extends EnhancedBubble implements Node {
                 var delayMs = INITIAL_RETRY_DELAY_MS * (1L << attemptCount);  // 50, 100, 200, 400, 800
 
                 log.warn("Failed to send JOIN response to {} (attempt {}/{}): {}. Retrying in {}ms",
-                        joinerId, attemptCount + 1, MAX_JOIN_RETRIES, LogText.bounded(e.getMessage()), delayMs);
+                        joinerId, attemptCount + 1, MAX_JOIN_RETRIES, LogText.bounded(e.getMessage()), delayMs,
+                        LogText.loggable(e));
 
                 var retryFuture = retryScheduler.schedule(
                     new LoggedTask("JOIN response retry to " + joinerId, log,

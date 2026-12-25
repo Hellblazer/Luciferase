@@ -33,6 +33,7 @@ import org.slf4j.LoggerFactory;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -157,8 +158,15 @@ class GridMultiBubbleSimulationTickFailureTest {
                                       .map(ILoggingEvent::getFormattedMessage)
                                       .toList();
             assertEquals(2, errors.size(), errors.toString());
-            assertEquals("Simulation tick failed", errors.get(0));
+            assertEquals("Simulation tick failed (lifetime failures=1, consecutive=1/"
+                         + GridMultiBubbleSimulation.MAX_CONSECUTIVE_TICK_FAILURES + ")", errors.get(0));
             assertTrue(errors.get(1).contains("circuit-break"), errors.toString());
+            var halt = appender.list.stream()
+                                    .filter(e -> e.getFormattedMessage().contains("circuit-break"))
+                                    .findFirst()
+                                    .orElseThrow();
+            assertNotNull(halt.getThrowableProxy(), "the halt carries what it halted on");
+            assertEquals(IllegalStateException.class.getName(), halt.getThrowableProxy().getClassName());
         } finally {
             logger.detachAppender(appender);
         }

@@ -139,18 +139,29 @@ public final class PeerAuthInterceptor implements ServerInterceptor {
     /** True while the timer task is scheduled, which is while at least one call is open. */
     boolean timerRunning() {
         synchronized (lock) {
-            return timer != null;
+            return timer != null && !timer.isDone();
         }
     }
 
     private void register(Rechecking<?, ?> call) {
         synchronized (lock) {
             open.add(call);
-            if (timer == null) {
-                var tick = Math.max(recheckNanos / 4, TimeUnit.MILLISECONDS.toNanos(10));
+            startTimerIfNeeded();
+        }
+    }
+
+    /** Schedule the timed recheck if a call is open and no schedule is live: none yet, or one an Error has ended. */
+    private void startTimerIfNeeded() {
+        synchronized (lock) {
+            if (!open.isEmpty() && (timer == null || timer.isDone())) {
+                var tick = tickNanos();
                 timer = scheduler.scheduleWithFixedDelay(this::recheckOpenCalls, tick, tick, TimeUnit.NANOSECONDS);
             }
         }
+    }
+
+    private long tickNanos() {
+        return Math.max(recheckNanos / 4, TimeUnit.MILLISECONDS.toNanos(10));
     }
 
     private void deregister(Rechecking<?, ?> call) {
@@ -168,9 +179,8 @@ public final class PeerAuthInterceptor implements ServerInterceptor {
         try {
             recheck.run();      // reports what a pass throws; the next tick tries again
         } catch (Error e) {
-            synchronized (lock) {
-                timer = null;   // this schedule has ended; the next call to open starts another
-            }
+            // The Error ends this schedule. The calls still open get another, once this run is over.
+            scheduler.schedule(this::startTimerIfNeeded, tickNanos(), TimeUnit.NANOSECONDS);
             throw e;
         }
     }

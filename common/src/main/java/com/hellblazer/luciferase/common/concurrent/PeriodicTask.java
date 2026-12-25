@@ -12,10 +12,11 @@ import java.util.function.Supplier;
  * A task for {@code scheduleAtFixedRate} or {@code scheduleWithFixedDelay}. An executor cancels a periodic task that
  * throws, and logs nothing; this one reports an exception and returns, so the next run happens.
  * <p>
- * What is logged, and how often, is {@link FailureLog}'s: the constructors give at most one ERROR a minute
- * ({@link FailureLog#oncePerInterval}), and {@link #reportingEachChange} gives an ERROR for every change in the failure
- * ({@link FailureLog#eachChange}). A failure while the owner is stopping is logged at DEBUG. An {@link Error} is logged
- * and thrown on, which ends the schedule.
+ * What is logged, and how often, is {@link FailureLog}'s: the constructors give an ERROR for each different failure, at
+ * most once a minute each ({@link FailureLog#oncePerInterval}), and {@link #reportingEachChange} gives in addition an
+ * ERROR for every change in an {@code IOException} ({@link FailureLog#eachChange}). While the owner is stopping, an
+ * unchecked exception is expected and logged at DEBUG; an {@code IOException} is reported as ever. An {@link Error} is
+ * logged and thrown on, which ends the schedule.
  * <p>
  * The minute is measured on the owner's clock, and the state is the instance's: an owner that restarts its schedule
  * keeps the instance to keep the bound.
@@ -51,7 +52,7 @@ public final class PeriodicTask implements Runnable {
 
     /**
      * @param detail   appended to the ERROR line, read when a run fails
-     * @param stopping true once the owner is shutting down, when a failing run is expected
+     * @param stopping true once an unchecked exception from a run is only the owner shutting down
      */
     public PeriodicTask(String name, Logger log, LongSupplier nowMillis, Body body, Supplier<String> detail,
                         BooleanSupplier stopping) {
@@ -69,8 +70,8 @@ public final class PeriodicTask implements Runnable {
     }
 
     /**
-     * A task whose every new way of failing, or new detail, is an ERROR at once; only a repeat of the same failure with
-     * the same detail is held back. The parameters are those of the constructor.
+     * A task for which every change in an {@code IOException}, or in the detail with it, is an ERROR at once. The
+     * parameters are those of the constructor.
      */
     public static PeriodicTask reportingEachChange(String name, Logger log, LongSupplier nowMillis, Body body,
                                                    Supplier<String> detail, BooleanSupplier stopping) {
@@ -82,7 +83,7 @@ public final class PeriodicTask implements Runnable {
         try {
             body.run();
         } catch (Exception e) {
-            if (stopping.getAsBoolean()) {
+            if (stopping.getAsBoolean() && !(e instanceof IOException)) {
                 log.debug("{} failed while stopping", name, e);
             } else {
                 failures.failed(e, detail.get());
