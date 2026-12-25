@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -328,26 +328,90 @@ class AdaptiveForestSubdivisionTest {
         assertEquals(List.of(), notFindable(forest, entities));
     }
 
-    /** A split tree is empty and sparse, and is still not merged: it is the parent of the trees that hold its box. */
+    /**
+     * A split tree is empty and sparse, and is still not merged, with a sparse tree beside it: it is the parent of the
+     * trees that hold its box. The analysis passes it over and the merge plan refuses it; this is red only with both
+     * gone, and each has its own test below.
+     */
     @Test
     void aSplitTreeIsNotMergedAway() throws ReflectiveOperationException {
+        var split = splitWithANeighbour(new Octree<>(new SequentialLongIDGenerator()));
+
+        analyse(split.forest());
+
+        assertStillSplit(split);
+    }
+
+    /** The analysis does not propose a split tree: nothing is reported as refused for it. */
+    @Test
+    void theAnalysisDoesNotProposeASplitTreeForAMerge() throws ReflectiveOperationException {
+        // a neighbour of other settings, so that a proposed merge would be refused out loud
+        var split = splitWithANeighbour(new Octree<>(new SequentialLongIDGenerator(), 5, (byte) 21));
+
+        try (var errors = new LoggedErrors()) {
+            analyse(split.forest());
+
+            assertEquals(List.of(), errors.messages());
+        }
+        assertStillSplit(split);
+    }
+
+    /** Proposed for a merge all the same, a split tree is refused. */
+    @Test
+    void aSplitTreeProposedForAMergeIsRefused() throws ReflectiveOperationException {
+        var split = splitWithANeighbour(new Octree<>(new SequentialLongIDGenerator()));
+        var consider = AdaptiveForest.class.getDeclaredMethod("considerMerging", List.class);
+        consider.setAccessible(true);
+
+        consider.invoke(split.forest(), List.of(split.root().getTreeId(), split.neighbour().getTreeId()));
+
+        assertStillSplit(split);
+    }
+
+    private record SplitWithANeighbour(AdaptiveForest<MortonKey, LongEntityID, String> forest,
+                                       TreeNode<MortonKey, LongEntityID, String> root,
+                                       TreeNode<MortonKey, LongEntityID, String> neighbour,
+                                       Map<LongEntityID, Point3f> entities) {
+    }
+
+    /**
+     * A tree split into eight that hold too much between them to merge back, and beside it an unsplit tree of
+     * {@code index} with two entities.
+     */
+    private SplitWithANeighbour splitWithANeighbour(Octree<LongEntityID, String> index)
+    throws ReflectiveOperationException {
         var forest = forest(config(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT, 50)
                             .minEntitiesPerTree(100)
                             .enableAutoMerging(true));
         var root = tree(forest, cube(0, 1024));
-        // all in one octant, so that the split leaves seven empty children for the analysis to merge
         var entities = fill(forest, root, cube(0, 500), 100, new Random(19));
         forest.checkAndAdapt();
-        // the eight merge as a set, and only while they hold no more than half the split threshold between them
-        ForestTestUtil.keepOnly(forest, entities, place -> place % 4 == 0);
+        // 40: more than half the split threshold, so that the eight do not merge back
+        ForestTestUtil.keepOnly(forest, entities, place -> place % 5 < 2);
+        var neighbour = forest.getTree(forest.addTree(index, TreeMetadata.builder()
+                                                                         .name("neighbour")
+                                                                         .treeType(TreeMetadata.TreeType.OCTREE)
+                                                                         .property("initialBounds",
+                                                                                   new CubicBounds(cube(1024, 1024)))
+                                                                         .build()));
+        entities.putAll(fill(forest, neighbour, cube(1024, 1024), 2, new Random(23)));
+        assertTrue(root.isSubdivided(), "fixture: split");
+        return new SplitWithANeighbour(forest, root, neighbour, entities);
+    }
 
+    private static void analyse(AdaptiveForest<?, ?, ?> forest) throws ReflectiveOperationException {
         var analysis = AdaptiveForest.class.getDeclaredMethod("performDensityAnalysis");
         analysis.setAccessible(true);
         analysis.invoke(forest);
+    }
 
-        assertTrue((Integer) forest.getAdaptationStatistics().get("mergeCount") > 0, "empty children merge");
-        assertNotNull(forest.getTree(root.getTreeId()), "the split tree is not a merge candidate");
-        assertEquals(List.of(), notFindable(forest, entities));
+    private static void assertStillSplit(SplitWithANeighbour split) {
+        var forest = split.forest();
+        assertEquals(0, forest.getAdaptationStatistics().get("mergeCount"), "nothing merged");
+        assertSame(split.root(), forest.getTree(split.root().getTreeId()), "the split tree stays");
+        assertTrue(split.root().isSubdivided(), "and stays split");
+        assertSame(split.neighbour(), forest.getTree(split.neighbour().getTreeId()), "so does its neighbour");
+        assertEquals(List.of(), notFindable(forest, split.entities()));
     }
 
     private static int countedIn(AdaptiveForest<?, ?, ?> forest, String treeId) throws ReflectiveOperationException {
