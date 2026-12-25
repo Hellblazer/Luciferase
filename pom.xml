@@ -192,13 +192,13 @@
             </dependency>
             <dependency>
                 <!-- Creates the tables of Delos's UniKERLDirect from its change log, for an identity kept on disk
-                     (RDR-025 phase 1). The version is the one Delos 0.5.1 manages. -->
+                     (RDR-025 phase 1). The version is the one Delos manages. -->
                 <groupId>org.liquibase</groupId>
                 <artifactId>liquibase-core</artifactId>
                 <version>4.8.0</version>
             </dependency>
-            <!-- liquibase-core declares it optional and cannot run without it. The version is the one Delos 0.5.1
-                 manages with its liquibase. -->
+            <!-- liquibase-core declares it optional and cannot run without it. The version is the one Delos manages
+                 with its liquibase. -->
             <dependency>
                 <groupId>org.yaml</groupId>
                 <artifactId>snakeyaml</artifactId>

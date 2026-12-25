@@ -25,11 +25,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * RDR-025 phase 1, A4: a member that starts with an empty block store and an identity read from disk while the group has
- * run on without it. These are the outcomes that repeat; {@code A4RejoinMeasurementTest} counts the ones that do not,
- * for a member stopped while it was running.
+ * run on without it. These are the outcomes that repeat; {@code OutcomeMeasurementTest} counts the ones that do not, for
+ * a member stopped while it was running.
  * <p>
- * "Caught up" is that its state holds a transaction submitted after it started and equals the others' state, with its
- * {@code currentHeight()} at least theirs from before that transaction.
+ * "Caught up" is that its state holds a transaction submitted after it started, its ledger equals every other member's,
+ * with no transaction applied more often than it was submitted, and its {@code currentHeight()} is at least the others'
+ * from before that transaction. From Delos 0.5.2 the first block after genesis is always a checkpoint, and a joiner
+ * restores the newest checkpoint that enough members hold.
  *
  * @author hal.hildebrand
  */
@@ -48,32 +50,22 @@ class A4RejoinTest {
             var node = scenario.restart(NATURAL);
 
             assertEquals(scenario.id(), node.member().getId(), "the same member digest, read from disk");
-            var survivor = scenario.survivor();
-            var others = height(survivor);
-            var txn = scenario.cluster().firstDecided(survivor, WAIT);
-            assertTrue(txn >= 0, "the others decided nothing: " + scenario.cluster().states());
-            assertTrue(scenario.cluster().awaitApplied(List.of(node), List.of(txn), WAIT),
-                       "the member did not apply it: " + scenario.cluster().states());
-            assertTrue(scenario.cluster().awaitSameState(scenario.cluster().running(), WAIT),
-                       "the ledgers differ: " + scenario.cluster().states());
-            assertTrue(height(node) >= others, "height: " + node.choam().logState());
-            assertEquals(List.of(), node.ledger().restoredHeights(), "there was no checkpoint to restore");
+            assertCaughtUp(scenario, node);
         }
     }
 
     /**
-     * Pins a failure of Delos 0.5.1. The member synchronizes from a checkpoint block when that is the oldest block gossip
-     * holds. {@code StateRestorer} then looks up the checkpoint before it, which the member does not hold, so it
-     * restores the ledger and leaves the head at genesis, and processes no block again. It takes two checkpoints: with
-     * only one, the checkpoint before it is genesis, which the member has.
+     * On Delos 0.5.1 such a member restored the ledger, left its head at genesis and processed no block again. It takes
+     * two checkpoints after genesis to set that up: the member synchronizes from the newest checkpoint block, the oldest
+     * block gossip holds, and does not hold the checkpoint before it.
      */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void onDelos051AMemberThatAnchorsOnACheckpointBlockStaysAtGenesis(@TempDir Path dir) throws Exception {
+    void aMemberThatAnchorsOnACheckpointBlockCatchesUp(@TempDir Path dir) throws Exception {
         try (var restored = new LogWatch("com.hellblazer.delos.choam.CHOAM");
              var scenario = RejoinScenario.awayFromTheStart(dir, CHECKPOINTING)) {
             scenario.load(8);
-            var first = scenario.awaitCheckpointAbove(0);
+            var first = scenario.awaitCheckpointAbove(1);
             scenario.awaitCheckpointAbove(first);
 
             var node = scenario.restart(ON_CHECKPOINT);
@@ -84,13 +76,31 @@ class A4RejoinTest {
                                                          .stream()
                                                          .anyMatch(m -> m.contains("on: " + node.member().getId()))),
                        "no checkpoint was restored: " + node.choam().logState());
-            var survivor = scenario.survivor();
-            var others = height(survivor);
-            var moved = Utils.waitForCondition(8_000, 20, () -> height(node) > 0 || height(survivor) >= others + 10);
-            assertEquals(0, height(node),
-                         "the member's head moved (others moved=" + moved + "): " + node.choam().logState());
-            assertTrue(node.ledger().distinct() < survivor.ledger().distinct() || !node.choam().active(),
-                       "the member holds what the others hold: " + node.choam().logState());
+            assertCaughtUp(scenario, node);
+        }
+    }
+
+    private static void assertCaughtUp(RejoinScenario scenario, ChoamCluster.Node node) {
+        var cluster = scenario.cluster();
+        var survivor = scenario.survivor();
+        var others = height(survivor);
+        var txn = cluster.firstDecided(survivor, WAIT);
+        assertTrue(txn >= 0, "the others decided nothing: " + cluster.states());
+        assertTrue(cluster.awaitApplied(List.of(node), List.of(txn), WAIT),
+                   "the member did not apply it: " + cluster.states());
+        assertTrue(cluster.awaitSameState(cluster.running(), WAIT), "the ledgers differ: " + cluster.states());
+        assertTrue(height(node) >= others, "height: " + node.choam().logState());
+        assertEquals(RejoinScenario.MEMBERS, cluster.running().size(), "every member is compared");
+        var expected = survivor.ledger().applications();
+        for (var member : cluster.running()) {
+            var applications = member.ledger().applications();
+            assertEquals(expected, applications, "the ledger of " + member.member().getId());
+            applications.forEach((id, places) -> {
+                assertEquals(places.stream().distinct().count(), places.size(),
+                             "transaction " + id + " applied again at a place: " + places);
+                assertTrue(places.size() <= cluster.submissions(id),
+                           "transaction " + id + " applied more often than submitted: " + places);
+            });
         }
     }
 }

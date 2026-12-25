@@ -45,6 +45,10 @@ import java.util.zip.GZIPOutputStream;
  * The state machine of one CHOAM node in the phase 1 cluster: a ledger of the transaction identifiers applied, where
  * each was applied, and a chain value that depends on their order. It writes all of that as a checkpoint and restores
  * it, which is what RDR-025 phase 1 needs in place of the ownership maps.
+ * <p>
+ * Its state lasts no longer than the node: each node of the cluster has a new one. So it leaves
+ * {@code lastExecuted()} at its default, null, and a node that starts from a kept block store executes the stored chain
+ * again from the last checkpoint.
  *
  * @author hal.hildebrand
  */

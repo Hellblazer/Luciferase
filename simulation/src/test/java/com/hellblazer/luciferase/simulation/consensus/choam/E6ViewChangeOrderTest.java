@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.Comparator;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -80,24 +81,21 @@ class E6ViewChangeOrderTest {
     }
 
     /**
-     * Pins a defect of Delos 0.5.1. CHOAM holds the view changes that wait for the next reconfiguration in
-     * {@code ImmutablePendingViews}, whose constructor copies them into an unordered {@code Map.copyOf}. Its
-     * {@code last()}, which CHOAM takes for the newest, is therefore any one of them.
+     * CHOAM holds the view changes that wait for the next reconfiguration in {@code ImmutablePendingViews} and takes
+     * {@code last()} for the newest. On Delos 0.5.1 they were copied into an unordered {@code Map.copyOf}, so it was any
+     * one of them. From Delos 0.5.2 they keep the order they were announced in.
      */
     @Test
-    void onDelos051TheLastPendingViewIsNotTheNewestOne() {
+    void theLastPendingViewIsTheNewestOne() {
         var context = DynamicContext.<Member>newBuilder().setCardinality(4).build();
         var pending = ImmutablePendingViews.EMPTY;
-        var notNewest = 0;
         for (int i = 0; i < 64; i++) {
             var diadem = DigestAlgorithm.DEFAULT.getOrigin().prefix(i);
             pending = pending.add(diadem, context);
-            if (!pending.last().diadem().equals(diadem)) {
-                notNewest++;
-            }
+            assertEquals(diadem, pending.last().diadem(), "after " + (i + 1) + " view changes");
         }
-        assertTrue(notNewest > 0, "last() was the newest view every time: the order is now kept");
-        assertTrue(pending.advance().size() == 1, "advance keeps one");
+        var newest = pending.last().diadem();
+        assertEquals(newest, pending.advance().last().diadem(), "advance keeps the newest");
+        assertEquals(1, pending.advance().size(), "advance keeps one");
     }
-
 }

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -22,25 +23,29 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * RDR-025 phase 1, E5: the "failed signature verification" message in a member that rejoins.
+ * RDR-025 phase 1, E5: a member that restarts in the view that seated it.
  * <p>
- * A committee member signs its units with the consensus key it generated for the view. The key is held in memory only,
- * so a restarted member has a new one. If the view that seated it is still current when it comes back, the view lists
- * the old public key, and the first unit it makes does not verify. What happens afterwards is measured by
- * {@code OutcomeMeasurementTest}.
+ * A committee member signs its units with the consensus key it generated for the view. On Delos 0.5.1 the key was held
+ * in memory only, so a restarted member had a new one, the view listed the old public key, and the member's first unit
+ * did not verify. From Delos 0.5.2 the member keeps the key, and the log of what it signed with it, beside its block
+ * store, and a member that restarts from those takes up its seat.
  *
  * @author hal.hildebrand
  */
 class E5RejoinSignatureTest {
 
-    private static final Duration WAIT    = Duration.ofSeconds(20);
-    private static final String   MESSAGE = "failed signature verification";
+    private static final Duration      WAIT       = Duration.ofSeconds(20);
+    private static final String        UNVERIFIED = "failed signature verification";
+    /** Enough epochs that the view which seated the member is still current when it is back. */
+    private static final ChoamSettings LONG_VIEWS = ChoamSettings.standard().withEpochs(33, 120);
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void onDelos051AMemberBackInTheViewThatSeatedItCannotVerifyItsOwnUnit(@TempDir Path dir) throws Exception {
+    void aMemberRestartedFromItsStoresTakesUpItsSeatAgain(@TempDir Path dir) throws Exception {
         try (var creator = new LogWatch("com.hellblazer.delos.ethereal.Creator");
-             var cluster = ChoamCluster.builder(dir).members(5).start()) {
+             var producer = new LogWatch("com.hellblazer.delos.choam.Producer");
+             var choam = new LogWatch("com.hellblazer.delos.choam.CHOAM");
+             var cluster = ChoamCluster.builder(dir).members(5).settings(LONG_VIEWS).start()) {
             var victim = cluster.nodes()
                                 .stream()
                                 .filter(n -> n.choam().logState().contains("committee: Associate"))
@@ -52,16 +57,25 @@ class E5RejoinSignatureTest {
                 ids.add(id);
             }
             assertTrue(cluster.submitUntilApplied(List.of(survivor), cluster.nodes(), ids, WAIT), cluster.states());
+            var keys = cluster.consensusDirectory(victim.member().getId());
+            assertTrue(Files.isDirectory(keys), "no consensus records beside the block store: " + keys);
             cluster.stop(victim.index());
             assertTrue(cluster.awaitViews(WAIT), "not removed: " + cluster.states());
-            assertEquals(0, creator.containing(MESSAGE).size(), "no member had failed to verify before");
 
-            var node = cluster.restart(victim.index(), victim.member(), false);
+            var node = cluster.restartFromStores(victim.index(), victim.member());
 
-            assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20, () -> !creator.containing(MESSAGE).isEmpty()),
-                       "no unit failed to verify: " + node.choam().logState());
-            var message = creator.containing(MESSAGE).getFirst();
-            assertTrue(message.contains("on: " + node.member().getId()), "another member's unit: " + message);
+            var on = "on: " + node.member().getId();
+            assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20, () -> producer.containing("Resumed view:")
+                                                                                     .stream()
+                                                                                     .anyMatch(m -> m.contains(on))),
+                       "it did not take up its seat again: " + node.choam().logState() + " " + choam.containing(
+                       "No consensus key"));
+            assertTrue(node.choam().logState().contains("committee: Associate"), node.choam().logState());
+            var txn = cluster.firstDecided(survivor, WAIT);
+            assertTrue(txn >= 0, "the others decided nothing: " + cluster.states());
+            assertTrue(cluster.awaitApplied(List.of(node), List.of(txn), WAIT),
+                       "the member did not apply it: " + cluster.states());
+            assertEquals(List.of(), creator.containing(UNVERIFIED), "a unit did not verify");
         }
     }
 }

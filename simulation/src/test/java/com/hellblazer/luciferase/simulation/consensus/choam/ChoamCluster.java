@@ -13,6 +13,7 @@ import com.hellblazer.delos.choam.Parameters.BootstrapParameters;
 import com.hellblazer.delos.choam.Parameters.ProducerParameters;
 import com.hellblazer.delos.choam.Parameters.RuntimeParameters;
 import com.hellblazer.delos.choam.support.InvalidTransaction;
+import com.hellblazer.delos.choam.support.MVBlockStore;
 import com.hellblazer.delos.context.DynamicContext;
 import com.hellblazer.delos.context.ViewChange;
 import com.hellblazer.delos.cryptography.Digest;
@@ -30,6 +31,7 @@ import com.hellblazer.luciferase.simulation.integration.TestClusterBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -39,9 +41,13 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicLong;
@@ -51,8 +57,17 @@ import java.util.stream.IntStream;
 
 /**
  * An in-process cluster of CHOAM nodes on the Fireflies views of {@link TestClusterBuilder}, so that real view changes
- * drive CHOAM (RDR-025 phase 1). Routers, keys and the block store are as in Delos's {@code TestCHOAM}: in-process
- * routers, in-memory keys and an in-memory block store.
+ * drive CHOAM (RDR-025 phase 1). Routers and keys are as in Delos's {@code TestCHOAM}: in-process routers and in-memory
+ * identity keys.
+ * <p>
+ * Each member's block store is a file in a directory of its own, so that Delos keeps the member's consensus keys beside
+ * it, in a second directory named after the store. The two are kept or removed together, never one alone (Delos 0.5.2):
+ * {@link #restart} removes both, which is a node that joins with an empty block store (RDR-025, "Restart"), and
+ * {@link #restartFromStores} keeps both. A measurement whose conditions were declared on an in-memory block store asks
+ * for one with {@link Builder#inMemoryBlockStores()}; Delos then keeps the keys in memory too.
+ * <p>
+ * The genesis block is empty: {@code Parameters}' default genesis data gives the same bytes on every founder, which Delos
+ * 0.5.2 requires.
  * <p>
  * Each node's view change listener hands CHOAM a change only while its members are still the members of the node's
  * view, because Fireflies delivers changes on their own threads and in no fixed order.
@@ -83,7 +98,8 @@ final class ChoamCluster implements AutoCloseable {
         private final List<ViewChange>           applied  = new CopyOnWriteArrayList<>();
         private volatile boolean                 stopped;
 
-        private Node(int index, ControlledIdentifierMember member, View view, boolean generateGenesis) {
+        private Node(int index, ControlledIdentifierMember member, View view, boolean generateGenesis,
+                     boolean keepStores) {
             this.index = index;
             this.member = member;
             this.view = view;
@@ -94,11 +110,11 @@ final class ChoamCluster implements AutoCloseable {
                 throw new UncheckedIOException(e);
             }
             this.ledger = new LedgerExecutor(directory);
-            this.choam = createChoam(member, generateGenesis);
+            this.choam = createChoam(member, generateGenesis, keepStores);
             view.register("choam-" + member.getId(), this::feed);
         }
 
-        private CHOAM createChoam(ControlledIdentifierMember member, boolean generateGenesis) {
+        private CHOAM createChoam(ControlledIdentifierMember member, boolean generateGenesis, boolean keepStores) {
             DynamicContext<Member> context = DynamicContext.<Member>newBuilder()
                                                            .setId(view.getContext().getId())
                                                            .setBias(bias)
@@ -129,6 +145,10 @@ final class ChoamCluster implements AutoCloseable {
                                                                                              .toMillis()))
                                                                   .build())
                                    .setCheckpointBlockDelta(settings.checkpointDelta());
+            if (blocksOnDisk) {
+                var blocks = keepStores ? keptBlockStore(member.getId()) : emptyStores(member.getId());
+                params.setMvBuilder(new Parameters.MvStoreBuilder().setFileName(blocks));
+            }
             params.getProducer().ethereal().setSigner(member);
             return new CHOAM(params.build(RuntimeParameters.newBuilder()
                                                            .setMember(member)
@@ -203,6 +223,7 @@ final class ChoamCluster implements AutoCloseable {
          * Submit a ledger transaction through this node. The future completes when this node applies it.
          */
         CompletableFuture<Long> submit(long id, int padding, Duration timeout) {
+            submissions.merge(id, 1, Integer::sum);
             try {
                 return choam.getSession().submit(LedgerExecutor.message(id, padding), timeout);
             } catch (InvalidTransaction e) {
@@ -221,16 +242,20 @@ final class ChoamCluster implements AutoCloseable {
     private final ChoamSettings                  settings;
     private final int                            cardinality;
     private final boolean                        feedViews;
+    private final boolean                        blocksOnDisk;
     private final TestClusterBuilder.TestCluster fireflies;
     private final int                            bias;
     private final List<Node>                     nodes = new ArrayList<>();
     private final String                         previousHome;
     private       int                            incarnation;
     private final AtomicLong                     probes = new AtomicLong(1L << 40);
+    private final Map<Long, Integer>             submissions = new ConcurrentHashMap<>();
 
     private ChoamCluster(Path workDirectory, ChoamSettings settings, List<ControlledIdentifierMember> identities,
-                         KERL.AppendKERL kerl, TestClusterBuilder.RouterFactory routers, boolean feedViews, int bias) {
+                         KERL.AppendKERL kerl, TestClusterBuilder.RouterFactory routers, boolean feedViews, int bias,
+                         boolean blocksOnDisk) {
         this.bias = bias;
+        this.blocksOnDisk = blocksOnDisk;
         this.workDirectory = workDirectory;
         this.settings = settings;
         this.cardinality = identities.size();
@@ -243,7 +268,8 @@ final class ChoamCluster implements AutoCloseable {
         }
         this.fireflies = builder.build();
         IntStream.range(0, cardinality)
-                 .forEach(i -> nodes.add(new Node(i, fireflies.member(i), fireflies.getViews().get(i), true)));
+                 .forEach(
+                 i -> nodes.add(new Node(i, fireflies.member(i), fireflies.getViews().get(i), true, false)));
     }
 
     /** Builds a cluster; the defaults give new in-memory identities, in-process routers and fed view changes. */
@@ -255,6 +281,7 @@ final class ChoamCluster implements AutoCloseable {
         private       TestClusterBuilder.RouterFactory routers;
         private       boolean                          feedViews = true;
         private       int                              bias      = BIAS;
+        private       boolean                          blocksOnDisk = true;
 
         private Builder(Path workDirectory) {
             this.workDirectory = workDirectory;
@@ -287,6 +314,12 @@ final class ChoamCluster implements AutoCloseable {
             return this;
         }
 
+        /** Keep each block store, and with it the consensus keys, in memory. */
+        Builder inMemoryBlockStores() {
+            this.blocksOnDisk = false;
+            return this;
+        }
+
         /** Register no view change listener; the test feeds CHOAM itself. */
         Builder withoutViewFeed() {
             this.feedViews = false;
@@ -307,7 +340,8 @@ final class ChoamCluster implements AutoCloseable {
             while (identities.size() < members) {
                 identities.add(new ControlledIdentifierMember(stereotomy.newIdentifier()));
             }
-            var cluster = new ChoamCluster(workDirectory, settings, identities, kerl, routers, feedViews, bias);
+            var cluster = new ChoamCluster(workDirectory, settings, identities, kerl, routers, feedViews, bias,
+                                           blocksOnDisk);
             cluster.spares = stereotomy;
             return cluster;
         }
@@ -383,8 +417,8 @@ final class ChoamCluster implements AutoCloseable {
     }
 
     /**
-     * Start a stopped node again with an empty block store and an empty ledger. The new node's view joins, its CHOAM is
-     * given the first view, and then CHOAM starts.
+     * Start a stopped node again with empty stores and an empty ledger. The new node's view joins, its CHOAM is given the
+     * first view, and then CHOAM starts.
      *
      * @param index           the stopped node
      * @param member          its identity, or a new one that takes its place
@@ -401,7 +435,22 @@ final class ChoamCluster implements AutoCloseable {
      */
     Node restart(int index, ControlledIdentifierMember member, boolean generateGenesis, Consumer<Node> beforeStart)
     throws InterruptedException {
-        var node = rejoin(index, member, generateGenesis);
+        return start(rejoin(index, member, generateGenesis), beforeStart);
+    }
+
+    /**
+     * Start a stopped node again as the same member, keeping its block store and the consensus keys beside it. Its ledger
+     * is new: CHOAM builds it again from the stored chain.
+     */
+    Node restartFromStores(int index, ControlledIdentifierMember member) throws InterruptedException {
+        if (!blocksOnDisk || !Files.exists(blockStore(member.getId()))) {
+            throw new IllegalStateException("No block store to restart from for: " + member.getId());
+        }
+        return start(rejoin(index, member, false, true), n -> {
+        });
+    }
+
+    private Node start(Node node, Consumer<Node> beforeStart) {
         require(Utils.waitForCondition(30_000, 20, () -> !(feedViews ? node.applied : node.received).isEmpty()),
                 "The restarted node was given no view");
         beforeStart.accept(node);
@@ -410,12 +459,18 @@ final class ChoamCluster implements AutoCloseable {
     }
 
     /**
-     * Join the view again with a stopped node's place, without starting CHOAM and without waiting for the join to
-     * succeed. Until {@code node.choam().start()} the member is in the view and its CHOAM answers nothing.
+     * Join the view again with a stopped node's place, with empty stores, without starting CHOAM and without waiting for
+     * the join to succeed. Until {@code node.choam().start()} the member is in the view and its CHOAM answers nothing.
      */
     Node rejoin(int index, ControlledIdentifierMember member, boolean generateGenesis) throws InterruptedException {
+        return rejoin(index, member, generateGenesis, false);
+    }
+
+    private Node rejoin(int index, ControlledIdentifierMember member, boolean generateGenesis, boolean keepStores)
+    throws InterruptedException {
+        closeBlockStore(nodes.get(index));
         var view = fireflies.replaceMember(index, member);
-        var node = new Node(index, member, view, generateGenesis);
+        var node = new Node(index, member, view, generateGenesis, keepStores);
         nodes.set(index, node);
         fireflies.join(index, FF_GOSSIP);
         return node;
@@ -511,6 +566,11 @@ final class ChoamCluster implements AutoCloseable {
         return first.get();
     }
 
+    /** How often this transaction has been submitted, through any node. CHOAM applies each submission at most once. */
+    int submissions(long id) {
+        return submissions.getOrDefault(id, 0);
+    }
+
     String states() {
         return nodes.stream()
                     .map(n -> "%n%s%s".formatted(n.stopped ? "(stopped) " : "", n.choam.logState()))
@@ -521,6 +581,63 @@ final class ChoamCluster implements AutoCloseable {
         return settings;
     }
 
+    /**
+     * Where Delos keeps this member's consensus keys and the log of what it signed with them: beside its block store,
+     * in a directory named after it.
+     */
+    Path consensusDirectory(Digest member) {
+        var blocks = blockStore(member);
+        return blocks.resolveSibling(blocks.getFileName() + ".consensus");
+    }
+
+    /** The file of this member's block store. One place per member, for as long as the cluster lives. */
+    private Path blockStore(Digest member) {
+        return workDirectory.resolve("members").resolve(HexFormat.of().formatHex(member.getBytes())).resolve("blocks");
+    }
+
+    private File keptBlockStore(Digest member) {
+        return blockStore(member).toFile();
+    }
+
+    /** A new place for this member's block store: the store and the consensus directory beside it, both removed. */
+    private File emptyStores(Digest member) {
+        var blocks = blockStore(member);
+        try {
+            Files.createDirectories(blocks.getParent());
+            Files.deleteIfExists(blocks);
+            var keys = consensusDirectory(member);
+            if (Files.exists(keys)) {
+                try (var paths = Files.walk(keys)) {
+                    for (var path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                        Files.delete(path);
+                    }
+                }
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return blocks.toFile();
+    }
+
+    /**
+     * Close a stopped node's block store. CHOAM does not, and a store in a file holds the file and a thread that writes
+     * to it. CHOAM gives no way to the store underneath, so this goes through {@code MVBlockStore}'s map of blocks. A
+     * Delos that changes that field leaves the store open until the test JVM ends, and says so here.
+     */
+    private void closeBlockStore(Node node) {
+        if (!blocksOnDisk) {
+            return;
+        }
+        try {
+            var field = MVBlockStore.class.getDeclaredField("blocks");
+            field.setAccessible(true);
+            var blocks = field.get(node.choam.getBlockStore());
+            ((AutoCloseable) blocks.getClass().getMethod("getStore").invoke(blocks)).close();
+        } catch (Exception e) {
+            log.warn("Cannot close the block store of: {}", node.member.getId(), e);
+        }
+    }
+
     private static void require(boolean condition, String message) {
         if (!condition) {
             throw new AssertionError(message);
@@ -529,7 +646,7 @@ final class ChoamCluster implements AutoCloseable {
 
     private boolean closed;
 
-    /** Stop every node. A member's identity on disk is closed only after this. */
+    /** Stop every node and close its block store. A member's identity on disk is closed only after this. */
     @Override
     public void close() {
         if (closed) {
@@ -538,6 +655,7 @@ final class ChoamCluster implements AutoCloseable {
         closed = true;
         nodes.forEach(n -> n.choam.stop());
         fireflies.close();
+        nodes.forEach(this::closeBlockStore);
         if (previousHome != null) {
             System.setProperty("user.home", previousHome);
         }

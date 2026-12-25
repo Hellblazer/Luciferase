@@ -144,7 +144,7 @@ class E1DecisionTimeTest {
     private String undecided(Path dir, int members, boolean grpc, ChoamSettings settings)
     throws IOException, InterruptedException {
         Files.createDirectories(dir);
-        var builder = ChoamCluster.builder(dir).members(members).settings(settings);
+        var builder = ChoamCluster.builder(dir).members(members).settings(settings).inMemoryBlockStores();
         if (grpc) {
             builder.routers(new LoopbackGrpcRouters());
         }
@@ -232,7 +232,7 @@ class E1DecisionTimeTest {
     throws IOException, InterruptedException {
         Files.createDirectories(dir);
         var routers = grpc ? new LoopbackGrpcRouters() : null;
-        var builder = ChoamCluster.builder(dir).members(members).settings(settings);
+        var builder = ChoamCluster.builder(dir).members(members).settings(settings).inMemoryBlockStores();
         if (routers != null) {
             builder.routers(routers);
         }

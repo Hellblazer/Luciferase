@@ -68,7 +68,7 @@ class LoadMeasurementTest {
     }
 
     private String underLoad(Path dir, ChoamSettings settings, boolean viewChange, int trial) throws Exception {
-        try (var cluster = ChoamCluster.builder(dir).members(5).settings(settings).start();
+        try (var cluster = ChoamCluster.builder(dir).members(5).settings(settings).inMemoryBlockStores().start();
              var load = new LoadDriver(cluster, cluster::running, Duration.ofMillis(50), 512, 0)) {
             var survivor = cluster.node(0);
             var first = Utils.waitForCondition((int) WAIT.toMillis(), 20, () -> survivor.ledger().distinct() >= 500);

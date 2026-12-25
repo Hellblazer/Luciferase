@@ -26,12 +26,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * RDR-025 phase 1, E2: decision times with one member of four silent and still in the view, for several Ethereal unit
- * timeouts, and the time to return to normal after Fireflies removes a member of five or seven. A measurement: it
- * asserts only that there was something to measure. The lines go to {@code target/choam-measurements/e2.txt}.
+ * timeouts, and the time to return to normal after Fireflies removes a member of five or seven. The lines go to
+ * {@code target/choam-measurements/}. The silent member and reconfiguration runs are measurements: they assert only that
+ * there was something to measure, and each of their lines ends with the Ethereal epochs that one instance created twice
+ * and the units its timeout check dropped.
+ * <p>
+ * The removal runs are the gate on phase 3. {@link #recoveryAfterAMemberIsRemoved} writes {@code e2-removal.txt} and
+ * then fails unless the file meets the criteria of {@link RemovalGate}. The twelve runs take up to 40 minutes and run on
+ * a lab host, on the Delos version of the root pom:
+ *
+ * <pre>
+ * lab-remote -c lab-m --fetch simulation/target/choam-measurements -- ./mvnw -B test -pl simulation -am \
+ *     -Dtest='E2SilentMemberTest#recoveryAfterAMemberIsRemoved' -Dsurefire.failIfNoSpecifiedTests=false \
+ *     -Dsurefire.rerunFailingTestsCount=0
+ * </pre>
  * <p>
  * {@code -De2.runs} changes the number of runs and {@code -De2.unitTimeouts} the unit timeouts, in seconds, of the
- * silent member runs. Each line ends with the Ethereal epochs that one instance created twice and the units its timeout
- * check dropped.
+ * silent member and removal runs; {@code -De2.members} narrows the removal and reconfiguration runs to one size. Removal
+ * runs narrowed in any of these ways are judged against what was asked for, which is not the gate.
  *
  * @author hal.hildebrand
  */
@@ -55,7 +67,10 @@ class E2SilentMemberTest {
             var settings = ChoamSettings.standard().withUnitTimeout(Duration.ofSeconds(timeout));
             for (int run = 1; run <= runs; run++) {
                 try (var ethereal = EtherealWatch.start();
-                     var cluster = ChoamCluster.builder(dir.resolve(timeout + "-" + run)).settings(settings).start();
+                     var cluster = ChoamCluster.builder(dir.resolve(timeout + "-" + run))
+                                             .settings(settings)
+                                             .inMemoryBlockStores()
+                                             .start();
                      var load = new LoadDriver(cluster, () -> cluster.running().subList(0, 3), INTERVAL, PAYLOAD, 0)) {
                     var observers = cluster.nodes().subList(0, 3);
                     Thread.sleep(2_000);
@@ -79,15 +94,36 @@ class E2SilentMemberTest {
 
     @Test
     void recoveryAfterAMemberIsRemoved(@TempDir Path dir) throws Exception {
-        for (var members : new int[] { 5, 7 }) {
-            for (var timeout : List.of(1, 5)) {
+        var declared = RemovalGate.Matrix.DECLARED;
+        var matrix = new RemovalGate.Matrix(numbers("e2.members", declared.members()),
+                                            numbers("e2.unitTimeouts", declared.unitTimeouts()),
+                                            Integer.getInteger("e2.runs", declared.runs()));
+        var results = output("e2-removal.txt");
+        Files.deleteIfExists(results);
+        for (var members : matrix.members()) {
+            for (var timeout : matrix.unitTimeouts()) {
                 var settings = ChoamSettings.standard().withUnitTimeout(Duration.ofSeconds(timeout));
-                for (int run = 1; run <= runs; run++) {
-                    removal(dir.resolve(members + "-" + timeout + "-" + run), members, settings, run);
+                for (int run = 1; run <= matrix.runs(); run++) {
+                    // a void run is repeated under the same number; after three the cell stays short and the gate says so
+                    var voided = true;
+                    for (int attempt = 1; voided && attempt <= 3; attempt++) {
+                        var at = dir.resolve(members + "-" + timeout + "-" + run + "-" + attempt);
+                        voided = removal(at, members, settings, run);
+                        // written after every run, so that a run that dies leaves the ones before it
+                        Files.write(results, lines);
+                    }
                 }
             }
         }
-        write("e2-removal.txt");
+        var verdict = RemovalGate.judge(Files.readAllLines(results), matrix);
+        var which = matrix.equals(declared) ? "the phase 3 gate" : "a narrowed run, not the phase 3 gate: " + matrix;
+        log.info("E2 removal, {}: passed={} findings={}", which, verdict.passed(), verdict.findings());
+        assertTrue(verdict.passed(), () -> which + ": " + String.join("; ", verdict.findings()));
+    }
+
+    private static List<Integer> numbers(String property, List<Integer> otherwise) {
+        var given = System.getProperty(property);
+        return given == null ? otherwise : Arrays.stream(given.split(",")).map(Integer::valueOf).toList();
     }
 
     /**
@@ -118,7 +154,11 @@ class E2SilentMemberTest {
         try (var ethereal = EtherealWatch.start();
              var choam = new LogWatch("com.hellblazer.delos.choam.CHOAM");
              var coordinator = new LogWatch("com.hellblazer.delos.choam.support.ReconfigurationCoordinator");
-             var cluster = ChoamCluster.builder(dir).members(members).settings(settings).start()) {
+             var cluster = ChoamCluster.builder(dir)
+                                       .members(members)
+                                       .settings(settings)
+                                       .inMemoryBlockStores()
+                                       .start()) {
             var victim = cluster.nodes()
                                 .stream()
                                 .filter(n -> n.choam().logState().contains("committee: Associate"))
@@ -159,8 +199,13 @@ class E2SilentMemberTest {
         }
     }
 
-    private void removal(Path dir, int members, ChoamSettings settings, int run) throws Exception {
-        try (var cluster = ChoamCluster.builder(dir).members(members).settings(settings).start()) {
+    /** One removal run; true if it is void. */
+    private boolean removal(Path dir, int members, ChoamSettings settings, int run) throws Exception {
+        try (var cluster = ChoamCluster.builder(dir)
+                                       .members(members)
+                                       .settings(settings)
+                                       .inMemoryBlockStores()
+                                       .start()) {
             var victim = cluster.nodes()
                                 .stream()
                                 .filter(n -> n.choam().logState().contains("committee: Associate"))
@@ -177,20 +222,16 @@ class E2SilentMemberTest {
                 var told = System.nanoTime();
                 var usual = load.figures(observers, from, stopped);
                 // normal again: five transactions in a row, each decided within three times the usual 95th percentile
-                var limit = Duration.ofMillis((long) Math.max(1_000, 3 * usual.p95()));
+                var limit = RemovalGate.limit(usual.p95());
                 var normal = awaitNormal(cluster, observers.getFirst(), limit, Duration.ofSeconds(60));
                 var back = System.nanoTime();
                 load.stop();
                 cluster.awaitApplied(observers, load.submissions().keySet(), Duration.ofSeconds(30));
-                record(("E2 removal members=%d unitTimeout=%ds run %d: removed=%s after %d ms, normal=%s after %d ms "
-                + "from the stop, before {%s} from the stop on {%s}").formatted(members,
-                                                                                settings.unitTimeout().toSeconds(), run,
-                                                                                removed,
-                                                                                (told - stopped) / 1_000_000, normal,
-                                                                                (back - stopped) / 1_000_000, usual,
-                                                                                load.figures(observers, stopped, back)));
+                record(RemovalGate.line(members, (int) settings.unitTimeout().toSeconds(), run, removed,
+                                        (told - stopped) / 1_000_000, normal, (back - stopped) / 1_000_000, usual,
+                                        load.figures(observers, stopped, back)));
+                return RemovalGate.isVoid(usual.p95());
             }
-            assertTrue(!lines.isEmpty());
         }
     }
 
@@ -203,7 +244,8 @@ class E2SilentMemberTest {
             via.submit(id, PAYLOAD, Duration.ofSeconds(60));
             inARow = Utils.waitForCondition((int) limit.toMillis(), 5, () -> via.ledger().contains(id)) ? inARow + 1 : 0;
         }
-        return inARow >= 5;
+        // the fifth has to be decided inside the time, not only submitted inside it
+        return inARow >= 5 && System.nanoTime() <= deadline;
     }
 
     /** What Ethereal logs about its two ways of losing a unit, while a cluster runs. */
@@ -234,10 +276,14 @@ class E2SilentMemberTest {
         log.info(line);
     }
 
-    private void write(String file) throws IOException {
+    private static Path output(String file) throws IOException {
         var out = Path.of("target", "choam-measurements");
         Files.createDirectories(out);
-        Files.write(out.resolve(file), lines);
+        return out.resolve(file);
+    }
+
+    private void write(String file) throws IOException {
+        Files.write(output(file), lines);
         assertTrue(!lines.isEmpty(), "nothing was measured");
     }
 }
