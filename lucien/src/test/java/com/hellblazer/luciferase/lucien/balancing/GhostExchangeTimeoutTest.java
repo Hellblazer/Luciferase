@@ -6,6 +6,7 @@
 package com.hellblazer.luciferase.lucien.balancing;
 
 import com.hellblazer.luciferase.lucien.Constants;
+import com.hellblazer.luciferase.lucien.balancing.fault.InFlightOperationTracker;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.Forest;
@@ -27,13 +28,18 @@ import java.time.Duration;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntPredicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Phase 2 of a balance waits no longer than {@link BalanceConfiguration#timeoutPerRound()} for the ghost exchange,
@@ -360,6 +366,73 @@ class GhostExchangeTimeoutTest {
         assertTrue(refined > 0, "the first tree was split");
         assertFalse(result.successful(), result.message());
         assertEquals(refined, result.refinementsApplied(), result.message());
+    }
+
+    /** A direct call that fails has refined nothing, whatever earlier balances had. */
+    @Test
+    void aDirectRefinementThatCannotRunReportsNoEarlierRefinements() {
+        var balancer = refining();
+        balancer.getMetrics().recordRefinementApplied();       // as earlier balances leave the metrics
+        balancer.getMetrics().recordRefinementApplied();
+
+        var result = balancer.crossPartitionBalance(distributed(manager(flush -> true)).getPartitionRegistry());
+
+        assertFalse(result.successful(), result.message());
+        assertTrue(result.message().contains("no forest to look at"), result.message());
+        assertEquals(0, result.refinementsApplied(), result.message());
+    }
+
+    /** As above, for a call that throws once it is in the refinement: it has the forest of the balance it is made in. */
+    @Test
+    void aDirectRefinementThatThrowsReportsNoEarlierRefinements() {
+        var registry = mock(ParallelBalancer.PartitionRegistry.class);
+        when(registry.getPartitionCount()).thenReturn(2);
+        when(registry.getCurrentPartitionId()).thenThrow(new IllegalStateException("no rank"));
+        var direct = new AtomicReference<BalanceResult>();
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG) {
+            @Override
+            public BalanceResult localBalance(Forest<MortonKey, LongEntityID, String> forest) {
+                direct.set(crossPartitionBalance(registry));
+                return BalanceResult.success(getMetrics().snapshot(), 0);
+            }
+
+            @Override
+            RefinementExchange<MortonKey, LongEntityID, String> createRefinementExchange(PartitionRegistry partitions) {
+                return answering();
+            }
+        };
+        balancer.getMetrics().recordRefinementApplied();       // as earlier balances leave the metrics
+        balancer.getMetrics().recordRefinementApplied();
+
+        balancer.balance(distributed(manager(flush -> true)));
+
+        var result = direct.get();
+        assertFalse(result.successful(), result.message());
+        assertTrue(result.message().contains("no rank"), result.message());
+        assertEquals(0, result.refinementsApplied(), result.message());
+    }
+
+    /** The token of the operation throws as it closes, after the phases have run: what they refined is reported. */
+    @Test
+    void aBalanceWhoseOperationDoesNotCloseReportsWhatItRefined() {
+        var token = mock(InFlightOperationTracker.OperationToken.class);
+        doThrow(new IllegalStateException("the operation did not close")).when(token).close();
+        var tracker = mock(InFlightOperationTracker.class);
+        when(tracker.tryBeginOperation()).thenReturn(Optional.of(token));
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG, tracker) {
+            @Override
+            public BalanceResult localBalance(Forest<MortonKey, LongEntityID, String> forest) {
+                return BalanceResult.success(getMetrics().snapshot(), 3);
+            }
+        };
+        balancer.getMetrics().recordRefinementApplied();       // as earlier balances leave the metrics
+        balancer.getMetrics().recordRefinementApplied();
+
+        var result = balancer.balance(distributed(manager(flush -> true)));
+
+        assertFalse(result.successful(), result.message());
+        assertEquals("Balance failed: the operation did not close", result.message());
+        assertEquals(3, result.refinementsApplied(), result.message());
     }
 
     /** A forest that lists {@code first} and then a tree whose listing fails. */

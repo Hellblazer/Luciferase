@@ -230,7 +230,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
             var message = "Cross-partition refinement did not run: " + missing + ", and there are " + partitions
                           + " partitions";
             log.warn(message);
-            return new Refined(BalanceResult.failure(metrics.snapshot(), message), false);
+            return new Refined(refinedNothing(message), false);
         }
 
         if (forest != null && ghostManager != null && exchange != null) {
@@ -260,9 +260,9 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
                 return new Refined(result, true);
 
             } catch (Exception e) {
+                // The phase reports its own failures, with what it had refined: what reaches here threw before it did
                 log.error("Cross-partition balance failed", e);
-                return new Refined(BalanceResult.failure(metrics.snapshot(),
-                                                         "Cross-partition balance failed: " + e.getMessage()), false);
+                return new Refined(refinedNothing("Cross-partition balance failed: " + e.getMessage()), false);
             }
         } else {
             // One partition, without an exchange or a forest
@@ -289,6 +289,14 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
 
             return new Refined(BalanceResult.success(metrics.snapshot(), 0), false);
         }
+    }
+
+    /**
+     * The failure of a call that refined nothing. Not {@link BalanceResult#failure}, whose count is that of every balance
+     * this balancer has run.
+     */
+    private BalanceResult refinedNothing(String message) {
+        return new BalanceResult(false, metrics.snapshot(), 0, message);
     }
 
     /** A call skipped because the balancer is paused reports success; its message says that nothing was done. */
