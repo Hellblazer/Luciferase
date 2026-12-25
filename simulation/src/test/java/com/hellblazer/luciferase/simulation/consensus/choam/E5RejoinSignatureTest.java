@@ -39,11 +39,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * store (Delos ADR-0019), and a member restarted from those has its seat again by name.
  * <p>
  * RDR-025 expected that to be enough for the member to count: that its later units are accepted and batches submitted to
- * it are decided. On 0.5.2 that holds while the others are in the epoch it was stopped in or in the next one. They keep
- * two epochs and serve no closed one (Delos-3x6h), so further on Ethereal halts it for the rest of the view. Two epochs
- * on, it still joins the epochs that follow and they move on with it, but nothing submitted is decided with its seat.
- * Three or more on, it is told that the others are out of its reach. The tests here cover none, one, two and three or
- * more epochs on.
+ * it are decided. On 0.5.2 a member restarted from its stores counts only if the others are in the Ethereal epoch it was
+ * stopped in or in the next one. They keep two epochs and serve no closed one (Delos-3x6h), so with the others two or
+ * more on it halts and does not count for the rest of that view. {@code CHOAM.halted()} then gives the epoch it was
+ * stopped in, both at two and at three or more, so it does not tell those two cases apart.
+ * <p>
+ * At exactly two on, the halted member still joins the epochs that follow, and they move on with its units although
+ * nothing is decided with its seat. A second member that stops then falls behind in the same way while it is away. It
+ * halts when it returns from its stores, and the log stays where it was.
  * <p>
  * A member that restarts with empty stores, which is how RDR-025's "Restart" has a node join a running cluster, follows
  * the chain at once but takes no submission in the view it joined in.
@@ -74,6 +77,8 @@ class E5RejoinSignatureTest {
     private static final ChoamSettings LONG_EPOCHS = ChoamSettings.standard().withEpochs(2_000, 3);
     /** Epochs of a few seconds, so that the others can be held a chosen number of them on. */
     private static final ChoamSettings STEPPED     = ChoamSettings.standard().withEpochs(80, 60);
+    /** Shorter ones, for the test that waits for four of them in one method. */
+    private static final ChoamSettings QUICK_STEPPED = ChoamSettings.standard().withEpochs(50, 60);
     /** Views that end while the test runs. */
     private static final ChoamSettings SHORT_VIEWS = ChoamSettings.standard().withEpochs(33, 6);
 
@@ -125,6 +130,7 @@ class E5RejoinSignatureTest {
                                                                                      .anyMatch(m -> m.contains(on))),
                        "it was not left behind: " + node.choam().logState());
             log.info("The restarted member: {}", ethereal.containing(LEFT_OUT));
+            assertHalts(cluster, node, stoppedIn);
             // the producer says so after it has started consensus, which can be after that consensus has halted
             assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20, () -> producer.containing("Resumed view:")
                                                                                      .stream()
@@ -203,9 +209,7 @@ class E5RejoinSignatureTest {
 
             var node = restarted(cluster, seats);
 
-            assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20,
-                                              () -> node.choam().halted().equals(OptionalInt.of(stoppedIn))),
-                       "it did not halt in epoch " + stoppedIn + ": " + node.choam().halted() + cluster.states());
+            assertHalts(cluster, node, stoppedIn);
             assertEquals(-1, cluster.firstDecided(survivor, NONE),
                          "two seats and the halted member decided: " + cluster.states());
             // two seats open no epoch by themselves: that they go on shows Ethereal counts the halted member's units
@@ -216,6 +220,46 @@ class E5RejoinSignatureTest {
                        "consensus did not go on: " + others.stream().map(n -> epoch(ethereal, n)).toList());
             assertEquals(List.of(), ethereal.containing(LEFT_OUT), "it was told of epochs out of its reach");
             assertNotShutDown(node, true);
+        }
+    }
+
+    /**
+     * The same, and then the second member is stopped altogether. The halted member's units move the epochs on without
+     * it, so from its stores it comes back two or more behind and halts too.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void besideAMemberHaltedTwoEpochsBehindASecondThatStopsHaltsTooAndTheLogStays(@WorkDirectory Path dir)
+    throws Exception {
+        try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED);
+             var cluster = seats(dir, QUICK_STEPPED).start()) {
+            var seats = Seats.of(cluster);
+            var survivor = seats.outside();
+            var stoppedIn = heldBehind(cluster, ethereal, seats, 2);
+            var first = restarted(cluster, seats);
+            assertHalts(cluster, first, stoppedIn);
+            var others = others(cluster, seats).stream().filter(n -> n.index() != first.index()).toList();
+            var view = survivor.choam().getViewId();
+            var height = survivor.choam().currentHeight();
+
+            // heldBehind stopped its CHOAM, which may not yet have opened the others' epoch; now its view goes too
+            var secondStoppedIn = epoch(ethereal, seats.second());
+            cluster.stop(seats.second().index());
+            assertTrue(cluster.awaitViews(WAIT), "not removed: " + cluster.states());
+            // two on from anywhere the second can have stopped
+            awaitEpochs(ethereal, others, stoppedIn + 4);
+            var second = cluster.restartFromStores(seats.second().index(), seats.second().member());
+            assertTrue(cluster.awaitViews(WAIT), "not admitted again: " + cluster.states());
+
+            assertHalts(cluster, second, secondStoppedIn);
+            var reached = epoch(ethereal, others.getFirst());
+            assertEquals(-1, cluster.firstDecided(survivor, Duration.ofSeconds(5)),
+                         "two seats and two halted members decided: " + cluster.states());
+            awaitEpochs(ethereal, others, reached + 1);
+            assertEquals(view, survivor.choam().getViewId(), "the view changed: " + cluster.states());
+            assertEquals(height, survivor.choam().currentHeight(), "a block was made: " + cluster.states());
+            assertNotShutDown(first, true);
+            assertNotShutDown(second, true);
         }
     }
 
@@ -247,6 +291,20 @@ class E5RejoinSignatureTest {
         var node = cluster.restartFromStores(seats.first().index(), seats.first().member());
         assertTrue(cluster.awaitViews(WAIT), "not admitted again: " + cluster.states());
         return node;
+    }
+
+    /** CHOAM reports that this member's consensus halted in that epoch. */
+    private static void assertHalts(ChoamCluster cluster, ChoamCluster.Node node, int epoch) {
+        assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20,
+                                          () -> node.choam().halted().equals(OptionalInt.of(epoch))),
+                   "it did not halt in epoch " + epoch + ": " + node.choam().halted() + cluster.states());
+    }
+
+    private static void awaitEpochs(LogWatch ethereal, List<ChoamCluster.Node> nodes, int atLeast) {
+        assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20,
+                                          () -> nodes.stream().allMatch(n -> epoch(ethereal, n) >= atLeast)),
+                   "consensus did not reach epoch " + atLeast + ": "
+                   + nodes.stream().map(n -> epoch(ethereal, n)).toList());
     }
 
     /** The two committee members that stay. */
@@ -302,12 +360,13 @@ class E5RejoinSignatureTest {
             cluster.stop(victim.index());
             assertTrue(cluster.awaitViews(WAIT), "not removed: " + cluster.states());
 
-            var viewBefore = seats.outside().choam().getViewId();
             var node = cluster.restart(victim.index(), victim.member(), false);
+            // read once the member is back, so that a view which began before it joined does not count as a later one
+            var viewJoined = seats.outside().choam().getViewId();
 
             var txn = cluster.firstDecided(node, WAIT);
             assertTrue(txn >= 0, "no submission through the member was decided: " + cluster.states());
-            assertNotEquals(viewBefore, node.choam().getViewId(),
+            assertNotEquals(viewJoined, node.choam().getViewId(),
                             "it was decided with no later view begun: " + cluster.states());
             assertTrue(cluster.awaitApplied(cluster.running(), List.of(txn), WAIT), cluster.states());
             assertNotShutDown(node, true);
