@@ -1,6 +1,6 @@
 # Tree Balancing API Documentation
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-25
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -171,6 +171,27 @@ try {
     spatialIndex.setAutoBalancingEnabled(wasEnabled);
 }
 ```
+
+## Cross-partition balance over ghosts
+
+`DefaultParallelBalancer` balances across partitions in rounds (`CrossPartitionBalancePhase`): a round looks for 2:1
+violations between local elements and ghosts, subdivides for them, and ends at a barrier. A partition reports success
+when a round finds no violation and it has nothing left to synchronize.
+
+A partition sees another's refinement only in that partition's ghosts. Over a plain `GhostChannel` the partition that
+subdivides pushes its boundary after the round. Over a `PublishingGhostChannel` it only publishes, so every partition
+fetches at the start of each round after the first, before it looks for violations; `DefaultParallelBalancer` sets that
+up when its ghost manager `isPublishing()`. Every publication made in a round precedes that round's barrier, so the next
+round's fetch sees it, and the partitions agree on nothing further.
+
+Over a publishing channel:
+
+- the first round claims no balance, since nothing orders a partition's ghosts at that point after the others'
+  publications, so a balanced forest takes two rounds and `maxRounds` has to be at least 2;
+- a round whose fetch is not complete claims no balance;
+- each fetch is given at most a quarter of the round timeout.
+
+See [GHOST_API.md](GHOST_API.md) for what a fetch takes and what it refuses.
 
 ## Performance
 

@@ -54,11 +54,15 @@ import java.util.stream.Collectors;
  * boundary ghosts for each rank and flushes them. Over a {@link PublishingGhostChannel} it {@link #publish publishes}
  * this rank's boundary and then fetches each rank's publication, which replaces that rank's ghosts in the ghost layer
  * whole or not at all: a rank that has published nothing, does not answer, answers with something that cannot be taken,
- * or answers with a publication older than the one already held keeps the ghosts it had, and is reported as timed out
- * or failed.
+ * or answers with a publication older than the one held when it was asked keeps the ghosts it had, and is reported as
+ * timed out or failed. A reply that another synchronization of this manager has overtaken, having taken a newer
+ * publication while this one was being fetched, is dropped and reported as a success: the ghosts held are newer than
+ * it. A reply is also dropped when its rank was removed, or this manager shut down, while it was being fetched; that is
+ * a failure unless a publication at least as new is held of the rank.
  *
- * <p>A synchronization waits no longer than the time it is given, or {@link #DEFAULT_SYNC_TIMEOUT}. A flush or fetch
- * still out then is cancelled. A method that returns a {@link SyncOutcome} reports in it what became of each rank and
+ * <p>A synchronization waits for flushes or fetches no longer than the time it is given, or
+ * {@link #DEFAULT_SYNC_TIMEOUT}. A flush or fetch still out then is cancelled. The time covers those waits only:
+ * publishing comes before them, waits for the boundary lock and scans every key of the index. A method that returns a {@link SyncOutcome} reports in it what became of each rank and
  * throws nothing for that; a method that returns nothing throws a {@link CompletionException} when the synchronization
  * was not complete. An incomplete one is owed: the next {@link #synchronizeIfDue} runs, whatever the sync interval.
  *
@@ -79,7 +83,8 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
      * What became of a synchronization.
      *
      * @param timedOut    the ranks whose flush or fetch was not completed in time, and was cancelled
-     * @param failed      the ranks whose flush or fetch failed, or whose publication was refused
+     * @param failed      the ranks whose flush or fetch failed, or whose publication was refused, or dropped with
+     *                    nothing as new held
      * @param interrupted whether the wait was interrupted; the thread's interrupt status is kept
      * @param error       why the synchronization could not be run at all, or null
      */

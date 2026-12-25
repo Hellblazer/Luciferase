@@ -65,10 +65,12 @@ manager.setSyncInterval(1000);               // milliseconds
 manager.shutdown();
 ```
 
-A synchronization waits 30 seconds by default (`setSyncTimeout`, or a `Duration` passed to a synchronize method) and
-cancels the flushes or fetches still out. `synchronizeWithAllProcesses`, `synchronizeWithProcess` and
+A synchronization waits 30 seconds by default (`setSyncTimeout`, or a `Duration` passed to a synchronize method) for its
+flushes or fetches and cancels those still out. The timeout does not cover publishing, which comes first. `synchronizeWithAllProcesses`, `synchronizeWithProcess` and
 `updateDistributedGhostLayer(Duration)` return a `SyncOutcome` naming the ranks that timed out or failed, and throw
-nothing for that. `initialize`, `createDistributedGhostLayer`, `updateDistributedGhostLayer()`, `synchronizeIfDue` and
+nothing for that. Where this rank's boundary cannot be published, `SyncOutcome.error` says why, no rank is fetched from
+and the synchronization is owed. An interrupted wait sets `interrupted` and names none of the ranks it was still waiting
+for. `initialize`, `createDistributedGhostLayer`, `updateDistributedGhostLayer()`, `synchronizeIfDue` and
 the index's `synchronizeDistributedGhosts` return nothing and throw a `CompletionException` when the synchronization was
 not complete. An incomplete synchronization is owed (`isSyncOwed`): the next `synchronizeIfDue` runs whatever the sync
 interval.
@@ -76,14 +78,33 @@ interval.
 An index with distributed ghosts and auto-sync on (the default) synchronizes after `insertBatch` and
 `insertBatchWithSpanning` (outside the stack-based builder and a caller's bulk load), after an `insertAll` of at least the
 configured batch size outside a bulk load, and in `finalizeBulkLoading`. It does so when there has been no complete
-synchronization for the sync interval (30 seconds) or one is owed. While a rank does not answer, such a call waits the
-sync timeout and fails: `insertBatch` and `insertBatchWithSpanning` take the batch out again, and `insertAll` and
-`finalizeBulkLoading` throw with everything stored. An `insertAll` that had already failed on an entry throws that
-failure, with the synchronization's suppressed in it, and what it stored before that entry stays. The synchronization
-stays owed, so every later such call does the same until the rank answers, is removed (`removeDistributedProcess`) or
-auto-sync is turned off (`setDistributedGhostAutoSync(false)`). The index sets the timeout with
-`setDistributedGhostSyncTimeout`. It keeps both settings, so either can be set before `setupDistributedGhosts` and holds
-for a later setup. It has no setting for the interval.
+synchronization for the sync interval (30 seconds) or one is owed.
+
+Such a call fails when the ghosts of any known rank are not taken. Over a publishing channel a rank's publication is not
+taken when:
+
+- the rank does not answer in time, or cannot be reached;
+- it has published nothing for the tree, because it has not started, is rank 0 and has no owner set, or has shut down;
+- its publication is older than the one held, as after a restart with its clock behind;
+- its reply is larger than this rank accepts;
+- an element of the reply cannot be read, or its key cannot be held by the ghost layer;
+- the reply is from another rank, or holds a ghost another rank owns.
+
+A rank that answers at once and is refused fails the call at once, without the sync timeout passing. Every known rank
+counts, also one whose partition this rank's does not touch.
+
+`insertBatch` and `insertBatchWithSpanning` then take the batch out again and publish the boundary without it, and
+`insertAll` and `finalizeBulkLoading` throw with everything stored. An `insertAll` that had already failed on an entry
+throws that failure, with the synchronization's suppressed in it, and what it stored before that entry stays. The
+synchronization stays owed, so every later such call does the same until the rank's ghosts are taken, the rank is removed
+(`removeDistributedProcess`) or auto-sync is turned off (`setDistributedGhostAutoSync(false)`).
+
+`finalizeBulkLoading`, and a batch insert that ends with it (deferred subdivision), hold the index's write lock through
+the fetches, so every other reader and writer of the index waits for up to the sync timeout. The other bulk writes
+synchronize after releasing it.
+
+The index sets the timeout with `setDistributedGhostSyncTimeout`. It keeps both settings, so either can be set before
+`setupDistributedGhosts` and holds for a later setup. It has no setting for the interval.
 
 What a synchronization moves depends on the channel. Over a `PublishingGhostChannel`, which `GrpcGhostChannel` is, it
 publishes this rank's boundary and fetches each rank's publication. Over a plain `GhostChannel` it queues this rank's
@@ -111,7 +132,10 @@ octree.initializeDistributedGhosts(serviceDiscovery);
 ```
 
 The tree identifier names one distributed tree, so every rank uses the same one for it. A communication manager holds one
-publication for each tree identifier.
+publication for each tree identifier, and one channel publishes it: a second channel's `publish` of the same tree throws
+`IllegalStateException` until the first has withdrawn (its ghost manager's `shutdown`). A second
+`setupDistributedGhosts` on an index retires the first manager: its publication is withdrawn and what it fetched is
+dropped.
 
 ### What is published, and when
 
@@ -129,7 +153,12 @@ released when no reply is being built from it. A ghost's position is copied; its
 is serialized when a fetch is answered, so content that is changed in place is seen as it then is. `shutdown` withdraws
 the publication.
 
-A write to the index does not publish by itself. A rank's publication is as old as its last synchronization or `publish`.
+A write to the index does not publish by itself, except a bulk write that runs a due auto-sync. A rank's publication is
+as old as its last synchronization or `publish`.
+
+Set owners before the first publication. Rank 0 is what an unregistered cell defaults to, so with no owner registered it
+has nothing on a boundary: it publishes nothing, and a rank that fetches from it gets a failure and keeps its ghosts. A
+rank that has registered some owners and not yet the rest is published as it stands.
 
 ### All or nothing
 
@@ -146,7 +175,12 @@ it is gone, and an empty publication removes them all. The rank keeps the ghosts
 | The reply is larger than this rank accepts | `failed` |
 | One element of the reply cannot be read | `failed` |
 | The reply is from another rank, or holds a ghost another rank owns | `failed` |
-| The publication is older than the one already held | `failed` |
+| The publication is older than the one held when the rank was asked | `failed` |
+| The rank is removed, or this manager shut down, while the rank is being fetched | `failed` |
+
+A reply that another synchronization of the same manager has overtaken, having taken a newer publication while this one
+was being fetched, is dropped and reported as success: the ghosts held are newer than it. The same holds for a rank
+removed and added again during the fetch and fetched since.
 
 The request deadline is `GhostCommunicationManager.setRequestTimeout`, 30 seconds by default like the sync timeout, so
 with both at their defaults a silent rank can be reported either way.
@@ -155,9 +189,10 @@ The other ranks' publications are still taken. The calls that return nothing thr
 synchronization is owed.
 
 A rank that has published nothing is a failure, so ranks that start together publish first: call `publish` on every rank
-before the first synchronization on any. Without that, `initialize` throws on a rank whose peers have not published yet.
-It has still published its own boundary and taken what the others had published, its synchronization is owed, and the
-next `synchronizeIfDue` or `synchronizeDistributedGhosts` after the peers have published succeeds.
+before the first synchronization on any. The library has no barrier across processes for that, so the deployment supplies
+the ordering, or retries: without it, `initialize` throws on a rank whose peers have not published yet. It has still
+published its own boundary and taken what the others had published, its synchronization is owed, and the next
+`synchronizeIfDue` or `synchronizeDistributedGhosts` after the peers have published succeeds.
 
 ### Versions and a restarted rank
 
@@ -165,9 +200,14 @@ Each publication has a version: the time of the communication manager's clock in
 last version where the clock has not passed it. A rank refuses a publication older than the one it holds.
 
 The last version is not kept across a restart. A rank that starts again with its clock behind its earlier versions is
-refused by every rank that holds one of them, until its clock passes it. To take it sooner, remove the rank and add it
-again (`removeDistributedProcess` and `addDistributedProcess`): removing drops its ghosts and forgets its version. A
-client keeps its connection to each rank, so a restarted rank has to come back at the address it had.
+refused by every rank that holds one of them, until its clock passes it. A client also keeps its connection to each rank,
+so a rank that comes back at another address is not reached.
+
+Removing the rank and adding it again answers both: removing drops its ghosts, forgets its version and closes the
+connection. Every rank that holds ghosts of the restarted rank has to do it, when the deployment's membership says the
+rank left and came back (the Fireflies view change, where Fireflies is the membership). On an index the pair is
+`removeDistributedProcess` and `addDistributedProcess`; on a `DistributedGhostManager` it is `removeKnownProcess` and
+`addKnownProcess`.
 
 ### What keeps and drops fetched ghosts
 
@@ -189,7 +229,19 @@ message. With Morton keys and `LongEntityID`s, 4 MiB holds about:
 | 1,000 bytes | 3,900 |
 
 The eleventh argument of the `GhostCommunicationManager` constructor sets the bound of the rank that asks. The server also
-refuses a publication of more than 1,000,000 ghosts.
+refuses a publication of more than 1,000,000 ghosts, but the byte bound is reached first at the default.
+
+### Cost of a synchronization
+
+Each synchronization reads every key of the index and looks up its face neighbours, under the read lock, to find the
+boundary, and then downloads the whole boundary of every known rank, whether or not anything has changed. The update that
+follows a tree adaptation reads the index three times: the boundary rebuild runs twice and the publication once. Over a
+plain `GhostChannel` a synchronization sends what the last rebuild found and reads nothing.
+
+One measurement, on an Apple M4 Max under a load average near 47, so take the times as rough: two ranks of 32,768
+entities each with 100 bytes of content, one entity to a cell, 1,024 ghosts across the seam, both in one JVM over mutual
+TLS on loopback. The median of ten synchronizations was 38 ms, of which publishing (the read of the index) was 33 ms, and
+each rank's reply was 171,564 bytes.
 
 ## gRPC transport
 
