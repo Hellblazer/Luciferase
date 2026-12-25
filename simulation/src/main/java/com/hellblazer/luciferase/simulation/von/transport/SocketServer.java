@@ -102,6 +102,8 @@ public class SocketServer {
     private final Set<Socket> clientSockets = Collections.synchronizedSet(new java.util.HashSet<>());
     /** Connections closed because their read timeout could not be set: one WARN, then a sum once a minute. */
     private final FailureLog readTimeoutFailures;
+    /** Connections turned away at the cap: one WARN, then a sum once a minute. */
+    private final FailureLog capRejections;
     private volatile ServerSocket serverSocket;
     private volatile boolean running = false;
     /** An Error has ended the accept loop: the connections already open are still served. */
@@ -168,6 +170,8 @@ public class SocketServer {
         this.frameDeadlineMs = frameDeadlineMs;
         this.readTimeoutFailures = FailureLog.oncePerIntervalAtWarn("Setting a connection's read timeout", log,
                                                                     clock::currentTimeMillis);
+        this.capRejections = FailureLog.oncePerIntervalAtWarn("Admitting a connection under the cap", log,
+                                                              clock::currentTimeMillis);
         this.bindAddress = bindAddress;
         this.messageHandler = messageHandler;
         this.maxConnections = maxConnections;
@@ -241,8 +245,9 @@ public class SocketServer {
                     // Luciferase-7wzml.69: enforce connection cap — reject excess immediately
                     // so neither a handler thread nor a tracked FD is consumed by the excess socket.
                     if (clientSockets.size() >= maxConnections) {
-                        log.warn("Connection cap reached ({}/{}), closing excess connection from {}",
-                                 clientSockets.size(), maxConnections, clientSocket.getRemoteSocketAddress());
+                        capRejections.failedWithout("cap", "Connection cap reached (" + clientSockets.size() + "/"
+                        + maxConnections + "), closing excess connection from "
+                        + clientSocket.getRemoteSocketAddress());
                         try {
                             clientSocket.close();
                         } catch (IOException closeEx) {
@@ -251,6 +256,7 @@ public class SocketServer {
                         continue;
                     }
                     clientSockets.add(clientSocket);
+                    capRejections.succeeded();
                     log.info("Accepted connection from {}", clientSocket.getRemoteSocketAddress());
                     try {
                         executor.execute(() -> handleClient(clientSocket));
