@@ -460,12 +460,14 @@ class AdaptiveForestIndexFactoryTest {
         assertSame(oom, assertThrows(OutOfMemoryError.class, () -> forest.mergeRefusal(List.of(rootId, other))));
     }
 
-    /** What catches it is the adaptation thread's own report of an error, at each attempt. */
+    /** What catches it is the adaptation thread's own report of an error. Each pass tries again; it is logged once. */
     @Test
     void anOutOfMemoryErrorFromCreateIsNotTakenForARefusal() {
         autoSubdivision = true;
+        var attempts = new AtomicInteger();
         AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, factory(
         (source, kind) -> {
+            attempts.incrementAndGet();
             throw new OutOfMemoryError("thrown by the test");
         }, source -> true));
         var rootId = add(forest, markedOctree("alpha"), 0, 1024);
@@ -475,6 +477,7 @@ class AdaptiveForestIndexFactoryTest {
             forest.performDensityAnalysis();
             forest.performDensityAnalysis();
 
+            assertEquals(2, attempts.get(), "the failed adaptation is tried again");
             assertEquals(1, errors.messages().size(), errors.messages().toString());
             errors.messagesWithCauses()
                   .forEach(message -> assertTrue(message.startsWith("Adaptation failed") && message.endsWith(

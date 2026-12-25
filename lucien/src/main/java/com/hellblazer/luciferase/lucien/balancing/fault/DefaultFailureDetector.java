@@ -52,6 +52,8 @@ public class DefaultFailureDetector implements FailureDetector, AutoCloseable {
     private final Map<UUID, PartitionStatus> detectorState = new ConcurrentHashMap<>();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile ScheduledExecutorService executor;
+    /** The partitions the last check could not tell the handler about, for its ERROR line: empty if none. */
+    private volatile String failedPartitions = "";
 
     /**
      * Create a FailureDetector with given configuration and fault handler.
@@ -75,7 +77,8 @@ public class DefaultFailureDetector implements FailureDetector, AutoCloseable {
 
             // Schedule periodic health checks
             executor.scheduleAtFixedRate(
-                new PeriodicTask("Partition health check", log, () -> clock.currentTimeMillis(), this::checkHealth),
+                new PeriodicTask("Partition health check", log, () -> clock.currentTimeMillis(), this::checkHealth,
+                                 () -> failedPartitions, () -> false),
                 config.checkIntervalMs(),
                 config.checkIntervalMs(),
                 TimeUnit.MILLISECONDS
@@ -176,8 +179,10 @@ public class DefaultFailureDetector implements FailureDetector, AutoCloseable {
      * <p>Package-visible for testing purposes.
      */
     void checkHealth() {
+        failedPartitions = "";
         var now = clock.currentTimeMillis();
         IllegalStateException failed = null;
+        var failedIds = new ArrayList<String>();
 
         for (var partitionId : new HashSet<>(lastHeartbeat.keySet())) {
             var lastHb = lastHeartbeat.get(partitionId);
@@ -192,6 +197,7 @@ public class DefaultFailureDetector implements FailureDetector, AutoCloseable {
                 transition(partitionId, currentState, timeSinceHeartbeat);
             } catch (RuntimeException e) {
                 var state = detectorState.remove(partitionId);    // unknown again, so the next check tells the handler
+                failedIds.add(partitionId.toString());
                 var failure = new IllegalStateException(
                     "The fault handler threw when told that partition " + partitionId + " is " + state, e);
                 if (failed == null) {
@@ -202,6 +208,8 @@ public class DefaultFailureDetector implements FailureDetector, AutoCloseable {
             }
         }
         if (failed != null) {
+            Collections.sort(failedIds);      // the same partitions read the same, whatever order they were told in
+            failedPartitions = " for partition " + String.join(", ", failedIds);
             throw failed;
         }
     }

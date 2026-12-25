@@ -1,5 +1,13 @@
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
+import java.util.List;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.CopyOnWriteArrayList;
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -329,5 +337,52 @@ class DefaultFailureDetectorTest {
             verify(told, times(1)).reportPartitionFailed(recovers);
             verify(told, times(2)).reportPartitionFailed(staysDown);
         }
+    }
+
+    @Test
+    void aSecondPartitionFailingTheSameWayGetsItsOwnError() throws Exception {
+        var time = new TestClock(0L);
+        var told = mock(FaultHandler.class);
+        doAnswer(invocation -> {
+            throw new IllegalStateException("injected");
+        }).when(told).reportPartitionFailed(any());
+        var config = new FailureDetectionConfig(Duration.ofMillis(100), Duration.ofMillis(SUSPECT_TIMEOUT_MS),
+                                                Duration.ofMillis(FAILURE_TIMEOUT_MS), 10);
+        var logger = (Logger) LoggerFactory.getLogger(DefaultFailureDetector.class);
+        var logged = new Semaphore(0);
+        var appender = new ListAppender<ILoggingEvent>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                super.append(event);
+                if (event.getLevel() == Level.ERROR) {
+                    logged.release();
+                }
+            }
+        };
+        appender.list = new CopyOnWriteArrayList<>();
+        appender.start();
+        logger.addAppender(appender);
+        try (var scheduled = new DefaultFailureDetector(config, told)) {
+            scheduled.setClock(time);
+            scheduled.start();
+            var first = UUID.randomUUID();
+            scheduled.registerPartition(first);
+            time.setTime(FAILURE_TIMEOUT_MS + 1);
+            assertThat(logged.tryAcquire(10, TimeUnit.SECONDS)).isTrue();
+
+            var second = UUID.randomUUID();
+            scheduled.registerPartition(second);
+            time.setTime(2 * (FAILURE_TIMEOUT_MS + 1));
+            assertThat(logged.tryAcquire(10, TimeUnit.SECONDS)).isTrue();
+
+            assertThat(errors(appender).get(0)).contains(" for partition " + first).doesNotContain(second.toString());
+            assertThat(errors(appender).get(1)).contains(first.toString()).contains(second.toString());
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    private static List<String> errors(ListAppender<ILoggingEvent> log) {
+        return log.list.stream().filter(e -> e.getLevel() == Level.ERROR).map(ILoggingEvent::getFormattedMessage).toList();
     }
 }

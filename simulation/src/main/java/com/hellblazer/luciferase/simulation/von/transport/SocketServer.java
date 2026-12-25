@@ -32,6 +32,7 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.util.Collections;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -89,6 +90,8 @@ public class SocketServer {
      */
     static final int DEFAULT_MAX_CONNECTIONS = 64;
 
+    static final long ACCEPT_BACKOFF_MS = 100;
+
     private final ProcessAddress bindAddress;
     private final Consumer<TransportVonMessage> messageHandler;
     private final ExecutorService executor;
@@ -98,6 +101,9 @@ public class SocketServer {
     private final Set<Socket> clientSockets = Collections.synchronizedSet(new java.util.HashSet<>());
     private volatile ServerSocket serverSocket;
     private volatile boolean running = false;
+    /** An Error has ended the accept loop: the connections already open are still served. */
+    private volatile boolean acceptEnded = false;
+    private final CountDownLatch stopped = new CountDownLatch(1);
 
     /**
      * Create a SocketServer with the default connection cap ({@value #DEFAULT_MAX_CONNECTIONS}).
@@ -262,21 +268,42 @@ public class SocketServer {
                 } catch (SocketException e) {
                     if (running) {
                         log.error("Socket error in accept loop", e);
+                        backOff();
                     }
                     // Normal during shutdown
                 } catch (IOException e) {
                     if (running) {
                         log.error("IO error accepting connection", e);
+                        backOff();
                     }
                 } catch (RuntimeException e) {
                     log.error("Accept loop failed, accepting goes on: {}", e.getClass().getName(), LogText.loggable(e));
+                    backOff();
                 } catch (Error e) {
+                    acceptEnded = true;
                     log.error("Accept loop ended by an Error, no more connections are accepted: {}",
                               e.getClass().getName(), LogText.loggable(e));
                     throw e;
                 }
             }
         });
+    }
+
+    /**
+     * Wait out {@value #ACCEPT_BACKOFF_MS} ms of the clock, or until shutdown, after a failed accept: a failure that
+     * persists must not spin the loop.
+     */
+    private void backOff() {
+        var until = clock.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ACCEPT_BACKOFF_MS);
+        try {
+            while (running && clock.nanoTime() - until < 0) {
+                if (stopped.await(10, TimeUnit.MILLISECONDS)) {
+                    return;
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
@@ -364,6 +391,7 @@ public class SocketServer {
     public void shutdown() throws IOException {
         log.info("Shutting down SocketServer on {}", bindAddress.toUrl());
         running = false;
+        stopped.countDown();
 
         if (serverSocket != null && !serverSocket.isClosed()) {
             serverSocket.close();
@@ -410,7 +438,7 @@ public class SocketServer {
      * @return true if accepting connections
      */
     public boolean isRunning() {
-        return running;
+        return running && !acceptEnded;
     }
 
     /**

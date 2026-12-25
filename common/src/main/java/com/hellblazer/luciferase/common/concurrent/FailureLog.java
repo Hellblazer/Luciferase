@@ -22,10 +22,17 @@ import java.util.function.LongSupplier;
  * <p>
  * Two failures are different when the detail differs, or when the classes of the exception, its causes and its
  * suppressed exceptions, or the places they were thrown from, differ: the place is the stack down to its first frame in
- * this project. Messages are not compared, since they may change on every run. A repeat of a failure is logged at ERROR again only once a minute has passed since its last ERROR and
- * the thing has succeeded in between, so one failure brings at most one ERROR a minute, however it alternates with
- * success. At most {@value #MAX_DISTINCT} different failures are told apart at a time; any beyond that are treated as
+ * this project. Messages are not compared, since they may change on every run. A repeat of a failure is logged at ERROR
+ * again only once a minute has passed since its last ERROR and the thing has succeeded in between, so one failure brings
+ * at most one ERROR a minute, however it alternates with success. At most {@value #MAX_DISTINCT} different failures are told apart at a time; any beyond that are treated as
  * repeats of one another.
+ * <p>
+ * Where one instance covers several things told apart by their detail, {@link #succeeded(String)} records that one of
+ * them worked while others may still be failing.
+ * <p>
+ * Two limits. What has been counted is only written out by a later call, so an owner that is closed first never reports
+ * it. Two call paths that throw through the same method of this project have the same place, so their failures share an
+ * entry.
  * <p>
  * {@link #eachChange} is for something where a change in an {@link IOException} has to be seen at once: an
  * {@code IOException} whose class, message or detail differs from the last one logged, or that follows a success, is
@@ -50,8 +57,9 @@ public final class FailureLog {
 
     /** When a failure was last logged at ERROR, and how many successes there had been by then. */
     private static final class Reported {
-        private long errorMs;
-        private long successesThen;
+        private long    errorMs;
+        private long    successesThen;
+        private boolean succeededAlone;   // the thing named by its detail has worked since that ERROR
     }
 
     private static final Origin OVERFLOW = new Origin(Set.of(), "");
@@ -121,21 +129,57 @@ public final class FailureLog {
     public synchronized void failed(Throwable e, String detail, String context) {
         var now = nowMillis.getAsLong();
         if (isNews(e, detail, now)) {
-            if (counted == 0) {
-                sumMs = now;
-            }
-            recoveryOwed = true;
+            beginWindow(now);
             log.error("{} failed{}{}", name, detail, context, e);
-            return;
+        } else {
+            count(e + detail, now);
         }
+    }
+
+    /**
+     * Report or count a failure that no exception carries.
+     *
+     * @param which what tells this failure from another; not empty
+     * @param line  the ERROR line; not compared, so it may carry what changes on every run
+     */
+    public synchronized void failedWithout(String which, String line) {
+        var now = nowMillis.getAsLong();
+        if (isNews(new Origin(Set.of(), which), now)) {
+            beginWindow(now);
+            log.error("{}", line);
+        } else {
+            count(line, now);
+        }
+    }
+
+    private void beginWindow(long now) {
+        if (counted == 0) {
+            sumMs = now;
+        }
+        recoveryOwed = true;
+    }
+
+    private void count(String failure, long now) {
         counted++;
-        latest = e + detail;
+        latest = failure;
         if (now - sumMs >= REPORT_INTERVAL_MS) {
             log.warn("{} still failing: {} more failures since the last report: {}", name, counted, latest);
             sumMs = now;
             counted = 0;
             recoveryOwed = true;
         }
+    }
+
+    /**
+     * The thing named by {@code detail} worked, whatever else is still failing: each failure logged with that detail is
+     * an ERROR again if it comes back, a minute or more after its last one. Nothing is written.
+     */
+    public synchronized void succeeded(String detail) {
+        reported.forEach((origin, last) -> {
+            if (origin.detail().equals(detail)) {
+                last.succeededAlone = true;
+            }
+        });
     }
 
     /** It worked. */
@@ -166,11 +210,14 @@ public final class FailureLog {
             lastIo = current;
             return true;
         }
-        var origin = origin(e, detail);
+        return isNews(origin(e, detail), now);
+    }
+
+    private boolean isNews(Origin origin, long now) {
         var last = reported.get(origin);
         if (last == null && reported.size() >= MAX_DISTINCT) {
             // Those that would be reported again anyway need not be remembered
-            reported.values().removeIf(r -> r.successesThen != successes && now - r.errorMs >= REPORT_INTERVAL_MS);
+            reported.values().removeIf(r -> succeededSince(r) && now - r.errorMs >= REPORT_INTERVAL_MS);
             if (reported.size() >= MAX_DISTINCT) {
                 origin = OVERFLOW;
                 last = reported.get(origin);
@@ -179,12 +226,17 @@ public final class FailureLog {
         if (last == null) {
             last = new Reported();
             reported.put(origin, last);
-        } else if (last.successesThen == successes || now - last.errorMs < REPORT_INTERVAL_MS) {
+        } else if (!succeededSince(last) || now - last.errorMs < REPORT_INTERVAL_MS) {
             return false;
         }
         last.errorMs = now;
         last.successesThen = successes;
+        last.succeededAlone = false;
         return true;
+    }
+
+    private boolean succeededSince(Reported last) {
+        return last.succeededAlone || last.successesThen != successes;
     }
 
     private static Origin origin(Throwable e, String detail) {

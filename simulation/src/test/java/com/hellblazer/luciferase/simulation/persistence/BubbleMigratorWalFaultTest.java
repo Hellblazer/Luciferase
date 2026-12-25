@@ -1087,6 +1087,24 @@ class BubbleMigratorWalFaultTest {
     }
 
     @Test
+    void aCompactionThatMeetsTheClosedLogIsNotAnError() throws Exception {
+        var log = managerLog();
+        ((Logger) LoggerFactory.getLogger(PersistenceManager.class)).setLevel(Level.DEBUG);   // put back with the capture
+        var node = new Node(directory());
+        departedThenCommittedInALaterSegment(node, entityIds(), entityIds());
+        node.pm.close();                                          // a tick that outlasted close()'s wait
+        node.pm.setCompactionThresholdBytes(1);
+        var compact = PersistenceManager.class.getDeclaredMethod("maybeCompact");
+        compact.setAccessible(true);
+
+        compact.invoke(node.pm);
+
+        assertEquals(List.of(), compactionLines(log).stream().map(ILoggingEvent::getFormattedMessage).toList());
+        assertTrue(log.list.stream().anyMatch(e -> e.getFormattedMessage().contains("met the closed log")),
+                   "the compaction was tried, and met the closed log");
+    }
+
+    @Test
     void anUncheckedFlushFailureWhileTheManagerIsClosingIsStillAnError() throws Exception {
         var log = managerLog();
         var node = new Node(directory());

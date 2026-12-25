@@ -116,14 +116,17 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
     // throwing entity (logs + continues to the next) so one bad entity never aborts a whole bubble's
     // tick — but that swallow was otherwise invisible. This counts failure EVENTS, not distinct entities:
     // one increment per failing entity per tick, so a single persistently-failing entity contributes one
-    // count every tick (~60/s at 60 Hz). The aggregate flags THAT failures are happening; the ERROR logged when an
-    // entity starts failing names it, and repeats are counted (FailureLog).
+    // count every tick (~60/s at 60 Hz). The aggregate flags THAT failures are happening. An entity that starts failing
+    // gets an ERROR naming it, and one that recovers and sticks again gets another, at most one a minute for each;
+    // repeats are counted. Past 1,000 failing entities FailureLog tells no more apart, so not every one is named.
     private final AtomicLong entityUpdateFailureCount = new AtomicLong(0);
     // Failures can come at the tick rate, and the circuit breaker stops only an unbroken run of failed ticks
     private final FailureLog tickFailures = FailureLog.oncePerInterval("Simulation tick", log,
                                                                        () -> this.clock.currentTimeMillis());
     private final FailureLog entityUpdateFailures = FailureLog.oncePerInterval("Entity update", log,
                                                                                () -> this.clock.currentTimeMillis());
+    /** The entities whose last update failed: one of them that works again is told to the log above. */
+    private final Set<String> stuckEntities = ConcurrentHashMap.newKeySet();
     private volatile boolean failed = false;
     private final SimulationMetrics metrics = new SimulationMetrics();
     private volatile Clock clock = Clock.system();
@@ -354,8 +357,9 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
      * <b>This counts events, not distinct entities.</b> A single persistently-failing entity adds one count
      * per tick (e.g. ~60/s at 60 Hz), so a large value may be one stuck entity over time, not many entities.
      * Use it to detect THAT per-entity failures are occurring; consult the error log to identify WHICH entity is
-     * stuck: each entity that starts failing gets an ERROR naming it, and repeats of that are counted and summed up
-     * (the DEBUG log names every one). Distinct from a whole-tick failure
+     * stuck: an entity that starts failing gets an ERROR naming it, as does one that recovers and sticks again, at most
+     * one a minute for each; repeats are counted and summed up. Past 1,000 failing entities not every one is named at
+     * ERROR (the DEBUG log names every one). Distinct from a whole-tick failure
      * ({@link #getTickFailureCount()}), which the per-entity catch prevents from propagating.
      */
     public long getEntityUpdateFailureCount() {
@@ -646,6 +650,7 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
             }
             if (entityUpdateFailureCount.get() == entityFailuresBefore) {
                 entityUpdateFailures.succeeded();
+                stuckEntities.clear();
             }
 
             // Migration commit + ghost sync, both under snapshotLock so a concurrent getAllEntities()
@@ -752,11 +757,15 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
 
                 // The velocity goes into the record too: it is what a neighbour reads to see whether this one is charging.
                 bubble.updateEntityPosition(entity.id(), newPosition, newVelocity);
+                if (!stuckEntities.isEmpty() && stuckEntities.remove(entity.id())) {
+                    entityUpdateFailures.succeeded(" for entity " + entity.id());
+                }
             } catch (Exception e) {
                 // Per-entity isolation (intentional): a throwing entity is skipped so it cannot abort the
                 // whole bubble's tick. Count it (Luciferase-nqk13) so the otherwise-silent swallow is
                 // observable via getEntityUpdateFailureCount().
                 long failures = entityUpdateFailureCount.incrementAndGet();
+                stuckEntities.add(entity.id());
                 entityUpdateFailures.failed(e, " for entity " + entity.id(),
                                             " (lifetime entity-update failures=" + failures + ")");
                 log.debug("Failed to update entity {} (lifetime entity-update failures={})", entity.id(), failures);
