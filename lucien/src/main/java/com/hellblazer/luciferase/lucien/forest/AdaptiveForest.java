@@ -919,9 +919,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
     
     /**
-     * The box a split divides: the tree's own bounds, else the box the region was given, else the cube at the low corner
-     * of its entities that holds them all, else, for a tree that holds nothing, the box it got when it was added. A tree
-     * added without bounds has no box of its own, and the cube it gets for a default may be nowhere near its entities.
+     * The box a split divides: the tree's own bounds, else the box the region was given, else the default cube the tree
+     * got when it was added while that holds every entity, else the cube at the low corner of its entities that holds
+     * them all. A tree added without bounds has no box of its own, and its entities may be nowhere near the default.
      */
     private EntityBounds splitBox(TreeNode<Key, ID, Content> tree, DensityRegion<ID> region) {
         var treeBounds = tree.getTreeBounds();
@@ -931,10 +931,12 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         if (region.declared) {
             return region.bounds;
         }
-        var positions = tree.getSpatialIndex().getEntitiesWithPositions().values().iterator();
-        if (!positions.hasNext()) {
+        var held = tree.getSpatialIndex().getEntitiesWithPositions().values();
+        // the default cube is the region while it holds every entity
+        if (held.stream().allMatch(position -> containsPoint(region.bounds, position))) {
             return region.bounds;
         }
+        var positions = held.iterator();
         var min = new Point3f(positions.next());
         var max = new Point3f(min);
         while (positions.hasNext()) {

@@ -96,13 +96,16 @@ class AdaptiveForestRootRegionTest {
         var first = forest.addTree(new Octree<>(ids), metadata());
         var second = forest.addTree(new Octree<>(ids), metadata());
         var random = new Random(8);
-        var entities = fill(forest, first, random, 1_000_000, 1000, 20);
-        entities.putAll(fill(forest, second, random, 1_002_000, 1000, 20));
+        // two roots merge only while they hold no more than half the split threshold together; the merged tree fills up
+        var entities = fill(forest, first, random, 1_000_000, 1000, 2);
+        entities.putAll(fill(forest, second, random, 1_002_000, 1000, 2));
         var merge = AdaptiveForest.class.getDeclaredMethod("mergeTrees", TreeNode.class, TreeNode.class);
         merge.setAccessible(true);
         merge.invoke(forest, forest.getTree(first), forest.getTree(second));
+        assertEquals(1, forest.getTreeCount(), "one tree");
         var merged = forest.getAllTrees().getFirst();
-        assertEquals(40, merged.getSpatialIndex().entityCount(), "the merged tree took every entity");
+        assertEquals(4, merged.getSpatialIndex().entityCount(), "the merged tree took every entity");
+        entities.putAll(fill(forest, merged.getTreeId(), random, 1_000_000, 3000, 36));
 
         forest.checkAndAdapt();
 

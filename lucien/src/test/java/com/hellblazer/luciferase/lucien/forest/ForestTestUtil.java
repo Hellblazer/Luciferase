@@ -92,4 +92,29 @@ public class ForestTestUtil {
         
         return null;
     }
+
+    /**
+     * Take every entity but those at the kept places of the map out of the forest, and out of the map. A test does this
+     * to leave the children of a split few enough to merge: a set merges only as a whole, and only while it holds no
+     * more than half the split threshold.
+     */
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    public static void keepOnly(AdaptiveForest forest, java.util.Map<LongEntityID, ?> entities,
+                                java.util.function.IntPredicate kept) {
+        int at = 0;
+        for (var ids = entities.keySet().iterator(); ids.hasNext(); at++) {
+            var id = ids.next();
+            if (kept.test(at)) {
+                continue;
+            }
+            for (var tree : (java.util.List<TreeNode>) forest.getAllTrees()) {
+                // a split tree holds nothing and refuses writes
+                if (tree.getSpatialIndex().containsEntity(id)) {
+                    tree.getSpatialIndex().removeEntity(id);
+                    forest.trackEntityRemoval(tree.getTreeId(), id);
+                }
+            }
+            ids.remove();
+        }
+    }
 }

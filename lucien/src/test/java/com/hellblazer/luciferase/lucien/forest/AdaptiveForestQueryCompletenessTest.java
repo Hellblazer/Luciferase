@@ -25,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.function.Supplier;
@@ -35,7 +36,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Whatever a forest does to its trees, a range, ray, frustum and nearest neighbour query aimed at a tracked entity
  * finds it. Each strategy runs over an octree root and a tetree root, on a box that is a cell of the tetrahedral grid
- * and on one that is not, through two splits and then a merge of the leaves. The oracle is the entity positions.
+ * and on one that is not, through two splits and then, with few entities left, a merge of the split sets. The oracle is
+ * the entity positions.
  *
  * @author hal.hildebrand
  */
@@ -64,6 +66,7 @@ class AdaptiveForestQueryCompletenessTest {
                     check(forest, entities, context + "after a split", missed);
                     forest.checkAndAdapt();
                     check(forest, entities, context + "after a second split", missed);
+                    keepFew(forest, entities);
                     mergeLeaves(forest);
                     check(forest, entities, context + "after a merge", missed);
                 } finally {
@@ -123,6 +126,9 @@ class AdaptiveForestQueryCompletenessTest {
                 checkCarried(forest, entities, boxes, shapes, context + "after a split", missed);
                 forest.checkAndAdapt();
                 checkCarried(forest, entities, boxes, shapes, context + "after a second split", missed);
+                keepFew(forest, entities);
+                boxes.keySet().retainAll(entities.keySet());
+                shapes.keySet().retainAll(entities.keySet());
                 mergeLeaves(forest);
                 checkCarried(forest, entities, boxes, shapes, context + "after a merge", missed);
             } finally {
@@ -268,11 +274,21 @@ class AdaptiveForestQueryCompletenessTest {
         return entities;
     }
 
+    /**
+     * Keep five entities, half the split threshold, so that every set of a split's children can merge. In the boxed
+     * test places 0 and 150 have a box of their own and places 1 and 92 a collision shape.
+     */
+    private static void keepFew(AdaptiveForest<?, ?, ?> forest, Map<LongEntityID, Point3f> entities) {
+        var kept = Set.of(0, 1, 92, 150, ENTITIES - 1);
+        ForestTestUtil.keepOnly(forest, entities, kept::contains);
+        assertEquals(kept.size(), entities.size());
+    }
+
     private static void mergeLeaves(AdaptiveForest<?, ?, ?> forest) throws ReflectiveOperationException {
-        var merge = AdaptiveForest.class.getDeclaredMethod("considerMerging", List.class);
+        var merge = AdaptiveForest.class.getDeclaredMethod("mergeSiblingSets");
         merge.setAccessible(true);
         var trees = forest.getTreeCount();
-        merge.invoke(forest, forest.getLeaves().stream().map(TreeNode::getTreeId).toList());
+        merge.invoke(forest);
         assertTrue(forest.getTreeCount() < trees, "leaves must merge");
     }
 }
