@@ -1,0 +1,103 @@
+/**
+ * Copyright (C) 2026 Hal Hildebrand. All rights reserved.
+ *
+ * This file is part of the Luciferase.
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General
+ * Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any
+ * later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+ * warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
+ * details.
+ *
+ * You should have received a copy of the GNU Affero General Public License along with this program. If not, see
+ * <http://www.gnu.org/licenses/>.
+ */
+package com.hellblazer.luciferase.esvo.performance;
+
+import com.hellblazer.luciferase.esvo.core.ESVOTraversal;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+
+import java.nio.FloatBuffer;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * The check the ESVO benchmarks make before they report a GPU time. The comparison runs everywhere on results made
+ * here; the kernel runs only with {@code RUN_GPU_TESTS=true} on a machine with an OpenCL device.
+ */
+class ESVOKernelHarnessTest {
+
+    private static final int RAYS = 1000; // no multiple of a work group size
+
+    private final float[] rays = ESVOKernelHarness.rays(RAYS);
+
+    @Test
+    void resultsThatAreTheReadersAgree() {
+        var tree = ESVOTraversal.Tree.of(ESVOKernelHarness.tree(5));
+        var results = readersResults(tree);
+
+        var parity = ESVOKernelHarness.compare(tree, rays, results[0], results[1], RAYS);
+
+        assertEquals(RAYS, parity.sampled());
+        assertTrue(parity.hits() > RAYS / 20, "the scene is hit by " + parity.hits() + " rays");
+    }
+
+    /** A dispatch that did not run leaves the result buffers as they were made. */
+    @Test
+    void resultsNobodyWroteAreRefused() {
+        var tree = ESVOTraversal.Tree.of(ESVOKernelHarness.tree(5));
+
+        var refused = assertThrows(AssertionError.class,
+                                   () -> ESVOKernelHarness.compare(tree, rays, FloatBuffer.allocate(RAYS * 4),
+                                                                   FloatBuffer.allocate(RAYS * 4), RAYS));
+
+        assertTrue(refused.getMessage().contains("differ from the CPU reader"), refused.getMessage());
+    }
+
+    @Test
+    void aHitAtAnotherDistanceIsRefused() {
+        var tree = ESVOTraversal.Tree.of(ESVOKernelHarness.tree(5));
+        var results = readersResults(tree);
+        for (int i = 0; i < RAYS; i++) {
+            results[0].put(i * 4 + 3, results[0].get(i * 4 + 3) + 0.1f);
+        }
+
+        assertThrows(AssertionError.class,
+                     () -> ESVOKernelHarness.compare(tree, rays, results[0], results[1], RAYS));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
+    void theKernelDoesTheWorkTheBenchmarksTime() {
+        assertTrue(ESVOKernelHarness.deviceAvailable(), "RUN_GPU_TESTS=true and no OpenCL GPU device");
+        try (var harness = new ESVOKernelHarness()) {
+            for (int depth : new int[] { 4, 6, 8 }) {
+                var data = ESVOKernelHarness.tree(depth);
+                harness.load(data, rays);
+                harness.dispatch();
+
+                var parity = harness.verify(ESVOTraversal.Tree.of(data), rays, RAYS);
+
+                assertEquals(RAYS, parity.sampled());
+                System.out.println("ESVO_HARNESS_PARITY depth " + depth + " nodes " + data.getNodeCount() + " " + parity);
+            }
+        }
+    }
+
+    /** Hits and normals as a kernel that agrees with the reader on every ray writes them. */
+    private FloatBuffer[] readersResults(ESVOTraversal.Tree tree) {
+        var hits = FloatBuffer.allocate(RAYS * 4);
+        var normals = FloatBuffer.allocate(RAYS * 4);
+        for (int i = 0; i < RAYS; i++) {
+            var reader = ESVOKernelHarness.cast(rays, i, tree);
+            if (reader.hit) {
+                hits.put(i * 4, reader.x).put(i * 4 + 1, reader.y).put(i * 4 + 2, reader.z).put(i * 4 + 3, reader.t * 8.0f);
+                normals.put(i * 4 + 3, 1.0f);
+            }
+        }
+        return new FloatBuffer[] { hits, normals };
+    }
+}

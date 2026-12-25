@@ -378,7 +378,7 @@ public class ESVOvsESVTGPUBenchmark {
             for (int i = 0; i < WARMUP_ITERATIONS; i++) {
                 int err = clEnqueueNDRangeKernel(clQueue, kernel, 1, null, globalSize, null, null, null);
                 checkError(err, "enqueue kernel (a wrong argument list fails here)");
-                clFinish(clQueue);
+                checkError(clFinish(clQueue), "finish");
             }
 
             // Benchmark
@@ -386,8 +386,10 @@ public class ESVOvsESVTGPUBenchmark {
             for (int i = 0; i < BENCHMARK_ITERATIONS; i++) {
                 long startNs = System.nanoTime();
                 int err = clEnqueueNDRangeKernel(clQueue, kernel, 1, null, globalSize, null, null, null);
-                clFinish(clQueue);
+                int finished = clFinish(clQueue);
                 long endNs = System.nanoTime();
+                checkError(err, "enqueue kernel");
+                checkError(finished, "finish");
                 totalTimeNs += (endNs - startNs);
             }
 
