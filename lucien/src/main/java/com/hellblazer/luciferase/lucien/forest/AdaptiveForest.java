@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.common.concurrent.FailureLog;
 import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.geometry.MortonCurve;
@@ -655,6 +656,10 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         }
     }
     
+    /** What a density analysis that fails puts in the log. */
+    private final FailureLog analysisFailures = FailureLog.oncePerInterval("Density analysis", log,
+                                                                           () -> clock().currentTimeMillis());
+
     /**
      * Perform comprehensive density analysis across all trees. Runs on the adaptation thread every ten seconds.
      */
@@ -721,9 +726,10 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 considerMerging(lowDensityTrees);
             }
             
+            analysisFailures.succeeded();
         } catch (Throwable e) {
             // An Error that left this method would end the periodic analysis without a word
-            log.error("Error during density analysis", e);
+            analysisFailures.failed(e);
         } finally {
             endAdaptation();
         }

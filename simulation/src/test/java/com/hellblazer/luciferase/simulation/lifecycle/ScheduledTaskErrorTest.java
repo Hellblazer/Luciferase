@@ -14,6 +14,7 @@ import com.hellblazer.luciferase.simulation.von.Transport;
 import com.hellblazer.luciferase.simulation.viz.render.AdaptiveRegionManager;
 import com.hellblazer.luciferase.simulation.viz.render.RenderingServer;
 import com.hellblazer.luciferase.simulation.viz.render.RenderingServerConfig;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
@@ -38,6 +39,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -62,13 +64,17 @@ class ScheduledTaskErrorTest {
         return field;
     }
 
+    private static RunnableScheduledFuture<?> waitingTask(Object owner, String schedulerField) throws Exception {
+        var scheduler = (ScheduledThreadPoolExecutor) field(owner, schedulerField).get(owner);
+        return (RunnableScheduledFuture<?>) scheduler.getQueue().peek();
+    }
+
     /**
      * The periodic task waiting on the owner's scheduler, run here as the scheduler would run it: a throw ends the
      * schedule, and is thrown to the caller.
      */
     private static Runnable waitingOn(Object owner, String schedulerField) throws Exception {
-        var scheduler = (ScheduledThreadPoolExecutor) field(owner, schedulerField).get(owner);
-        var scheduled = (RunnableScheduledFuture<?>) scheduler.getQueue().peek();
+        var scheduled = waitingTask(owner, schedulerField);
         return () -> {
             scheduled.run();
             assertTrue(scheduled.isDone(), "the schedule has ended");
@@ -157,6 +163,36 @@ class ScheduledTaskErrorTest {
                     server.close();
                 }
             }
+        }
+    }
+
+    @Test
+    void aBackfillRetryThatKeepsFailingIsLoggedOnce() throws Exception {
+        var server = new RenderingServer(RenderingServerConfig.testing());
+        server.start();
+        var manager = field(server, "regionManager");
+        var real = manager.get(server);
+        var logger = (Logger) LoggerFactory.getLogger(RenderingServer.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        try {
+            var failing = mock(AdaptiveRegionManager.class);
+            doThrow(new IllegalStateException("injected")).when(failing).backfillDirtyRegions();
+            var scheduled = waitingTask(server, "backfillRetryExecutor");
+            manager.set(server, failing);
+            logger.addAppender(appender);
+
+            scheduled.run();
+            scheduled.run();
+
+            verify(failing, times(2)).backfillDirtyRegions();
+            var errors = appender.list.stream().filter(e -> e.getLevel() == Level.ERROR).toList();
+            assertEquals(1, errors.size(), appender.list.toString());
+            assertEquals("Periodic backfill retry failed", errors.get(0).getFormattedMessage());
+        } finally {
+            logger.detachAppender(appender);
+            manager.set(server, real);
+            server.close();
         }
     }
 }

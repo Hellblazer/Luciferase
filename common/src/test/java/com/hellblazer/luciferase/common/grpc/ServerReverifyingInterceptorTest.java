@@ -17,6 +17,10 @@
 
 package com.hellblazer.luciferase.common.grpc;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import io.grpc.Attributes;
@@ -28,6 +32,7 @@ import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.Status;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,11 +51,13 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -82,6 +89,8 @@ class ServerReverifyingInterceptorTest {
     private ScheduledThreadPoolExecutor scheduler;
     private ServerReverifyingInterceptor interceptor;
     private boolean                     verifierThrows;
+    private boolean                     verifierErrs;
+    private boolean                     resetThrows;
 
     @BeforeEach
     void setUp() {
@@ -93,13 +102,21 @@ class ServerReverifyingInterceptorTest {
         vouched.add(a);
         vouched.add(b);
         PeerVerifier verifier = certificate -> {
+            if (verifierErrs) {
+                throw new InternalError("injected");
+            }
             if (verifierThrows) {
                 throw new IllegalStateException("the view is unavailable");
             }
             return vouched.contains(certificate) ? Optional.of("member") : Optional.empty();
         };
         interceptor = new ServerReverifyingInterceptor(verifier, clock, 3_600_000_000_000L, HOLD_MILLIS * 1_000_000L,
-                                                       resets::incrementAndGet, scheduler);
+                                                       () -> {
+                                                           resets.incrementAndGet();
+                                                           if (resetThrows) {
+                                                               throw new IllegalStateException("injected");
+                                                           }
+                                                       }, scheduler);
         interceptor.bind(channel);
     }
 
@@ -456,6 +473,58 @@ class ServerReverifyingInterceptorTest {
         vouched.add(a);
     }
 
+    @Test
+    void aTimedPassThatThrowsIsLogged() {
+        start().stream(a);
+        var log = linesOf(ServerReverifyingInterceptor.class);
+        vouched.remove(a);
+        channel.enterIdleThrows = true;
+
+        assertDoesNotThrow(interceptor::recheckOpenCalls);
+
+        assertEquals(List.of("Server re-check failed"), errors(log));
+    }
+
+    @Test
+    void anErrorEndingTheTimedRecheckIsLoggedAndTheNextCallStartsAnother() {
+        start().stream(a);
+        var log = linesOf(ServerReverifyingInterceptor.class);
+        verifierErrs = true;
+
+        assertThrows(InternalError.class, interceptor::recheckOpenCalls);
+
+        assertEquals(List.of("Server re-check threw an Error, which ends its schedule"), errors(log));
+        assertFalse(interceptor.timerRunning(), "the schedule that ended is not counted as running");
+        verifierErrs = false;
+        start().stream(a);
+        assertTrue(interceptor.timerRunning());
+    }
+
+    @Test
+    void aVerifierAndASessionResetThatThrowAreLogged() {
+        start().stream(a);
+        var log = linesOf(ServerReverifyingInterceptor.class);
+        verifierThrows = true;
+        resetThrows = true;
+
+        interceptor.recheckOpenCalls();
+
+        assertEquals(List.of("Server verification failed", "TLS session reset failed"), errors(log));
+    }
+
+    /** The lines {@code source} logs from here on. */
+    private static ListAppender<ILoggingEvent> linesOf(Class<?> source) {
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.list = new CopyOnWriteArrayList<>();
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(source)).addAppender(appender);
+        return appender;
+    }
+
+    private static List<String> errors(ListAppender<ILoggingEvent> log) {
+        return log.list.stream().filter(e -> e.getLevel() == Level.ERROR).map(ILoggingEvent::getFormattedMessage).toList();
+    }
+
     private Started start() {
         var before = channel.calls.size();
         var call = interceptor.interceptCall(METHOD, CallOptions.DEFAULT, channel);
@@ -506,9 +575,14 @@ class ServerReverifyingInterceptorTest {
         final List<FakeCall> calls     = new java.util.concurrent.CopyOnWriteArrayList<>();
         final AtomicInteger  enterIdle = new AtomicInteger();
 
+        volatile boolean enterIdleThrows;
+
         @Override
         public void enterIdle() {
             enterIdle.incrementAndGet();
+            if (enterIdleThrows) {
+                throw new IllegalStateException("injected");
+            }
         }
 
         @Override

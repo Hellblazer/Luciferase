@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.tumbler;
 
+import com.hellblazer.luciferase.common.concurrent.LoggedTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.persistence.PersistenceManager;
 import com.hellblazer.luciferase.simulation.persistence.WriteAheadLog;
@@ -325,7 +326,7 @@ public class BubbleMigrator {
                 new MigrationResult(bubbleId, targetServerId, false, "Migrator is shut down", 0));
         }
         // The deadline reports failure only if it gets there before the commit: see MigrationState.
-        deadline.apply(migrationTimeout).execute(() -> {
+        deadline.apply(migrationTimeout).execute(new LoggedTask("Deadline of the migration of bubble " + bubbleId, log, () -> {
             if (result.isDone()) {
                 return;
             }
@@ -339,7 +340,7 @@ public class BubbleMigrator {
                 log.warn("Migration of bubble {} to server {} is committing after {}ms; its outcome will follow",
                          bubbleId, targetServerId, migrationTimeout.toMillis());
             }
-        });
+        }));
         return result;
     }
 

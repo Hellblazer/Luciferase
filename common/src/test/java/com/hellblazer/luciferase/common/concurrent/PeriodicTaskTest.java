@@ -181,4 +181,34 @@ class PeriodicTaskTest {
         task.run();
         assertEquals(1, lines(Level.ERROR).size(), "the quiet one left no state behind");
     }
+
+    @Test
+    void aTaskReportingEachChangeLogsEveryNewFailureAtOnce() {
+        var changing = PeriodicTask.reportingEachChange("The task", logger, now::get, this::body, detail::get,
+                                                        stopping::get);
+        thrown.set(new IllegalStateException("no space left"));
+        changing.run();
+        changing.run();
+        assertEquals(1, appender.list.size(), "a repeat is held back: " + appender.list);
+
+        thrown.set(new IllegalStateException("read-only file system"));
+        changing.run();
+        assertEquals(2, lines(Level.ERROR).size(), "another message is another failure");
+        detail.set(": another commit");
+        changing.run();
+        assertEquals(3, lines(Level.ERROR).size(), "so is another detail");
+        assertEquals("The task failed: another commit", lines(Level.ERROR).get(2).getFormattedMessage());
+
+        thrown.set(null);
+        changing.run();
+        thrown.set(new IllegalStateException("read-only file system"));
+        changing.run();
+        assertEquals(4, lines(Level.ERROR).size(), "new after a success");
+
+        changing.run();
+        now.addAndGet(PeriodicTask.REPORT_INTERVAL_MS);
+        changing.run();
+        assertEquals(4, lines(Level.ERROR).size(), "the same failure a minute on is summed up");
+        assertEquals(1, lines(Level.WARN).size(), appender.list.toString());
+    }
 }

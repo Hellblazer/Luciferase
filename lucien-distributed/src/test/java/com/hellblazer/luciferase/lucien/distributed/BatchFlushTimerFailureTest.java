@@ -7,6 +7,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.lucien.balancing.grpc.BalanceCoordinatorClient;
+import java.util.concurrent.ExecutionException;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
@@ -20,10 +21,13 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -72,6 +76,31 @@ class BatchFlushTimerFailureTest {
 
             assertTrue(response.isCompletedExceptionally(), "nothing else will ever complete it");
             assertEquals(RejectedExecutionException.class, response.handle((r, t) -> t.getClass()).join());
+            assertEquals(1, appender.list.stream().filter(e -> e.getLevel() == Level.ERROR).count(),
+                         appender.list.toString());
+        } finally {
+            logger.detachAppender(appender);
+            client.shutdown();
+        }
+    }
+
+    @Test
+    void anErrorWhileSendingABatchFailsEveryRequestInItAndIsLogged() throws Exception {
+        var discovery = mock(BalanceCoordinatorClient.ServiceDiscovery.class);
+        doThrow(new InternalError("injected")).when(discovery).getEndpoint(anyInt());
+        var client = new BalanceCoordinatorClient(1, discovery, 2, 60_000L, GrpcCredentialFactory.insecureChannel());
+        var logger = (Logger) LoggerFactory.getLogger(BalanceCoordinatorClient.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var first = client.requestRefinementBatched(0, 1L, 1, 1, List.of());
+            var second = client.requestRefinementBatched(0, 2L, 1, 1, List.of());      // the batch is full
+
+            for (var response : List.of(first, second)) {
+                var failure = assertThrows(ExecutionException.class, () -> response.get(30, TimeUnit.SECONDS));
+                assertEquals(InternalError.class, failure.getCause().getClass());
+            }
             assertEquals(1, appender.list.stream().filter(e -> e.getLevel() == Level.ERROR).count(),
                          appender.list.toString());
         } finally {

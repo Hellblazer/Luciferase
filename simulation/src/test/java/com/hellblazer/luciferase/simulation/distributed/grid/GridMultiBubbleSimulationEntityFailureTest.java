@@ -8,13 +8,20 @@
  */
 package com.hellblazer.luciferase.simulation.distributed.grid;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.simulation.behavior.FlockingBehavior;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.time.Duration;
+import org.slf4j.LoggerFactory;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -65,6 +72,29 @@ class GridMultiBubbleSimulationEntityFailureTest {
                 .until(() -> sim.getTickCount() > 0);
             assertEquals(0L, sim.getTickFailureCount(),
                          "per-entity failures must not be counted as tick failures (distinct surfaces)");
+        }
+    }
+
+    @Test
+    void entityUpdatesThatKeepFailingAreLoggedOnce() {
+        var config = GridConfiguration.DEFAULT_2X2;
+        var logger = (Logger) LoggerFactory.getLogger(GridMultiBubbleSimulation.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.list = new CopyOnWriteArrayList<>();
+        appender.start();
+        logger.addAppender(appender);
+        try (var sim = new GridMultiBubbleSimulation(config, 20, WorldBounds.DEFAULT, new ThrowingComputeVelocity())) {
+            sim.start();
+            await("many failures").atMost(Duration.ofSeconds(10)).until(() -> sim.getEntityUpdateFailureCount() > 100);
+            sim.stop();
+
+            assertEquals(List.of("Entity update failed"),
+                         appender.list.stream()
+                                      .filter(e -> e.getLevel() == Level.ERROR)
+                                      .map(ILoggingEvent::getFormattedMessage)
+                                      .toList());
+        } finally {
+            logger.detachAppender(appender);
         }
     }
 

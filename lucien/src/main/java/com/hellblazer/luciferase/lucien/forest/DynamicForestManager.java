@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.common.concurrent.FailureLog;
 import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
@@ -1456,6 +1457,14 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         }
     }
     
+    /** What an auto-management pass that fails puts in the log. */
+    private final FailureLog autoManagementFailures = FailureLog.oncePerInterval("Auto-management", log,
+                                                                                 this::nowMillis);
+
+    private long nowMillis() {
+        return clock.currentTimeMillis();
+    }
+
     private void performAutoManagement() {
         if (!autoManagementEnabled) {
             return;
@@ -1478,9 +1487,9 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             if (mergeCount > 0) {
                 log.info("Auto-management merged {} tree groups", mergeCount);
             }
-            
+            autoManagementFailures.succeeded();
         } catch (Exception e) {
-            log.error("Error during auto-management", e);
+            autoManagementFailures.failed(e);
         }
     }
 }

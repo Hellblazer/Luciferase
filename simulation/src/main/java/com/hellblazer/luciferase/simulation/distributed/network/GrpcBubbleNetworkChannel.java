@@ -507,6 +507,9 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                             } catch (RuntimeException e) {
                                 log.error("Failed to send {} to {}: the retry could not be made", label, peerId, e);
                                 onGiveUp.run();
+                            } catch (Error e) {
+                                onGiveUp.run();     // the Error is logged by the task around this
+                                throw e;
                             }
                         }), backoff, TimeUnit.MILLISECONDS);
                     } catch (RejectedExecutionException rejected) {

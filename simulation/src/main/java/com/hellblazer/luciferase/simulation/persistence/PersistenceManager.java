@@ -117,11 +117,11 @@ public class PersistenceManager implements AutoCloseable {
         this.nodeId = Objects.requireNonNull(nodeId, "nodeId must not be null");
         this.recoverySink = Objects.requireNonNull(recoverySink, "recoverySink must not be null");
         this.writeAheadLog = new WriteAheadLog(nodeId, logDirectory);
-        this.batchFlushTask = new PeriodicTask("Batch flush for node " + nodeId, log, () -> clock.currentTimeMillis(),
-                                               () -> {
-                                                   writeAheadLog.flush();
-                                                   maybeCompact();
-                                               }, writeAheadLog::inDoubt, closed::get);
+        this.batchFlushTask = PeriodicTask.reportingEachChange("Batch flush for node " + nodeId, log,
+                                                               () -> clock.currentTimeMillis(), () -> {
+                                                                   writeAheadLog.flush();
+                                                                   maybeCompact();
+                                                               }, writeAheadLog::inDoubt, closed::get);
         this.executor = Executors.newScheduledThreadPool(1, r -> {
             var thread = new Thread(r, "PersistenceManager-" + nodeId);
             thread.setDaemon(true);
@@ -591,7 +591,7 @@ public class PersistenceManager implements AutoCloseable {
     /**
      * One tick of the batch-flush scheduler. A failure does not end the schedule, and is reported by
      * {@link PeriodicTask}: once, then counted, so that it does not bury the ERROR naming the entities of a commit in
-     * doubt. A tick that meets the closed log of a closing manager is not reported: close() flushes, and throws what
+     * doubt. A different failure, or another commit left in the log, is reported at once. A tick that meets the closed log of a closing manager is not reported: close() flushes, and throws what
      * fails.
      */
     void batchFlush() {

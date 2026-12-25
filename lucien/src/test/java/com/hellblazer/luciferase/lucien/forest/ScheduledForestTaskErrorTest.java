@@ -36,6 +36,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -136,7 +137,7 @@ class ScheduledForestTaskErrorTest {
         }
     }
 
-    /** The analysis catches an Error of its own, so that the periodic analysis goes on. */
+    /** The analysis catches an Error of its own, so that the periodic analysis goes on, and counts a repeat. */
     @Test
     void anErrorInsideTheDensityAnalysisIsLoggedAndTheScheduleGoesOn() throws Exception {
         var scheduler = mock(ScheduledExecutorService.class);
@@ -152,11 +153,40 @@ class ScheduledForestTaskErrorTest {
         try {
             task.run();
             task.run();
+            verify(regions, times(2)).entrySet();
             var errors = appender.list.stream().filter(e -> e.getLevel() == Level.ERROR).toList();
-            assertEquals(2, errors.size(), appender.list.toString());
+            assertEquals(1, errors.size(), appender.list.toString());
             assertEquals(InjectedError.class.getName(), errors.get(0).getThrowableProxy().getClassName());
         } finally {
             logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    void anAutoManagementPassThatKeepsFailingIsLoggedOnce() throws Exception {
+        var forest = mock(Forest.class);
+        doThrow(new IllegalStateException("injected")).when(forest).refreshAllStatistics();
+        var manager = new DynamicForestManager(forest, mock(ForestEntityManager.class), mock(Supplier.class),
+                                               Clock.fixed(0));
+        manager.enableAutoManagement(TimeUnit.HOURS.toMillis(1));
+        var scheduler = (ScheduledThreadPoolExecutor) field(manager, "scheduler");
+        var logger = (Logger) LoggerFactory.getLogger(DynamicForestManager.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var scheduled = (RunnableScheduledFuture<?>) scheduler.getQueue().peek();
+            scheduled.run();
+            scheduled.run();
+
+            verify(forest, times(2)).refreshAllStatistics();
+            var errors = appender.list.stream().filter(e -> e.getLevel() == Level.ERROR).toList();
+            assertEquals(1, errors.size(), appender.list.toString());
+            assertEquals("Auto-management failed", errors.get(0).getFormattedMessage());
+        } finally {
+            logger.detachAppender(appender);
+            scheduler.shutdownNow();
         }
     }
 

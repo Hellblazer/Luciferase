@@ -24,6 +24,7 @@ import com.hellblazer.luciferase.simulation.von.MessageFactory;
 import com.hellblazer.luciferase.simulation.von.Transport;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
+import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -48,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -126,13 +128,16 @@ class OneShotTaskFailureTest {
         var protocol = new CommitteeVotingProtocol(context, CommitteeConfig.defaultConfig(), scheduler);
         var ballots = mock(CommitteeBallotBox.class);
         set(protocol, "ballotBox", ballots);
-        protocol.requestConsensus(new MigrationProposal(UUID.randomUUID(), UUID.randomUUID(), view, view, view, 1L),
-                                  Set.of(view));
+        doReturn(new CompletableFuture<Boolean>()).when(ballots).getResult(any());
+        var result = protocol.requestConsensus(new MigrationProposal(UUID.randomUUID(), UUID.randomUUID(), view, view,
+                                                                     view, 1L), Set.of(view));
         doAnswer(invocation -> {
             throw new InjectedError();
         }).when(ballots).getResultIfPresent(any());
 
         assertLoggedAndThrown(log, scheduled.get(0));
+        assertTrue(result.isCompletedExceptionally(), "nothing else will ever complete it");
+        assertEquals(InjectedError.class, result.handle((approved, failure) -> failure.getClass()).join());
     }
 
     private record Joining(Bubble bubble, Consumer<Message> handler, AtomicInteger responses,
@@ -203,9 +208,12 @@ class OneShotTaskFailureTest {
                                                                     int.class, Consumer.class, Consumer.class,
                                                                     Runnable.class);
         send.setAccessible(true);
-        send.invoke(channel, "test", UUID.randomUUID(), 0, rpc, (Consumer<Object>) r -> { }, (Runnable) () -> { });
+        var gaveUp = new AtomicInteger();
+        send.invoke(channel, "test", UUID.randomUUID(), 0, rpc, (Consumer<Object>) r -> { },
+                    (Runnable) gaveUp::incrementAndGet);
 
         assertLoggedAndThrown(log, scheduled.get(0));
+        assertEquals(1, gaveUp.get(), "the caller is told the send is over");
     }
 
     @Test

@@ -133,8 +133,14 @@ public class CommitteeVotingProtocol {
         // scheduler call). If a rollback already settled the proposal, handleTimeout
         // finds no state and is a no-op.
         var timeoutFuture = scheduler.schedule(
-            new LoggedTask("Voting timeout of proposal " + proposal.proposalId(), log,
-                           () -> handleTimeout(proposal.proposalId())),
+            new LoggedTask("Voting timeout of proposal " + proposal.proposalId(), log, () -> {
+                try {
+                    handleTimeout(proposal.proposalId());
+                } catch (RuntimeException | Error e) {
+                    resultFuture.completeExceptionally(e);     // the proposal is gone: nothing else will complete it
+                    throw e;
+                }
+            }),
             config.votingTimeoutSeconds(),
             TimeUnit.SECONDS
         );

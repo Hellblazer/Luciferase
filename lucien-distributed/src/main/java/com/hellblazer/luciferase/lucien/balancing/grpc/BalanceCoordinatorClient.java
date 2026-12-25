@@ -696,43 +696,59 @@ public class BalanceCoordinatorClient {
             log.debug("Flushing batch of {} refinement requests to rank {}", batch.size(), targetRank);
 
             // Process each request individually (could be optimized with batch RPC in future)
+            submitOrFail(batch, () -> {
+                for (var batchedReq : batch) {
+                    try {
+                        var stub = getBlockingStub(targetRank);
+                        if (stub == null) {
+                            batchedReq.future.completeExceptionally(
+                                new RuntimeException("No connection to rank " + targetRank));
+                            continue;
+                        }
+
+                        var response = stub.requestRefinement(batchedReq.request);
+                        var bad = RankBounds.badRank(response, maxRank);
+                        if (bad != null) {
+                            log.error("Rejecting refinement response from rank {}: {} is not in [0, {}]", targetRank,
+                                      bad, maxRank);
+                            failureCount.incrementAndGet();
+                            batchedReq.future.completeExceptionally(
+                                new IllegalStateException("refinement response rejected: " + bad));
+                            continue;
+                        }
+                        batchedReq.future.complete(response);
+                    } catch (Exception e) {
+                        batchedReq.future.completeExceptionally(e);
+                    }
+                }
+            });
+        }
+
+        /**
+         * Send a batch on the virtual executor. A batch that cannot be submitted, or whose sending ends in a throw,
+         * has its unanswered requests failed: nothing else will complete them, and nobody reads the task's future.
+         */
+        private void submitOrFail(List<BatchedRequest> batch, Runnable send) {
             try {
-                virtualExecutor.submit(() -> send(batch));
+                virtualExecutor.submit(() -> {
+                    try {
+                        send.run();
+                    } catch (RuntimeException | Error e) {
+                        fail(batch, e);
+                        throw e;
+                    }
+                });
             } catch (RuntimeException | Error e) {
-                // This runs from the batch timeout, whose future nobody reads, and nothing else will complete these
-                log.error("Could not send a batch of {} refinement requests to rank {}", batch.size(), targetRank, e);
-                batch.forEach(batchedReq -> batchedReq.future.completeExceptionally(e));
+                fail(batch, e);
                 if (e instanceof Error error) {
                     throw error;
                 }
             }
         }
 
-        private void send(List<BatchedRequest> batch) {
-            for (var batchedReq : batch) {
-                try {
-                    var stub = getBlockingStub(targetRank);
-                    if (stub == null) {
-                        batchedReq.future.completeExceptionally(
-                            new RuntimeException("No connection to rank " + targetRank));
-                        continue;
-                    }
-
-                    var response = stub.requestRefinement(batchedReq.request);
-                    var bad = RankBounds.badRank(response, maxRank);
-                    if (bad != null) {
-                        log.error("Rejecting refinement response from rank {}: {} is not in [0, {}]", targetRank,
-                                  bad, maxRank);
-                        failureCount.incrementAndGet();
-                        batchedReq.future.completeExceptionally(
-                            new IllegalStateException("refinement response rejected: " + bad));
-                        continue;
-                    }
-                    batchedReq.future.complete(response);
-                } catch (Exception e) {
-                    batchedReq.future.completeExceptionally(e);
-                }
-            }
+        private void fail(List<BatchedRequest> batch, Throwable e) {
+            log.error("Could not send a batch of {} refinement requests to rank {}", batch.size(), targetRank, e);
+            batch.forEach(batchedReq -> batchedReq.future.completeExceptionally(e));
         }
 
         void shutdown() {

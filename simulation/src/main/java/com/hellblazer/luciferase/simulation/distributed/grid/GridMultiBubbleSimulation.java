@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.distributed.grid;
 
+import com.hellblazer.luciferase.common.concurrent.FailureLog;
 import com.hellblazer.luciferase.simulation.behavior.EntityBehavior;
 import com.hellblazer.luciferase.simulation.behavior.FlockingBehavior;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
@@ -118,6 +119,11 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
     // count every tick (~60/s at 60 Hz). The aggregate flags THAT failures are happening; the per-failure
     // error log carries entity.id() to identify WHICH entity is stuck.
     private final AtomicLong entityUpdateFailureCount = new AtomicLong(0);
+    // Failures can come at the tick rate, and the circuit breaker stops only an unbroken run of failed ticks
+    private final FailureLog tickFailures = FailureLog.oncePerInterval("Simulation tick", log,
+                                                                       () -> this.clock.currentTimeMillis());
+    private final FailureLog entityUpdateFailures = FailureLog.oncePerInterval("Entity update", log,
+                                                                               () -> this.clock.currentTimeMillis());
     private volatile boolean failed = false;
     private final SimulationMetrics metrics = new SimulationMetrics();
     private volatile Clock clock = Clock.system();
@@ -662,6 +668,7 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
             currentBucket.incrementAndGet();
             // Successful tick — clear any in-progress failure streak so transient failures self-heal.
             consecutiveTickFailures.set(0);
+            tickFailures.succeeded();
 
             // Log periodically
             long currentTick = tickCount.get();
@@ -679,8 +686,8 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
             long total = tickFailureCount.incrementAndGet();
             metrics.recordFailedTick();
             long consecutive = consecutiveTickFailures.incrementAndGet();
-            log.error("Error in simulation tick (lifetime failures={}, consecutive={}/{}): {}",
-                      total, consecutive, MAX_CONSECUTIVE_TICK_FAILURES, e.getMessage(), e);
+            tickFailures.failed(e);
+            log.debug("Tick failures: lifetime={}, consecutive={}/{}", total, consecutive, MAX_CONSECUTIVE_TICK_FAILURES);
 
             if (consecutive >= MAX_CONSECUTIVE_TICK_FAILURES) {
                 // Order matters for observers polling both flags: clear running first, then set failed, so a
@@ -745,8 +752,8 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
                 // whole bubble's tick. Count it (Luciferase-nqk13) so the otherwise-silent swallow is
                 // observable via getEntityUpdateFailureCount().
                 long failures = entityUpdateFailureCount.incrementAndGet();
-                log.error("Failed to update entity {} (lifetime entity-update failures={}): {}",
-                          entity.id(), failures, e.getMessage(), e);
+                entityUpdateFailures.failed(e);
+                log.debug("Failed to update entity {} (lifetime entity-update failures={})", entity.id(), failures);
             }
         }
     }

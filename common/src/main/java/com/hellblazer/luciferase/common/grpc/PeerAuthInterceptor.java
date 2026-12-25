@@ -17,6 +17,8 @@
 
 package com.hellblazer.luciferase.common.grpc;
 
+import com.hellblazer.luciferase.common.concurrent.FailureLog;
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import io.grpc.Context;
 import io.grpc.Contexts;
@@ -43,6 +45,8 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * gRPC server interceptor that admits a call only when the peer's mTLS certificate is verified by an
@@ -66,6 +70,8 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class PeerAuthInterceptor implements ServerInterceptor {
 
+    private static final Logger log = LoggerFactory.getLogger(PeerAuthInterceptor.class);
+
     /**
      * Context key carrying the verified peer member identity to downstream handlers. It is set on every verified call
      * and read by no code in {@code src/main}: the ghost and balance servers do not consult it, so a rank in a request
@@ -79,6 +85,10 @@ public final class PeerAuthInterceptor implements ServerInterceptor {
 
     private final PeerVerifier verifier;
     private final Clock        clock;
+    private final PeriodicTask recheck      = new PeriodicTask("Peer re-check", log,
+                                                               this::nowMillis, this::recheckPass);
+    private final FailureLog   verification = FailureLog.oncePerInterval("Peer verification", log,
+                                                                         this::nowMillis);
     private final long         recheckNanos;
     private final ScheduledThreadPoolExecutor scheduler;
     private final Object                      lock = new Object();
@@ -156,12 +166,23 @@ public final class PeerAuthInterceptor implements ServerInterceptor {
     /** The timed recheck: every open call whose interval has passed, one verifier answer per certificate. */
     void recheckOpenCalls() {
         try {
-            var verdicts = new HashMap<X509Certificate, Boolean>();
-            for (var call : open) {
-                call.check(verdicts);
+            recheck.run();      // reports what a pass throws; the next tick tries again
+        } catch (Error e) {
+            synchronized (lock) {
+                timer = null;   // this schedule has ended; the next call to open starts another
             }
-        } catch (RuntimeException e) {
-            // the periodic task must not die; the next tick tries again
+            throw e;
+        }
+    }
+
+    private long nowMillis() {
+        return clock.currentTimeMillis();
+    }
+
+    private void recheckPass() {
+        var verdicts = new HashMap<X509Certificate, Boolean>();
+        for (var call : open) {
+            call.check(verdicts);
         }
     }
 
@@ -228,7 +249,7 @@ public final class PeerAuthInterceptor implements ServerInterceptor {
                     call.close(Status.UNAUTHENTICATED.withDescription("peer is no longer verified as an active member"),
                                new Metadata());
                 } catch (RuntimeException e) {
-                    // the call ended on its own first
+                    log.debug("A call that is no longer vouched for had ended already", e);
                 }
             }
             return vouched;
@@ -236,8 +257,11 @@ public final class PeerAuthInterceptor implements ServerInterceptor {
 
         private boolean vouches() {
             try {
-                return verifier.verifiedIdentity(certificate).isPresent();
+                var vouched = verifier.verifiedIdentity(certificate).isPresent();
+                verification.succeeded();
+                return vouched;
             } catch (RuntimeException e) {
+                verification.failed(e);
                 return false;       // fail closed
             }
         }

@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.lucien.balancing.fault;
 
+import com.hellblazer.luciferase.common.concurrent.FailureLog;
 import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
@@ -87,6 +88,7 @@ public class ForestMonitor {
     private final ForestHealthSnapshot.AlertThresholds alertThresholds;
     private final int historySize;
     private final LongSupplier timeSource;
+    private final FailureLog pollFailures;
 
     // Alert callbacks
     private final List<Consumer<ForestHealthSnapshot>> alertCallbacks;
@@ -116,6 +118,7 @@ public class ForestMonitor {
         this.alertThresholds = alertThresholds;
         this.historySize = historySize;
         this.timeSource = timeSource;
+        this.pollFailures = FailureLog.oncePerInterval("Health poll", log, timeSource);
         this.alertCallbacks = new CopyOnWriteArrayList<>(alertCallbacks);
         this.history = Collections.synchronizedList(new ArrayList<>());
     }
@@ -179,9 +182,10 @@ public class ForestMonitor {
             }
 
             log.trace("Health poll: {}", snapshot.toSummary());
+            pollFailures.succeeded();
 
         } catch (Exception e) {
-            log.error("Error during health poll: {}", e.getMessage(), e);
+            pollFailures.failed(e);
         }
     }
 

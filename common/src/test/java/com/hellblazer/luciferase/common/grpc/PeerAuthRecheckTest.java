@@ -17,6 +17,11 @@
 
 package com.hellblazer.luciferase.common.grpc;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import io.grpc.Attributes;
 import io.grpc.Grpc;
@@ -25,6 +30,7 @@ import io.grpc.MethodDescriptor;
 import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
 import io.grpc.Status;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -41,7 +47,9 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.slf4j.LoggerFactory;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -62,6 +70,7 @@ class PeerAuthRecheckTest {
     private final TestClock     clock    = new TestClock(5_000_000L);
     private final AtomicBoolean member   = new AtomicBoolean(true);
     private final AtomicBoolean throwing = new AtomicBoolean();
+    private final AtomicBoolean erroring = new AtomicBoolean();
     private final AtomicInteger verified = new AtomicInteger();
 
     private final ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(1, runnable -> {
@@ -78,6 +87,9 @@ class PeerAuthRecheckTest {
 
     private final PeerVerifier verifier = certificate -> {
         verified.incrementAndGet();
+        if (erroring.get()) {
+            throw new InternalError("injected");
+        }
         if (throwing.get()) {
             throw new IllegalStateException("the view is unavailable");
         }
@@ -254,6 +266,81 @@ class PeerAuthRecheckTest {
         trust.checkServerTrusted(chain, "EC");   // a verifier that vouches is accepted
         member.set(false);
         assertThrows(CertificateException.class, () -> trust.checkServerTrusted(chain, "EC"));
+    }
+
+    @Test
+    void aTimedPassThatThrowsIsLoggedOnceAndTheNextPassRuns() {
+        var broken = new AtomicBoolean();
+        interceptor = new PeerAuthInterceptor(verifier, new Clock() {
+            @Override
+            public long currentTimeMillis() {
+                return clock.currentTimeMillis();
+            }
+
+            @Override
+            public long nanoTime() {
+                if (broken.get()) {
+                    throw new IllegalStateException("injected");
+                }
+                return clock.nanoTime();
+            }
+        }, INTERVAL_MILLIS * 1_000_000L, scheduler);
+        var open = open();
+        var log = linesOf(PeerAuthInterceptor.class);
+        member.set(false);
+        broken.set(true);
+
+        assertDoesNotThrow(interceptor::recheckOpenCalls);
+        assertDoesNotThrow(interceptor::recheckOpenCalls);
+
+        assertEquals(List.of("Peer re-check failed"), errors(log));
+        broken.set(false);
+        clock.advance(INTERVAL_MILLIS);
+        interceptor.recheckOpenCalls();
+        assertEquals(Status.Code.UNAUTHENTICATED, open.call.closed.getCode(), "the next pass does its work");
+    }
+
+    @Test
+    void anErrorEndingTheTimedRecheckIsLoggedAndTheNextCallStartsAnother() {
+        open();
+        var log = linesOf(PeerAuthInterceptor.class);
+        erroring.set(true);
+        clock.advance(INTERVAL_MILLIS);
+
+        assertThrows(InternalError.class, interceptor::recheckOpenCalls);
+
+        assertEquals(List.of("Peer re-check threw an Error, which ends its schedule"), errors(log));
+        assertTrue(!interceptor.timerRunning(), "the schedule that ended is not counted as running");
+        erroring.set(false);
+        open();
+        assertTrue(interceptor.timerRunning());
+    }
+
+    @Test
+    void aVerifierThatKeepsThrowingIsLoggedOnce() {
+        var one = open();
+        var two = open();
+        var log = linesOf(PeerAuthInterceptor.class);
+        throwing.set(true);
+        clock.advance(INTERVAL_MILLIS);
+
+        one.listener.onMessage(new byte[] { 1 });
+        two.listener.onMessage(new byte[] { 1 });
+
+        assertEquals(List.of("Peer verification failed"), errors(log));
+    }
+
+    /** The lines {@code source} logs from here on. */
+    private static ListAppender<ILoggingEvent> linesOf(Class<?> source) {
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.list = new CopyOnWriteArrayList<>();
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(source)).addAppender(appender);
+        return appender;
+    }
+
+    private static List<String> errors(ListAppender<ILoggingEvent> log) {
+        return log.list.stream().filter(e -> e.getLevel() == Level.ERROR).map(ILoggingEvent::getFormattedMessage).toList();
     }
 
     // ---- stubs ------------------------------------------------------------------------------------------------

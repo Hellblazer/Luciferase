@@ -992,7 +992,7 @@ class BubbleMigratorWalFaultTest {
     }
 
     @Test
-    void aFlushThatFailsOverAnotherCommitGetsItsOwnErrorAtTheNextInterval() throws Exception {
+    void aFlushThatFailsOverAnotherCommitIsLoggedAtOnce() throws Exception {
         var log = managerLog();
         var stuck = stuckCommit();
         var node = stuck.node();
@@ -1004,15 +1004,12 @@ class BubbleMigratorWalFaultTest {
         var others = entityIds().stream().map(id -> nextUuid()).toList();
         var wal = linesOf(WriteAheadLog.class);
         assertThrows(IOException.class, () -> node.pm.logMigrationCommit(others));
-        // The new commit's ids are on record at once, from the log itself, whatever the flush's bound holds back
+        // The new commit's ids are on record at once from the log itself, before any flush
         assertTrue(wal.list.stream().anyMatch(line -> line.getLevel() == Level.ERROR && others.stream()
                                                                                              .allMatch(id -> line.getFormattedMessage()
                                                                                                                  .contains(id.toString()))),
                    wal.list.toString());
 
-        node.pm.batchFlush();
-        assertEquals(1, flushLines(log).size(), "one ERROR an interval, whatever fails: " + flushLines(log));
-        clock.advance(60_000);
         node.pm.batchFlush();
 
         assertEquals(2, flushLines(log).size(), flushLines(log).toString());
