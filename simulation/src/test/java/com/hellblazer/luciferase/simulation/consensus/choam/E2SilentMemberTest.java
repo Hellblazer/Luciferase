@@ -226,10 +226,11 @@ class E2SilentMemberTest {
                 var back = System.nanoTime();
                 load.stop();
                 cluster.awaitApplied(observers, load.submissions().keySet(), Duration.ofSeconds(30));
-                record(RemovalGate.line(members, (int) settings.unitTimeout().toSeconds(), run, removed,
-                                        (told - stopped) / 1_000_000, normal, (back - stopped) / 1_000_000, usual,
-                                        load.figures(observers, stopped, back)));
-                return RemovalGate.isVoid(usual.p95());
+                var line = RemovalGate.line(members, (int) settings.unitTimeout().toSeconds(), run, removed,
+                                            (told - stopped) / 1_000_000, normal, (back - stopped) / 1_000_000, usual,
+                                            load.figures(observers, stopped, back));
+                record(line);
+                return RemovalGate.isVoid(line);
             }
         }
     }

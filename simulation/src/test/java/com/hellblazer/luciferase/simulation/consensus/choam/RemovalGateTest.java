@@ -99,6 +99,21 @@ class RemovalGateTest {
         assertEquals(List.of(), verdict.findings());
     }
 
+    /** Around 2000 ms the line's whole milliseconds and the figure they were made from fall on either side of void. */
+    @Test
+    void whatRepeatsARunAndTheJudgeAgreeOnWhichRunsAreVoid() {
+        for (var p95 : List.of(1_999.6, 2_000.4, 2_000.5, 2_000.6)) {
+            var line = RemovalGate.line(5, 1, 1, true, 2_000, true, 5_000, new LoadDriver.Figures(300, 300, 400, p95, 3_000),
+                                        new LoadDriver.Figures(900, 800, 700, 4_000, 9_000));
+            var judged = RemovalGate.judge(List.of(line), DECLARED)
+                                    .findings()
+                                    .stream()
+                                    .anyMatch(f -> f.startsWith("void:"));
+
+            assertEquals(judged, RemovalGate.isVoid(line), "p95 " + p95 + ": " + line);
+        }
+    }
+
     @Test
     void aRunThatDecidedNothingBeforeTheStopFailsAndIsNotVoid() {
         var lines = matrix();

@@ -72,6 +72,16 @@ final class RemovalGate {
         return beforeP95Millis > VOID_ABOVE_MILLIS;
     }
 
+    /**
+     * Whether the run this result line records is void, as {@link #judge} reads it: from the whole milliseconds of the
+     * line. What repeats a void run asks this, so that it repeats exactly the runs the judge does not count.
+     *
+     * @throws IllegalArgumentException if the text is not a result line
+     */
+    static boolean isVoid(String line) {
+        return isVoid(parse(line).beforeP95Millis());
+    }
+
     /** The result line of one run; {@code before} and {@code after} are the load's figures. */
     static String line(int members, int unitTimeoutSeconds, int number, boolean removed, long removedAfterMillis,
                        boolean normal, long normalAfterMillis, Object before, Object after) {
