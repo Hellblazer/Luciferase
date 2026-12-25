@@ -158,7 +158,7 @@ class ForestRefusalLockTest extends ForestLockFixture {
         var parent = index(r);
         assertTrue(forest.getTree(r).isSubdivided(), "split");
         // Only the holder of the gate can put anything into a split tree
-        holding(parent.writeGate().writeLock(),
+        holding(gate(parent).writeLock(),
                 () -> parent.insert(idGenerator.generateID(), INSIDE, (byte) 10, "left behind"));
 
         manager.clear();
@@ -173,9 +173,9 @@ class ForestRefusalLockTest extends ForestLockFixture {
         eight(r);
         analyse();
         var parent = index(r);
-        holding(parent.writeGate().writeLock(),
+        holding(gate(parent).writeLock(),
                 () -> parent.insert(idGenerator.generateID(), INSIDE, (byte) 10, "left behind"));
-        var busy = parent.writeGate().readLock();
+        var busy = gate(parent).readLock();
         FutureTask<Boolean> clear;
         busy.lock();
         try {
@@ -215,8 +215,8 @@ class ForestRefusalLockTest extends ForestLockFixture {
         var b = new Other();
         var mine = a.tree();
         var theirs = b.tree();
-        for (var hold : new Lock[] { mine.writeGate().readLock(), mine.writeGate().writeLock() }) {
-            var busy = theirs.writeGate().writeLock();
+        for (var hold : new Lock[] { gate(mine).readLock(), gate(mine).writeLock() }) {
+            var busy = gate(theirs).writeLock();
             busy.lock();
             try {
                 var insert = elsewhere(() -> holding(hold, () -> {
@@ -236,12 +236,12 @@ class ForestRefusalLockTest extends ForestLockFixture {
         var first = a.tree();
         var second = b.tree();
         var bothHold = new CountDownLatch(2);
-        var one = new FutureTask<>(() -> holding(first.writeGate().writeLock(), () -> {
+        var one = new FutureTask<>(() -> holding(gate(first).writeLock(), () -> {
             bothHold.countDown();
             await(bothHold);
             b.manager.insert(idGenerator.generateID(), "m", INSIDE, null);
         }), true);
-        var two = new FutureTask<>(() -> holding(second.writeGate().writeLock(), () -> {
+        var two = new FutureTask<>(() -> holding(gate(second).writeLock(), () -> {
             bothHold.countDown();
             await(bothHold);
             a.manager.insert(idGenerator.generateID(), "m", INSIDE, null);
@@ -272,11 +272,11 @@ class ForestRefusalLockTest extends ForestLockFixture {
         var mine = a.tree();
         var theirs = b.tree();
         var id = b.forest.getAllTrees().getFirst().getTreeId();
-        var busy = theirs.writeGate().readLock();
+        var busy = gate(theirs).readLock();
         busy.lock();
         try {
             var removal = elsewhere(() -> {
-                var lock = mine.writeGate().readLock();
+                var lock = gate(mine).readLock();
                 lock.lock();
                 try {
                     return b.forest.removeTree(id);
@@ -298,21 +298,21 @@ class ForestRefusalLockTest extends ForestLockFixture {
         var b = new Other();
         var mine = a.tree();
         var theirs = b.tree();
-        var busy = theirs.writeGate().writeLock();
+        var busy = gate(theirs).writeLock();
         FutureTask<String> insert;
         busy.lock();
         try {
             insert = elsewhere(() -> {
                 // every way of taking a gate, and letting it go
                 mine.insert(idGenerator.generateID(), INSIDE, (byte) 10, "direct");
-                holding(mine.writeGate().readLock(), () -> {
+                holding(gate(mine).readLock(), () -> {
                 });
-                holding(mine.writeGate().writeLock(), () -> {
+                holding(gate(mine).writeLock(), () -> {
                 });
-                var read = mine.writeGate().readLock();
+                var read = gate(mine).readLock();
                 assertTrue(read.tryLock());
                 read.unlock();
-                var write = mine.writeGate().writeLock();
+                var write = gate(mine).writeLock();
                 write.lockInterruptibly();
                 write.unlock();
                 assertNotNull(a.manager.insert(idGenerator.generateID(), "m", INSIDE, null));

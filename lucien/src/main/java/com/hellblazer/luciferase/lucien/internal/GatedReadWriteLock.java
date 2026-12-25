@@ -20,7 +20,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
- * A spatial index's lock, with a gate in front of its write lock. Taking the write lock takes the gate's read lock
+ * A spatial index's lock, with a gate in front of its write lock.
+ * <p>
+ * <b>Not API.</b> This class and {@link GateAccess} are internal to the library, and may change or go in any release.
+ * <p>
+ * Taking the write lock takes the gate's read lock
  * first and keeps it until the write lock is released; taking the read lock does not touch the gate. So the holder of
  * the gate's write lock is the only thread that can write, for as long as it holds it and across as many writes as it
  * makes, while reads go on. A forest holds it over a split or a merge.
@@ -47,8 +51,11 @@ public final class GatedReadWriteLock extends ReentrantReadWriteLock {
     private final Gate           gate  = new Gate();
     private final GatedWriteLock write = new GatedWriteLock(this);
 
-    /** The gate: writes share it, and whoever holds its write lock is the only writer. */
-    public Gate gate() {
+    /**
+     * The gate: writes share it, and whoever holds its write lock is the only writer. The library's other packages reach
+     * it through {@link GateAccess}.
+     */
+    Gate gate() {
         return gate;
     }
 

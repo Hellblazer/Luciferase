@@ -85,6 +85,15 @@ import com.hellblazer.luciferase.common.time.Clock;
  * <p>The overhead of read locks is minimal as they allow multiple concurrent readers, only blocking
  * writers during the operation.</p>
  *
+ * <h3>The index of a forest's tree</h3>
+ * <p>A forest holds off writes to a tree while it splits, merges or removes it: a write waits, and reads go on. Once no
+ * tree of any forest holds the index, its tree having been removed, merged away or split by a manager, every write to it
+ * throws {@link IllegalStateException}, which says how the tree left; reads go on, and the index takes writes again once
+ * a forest holds it. So does a write to the index of a tree that an adaptive forest has split, until the tree is a leaf
+ * again.</p>
+ * <p>A write made straight to an index from code the library calls in the middle of a write, a split or a traversal (a
+ * listener, a visitor) can deadlock: it waits, whatever its thread holds.</p>
+ *
  * @param <ID>      The type of EntityID used
  * @param <Content> The type of content stored
  * @author hal.hildebrand
@@ -1482,28 +1491,6 @@ implements SpatialIndex<Key, ID, Content>,
     /** Parallel batch removal. RDR-008 P6: delegates to {@code EntityLifecycleManager}. */
     public CompletableFuture<Integer> removeBatchParallel(List<ID> entityIds) {
         return entityLifecycle.removeBatchParallel(entityIds);
-    }
-
-    /**
-     * The gate in front of this index's writes. Every write holds its read lock while it writes, and reads do not touch
-     * it. A thread that holds its write lock is the only one that can write to the index until it lets go, across as
-     * many writes as it makes: a forest holds it over a split or a merge, and every other writer waits. A thread that
-     * holds its read lock keeps that out in turn, over several writes. Take it before any lock of your own that you
-     * write under, never from inside a write to this index, and hold it no longer than needed. While holding it, do not
-     * wait for another thread that writes to this index; the parallel batch methods run on the calling thread then.
-     * <p>
-     * A thread that holds any index's gate is not made to wait by a forest: a forest call that would have to is refused
-     * instead. What can still deadlock: a write made straight to another index, which waits for that index's gate; a
-     * forest call made while holding the index lock of a tree of another forest; and waiting for a thread that writes to
-     * a tree this one holds.
-     * <p>
-     * Once no tree of any forest holds the index, its tree having been removed, merged away or split by a manager, every
-     * write to it throws {@link IllegalStateException}, which says how the tree left; reads go on, and the index takes
-     * writes again once a forest holds it. So does a write to the index of a tree that an adaptive forest has split,
-     * unless the writer holds the gate exclusively, until the tree is a leaf again.
-     */
-    public final ReentrantReadWriteLock writeGate() {
-        return ((GatedReadWriteLock) lock).gate();
     }
 
     /** Remove an entity by ID. RDR-008 P6: delegates to {@code EntityLifecycleManager}. */

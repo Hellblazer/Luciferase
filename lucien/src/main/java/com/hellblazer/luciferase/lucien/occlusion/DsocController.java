@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.occlusion;
 
+import com.hellblazer.luciferase.lucien.internal.GateAccess;
 import com.hellblazer.luciferase.lucien.internal.GatedReadWriteLock;
 import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
@@ -478,6 +479,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         }
     }
 
+    private static final GateAccess GATES = GateAccess.forLibrary(java.lang.invoke.MethodHandles.lookup());
+
     private final java.util.concurrent.atomic.AtomicBoolean unknownLockLogged = new java.util.concurrent.atomic.AtomicBoolean();
 
     /**
@@ -502,7 +505,8 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
      */
     private boolean mayTakeWriteLock() {
         // An index that takes no writes, its tree gone or split, is culled as it stands
-        if (core.lock() instanceof GatedReadWriteLock gated && gated.gate().refusal() != null) {
+        var gate = GATES.gate(core.lock());
+        if (gate != null && gate.refusal() != null) {
             return false;
         }
         if (core.lock() instanceof java.util.concurrent.locks.ReentrantReadWriteLock rw) {

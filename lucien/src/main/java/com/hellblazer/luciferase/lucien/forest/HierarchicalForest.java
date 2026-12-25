@@ -321,9 +321,9 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
      * Insert entity at appropriate level based on importance or distance. The insert waits for a split, a merge or a
      * removal that holds the chosen tree, and chooses again if the tree has gone by then.
      *
-     * @throws IllegalStateException if it would have to wait and the calling thread must not: it holds the gate of any
-     *                               tree, of this forest or another, or the lock of one of this forest's trees, or is
-     *                               inside an entity manager's write
+     * @throws IllegalStateException if it would have to wait and the calling thread must not: it is inside a write to a
+     *                               tree, a split or a merge, holds the lock of one of this forest's trees, or is inside
+     *                               an entity manager's write
      */
     public void insertAtLevel(ID entityId, Content content, Point3f position, 
                             int preferredLevel, Object metadata) {

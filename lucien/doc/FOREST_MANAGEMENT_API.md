@@ -99,10 +99,10 @@ it still had in it.
 
 ### Writes and reads while a tree is split or merged
 
-A split, a merge and a removal hold the write gate of every tree they work on, the new ones included, from their first
-check until the last entity has moved and the old trees are gone. The gate (`AbstractSpatialIndex.writeGate()`) sits in
-front of the index's write lock, so it holds off every write made through the index, whoever makes it; a write made
-straight to `getEntityManager()` is not held off.
+A split, a merge and a removal hold a write gate on every tree they work on, the new ones included, from their first
+check until the last entity has moved and the old trees are gone. The gate is internal to the library: it sits in front
+of the index's write lock, so it holds off every write made through the index, whoever makes it, and a caller cannot
+take it. A write made straight to `getEntityManager()` is not held off.
 
 A write to one of those trees waits. What it does afterwards depends on who makes it.
 
@@ -133,34 +133,27 @@ Writes and reads that do not wait:
   `ForestSpatialQueries` report each ID once, which also reports once two different entities that share an ID in
   different trees. `frustumCullVisibleSorted` and `rayIntersectAll` can list a moving entity twice.
 
-Some callers cannot wait for a gate without risking a deadlock, and are refused instead: a thread that holds the gate of
-any tree, of this forest or another, whether it took it from `writeGate()` or is inside a write, a split or a merge (a
-listener); one inside a `ForestEntityManager` write (its assignment strategy); and one that holds the lock of one of the
-forest's indexes (a visitor of a traversal). Where such a call would have to wait, a `ForestEntityManager` write and
-`HierarchicalForest.insertAtLevel` throw `IllegalStateException`, `Forest.removeTree` and
-`DynamicForestManager.removeTree`, `splitTree` and `mergeTrees` return false, and `ForestLoadBalancer` and a level move
-leave the entity where it is.
+Code that the library calls while it is in the middle of something cannot wait without risking a deadlock. That is a
+listener told from inside a write, a split, a merge or a removal (`TreeAdded` in a split, `TreesMerged`, `TreeRemoved`
+and an index's change listeners; `TreeSubdivided` and the ghost updates come after the gates are let go), the assignment
+strategy inside a `ForestEntityManager` write, and a visitor of a traversal, which holds the index's lock. A call on a
+forest from such code that would have to wait is refused: a `ForestEntityManager` write and
+`HierarchicalForest.insertAtLevel` throw `IllegalStateException` ("a tree this write needs is in use, and this thread
+must not wait for it"), `Forest.removeTree` and `DynamicForestManager.removeTree`, `splitTree` and `mergeTrees` return
+false, and `ForestLoadBalancer` and a level move leave the entity where it is.
 
 What still waits, and can deadlock:
 
-- a write made straight to an index, its batch methods included, whatever the thread holds;
-- a call on a forest made while holding the index lock of a tree of another forest (from a visitor of its traversal),
+- a write made straight to an index, its batch methods included, from a listener, a visitor or a strategy;
+- a call on a forest from a visitor of a traversal of a tree of another forest: that thread holds only the index's lock,
   which this forest does not see;
-- a thread that waits for another thread which writes to a tree the first one holds: a listener must not do that with the
-  trees of the operation that calls it, and must not write straight into the index of another tree.
-
-`TreeAdded` (in a split), `TreesMerged` and `TreeRemoved` are told while the gates are held; `TreeSubdivided` and the
-ghost updates come after they are let go.
+- a listener, visitor or strategy that has another thread write to a tree it is called from, and waits for it.
 
 Gate waits have no timeout and cannot be interrupted. A split or a merge takes its gates all or none, and tries longer
 for the others on each round that fails, up to 640 ms; writes to a tree it has taken stand still for that long, and
 writes to several trees that each last longer and overlap could keep it waiting.
 
-A writer of its own can keep splits and merges out over several writes by holding `writeGate().readLock()`. The gate
-comes before any lock the writer writes under. While holding it, do not wait for another thread that writes to that
-index (the index's parallel batch methods run on the calling thread then, so they are safe to use). Expect manager
-writes and hierarchical inserts that need a busy tree, of this forest or another, to throw; a write made straight to
-another index waits.
+An index's parallel batch methods, called from a listener inside a write to that index, run on the calling thread.
 
 A child tree, or the new tree of a pairwise merge, gets a new index from the forest's `ForestIndexFactory`, of the
 source's class (the tetrahedra of a cube are `Tetree`s) and with these settings of the source:

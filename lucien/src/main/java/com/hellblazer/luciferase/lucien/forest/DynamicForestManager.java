@@ -69,14 +69,13 @@ import java.util.stream.Collectors;
  *       with {@link TetrahedralBounds}, or with an index of another kind or settings, is refused</li>
  *   <li>Entity migration during split, merge and removal: every entity the source tree's index holds is moved, with its
  *       content, position, bounds, level and collision shape, and no tree is removed while it still holds one</li>
- *   <li>A split, a merge and a removal hold the write gates of the trees they work on
- *       ({@link com.hellblazer.luciferase.lucien.AbstractSpatialIndex#writeGate()}) from their first check to their
- *       last move: a write to one of those trees, and another split, merge or removal of it, waits until the call has
- *       finished; reads go on, and may see an entity in two trees while it moves. A call made by a thread that holds the
- *       gate of any tree, or the index lock of one of the forest's, or is inside an entity manager's write, does not
- *       wait: where it would have to, it returns false. The index of a tree the call takes away takes no more writes,
- *       unless another forest holds it. Listeners told while a call is
- *       under way must not wait for another thread that writes to its trees</li>
+ *   <li>A split, a merge and a removal hold off writes to the trees they work on from their first check to their
+ *       last move: a write to one of those trees, and another split, merge or removal of it, waits until the call
+ *       has finished; reads go on, and may see an entity in two trees while it moves. A call made from inside a
+ *       write, a split or a merge (a listener), by a thread that holds the index lock of one of the forest's trees,
+ *       or from inside an entity manager's write, does not wait: where it would have to, it returns false. The index
+ *       of a tree the call takes away takes no more writes, unless another forest holds it. Listeners told while a
+ *       call is under way must not wait for another thread that writes to its trees</li>
  *   <li>Thread-safe concurrent operations</li>
  *   <li>Pluggable split/merge strategies</li>
  *   <li>Performance monitoring and statistics</li>

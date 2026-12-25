@@ -1,5 +1,9 @@
 package com.hellblazer.luciferase.lucien.forest;
 
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.lang.invoke.MethodHandles;
+import com.hellblazer.luciferase.lucien.internal.GateAccess;
+import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
@@ -37,6 +41,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 abstract class ForestLockFixture {
+
+    private static final GateAccess GATES = GateAccess.forLibrary(MethodHandles.lookup());
+
+    /** The write gate of an index, which only the library can reach. */
+    static ReentrantReadWriteLock gate(AbstractSpatialIndex<?, ?, ?> index) {
+        return GATES.gate(index);
+    }
 
     final SequentialLongIDGenerator idGenerator = new SequentialLongIDGenerator();
 

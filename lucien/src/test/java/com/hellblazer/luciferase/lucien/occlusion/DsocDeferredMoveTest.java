@@ -242,14 +242,14 @@ class DsocDeferredMoveTest {
         var forest = new Forest<K, LongEntityID, String>(ForestConfig.defaultConfig());
         var id = forest.addTree(index);
         var task = new java.util.concurrent.FutureTask<Void>(query, null);
-        var gate = index.writeGate().writeLock();
+        var gate = gate(index).writeLock();
         gate.lock();
         try {
             var thread = new Thread(task);
             thread.setDaemon(true);
             thread.start();
             var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-            while (!index.writeGate().hasQueuedThreads()) {
+            while (!gate(index).hasQueuedThreads()) {
                 assertTrue(System.nanoTime() < deadline, "the query never came to apply its move");
                 Thread.onSpinWait();
             }
@@ -455,5 +455,11 @@ class DsocDeferredMoveTest {
         assertEquals(expected.x, v.x, 1e-3f * kind.scale(), kind + ": velocity x");
         assertEquals(expected.y, v.y, 1e-3f * kind.scale(), kind + ": velocity y");
         assertEquals(expected.z, v.z, 1e-3f * kind.scale(), kind + ": velocity z");
+    }
+
+    /** The write gate of an index, which only the library can reach. */
+    private static java.util.concurrent.locks.ReentrantReadWriteLock gate(AbstractSpatialIndex<?, ?, ?> index) {
+        return com.hellblazer.luciferase.lucien.internal.GateAccess.forLibrary(java.lang.invoke.MethodHandles.lookup())
+                                                                   .gate(index);
     }
 }

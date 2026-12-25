@@ -18,8 +18,10 @@ package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
+import com.hellblazer.luciferase.lucien.internal.GateAccess;
 import com.hellblazer.luciferase.lucien.internal.GatedReadWriteLock;
 
+import java.lang.invoke.MethodHandles;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -27,7 +29,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
 
 /**
- * The write gates ({@link AbstractSpatialIndex#writeGate()}) of some of a forest's trees, held until closed.
+ * The write gates of some of a forest's trees, held until closed. A gate is internal to the library: every write to an
+ * index holds it shared, and only this class takes it otherwise.
  * <p>
  * A split, a merge or the removal of a tree holds its trees <em>exclusively</em>: no other thread writes to them until
  * it has finished, and reads go on. A write that takes more than one step, such as a managed insert or a move between
@@ -46,7 +49,8 @@ final class TreeGates implements AutoCloseable {
 
     /** Why a thread must not wait for a gate, as a refusal says it. */
     static final String WHY_NOT_WAIT =
-    "it holds a write gate or one of the forest's index locks, or is inside an entity manager's write";
+    "it is inside a write to a tree, a split or a merge, holds the index lock of one of the forest's trees, "
+    + "or is inside an entity manager's write";
 
     /** A first timed attempt at a gate, and the longest one: each round of a wait that fails doubles the attempt. */
     private static final long FIRST_ATTEMPT_MILLIS  = 10;
@@ -54,6 +58,8 @@ final class TreeGates implements AutoCloseable {
 
     /** How many manager writes this thread is inside: a manager's lock is held, whichever forest it manages. */
     private static final ThreadLocal<int[]> MANAGER_WRITES = ThreadLocal.withInitial(() -> new int[1]);
+
+    private static final GateAccess GATES = GateAccess.forLibrary(MethodHandles.lookup());
 
     private final List<Lock> held = new ArrayList<>();
 
@@ -266,9 +272,11 @@ final class TreeGates implements AutoCloseable {
     private static List<GatedReadWriteLock.Gate> gatesOf(Collection<? extends SpatialIndex<?, ?, ?>> indexes) {
         var gates = new ArrayList<GatedReadWriteLock.Gate>(indexes.size());
         for (var index : indexes) {
-            if (index instanceof AbstractSpatialIndex<?, ?, ?> gated
-            && gated.writeGate() instanceof GatedReadWriteLock.Gate gate && !gates.contains(gate)) {
-                gates.add(gate);
+            if (index instanceof AbstractSpatialIndex<?, ?, ?> gated) {
+                var gate = GATES.gate(gated);
+                if (gate != null && !gates.contains(gate)) {
+                    gates.add(gate);
+                }
             }
         }
         return gates;

@@ -421,7 +421,7 @@ class ForestSplitMergeLockTest extends ForestLockFixture {
         var tree = hierarchy.getAllTrees().stream().filter(t -> t.getSpatialIndex().containsEntity(first)).findFirst()
                             .orElseThrow();
         var late = idGenerator.generateID();
-        var held = tree.getSpatialIndex().writeGate().writeLock();
+        var held = gate(tree.getSpatialIndex()).writeLock();
         FutureTask<Boolean> write;
         held.lock();
         try {
@@ -446,7 +446,7 @@ class ForestSplitMergeLockTest extends ForestLockFixture {
     void aWaitForSeveralGatesHoldsNoneOfThem() {
         var first = new Octree<LongEntityID, String>(idGenerator);
         var second = new Octree<LongEntityID, String>(idGenerator);
-        var held = second.writeGate().writeLock();
+        var held = gate(second).writeLock();
         FutureTask<Boolean> both;
         held.lock();
         try {
@@ -456,9 +456,9 @@ class ForestSplitMergeLockTest extends ForestLockFixture {
                 }
             });
             assertFalse(both.isDone());
-            var free = first.writeGate().readLock().tryLock();
+            var free = gate(first).readLock().tryLock();
             assertTrue(free, "the gate that was free is not held by the one waiting for the other");
-            first.writeGate().readLock().unlock();
+            gate(first).readLock().unlock();
         } finally {
             held.unlock();
         }

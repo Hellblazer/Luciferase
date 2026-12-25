@@ -57,11 +57,11 @@ import java.util.stream.Collectors;
  * - Adaptive partitioning based on spatial distribution patterns
  * - Background adaptation with minimal impact on queries
  *
- * A split or a merge holds the write gates of its trees ({@link AbstractSpatialIndex#writeGate()}) from before it
+ * A split or a merge holds off writes to its trees from before it
  * reads them until the entities have moved and, for a merge, the old trees are gone: a write to one of them waits, and
  * reads go on. A write made straight to the index of a tree that has been merged away then throws
  * {@link IllegalStateException}, and so does one made to the index of a split tree, until it is a leaf again. A
- * listener told of an event while the gates are held ({@code TreeAdded} in a split,
+ * listener told of an event while writes are held off ({@code TreeAdded} in a split,
  * {@code TreesMerged}, {@code TreeRemoved}) must not wait for another thread that writes to those trees.
  * 
  * The indexes of the trees a split or a merge creates come from the forest's {@link ForestIndexFactory}; give one to

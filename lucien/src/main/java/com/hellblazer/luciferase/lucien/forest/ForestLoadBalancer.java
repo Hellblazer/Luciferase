@@ -385,7 +385,7 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
      * Each move waits for a split, a merge or a removal of either tree to finish, and none starts while it is under way.
      * A plan made before still names the old trees. A move out of or into a tree that has left its forest, or into a
      * tree that has been split, is not made: the entity stays in its source and the call logs why. A thread inside a
-     * manager write, holding the gate of any tree, or holding the lock of one of the given trees, does not wait; where
+     * manager write or a write to a tree, or holding the lock of one of the given trees, does not wait; where
      * it would have to, the entity stays and the call logs why.
      *
      * @param plan                  the migration plan

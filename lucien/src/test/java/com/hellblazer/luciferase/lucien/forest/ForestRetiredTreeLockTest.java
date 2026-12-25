@@ -61,7 +61,7 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
         var moving = put(source, 10, 10, 10);
         var from = index(source);
         var to = index(target);
-        var held = to.writeGate().writeLock();
+        var held = gate(to).writeLock();
         FutureTask<Boolean> move;
         held.lock();
         try {
@@ -86,7 +86,7 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
         var moving = put(source, 10, 10, 10);
         var from = index(source);
         var to = index(target);
-        var held = from.writeGate().writeLock();
+        var held = gate(from).writeLock();
         FutureTask<Boolean> move;
         held.lock();
         try {
@@ -130,11 +130,11 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
         var moving = put(source, 10, 10, 10);
         var from = index(source);
         var to = index(target);
-        var held = to.writeGate().writeLock();
+        var held = gate(to).writeLock();
         boolean finishedAlone;
         held.lock();
         try {
-            var move = elsewhere(() -> holding(index(third).writeGate().readLock(),
+            var move = elsewhere(() -> holding(gate(index(third)).readLock(),
                                                () -> balance(moving, Map.of(0, from, 1, to, 2, index(third)))));
             finishedAlone = move.isDone();
         } finally {
@@ -196,7 +196,7 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
         var source = two.index(two.moving);
         var held = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        var splitter = new Thread(() -> holding(target.writeGate().writeLock(), () -> {
+        var splitter = new Thread(() -> holding(gate(target).writeLock(), () -> {
             held.countDown();
             await(release);
             return true;
@@ -205,7 +205,7 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
         await(held);
         try {
             // a thread that holds a gate of its own does not wait for the one the move would need
-            holding(source.writeGate().readLock(), () -> {
+            holding(gate(source).readLock(), () -> {
                 two.hierarchy.updateViewerPosition(new Point3f(10, 10, 10));
                 return true;
             });
@@ -242,7 +242,7 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
     void aLevelMoveWhoseTargetGoesWhileItWaitsChoosesAgain() {
         var two = new Levels();
         var targetId = two.treeHolding(two.keep);
-        var held = two.hierarchy.getTree(targetId).getSpatialIndex().writeGate().writeLock();
+        var held = gate(two.hierarchy.getTree(targetId).getSpatialIndex()).writeLock();
         FutureTask<Boolean> move;
         held.lock();
         try {
@@ -265,7 +265,7 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
     void aLevelMoveWhoseSourceGoesWhileItWaitsDoesNotBringTheEntityBack() {
         var two = new Levels();
         var sourceId = two.treeHolding(two.moving);
-        var held = two.hierarchy.getTree(sourceId).getSpatialIndex().writeGate().writeLock();
+        var held = gate(two.hierarchy.getTree(sourceId).getSpatialIndex()).writeLock();
         FutureTask<Boolean> move;
         held.lock();
         try {
@@ -422,7 +422,7 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
     void aParallelRemovalByTheWriteHolderRunsOnIt() throws Exception {
         var index = new Octree<LongEntityID, String>(idGenerator);
         var ids = filled(index, 10);
-        var held = index.writeGate().writeLock();
+        var held = gate(index).writeLock();
         held.lock();
         try {
             assertEquals(10, index.removeBatchParallel(ids).get(5, TimeUnit.SECONDS));
@@ -436,11 +436,11 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
         var index = new Octree<LongEntityID, String>(idGenerator);
         var ids = filled(index, 10);
         var moved = ids.stream().map(id -> new Point3f(500, 500, 500)).toList();
-        var held = index.writeGate().readLock();
+        var held = gate(index).readLock();
         Thread splitter;
         held.lock();
         try {
-            splitter = new Thread(() -> holding(index.writeGate().writeLock(), () -> true));
+            splitter = new Thread(() -> holding(gate(index).writeLock(), () -> true));
             splitter.start();
             awaitQueued(index);
             assertEquals(ids, index.updateBatchParallel(ids, moved, (byte) 10).get(5, TimeUnit.SECONDS));
@@ -462,7 +462,7 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
             positions.add(new Point3f(i % 100 * 10, i / 100 % 100 * 10, i / 10000 * 10));
             contents.add("c");
         }
-        var held = index.writeGate().writeLock();
+        var held = gate(index).writeLock();
         held.lock();
         try {
             var result = index.insertBatchParallel(positions, contents, (byte) 10);
@@ -765,12 +765,12 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
         create(100, 1, false, false);
         var a = root("a", 0, 0, 0, 1024);
         var b = root("b", 1024, 0, 0, 1024);
-        var held = index(b).writeGate().writeLock();
+        var held = gate(index(b)).writeLock();
         boolean finishedAlone;
         FutureTask<Boolean> removal;
         held.lock();
         try {
-            removal = elsewhere(() -> holding(index(a).writeGate().readLock(), () -> forest.removeTree(b)));
+            removal = elsewhere(() -> holding(gate(index(a)).readLock(), () -> forest.removeTree(b)));
             finishedAlone = removal.isDone();
         } finally {
             held.unlock();
@@ -793,8 +793,8 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
         var stop = new AtomicBoolean();
         var holding = new CountDownLatch(1);
         var other = new Thread(() -> {
-            var held = second.writeGate();
-            var wanted = first.writeGate();
+            var held = gate(second);
+            var wanted = gate(first);
             held.readLock().lock();
             holding.countDown();
             while (!stop.get()) {
@@ -840,7 +840,7 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
         create(100, 1, false, false);
         var a = root("a", 0, 0, 0, 1024);
         var b = root("b", 1024, 0, 0, 1024);
-        var writer = index(b).writeGate().readLock();
+        var writer = gate(index(b)).readLock();
         var removed = new ArrayList<Boolean>();
         choose = () -> {
             removed.add(forest.removeTree(b));
@@ -934,7 +934,7 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
      * waiting for the gate, and let it go.
      */
     private <T> FutureTask<T> removedWhileWaitedFor(String treeId, java.util.concurrent.Callable<T> write) {
-        var gate = index(treeId).writeGate();
+        var gate = gate(index(treeId));
         var task = new FutureTask<>(write);
         gate.writeLock().lock();
         try {
@@ -951,7 +951,7 @@ class ForestRetiredTreeLockTest extends ForestLockFixture {
 
     private static void awaitQueued(com.hellblazer.luciferase.lucien.AbstractSpatialIndex<?, ?, ?> index) {
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (!index.writeGate().hasQueuedThreads()) {
+        while (!gate(index).hasQueuedThreads()) {
             assertTrue(System.nanoTime() < deadline, "nothing came to wait for the gate");
             Thread.onSpinWait();
         }

@@ -52,8 +52,8 @@ import java.util.stream.Stream;
  * </ul>
  *
  * <p>Thread Safety: trees can be added, removed and queried concurrently. A tree's index takes writes and reads from
- * several threads. A split, a merge or the removal of a tree holds the write gate of each tree it works on
- * ({@link AbstractSpatialIndex#writeGate()}): writes to those trees wait until it has finished, or are refused where
+ * several threads. A split, a merge or the removal of a tree holds off writes to each tree it works on: they wait until
+ * it has finished, or are refused where
  * waiting could deadlock, and writes to other trees and all reads go on. An index that no tree of any forest holds any
  * more takes no more writes: they throw {@link IllegalStateException}, until a forest holds it again. So do writes made
  * straight to the index of a split tree. A read made meanwhile is not a snapshot: it can see an entity in the old tree
@@ -440,8 +440,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * an {@link AdaptiveForest} does not merge it back.
      * <p>
      * The call waits until no write to the tree, split of it or merge of it is under way. A call that must not wait, made
-     * by a thread that holds the gate of any tree, of this forest or another, or the lock of one of this forest's trees,
-     * or is inside an entity manager's write, logs why and returns false where it would have to.
+     * from inside a write to a tree, a split or a merge (a listener), by a thread that holds the lock of one of this
+     * forest's trees (a visitor), or from inside an entity manager's write, logs why and returns false where it would have to.
      * <p>
      * The removed tree's index can still be read. Writes to it throw {@link IllegalStateException}, unless a tree of
      * this or another forest still holds it.
@@ -467,9 +467,9 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
 
     /**
-     * Whether this thread holds the gate of any tree, of this forest or another, as a write, a split or a merge does, is
-     * inside a manager write, or holds the lock of one of this forest's indexes, as a traversal of it does. Such a
-     * thread must not wait for a tree's gate: whoever holds that one may be waiting for this thread.
+     * Whether this thread is inside a write to a tree, a split or a merge, of this forest or another, is inside a manager
+     * write, or holds the lock of one of this forest's indexes, as a traversal of it does. Such a thread must not wait
+     * for a tree: whoever holds it may be waiting for this thread.
      */
     boolean mustNotWait() {
         return TreeGates.mustNotWait(treeMap.values().stream().map(TreeNode::getSpatialIndex).toList());

@@ -56,9 +56,9 @@ import java.util.stream.Collectors;
  * to another tree does not wait, and neither does a read. A read made while a tree is being split or merged may see it
  * half done: an entity is in the old tree, the new one or both.
  * <p>
- * A write made by a thread that holds the gate of any tree, of this forest or another, as one made from within another
- * write, a split or a merge does, or by a thread that holds the index lock of one of this forest's trees, cannot wait
- * without risking a deadlock: where it would have to, it throws {@link IllegalStateException} instead.
+ * A write made from inside another write, a split or a merge, of this forest or another (a listener), or by a thread
+ * that holds the index lock of one of this forest's trees (a visitor), cannot wait without risking a deadlock: where it
+ * would have to, it throws {@link IllegalStateException} instead.
  *
  * @param <Key>     The spatial key type (e.g., MortonKey, TetreeKey)
  * @param <ID>      The entity ID type
@@ -359,8 +359,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * @param bounds   optional entity bounds
      * @return the tree ID where the entity was inserted, or null if insertion failed
      * @throws IllegalStateException if a tree it needs is held by a split, a merge or a removal and the calling thread
-     *                               must not wait for it: it is inside a write of a manager, holds the gate of any tree,
-     *                               of this forest or another, or holds the lock of one of this forest's trees
+     *                               must not wait for it: it is inside a write of a manager, a write to a tree, a split or
+     *                               a merge, or holds the lock of one of this forest's trees
      */
     public String insert(ID entityId, Content content, Point3f position, EntityBounds bounds) {
         var mayWait = mayWait();

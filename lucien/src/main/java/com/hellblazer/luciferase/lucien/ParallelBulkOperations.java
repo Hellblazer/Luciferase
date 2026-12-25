@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import java.lang.invoke.MethodHandles;
+import com.hellblazer.luciferase.lucien.internal.GateAccess;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import org.slf4j.Logger;
@@ -49,6 +51,8 @@ implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(ParallelBulkOperations.class);
 
     // Dependencies
+    private static final GateAccess GATES = GateAccess.forLibrary(MethodHandles.lookup());
+
     private final AbstractSpatialIndex<Key, ID, Content> spatialIndex;
     private final BulkOperationProcessor<Key, ID, Content>         bulkProcessor;
     private final ParallelConfig                                   config;
@@ -137,8 +141,8 @@ implements AutoCloseable {
      * Perform parallel bulk insertion with optimized batch operations.
      *
      * <p>A batch of fewer than {@code threadCount * taskThreshold} inputs is stored by one
-     * {@link AbstractSpatialIndex#insertBatch} call on the calling thread, as is every batch of a caller that holds
-     * the index's write gate, which the pool's threads could not get past. That call waits for the index's lock however
+     * {@link AbstractSpatialIndex#insertBatch} call on the calling thread, as is every batch of a caller that is
+     * inside a write to the index (a listener), which the pool's threads could not get past. That call waits for the index's lock however
      * long it takes: the lock timeout does not apply to it. A larger batch is split into regions stored on the pool. A
      * region that has not begun to store is given up, and stores nothing, when the call has made no progress for the
      * lock timeout: none of its regions storing or finishing. A region that has begun cannot be stopped and is waited
@@ -251,7 +255,7 @@ implements AutoCloseable {
      * concurrent readers that take the global read lock (range queries, collision, {@code entityCount}). Despite the
      * {@code Parallel} name (kept for API shape), the mutation is serial — writes already serialize on the single
      * global lock. Note: kNN uses an independent fine-grained locking strategy and is NOT excluded by this lock
-     * (tracked separately, Luciferase-us4zr). A caller that holds the index's write gate runs the batch itself.
+     * (tracked separately, Luciferase-us4zr). A caller inside a write to the index runs the batch itself.
      */
     public CompletableFuture<Integer> removeBatchParallel(List<ID> entityIds) {
         // Luciferase-aqx6x: the whole batch removes under a single write-lock critical section, serially. The
@@ -321,7 +325,7 @@ implements AutoCloseable {
      * <p><b>ID semantics:</b> uses {@code updateEntity} which moves each entity in-place; the entity ID is
      * preserved across the call. The returned list contains the same IDs as the input list (in the same order,
      * skipping any entity that was absent or threw). Callers' held IDs remain valid after this call
-     * (Luciferase-7wzml.61). A caller that holds the index's write gate runs the batch itself.
+     * (Luciferase-7wzml.61). A caller inside a write to the index runs the batch itself.
      */
     public CompletableFuture<List<ID>> updateBatchParallel(List<ID> entityIds, List<Point3f> newPositions, byte level) {
         if (entityIds.size() != newPositions.size()) {
@@ -356,7 +360,7 @@ implements AutoCloseable {
 
     /** Whether this thread holds the index's write gate, shared or exclusive. A lock it holds it took the gate for. */
     private boolean holdsWriteGate() {
-        var gate = spatialIndex.writeGate();
+        var gate = GATES.gate(spatialIndex);
         return gate.getReadHoldCount() > 0 || gate.isWriteLockedByCurrentThread();
     }
 
