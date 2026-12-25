@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.internal.GatedReadWriteLock;
 import com.hellblazer.luciferase.lucien.internal.SettingsComparison;
 import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.lucien.FineGrainedLockingStrategy.LockingConfig;
@@ -83,6 +84,16 @@ import com.hellblazer.luciferase.common.time.Clock;
  *
  * <p>The overhead of read locks is minimal as they allow multiple concurrent readers, only blocking
  * writers during the operation.</p>
+ *
+ * <h3>The index of a forest's tree</h3>
+ * <p>A forest holds off writes to a tree while it splits, merges or removes it: a write waits, and reads go on. Once no
+ * tree of any forest holds the index, its tree having been removed, merged away or split by a manager, every write to it
+ * throws {@link IllegalStateException}, which says how the tree left; reads go on, and the index takes writes again once
+ * a forest holds it. So does a write to the index of a tree that an adaptive forest has split, until the tree is a leaf
+ * again; that closes the index for every forest that shares it. A forest discarded without removing its trees keeps its
+ * hold on their indexes, so such an index, used again in another forest, is not retired when removed there.</p>
+ * <p>A write made straight to an index from code the library calls in the middle of a write, a split or a traversal (a
+ * listener, a visitor, an index factory) can deadlock: it waits, whatever its thread holds.</p>
  *
  * @param <ID>      The type of EntityID used
  * @param <Content> The type of content stored
@@ -194,7 +205,7 @@ implements SpatialIndex<Key, ID, Content>,
         this.maxDepth = maxDepth;
         this.spanningPolicy = Objects.requireNonNull(spanningPolicy);
         this.spatialIndex = createSpatialIndexMap();
-        this.lock = new ReentrantReadWriteLock();
+        this.lock = new GatedReadWriteLock();
         this.balancingStrategy = new DefaultBalancingStrategy<>(0.25, 0.9, 0.3, 60000, maxEntitiesPerNode);
         this.treeBalancer = createTreeBalancer();
         this.bulkProcessor = new BulkOperationProcessor<>(this);

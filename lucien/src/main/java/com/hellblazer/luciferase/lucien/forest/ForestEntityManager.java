@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.Entity;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -28,8 +29,8 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -49,9 +50,15 @@ import java.util.stream.Collectors;
  *   <li>Cross-tree entity queries</li>
  * </ul>
  *
- * <p>Thread Safety: the manager's own operations are safe to call from several threads: they hold its lock. That lock
- * does not stop an {@link AdaptiveForest} from splitting or merging the trees. An entity added, removed or updated
- * while its tree is being split or merged can be lost, can come back, or can have the update undone.
+ * <p>Thread Safety: the manager's operations are safe to call from several threads, also while an
+ * {@link AdaptiveForest} or a {@link DynamicForestManager} splits, merges or removes trees. A write to such a tree
+ * (insert, update, removal, clear) waits until that has finished and then acts on where the entity is by then; a write
+ * to another tree does not wait, and neither does a read. A read made while a tree is being split or merged may see it
+ * half done: an entity is in the old tree, the new one or both.
+ * <p>
+ * A write made from inside another write, a split or a merge, of this forest or another (a listener), or by a thread
+ * that holds the index lock of one of this forest's trees (a visitor), cannot wait without risking a deadlock: where it
+ * would have to, it throws {@link IllegalStateException} instead.
  *
  * @param <Key>     The spatial key type (e.g., MortonKey, TetreeKey)
  * @param <ID>      The entity ID type
@@ -262,9 +269,12 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     // Tree assignment strategy
     private TreeAssignmentStrategy<Key, ID, Content> assignmentStrategy;
     
-    // Lock for thread-safe operations
-    private final ReadWriteLock lock;
+    // Lock for thread-safe operations. Ordered after the trees' gates: see TreeGates
+    private final ReentrantReadWriteLock lock;
     
+    /** How many trees that have gone a write looks past before it is refused. */
+    private static final int MOST_TREES_GONE = 8;
+
     /**
      * Create a forest entity manager with default round-robin assignment strategy.
      *
@@ -348,27 +358,33 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * @param position the entity position
      * @param bounds   optional entity bounds
      * @return the tree ID where the entity was inserted, or null if insertion failed
+     * @throws IllegalStateException if a tree it needs is held by a split, a merge or a removal and the calling thread
+     *                               must not wait for it: it is inside a write of a manager, a write to a tree, a split or
+     *                               a merge, or holds the lock of one of this forest's trees
      */
     public String insert(ID entityId, Content content, Point3f position, EntityBounds bounds) {
-        lock.writeLock().lock();
-        try {
+        var mayWait = mayWait();
+        var chosen = new String[1];
+        var missed = new HashSet<String>();
+        // The strategy is asked once, and again only when the tree it chose has gone since
+        return writing(mayWait, () -> {
             // Check if entity already exists
             if (entityLocations.containsKey(entityId)) {
                 log.warn("Entity {} already exists in tree {}", entityId, entityLocations.get(entityId).getTreeId());
-                return null;
+                return Step.done(null);
             }
-            
+
             // Select a tree for the entity
-            var treeId = assignmentStrategy.selectTree(entityId, position, bounds, forest);
-            if (treeId == null) {
-                log.error("No tree available for entity {}", entityId);
-                return null;
+            if (chosen[0] == null || forest.getTree(chosen[0]) == null) {
+                chosen[0] = assignmentStrategy.selectTree(entityId, position, bounds, forest);
             }
-            
-            return insertInto(treeId, entityId, content, position, bounds);
-        } finally {
-            lock.writeLock().unlock();
-        }
+            if (chosen[0] == null) {
+                log.error("No tree available for entity {}", entityId);
+                return Step.done(null);
+            }
+
+            return insertStep(chosen[0], entityId, content, position, bounds, missed);
+        });
     }
 
     /**
@@ -377,6 +393,9 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * <p>
      * An index finishes an insert whose change listener fails and then throws. This method then throws too, and the
      * entity is tracked in the tree, as it is held there.
+     * <p>
+     * An {@link AdaptiveForest} counts the entity against the tree, and its density analysis may then split that tree.
+     * A refused insert, and one that is undone, counts nothing.
      *
      * @param namedTreeId the tree to insert into
      * @param entityId the entity ID
@@ -384,29 +403,52 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * @param position the entity position
      * @param bounds   optional entity bounds
      * @return the ID of the tree that took the entity, or null if the entity already exists or the tree is not in the
-     *         forest
+     *         forest, which a tree merged away while this waited for the merge is not
+     * @throws IllegalStateException if the tree is held by a split, a merge or a removal and the calling thread must not
+     *                               wait for it, as for {@link #insert}
      */
     public String insertInto(String namedTreeId, ID entityId, Content content, Point3f position, EntityBounds bounds) {
-        lock.writeLock().lock();
-        try {
-            var treeId = forest.leafFor(namedTreeId, position);
-            if (entityLocations.containsKey(entityId)) {
-                log.warn("Entity {} already exists in tree {}", entityId, entityLocations.get(entityId).getTreeId());
-                return null;
-            }
+        var mayWait = mayWait();
+        return writing(mayWait, () -> insertStep(namedTreeId, entityId, content, position, bounds, null));
+    }
 
-            var treeNode = forest.getTree(treeId);
-            if (treeNode == null) {
-                log.error("Tree {} not found in forest", treeId);
-                return null;
+    /**
+     * One attempt at an insert by tree name. The caller holds the write lock.
+     *
+     * @param missed for an insert whose tree the strategy chose, the trees found gone so far; null for an insert by
+     *               name, which is refused when the tree it names is gone
+     */
+    private Step<String> insertStep(String namedTreeId, ID entityId, Content content, Point3f position,
+                                    EntityBounds bounds, Set<String> missed) {
+        var treeId = forest.leafFor(namedTreeId, position);
+        if (entityLocations.containsKey(entityId)) {
+            log.warn("Entity {} already exists in tree {}", entityId, entityLocations.get(entityId).getTreeId());
+            return Step.done(null);
+        }
+
+        var treeNode = forest.getTree(treeId);
+        if (treeNode == null) {
+            if (missed != null && lookAgain(missed, treeId)) {
+                return Step.again();
             }
-            
-            // Insert into the selected tree
-            var spatialIndex = treeNode.getSpatialIndex();
+            log.error("Tree {} not found in forest", treeId);
+            return Step.done(null);
+        }
+
+        // Insert into the selected tree
+        var spatialIndex = treeNode.getSpatialIndex();
+        try (var gates = TreeGates.tryShared(List.of(spatialIndex))) {
+            if (gates == null) {
+                return Step.await(spatialIndex);
+            }
+            // A split or a merge may have finished between the look at the tree and the hold on it
+            if (forest.getTree(treeId) != treeNode || !forest.leafFor(namedTreeId, position).equals(treeId)) {
+                return Step.again();
+            }
             // An insert would keep the content the index holds under this ID and move that entity
             if (spatialIndex.containsEntity(entityId)) {
                 log.warn("Entity {} is not inserted: tree {} already holds that ID", entityId, treeId);
-                return null;
+                return Step.done(null);
             }
             // An index finishes a write whose change listener fails and then throws. Held here, that failure comes after
             // the entity is tracked, and anything insert itself throws is a write that did not finish
@@ -426,6 +468,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 entityLocations.put(entityId, new TreeLocation(treeId, position));
                 // Update tree bounds, with point bounds for an entity without any
                 treeNode.expandGlobalBounds(bounds != null ? bounds : new EntityBounds(position, position));
+                // Counted as a migration counts its entity, so that an AdaptiveForest can split a tree filled this way
+                forest.entityCopied(treeId, entityId, position);
             } catch (Throwable e) {
                 thrown = e;
                 throw e;
@@ -434,10 +478,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             }
             
             log.debug("Inserted entity {} into tree {}", entityId, treeId);
-            return treeId;
-            
-        } finally {
-            lock.writeLock().unlock();
+            return Step.done(treeId);
         }
     }
     
@@ -446,27 +487,47 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      *
      * @param entityId the entity ID to remove
      * @return true if the entity was removed, false if not found
+     * @throws IllegalStateException if the entity's tree is held by a split, a merge or a removal and the calling thread
+     *                               must not wait for it, as for {@link #insert}
      */
     public boolean remove(ID entityId) {
-        lock.writeLock().lock();
-        try {
-            var location = entityLocations.remove(entityId);
-            if (location == null) {
-                log.debug("Entity {} not found in forest", entityId);
-                return false;
+        var mayWait = mayWait();
+        return writing(mayWait, () -> removeStep(entityId));
+    }
+
+    /** One attempt at a removal. The caller holds the write lock. */
+    private Step<Boolean> removeStep(ID entityId) {
+        var location = entityLocations.get(entityId);
+        if (location == null) {
+            log.debug("Entity {} not found in forest", entityId);
+            return Step.done(false);
+        }
+
+        var treeNode = forest.getTree(location.getTreeId());
+        if (treeNode == null) {
+            entityLocations.remove(entityId);
+            log.warn("Tree {} not found for entity {}", location.getTreeId(), entityId);
+            return Step.done(false);
+        }
+
+        // Remove from the tree
+        var spatialIndex = treeNode.getSpatialIndex();
+        try (var gates = TreeGates.tryShared(List.of(spatialIndex))) {
+            if (gates == null) {
+                return Step.await(spatialIndex);
             }
-            
-            var treeNode = forest.getTree(location.getTreeId());
-            if (treeNode == null) {
-                log.warn("Tree {} not found for entity {}", location.getTreeId(), entityId);
-                return false;
+            // A split tree takes no write. What it holds stays, with its record, until the tree is a leaf again
+            var closed = TreeGates.refusal(spatialIndex) != null;
+            if (closed && spatialIndex.containsEntity(entityId)) {
+                log.warn("Entity {} stays in tree {}, which takes no writes while it is split", entityId,
+                         location.getTreeId());
+                return Step.done(false);
             }
-            
-            // Remove from the tree
-            var spatialIndex = treeNode.getSpatialIndex();
+            entityLocations.remove(entityId);
             boolean removed;
             try {
-                removed = spatialIndex.removeEntity(entityId);
+                // A record of an entity a split tree no longer holds is stale: it goes, and nothing is written
+                removed = !closed && spatialIndex.removeEntity(entityId);
             } finally {
                 forest.entityReleased(location.getTreeId(), entityId);
             }
@@ -477,10 +538,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 log.warn("Entity {} not found in tree {} during removal", entityId, location.getTreeId());
             }
             
-            return removed;
-            
-        } finally {
-            lock.writeLock().unlock();
+            return Step.done(removed);
         }
     }
     
@@ -499,51 +557,75 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * @param entityId    the entity ID
      * @param newPosition the new position
      * @return true if the update was successful, false if entity not found
-     * @throws IllegalStateException if the tree to migrate to already holds an entity with this ID; nothing is changed
+     * @throws IllegalStateException if the tree to migrate to already holds an entity with this ID, or if the entity's
+     *                               tree or the one to migrate to is held by a split, a merge or a removal and the calling
+     *                               thread must not wait for it, as for {@link #insert}; nothing is changed
      */
     public boolean updatePosition(ID entityId, Point3f newPosition) {
-        lock.writeLock().lock();
-        try {
-            var location = entityLocations.get(entityId);
-            if (location == null) {
-                log.debug("Entity {} not found in forest", entityId);
-                return false;
+        var mayWait = mayWait();
+        var missed = new HashSet<String>();
+        return writing(mayWait, () -> updateStep(entityId, newPosition, missed));
+    }
+
+    /** One attempt at an update. The caller holds the write lock. */
+    private Step<Boolean> updateStep(ID entityId, Point3f newPosition, Set<String> missed) {
+        var location = entityLocations.get(entityId);
+        if (location == null) {
+            log.debug("Entity {} not found in forest", entityId);
+            return Step.done(false);
+        }
+
+        var currentTreeId = location.getTreeId();
+        var currentTree = forest.getTree(currentTreeId);
+        if (currentTree == null) {
+            // A split or a merge that finished since the location was read has moved the entity on
+            if (lookAgain(missed, currentTreeId)) {
+                return Step.again();
             }
-            
-            var currentTreeId = location.getTreeId();
-            var currentTree = forest.getTree(currentTreeId);
-            if (currentTree == null) {
-                log.error("Tree {} not found for entity {}", currentTreeId, entityId);
-                return false;
+            log.error("Tree {} not found for entity {}", currentTreeId, entityId);
+            return Step.done(false);
+        }
+
+        try (var currentGate = TreeGates.tryShared(List.of(currentTree.getSpatialIndex()))) {
+            if (currentGate == null) {
+                return Step.await(currentTree.getSpatialIndex());
             }
-            
             // Check if migration is needed
-            var newTreeId = assignmentStrategy.shouldMigrate(entityId, currentTreeId, newPosition, forest);
-            if (newTreeId != null) {
-                // A split tree holds no entities: go to the leaf below it
-                newTreeId = forest.leafFor(newTreeId, newPosition);
-            }
-            
+            var chosen = assignmentStrategy.shouldMigrate(entityId, currentTreeId, newPosition, forest);
+            // A split tree holds no entities: go to the leaf below it
+            var newTreeId = chosen == null ? null : forest.leafFor(chosen, newPosition);
+
             if (newTreeId != null && !newTreeId.equals(currentTreeId)) {
                 // Migrate to new tree
                 var newTree = forest.getTree(newTreeId);
                 if (newTree == null) {
+                    if (lookAgain(missed, newTreeId)) {
+                        return Step.again();
+                    }
                     log.error("Target tree {} not found for migration", newTreeId);
-                    return false;
+                    return Step.done(false);
                 }
-                
-                if (!migrate(entityId, currentTree, newTree, newPosition)) {
-                    return false;
+
+                try (var newGate = TreeGates.tryShared(List.of(newTree.getSpatialIndex()))) {
+                    if (newGate == null) {
+                        return Step.await(newTree.getSpatialIndex());
+                    }
+                    if (forest.getTree(newTreeId) != newTree || !forest.leafFor(chosen, newPosition).equals(newTreeId)) {
+                        return Step.again();
+                    }
+                    if (!migrate(entityId, currentTree, newTree, newPosition)) {
+                        return Step.done(false);
+                    }
                 }
-                
+
                 log.info("Migrated entity {} from tree {} to tree {}", entityId, currentTreeId, newTreeId);
-                
+
             } else {
                 // Update position within current tree
                 var spatialIndex = currentTree.getSpatialIndex();
                 if (!spatialIndex.containsEntity(entityId)) {
                     dropStaleRecord(entityId, currentTreeId);
-                    return false;
+                    return Step.done(false);
                 }
                 var level = (byte) Math.min(spatialIndex.getEntityManager().getFilingLevel(entityId),
                                             spatialIndex.getMaxDepth());
@@ -561,11 +643,78 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 
                 log.debug("Updated position for entity {} in tree {}", entityId, currentTreeId);
             }
-            
-            return true;
-            
-        } finally {
-            lock.writeLock().unlock();
+
+            return Step.done(true);
+        }
+    }
+
+    /**
+     * Whether to make another attempt at a write that found a tree gone between the choice of it and the look at it:
+     * once for each tree, and for no more than {@value #MOST_TREES_GONE} trees, so that a strategy which names a tree
+     * that was never there is refused.
+     */
+    private static boolean lookAgain(Set<String> missed, String treeId) {
+        return missed.size() < MOST_TREES_GONE && missed.add(treeId);
+    }
+
+    /**
+     * Whether a write starting now may wait for a split or a merge. Not from within a write of this manager: the split
+     * or merge may be waiting for the lock that write holds.
+     */
+    private boolean mayWait() {
+        return !lock.isWriteLockedByCurrentThread();
+    }
+
+    /**
+     * Run a write under the write lock. A step that finds a tree it needs held by a split or a merge is run again, from
+     * the start, once that is over; the wait is made with the lock released, which the split or merge needs.
+     */
+    private <T> T writing(boolean mayWait, Supplier<Step<T>> write) {
+        while (true) {
+            Step<T> step;
+            lock.writeLock().lock();
+            // Nothing under this lock waits for a gate: a strategy that removes a tree from here only tries for it
+            TreeGates.writing();
+            try {
+                step = write.get();
+            } finally {
+                TreeGates.wrote();
+                lock.writeLock().unlock();
+            }
+            if (step.done) {
+                return step.result;
+            }
+            if (step.busy != null) {
+                if (!mayWait || forest.mustNotWait()) {
+                    throw new IllegalStateException("a tree this write needs is in use, and this thread must not wait "
+                                                    + "for it: " + TreeGates.WHY_NOT_WAIT);
+                }
+                if (step.alone) {
+                    TreeGates.awaitAlone(step.busy);
+                } else {
+                    TreeGates.await(step.busy);
+                }
+            }
+        }
+    }
+
+    /** What one attempt at a write came to: its result, a tree to wait for, or neither, to try again at once. */
+    private record Step<T>(boolean done, T result, SpatialIndex<?, ?, ?> busy, boolean alone) {
+        private static <T> Step<T> done(T result) {
+            return new Step<>(true, result, null, false);
+        }
+
+        private static <T> Step<T> await(SpatialIndex<?, ?, ?> busy) {
+            return new Step<>(false, null, busy, false);
+        }
+
+        /** Wait until the gate is free to be held exclusively. */
+        private static <T> Step<T> awaitAlone(SpatialIndex<?, ?, ?> busy) {
+            return new Step<>(false, null, busy, true);
+        }
+
+        private static <T> Step<T> again() {
+            return new Step<>(false, null, null, false);
         }
     }
     
@@ -790,29 +939,14 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * the forest forgets them, and they are no longer counted in density tracking. A change listener that fails does not
      * stop this: every tree is cleared, and then the failure is thrown, an {@code Error} before an exception, the others
      * suppressed under it.
+     *
+     * @throws IllegalStateException if a tree is held by a split, a merge or a removal and the calling thread must not
+     *                               wait for it, as for {@link #insert}; nothing is cleared
      */
     public void clear() {
-        Throwable failure = null;
+        var mayWait = mayWait();
         var emptied = new ArrayList<String>();
-        lock.writeLock().lock();
-        try {
-            for (var tree : forest.getAllTrees()) {
-                var index = tree.getSpatialIndex();
-                var held = new ArrayList<>(index.getEntitiesWithPositions().keySet());
-                try {
-                    index.clear();
-                } catch (RuntimeException | Error e) {
-                    failure = gather(failure, e);
-                }
-                held.stream()
-                    .filter(entityId -> !index.containsEntity(entityId))
-                    .forEach(entityId -> forest.entityReleased(tree.getTreeId(), entityId));
-                forget(tree.getTreeId());
-                emptied.add(tree.getTreeId());
-            }
-        } finally {
-            lock.writeLock().unlock();
-        }
+        var failure = writing(mayWait, () -> clearStep(emptied));
         // The other managers, with this one's lock released: two clearing at once would wait on each other
         emptied.forEach(forest::treeEmptied);
 
@@ -823,6 +957,58 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             throw (RuntimeException) failure;
         }
         log.info("Cleared all entities from forest");
+    }
+
+    /** One attempt at clearing every tree. The caller holds the write lock. */
+    private Step<Throwable> clearStep(List<String> emptied) {
+        var trees = forest.getAllTrees();
+        var indexes = new ArrayList<SpatialIndex<Key, ID, Content>>(trees.size());
+        // A split tree holds nothing as a rule. One that does is held exclusively, since its index takes writes only
+        // from the holder of its gate
+        var stranded = new ArrayList<SpatialIndex<Key, ID, Content>>();
+        for (var tree : trees) {
+            var index = tree.getSpatialIndex();
+            try (var probe = TreeGates.tryShared(List.of(index))) {
+                if (probe == null) {
+                    return Step.await(index);
+                }
+            }
+            if (tree.isSubdivided() && index.entityCount() > 0) {
+                try (var probe = TreeGates.exclusive(List.of(index), false)) {
+                    if (probe == null) {
+                        return Step.awaitAlone(index);
+                    }
+                }
+                stranded.add(index);
+            } else {
+                indexes.add(index);
+            }
+        }
+        try (var alone = TreeGates.exclusive(stranded, false); var gates = TreeGates.tryShared(indexes)) {
+            // A split finished since the trees were listed has put entities into trees not listed
+            if (alone == null || gates == null
+                || !new HashSet<>(forest.getAllTrees()).equals(new HashSet<>(trees))) {
+                return Step.again();
+            }
+            Throwable failure = null;
+            for (var tree : trees) {
+                var index = tree.getSpatialIndex();
+                var held = new ArrayList<>(index.getEntitiesWithPositions().keySet());
+                try {
+                    if (!tree.isSubdivided() || !held.isEmpty()) {
+                        index.clear();
+                    }
+                } catch (RuntimeException | Error e) {
+                    failure = gather(failure, e);
+                }
+                held.stream()
+                    .filter(entityId -> !index.containsEntity(entityId))
+                    .forEach(entityId -> forest.entityReleased(tree.getTreeId(), entityId));
+                forget(tree.getTreeId());
+                emptied.add(tree.getTreeId());
+            }
+            return Step.done(failure);
+        }
     }
 
     /** The failure to throw of the two, the other suppressed under it: an {@code Error}, else the earlier one. */

@@ -56,6 +56,13 @@ import java.util.stream.Collectors;
  *   back into the tree they were split from; two trees that are not children of a split may merge with each other
  * - Adaptive partitioning based on spatial distribution patterns
  * - Background adaptation with minimal impact on queries
+ *
+ * A split or a merge holds off writes to its trees from before it
+ * reads them until the entities have moved and, for a merge, the old trees are gone: a write to one of them waits, and
+ * reads go on. A write made straight to the index of a tree that has been merged away then throws
+ * {@link IllegalStateException}, and so does one made to the index of a split tree, until it is a leaf again. A
+ * listener told of an event while writes are held off ({@code TreeAdded} in a split,
+ * {@code TreesMerged}, {@code TreeRemoved}) must not wait for another thread that writes to those trees.
  * 
  * The indexes of the trees a split or a merge creates come from the forest's {@link ForestIndexFactory}; give one to
  * the constructor for trees whose index is a class of your own.
@@ -518,17 +525,16 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * this and emits.
      */
     private boolean removeTreeInternal(String treeId) {
-        var tree = getTree(treeId);
-        if (!super.removeTree(treeId)) {
-            return false; // not there, or split: what is tracked of it stays
-        }
+        return super.removeTree(treeId); // not there, or split: what is tracked of it stays
+    }
+
+    @Override
+    void retracted(TreeNode<Key, ID, Content> tree) {
+        var treeId = tree.getTreeId();
         densityRegions.remove(treeId);
         reportedSplitRefusals.remove(treeId);
         reportedMergeRefusals.removeIf(pair -> pair.contains(treeId));
-        if (tree != null) {
-            leaveParent(tree);
-        }
-        return true;
+        leaveParent(tree);
     }
 
     /** Take a removed tree off its parent's list. A parent left with no children is a leaf again. */
@@ -888,7 +894,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         var treeNode = getTree(treeId);
         var region = densityRegions.get(treeId);
         
-        if (treeNode == null || region == null) {
+        if (treeNode == null || region == null || treeNode.isSubdivided()) {
             return;
         }
 
@@ -908,60 +914,68 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             return;
         }
 
-        // Atomic guard: a tree is split once
-        if (!treeNode.tryMarkSubdivided()) {
-            return;
-        }
-
-        // Everything that can fail comes before the announcement is built; a failure until then undoes the split
-        List<TreeNode<Key, ID, Content>> children = null;
-        ForestEvent.TreeSubdivided subdivided = null;
-        try {
-            log.info("Subdividing tree {} with {} entities (density: {})",
-                    treeId, region.entityCount.get(), region.getDensity());
-
-            // A move DSOC has deferred is not yet in the index: the children are filled from the index
-            treeNode.getSpatialIndex().applyDeferredMoves();
-
-            // Determine subdivision strategy
-            var strategy = adaptationConfig.subdivisionStrategy;
-            if (strategy == AdaptationConfig.SubdivisionStrategy.ADAPTIVE) {
-                strategy = determineOptimalSubdivisionStrategy(region);
+        // No other thread writes to the tree, or to the trees made from it, until the split is over
+        try (var gates = TreeGates.exclusive(List.of(treeNode.getSpatialIndex()), !mustNotWait())) {
+            // This thread is writing to the tree, or the tree went while this waited: the next analysis looks again
+            if (gates == null || getTree(treeId) != treeNode) {
+                return;
             }
 
-            // Perform subdivision based on strategy
-            var split = switch (strategy) {
-                case OCTANT, ADAPTIVE -> splitIntoOctants(treeNode, region);
-                case BINARY_X -> subdivideBinary(treeNode, region, 0, strategy);
-                case BINARY_Y -> subdivideBinary(treeNode, region, 1, strategy);
-                case BINARY_Z -> subdivideBinary(treeNode, region, 2, strategy);
-                case K_MEANS -> subdivideKMeans(treeNode, region);
-                case TETRAHEDRAL -> subdivideTetrahedral(treeNode);
-            };
-            children = split.children();
-            establishHierarchy(treeNode, children);
-            subdivided = new ForestEvent.TreeSubdivided(clock().currentTimeMillis(), forestId, treeId,
-                                                        children.stream().map(TreeNode::getTreeId).toList(),
-                                                        split.strategy(), determineChildShape(children));
-        } catch (IndexFailure e) {
-            reportSplitRefusal(treeId, new Refusal("Tree " + treeId + " is not split: " + e.getMessage(),
-                                                   e.getCause()));
-            return;
-        } finally {
-            if (subdivided == null) {
-                undoSplit(treeNode);
+            // Atomic guard: a tree is split once
+            if (!treeNode.tryMarkSubdivided()) {
+                return;
             }
-        }
 
-        commitSplit(treeNode, children, subdivided);
+            // Everything that can fail comes before the announcement is built; a failure until then undoes the split
+            List<TreeNode<Key, ID, Content>> children = null;
+            ForestEvent.TreeSubdivided subdivided = null;
+            try {
+                log.info("Subdividing tree {} with {} entities (density: {})",
+                        treeId, region.entityCount.get(), region.getDensity());
+
+                // A move DSOC has deferred is not yet in the index: the children are filled from the index
+                treeNode.getSpatialIndex().applyDeferredMoves();
+
+                // Determine subdivision strategy
+                var strategy = adaptationConfig.subdivisionStrategy;
+                if (strategy == AdaptationConfig.SubdivisionStrategy.ADAPTIVE) {
+                    strategy = determineOptimalSubdivisionStrategy(region);
+                }
+
+                // Perform subdivision based on strategy
+                var split = switch (strategy) {
+                    case OCTANT, ADAPTIVE -> splitIntoOctants(treeNode, region, gates);
+                    case BINARY_X -> subdivideBinary(treeNode, region, 0, strategy, gates);
+                    case BINARY_Y -> subdivideBinary(treeNode, region, 1, strategy, gates);
+                    case BINARY_Z -> subdivideBinary(treeNode, region, 2, strategy, gates);
+                    case K_MEANS -> subdivideKMeans(treeNode, region, gates);
+                    case TETRAHEDRAL -> subdivideTetrahedral(treeNode, gates);
+                };
+                children = split.children();
+                establishHierarchy(treeNode, children);
+                subdivided = new ForestEvent.TreeSubdivided(clock().currentTimeMillis(), forestId, treeId,
+                                                            children.stream().map(TreeNode::getTreeId).toList(),
+                                                            split.strategy(), determineChildShape(children));
+            } catch (IndexFailure e) {
+                reportSplitRefusal(treeId, new Refusal("Tree " + treeId + " is not split: " + e.getMessage(),
+                                                       e.getCause()));
+                return;
+            } finally {
+                if (subdivided == null) {
+                    undoSplit(treeNode);
+                }
+            }
+
+            commitSplit(treeNode, children, subdivided, gates);
+        }
     }
-
+    
     /**
      * The children hold a copy of everything: from here the split is not undone, whatever fails, since a child's copy
      * may be the only one once the parent has given its own up. The split is announced last.
      */
     private void commitSplit(TreeNode<Key, ID, Content> parent, List<TreeNode<Key, ID, Content>> children,
-                             ForestEvent.TreeSubdivided subdivided) {
+                             ForestEvent.TreeSubdivided subdivided, TreeGates gates) {
         var region = densityRegions.get(parent.getTreeId());
         if (region != null) {
             region.splitChildren = subdivided.childIds();
@@ -970,7 +984,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         reportedSplitRefusals.remove(parent.getTreeId());
         subdivisionCount.incrementAndGet();
 
-        // Trigger ghost updates for all affected trees after subdivision
+        // Trigger ghost updates for all affected trees after subdivision. They write to every tree, some of which
+        // another split or merge may hold, so this one lets go of its own first
+        gates.close();
         triggerGhostUpdatesAfterSubdivision(parent.getTreeId());
 
         log.debug("Established hierarchy: parent {} has {} {} children at level {}", parent.getTreeId(),
@@ -1056,7 +1072,16 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             try {
                 var children = siblingSet(parent);
                 if (children != null && isUnderused(parent, children)) {
-                    mergeIntoParent(parent, children);
+                    var indexes = new ArrayList<AbstractSpatialIndex<Key, ID, Content>>(children.size() + 1);
+                    indexes.add(parent.getSpatialIndex());
+                    children.forEach(child -> indexes.add(child.getSpatialIndex()));
+                    try (var gates = TreeGates.exclusive(indexes, !mustNotWait())) {
+                        // What was seen may have changed while this waited for the trees
+                        if (gates != null && getTree(parent.getTreeId()) == parent
+                        && children.equals(siblingSet(parent)) && isUnderused(parent, children)) {
+                            mergeIntoParent(parent, children, gates);
+                        }
+                    }
                 }
             } catch (Throwable e) {
                 log.error("Adaptation failed in forest [{}]", forestId, e);
@@ -1108,7 +1133,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * Move every entity of the children into their parent, remove the children and make the parent a leaf again. A
      * failure before every entity has been copied leaves the children as they were and the parent split.
      */
-    private void mergeIntoParent(TreeNode<Key, ID, Content> parent, List<TreeNode<Key, ID, Content>> children) {
+    private void mergeIntoParent(TreeNode<Key, ID, Content> parent, List<TreeNode<Key, ID, Content>> children,
+                                 TreeGates gates) {
         var parentId = parent.getTreeId();
         var childIds = children.stream().map(TreeNode::getTreeId).toList();
         // A move DSOC has deferred is not yet in the index: the parent is filled from the indexes
@@ -1160,6 +1186,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             emitEvent(merged);
         } finally {
             childIds.forEach(this::removeTreeInternal);
+            children.forEach(child -> retired(child, "was merged back into tree " + parentId));
+            gates.close();
             triggerGhostUpdatesAfterRepartitioning(parent.getSpatialIndex());
         }
     }
@@ -1256,12 +1284,13 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     /**
      * Subdivide tree into 8 octants
      */
-    private Split<Key, ID, Content> splitIntoOctants(TreeNode<Key, ID, Content> parentTree, DensityRegion region) {
+    private Split<Key, ID, Content> splitIntoOctants(TreeNode<Key, ID, Content> parentTree, DensityRegion region,
+                                                     TreeGates gates) {
         var bounds = region.bounds;
 
         // Create 8 child trees
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>(8);
-        var indexes = newIndexes(parentTree, ForestIndexFactory.Kind.SAME_AS_SOURCE, 8);
+        var indexes = newIndexes(parentTree, ForestIndexFactory.Kind.SAME_AS_SOURCE, 8, gates);
 
         for (int i = 0; i < 8; i++) {
             var childBounds = createOctantBounds(bounds, i);
@@ -1301,7 +1330,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * Binary subdivision along a specific axis
      */
     private Split<Key, ID, Content> subdivideBinary(TreeNode<Key, ID, Content> parentTree, DensityRegion region,
-                                                    int axis, AdaptationConfig.SubdivisionStrategy strategy) {
+                                                    int axis, AdaptationConfig.SubdivisionStrategy strategy,
+                                                    TreeGates gates) {
         var bounds = region.bounds;
         var center = bounds.getCenter();
 
@@ -1309,7 +1339,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         var bounds1 = createBinarySplitBounds(bounds, axis, false);
         var bounds2 = createBinarySplitBounds(bounds, axis, true);
 
-        var indexes = newIndexes(parentTree, ForestIndexFactory.Kind.SAME_AS_SOURCE, 2);
+        var indexes = newIndexes(parentTree, ForestIndexFactory.Kind.SAME_AS_SOURCE, 2, gates);
         var child1 = createChildTree(parentTree, bounds1, 0, indexes.get(0));
         var child2 = createChildTree(parentTree, bounds2, 1, indexes.get(1));
 
@@ -1355,11 +1385,12 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     /**
      * K-means based subdivision
      */
-    private Split<Key, ID, Content> subdivideKMeans(TreeNode<Key, ID, Content> parentTree, DensityRegion region) {
+    private Split<Key, ID, Content> subdivideKMeans(TreeNode<Key, ID, Content> parentTree, DensityRegion region,
+                                                    TreeGates gates) {
         var positions = new ArrayList<Point3f>(parentTree.getSpatialIndex().getEntitiesWithPositions().values());
         if (positions.size() < 8) {
             // Fall back to octant subdivision for small entity counts
-            return splitIntoOctants(parentTree, region);
+            return splitIntoOctants(parentTree, region, gates);
         }
         
         // Perform k-means clustering with k=8. A centre that attracts no point gets no child, so the children are
@@ -1369,7 +1400,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         // Create child trees based on clusters
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>();
 
-        var indexes = newIndexes(parentTree, ForestIndexFactory.Kind.SAME_AS_SOURCE, clusters.size());
+        var indexes = newIndexes(parentTree, ForestIndexFactory.Kind.SAME_AS_SOURCE, clusters.size(), gates);
         for (int i = 0; i < clusters.size(); i++) {
             childTrees.add(createChildTree(parentTree, calculateClusterBounds(clusters.get(i)), i, indexes.get(i)));
         }
@@ -1392,7 +1423,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      *
      * @param parentTree the tree to subdivide
      */
-    private Split<Key, ID, Content> subdivideTetrahedral(TreeNode<Key, ID, Content> parentTree) {
+    private Split<Key, ID, Content> subdivideTetrahedral(TreeNode<Key, ID, Content> parentTree, TreeGates gates) {
         var bounds = parentTree.getTreeBounds();
         var refusal = tetSplitRefusal(parentTree.getTreeId(), bounds);
         if (refusal != null) {
@@ -1401,8 +1432,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
 
         // Pattern matching dispatch on TreeBounds type
         var children = switch (bounds) {
-            case CubicBounds cubic -> subdivideCubicToTets(parentTree, cubic);
-            case TetrahedralBounds tet -> subdivideTetToSubTets(parentTree, tet);
+            case CubicBounds cubic -> subdivideCubicToTets(parentTree, cubic, gates);
+            case TetrahedralBounds tet -> subdivideTetToSubTets(parentTree, tet, gates);
         };
         return new Split<>(children, AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL);
     }
@@ -1417,7 +1448,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * @param cubicBounds the cubic bounds to subdivide
      */
     private List<TreeNode<Key, ID, Content>> subdivideCubicToTets(TreeNode<Key, ID, Content> parentTree,
-                                                                  CubicBounds cubicBounds) {
+                                                                  CubicBounds cubicBounds, TreeGates gates) {
         // The cube is a grid cell (checked by tetSplitRefusal): the six tets share its anchor and its level
         var aabb = cubicBounds.bounds();
         var edge = (int) (aabb.getMaxX() - aabb.getMinX());
@@ -1429,7 +1460,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         // Create 6 child trees (one per type)
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>(6);
         var childBounds = new ArrayList<TetrahedralBounds>(6);
-        var indexes = newIndexes(parentTree, tetKind(parentTree), 6);
+        var indexes = newIndexes(parentTree, tetKind(parentTree), 6, gates);
 
         for (byte type = 0; type < 6; type++) {
             var tet = new Tet(anchorX, anchorY, anchorZ, tetLevel, type);
@@ -1454,7 +1485,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * @param tetBounds the tetrahedral bounds to subdivide
      */
     private List<TreeNode<Key, ID, Content>> subdivideTetToSubTets(TreeNode<Key, ID, Content> parentTree,
-                                                                   TetrahedralBounds tetBounds) {
+                                                                   TetrahedralBounds tetBounds, TreeGates gates) {
         var parentTet = tetBounds.tet();
 
         // 1. Bey subdivision: 8 children
@@ -1463,7 +1494,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         // 2. Create 8 child trees
         var childTrees = new ArrayList<TreeNode<Key, ID, Content>>(8);
         var childBounds = new ArrayList<TetrahedralBounds>(8);
-        var indexes = newIndexes(parentTree, tetKind(parentTree), 8);
+        var indexes = newIndexes(parentTree, tetKind(parentTree), 8, gates);
 
         for (int i = 0; i < 8; i++) {
             var childTet = beyChildren[i];
@@ -1925,6 +1956,11 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 return refusal;
             }
         }
+        return sharedEntityRefusal(trees);
+    }
+
+    /** The refusal of trees of which two hold the same entity, or null: a merge would keep only one of the two. */
+    private Refusal sharedEntityRefusal(List<TreeNode<Key, ID, Content>> trees) {
         var held = new HashSet<ID>();
         for (var tree : trees) {
             var ids = tree.getSpatialIndex().getEntitiesWithPositions().keySet();
@@ -2027,13 +2063,18 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                                                           : ForestIndexFactory.Kind.TETREE;
     }
 
-    /** The indexes of a split, all made and checked before the first child is added: a failure changes nothing. */
+    /**
+     * The indexes of a split, all made and checked before the first child is added: a failure changes nothing. Their
+     * gates are taken with the split's, before any of them is in the forest.
+     */
     private List<AbstractSpatialIndex<Key, ID, Content>> newIndexes(TreeNode<Key, ID, Content> parent,
-                                                                    ForestIndexFactory.Kind kind, int count) {
+                                                                    ForestIndexFactory.Kind kind, int count,
+                                                                    TreeGates gates) {
         var made = new ArrayList<AbstractSpatialIndex<Key, ID, Content>>(count);
         for (int i = 0; i < count; i++) {
             made.add(newIndex(parent.getSpatialIndex(), kind, made));
         }
+        made.forEach(gates::add);
         return made;
     }
 
@@ -2283,6 +2324,28 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      */
     @SuppressWarnings("unchecked")
     private boolean mergeTrees(TreeNode<Key, ID, Content> tree1, TreeNode<Key, ID, Content> tree2) {
+        try (var gates = TreeGates.exclusive(List.of(tree1.getSpatialIndex(), tree2.getSpatialIndex()),
+                                             !mustNotWait())) {
+            if (gates == null) {
+                return false;
+            }
+            // Either may have gone, been split or taken entities while this waited for them: the plan of the merge
+            // refuses a tree that has gone or been split, its size is taken as the two hold it now, and whether they
+            // share an entity is asked here, as settings do not change but what the two hold can have
+            var shared = sharedEntityRefusal(List.of(tree1, tree2));
+            if (shared != null) {
+                if (reportedMergeRefusals.add(Set.of(tree1.getTreeId(), tree2.getTreeId()))) {
+                    log.error("Trees {} and {} are not merged: {}", tree1.getTreeId(), tree2.getTreeId(),
+                              shared.reason());
+                }
+                return false;
+            }
+            return mergeHeld(tree1, tree2, gates);
+        }
+    }
+
+    /** Merge two trees whose gates the caller holds. */
+    private boolean mergeHeld(TreeNode<Key, ID, Content> tree1, TreeNode<Key, ID, Content> tree2, TreeGates gates) {
         if (sizeRefusal(List.of(tree1, tree2)) != null) {
             return false;
         }
@@ -2321,6 +2384,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             metadata.property("initialBounds", new CubicBounds(plan.extent().box()));
         }
 
+        // Held before it is in the forest, so nothing writes to it until the merge is over
+        gates.add(mergedIndex);
         var mergedId = addTreeInternal(mergedIndex, metadata.build(), plan.cubeBounds() ? null : plan.extent());
         var mergedTree = getTree(mergedId);
 
@@ -2366,8 +2431,10 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             // would double-announce (TreesMerged + 2x TreeRemoved) and confuse removal-tracking listeners.
             removeTreeInternal(tree1.getTreeId());
             removeTreeInternal(tree2.getTreeId());
+            sources.forEach(source -> retired(source, "was merged into tree " + mergedId));
 
-            // Trigger ghost updates after forest repartitioning
+            // Trigger ghost updates after forest repartitioning, with this merge's own trees let go
+            gates.close();
             triggerGhostUpdatesAfterRepartitioning(mergedTree.getSpatialIndex());
         }
         return true;

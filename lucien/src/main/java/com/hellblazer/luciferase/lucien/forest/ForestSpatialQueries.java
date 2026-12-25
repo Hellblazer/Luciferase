@@ -320,7 +320,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
     // Private helper methods
     
     private List<ID> findKNearestNeighborsSequential(Point3f queryPoint, int k, float maxDistance) {
-        var candidates = new PriorityQueue<EntityDistance<ID>>(maxHeapComparator());
+        var candidates = new ArrayList<EntityDistance<ID>>();
         
         for (var tree : forest.getAllTrees()) {
             var spatialIndex = tree.getSpatialIndex();
@@ -331,25 +331,15 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
                 if (position != null) {
                     var distance = queryPoint.distance(position);
                     if (distance <= maxDistance) {
-                        candidates.offer(new EntityDistance<>(entityId, distance));
-                        
-                        // Keep only k best candidates
-                        if (candidates.size() > k) {
-                            candidates.poll();
-                        }
+                        candidates.add(new EntityDistance<>(entityId, distance));
                     }
                 }
             }
         }
-        
-        // Convert to sorted list
-        var result = new ArrayList<>(candidates);
-        result.sort(Comparator.comparingDouble(EntityDistance<ID>::distance));
-        return result.stream()
-            .map(EntityDistance<ID>::entityId)
-            .collect(Collectors.toList());
+
+        return nearest(candidates, k);
     }
-    
+
     private List<ID> findKNearestNeighborsParallel(Point3f queryPoint, int k, float maxDistance) {
         var trees = forest.getAllTrees();
         var futures = new ArrayList<CompletableFuture<List<EntityDistance<ID>>>>();
@@ -378,30 +368,32 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         }
         
         // Collect all candidates
-        var allCandidates = new PriorityQueue<EntityDistance<ID>>(maxHeapComparator());
-        
+        var allCandidates = new ArrayList<EntityDistance<ID>>();
+
         for (var future : futures) {
             try {
-                var treeCandidates = future.get();
-                for (var candidate : treeCandidates) {
-                    allCandidates.offer(candidate);
-                    if (allCandidates.size() > k) {
-                        allCandidates.poll();
-                    }
-                }
+                allCandidates.addAll(future.get());
             } catch (InterruptedException | ExecutionException e) {
                 log.error("Error in parallel k-NN search", e);
             }
         }
-        
-        // Convert to sorted list
-        var result = new ArrayList<>(allCandidates);
-        result.sort(Comparator.comparingDouble(EntityDistance<ID>::distance));
-        return result.stream()
-            .map(EntityDistance<ID>::entityId)
-            .collect(Collectors.toList());
+
+        return nearest(allCandidates, k);
     }
-    
+
+    /**
+     * The k nearest of what the trees answered, each entity once: a split or a merge holds an entity in two trees while
+     * it moves it.
+     */
+    private List<ID> nearest(List<EntityDistance<ID>> candidates, int k) {
+        candidates.sort(Comparator.comparingDouble(EntityDistance<ID>::distance));
+        return candidates.stream()
+                         .map(EntityDistance<ID>::entityId)
+                         .distinct()
+                         .limit(k)
+                         .collect(Collectors.toList());
+    }
+
     private List<ID> findEntitiesWithinDistanceSequential(Point3f center, float radius, 
                                                           List<TreeNode<Key, ID, Content>> trees) {
         var results = new HashSet<ID>();
@@ -533,10 +525,6 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      * Helper class for entity distance tracking.
      */
     private record EntityDistance<ID>(ID entityId, double distance) {
-    }
-    
-    private static <ID> Comparator<EntityDistance<ID>> maxHeapComparator() {
-        return (a, b) -> Double.compare(b.distance, a.distance);
     }
     
     /**

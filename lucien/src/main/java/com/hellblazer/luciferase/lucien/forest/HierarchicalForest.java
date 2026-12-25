@@ -185,6 +185,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     private final EntityIDGenerator<ID> idGenerator;
     private final List<HierarchyLevel<Key, ID, Content>> levels;
     private final Map<ID, Integer> entityLevels;
+    /** The entities a level move is under way for. */
+    private final Set<ID> moving = ConcurrentHashMap.newKeySet();
     private final Map<String, Integer> treeLevels;
     private volatile Point3f viewerPosition = new Point3f(0, 0, 0);
     
@@ -316,32 +318,73 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     }
     
     /**
-     * Insert entity at appropriate level based on importance or distance
+     * Insert entity at appropriate level based on importance or distance. The insert waits for a split, a merge or a
+     * removal that holds the chosen tree, and chooses again if the tree has gone by then.
+     *
+     * @throws IllegalStateException if it would have to wait and the calling thread must not: it is inside a write to a
+     *                               tree, a split or a merge, holds the lock of one of this forest's trees, or is inside
+     *                               an entity manager's write
      */
     public void insertAtLevel(ID entityId, Content content, Point3f position, 
                             int preferredLevel, Object metadata) {
         // Clamp to valid level
         int level = Math.max(0, Math.min(preferredLevel, hierarchyConfig.maxLevels - 1));
         
-        // Find best tree at this level
+        // A tree that is split, merged or removed while this waits for it may be gone by then: choose again
+        while (true) {
+            var levelData = levels.get(level);
+            var targetTreeId = chooseTree(level, position);
+        
+            // Insert entity
+            var tree = getTree(targetTreeId);
+            if (tree == null) {
+                continue;
+            }
+            var index = tree.getSpatialIndex();
+            try (var gates = TreeGates.tryShared(List.of(index))) {
+                if (gates != null) {
+                    if (getTree(targetTreeId) != tree) {
+                        continue;
+                    }
+                    index.insert(entityId, position, (byte)0, content);
+                    levelData.addEntity(entityId, targetTreeId);
+                    entityLevels.put(entityId, level);
+
+                    log.trace("Inserted entity {} at level {} in tree {}", entityId, level, targetTreeId);
+                    return;
+                }
+            }
+            if (mustNotWait()) {
+                throw new IllegalStateException("tree " + targetTreeId + " is in use, and this thread must not wait "
+                                                + "for it: " + TreeGates.WHY_NOT_WAIT);
+            }
+            TreeGates.await(index);
+        }
+    }
+
+    /**
+     * The tree of a level that takes a position: one whose bounds contain it, else the nearest, else a new one around
+     * it.
+     */
+    private String chooseTree(int level, Point3f position) {
         var levelData = levels.get(level);
         String targetTreeId = null;
-        
+
         // First try to find tree that contains position
         for (var treeId : levelData.treeIds) {
             var tree = getTree(treeId);
-            if (tree != null && tree.getGlobalBounds() != null && 
+            if (tree != null && tree.getGlobalBounds() != null &&
                 containsPoint(tree.getGlobalBounds(), position)) {
                 targetTreeId = treeId;
                 break;
             }
         }
-        
+
         // If no containing tree, find nearest
         if (targetTreeId == null && !levelData.treeIds.isEmpty()) {
             targetTreeId = findNearestTree(position, levelData.treeIds);
         }
-        
+
         // If still no tree, create one
         if (targetTreeId == null) {
             var bounds = new EntityBounds(
@@ -350,20 +393,13 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
             );
             targetTreeId = createLevelTree(level, bounds, null);
         }
-        
-        // Insert entity
-        var tree = getTree(targetTreeId);
-        if (tree != null) {
-            tree.getSpatialIndex().insert(entityId, position, (byte)0, content);
-            levelData.addEntity(entityId, targetTreeId);
-            entityLevels.put(entityId, level);
-            
-            log.trace("Inserted entity {} at level {} in tree {}", entityId, level, targetTreeId);
-        }
+        return targetTreeId;
     }
     
     /**
-     * Update viewer position for LOD calculations
+     * Update viewer position for LOD calculations. With distance-based levels, entities move to the level their distance
+     * now asks for. One level move of an entity runs at a time: an update made while another is moving an entity skips
+     * it, without waiting; the skipped move is made up at the next update, and not before.
      */
     public void updateViewerPosition(Point3f position) {
         this.viewerPosition = new Point3f(position);
@@ -447,40 +483,90 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     }
     
     /**
-     * Move entity from one level to another
+     * Move entity from one level to another. Both trees are held, from the look at the entity until it is in the one
+     * and out of the other. A call that cannot have them both leaves the entity where it is and logs why.
      */
     private void moveEntityToLevel(ID entityId, int fromLevel, int toLevel) {
+        // One move of an entity at a time. A second one is skipped, not waited for: it may be made from within the first
+        if (!moving.add(entityId)) {
+            log.debug("Entity {} is already being moved between levels", entityId);
+            return;
+        }
+        try {
+            // An entity filed at another level since this move was decided is not moved
+            var filed = entityLevels.get(entityId);
+            if (filed != null && filed == fromLevel) {
+                moveClaimed(entityId, fromLevel, toLevel);
+            }
+        } finally {
+            moving.remove(entityId);
+        }
+    }
+
+    /** The move of an entity this thread has claimed in {@link #moving}. */
+    private void moveClaimed(ID entityId, int fromLevel, int toLevel) {
         log.debug("Moving entity {} from level {} to level {}", entityId, fromLevel, toLevel);
         
         var fromLevelData = levels.get(fromLevel);
         var toLevelData = levels.get(toLevel);
-        
-        // Find entity in source level
-        var sourceTreeId = fromLevelData.entityToTree.get(entityId);
-        if (sourceTreeId == null) {
-            return;
+
+        // A tree that is split, merged or removed while this waits for it may be gone by then: look again
+        while (true) {
+            var sourceTreeId = fromLevelData.entityToTree.get(entityId);
+            var sourceTree = sourceTreeId == null ? null : getTree(sourceTreeId);
+            if (sourceTree == null) {
+                return;
+            }
+            var source = sourceTree.getSpatialIndex();
+            var at = source.getEntityPosition(entityId);
+            if (at == null) {
+                return;
+            }
+            var targetTreeId = chooseTree(toLevel, at);
+            var targetTree = getTree(targetTreeId);
+            if (targetTree == null) {
+                continue;
+            }
+            var target = targetTree.getSpatialIndex();
+            try (var gates = TreeGates.shared(List.of(source, target), !mustNotWait())) {
+                if (gates == null) {
+                    log.warn("Entity {} stays at level {}: a tree of the move is in use, and this thread must not wait "
+                             + "for it: {}", entityId, fromLevel, TreeGates.WHY_NOT_WAIT);
+                    return;
+                }
+                if (getTree(sourceTreeId) != sourceTree || getTree(targetTreeId) != targetTree) {
+                    continue;
+                }
+                var content = source.getEntity(entityId);
+                var position = source.getEntityPosition(entityId);
+                if (content == null || position == null) {
+                    return;
+                }
+                if (target.containsEntity(entityId)) {
+                    log.warn("Entity {} stays at level {}: tree {} already holds that ID", entityId, fromLevel,
+                             targetTreeId);
+                    return;
+                }
+                // Into the target first: a tree that does not take the entity leaves it where it was
+                var inserted = false;
+                try {
+                    target.insert(entityId, position, (byte)0, content);
+                    inserted = true;
+                } finally {
+                    if (!inserted) {
+                        Forest.takeBack(target, entityId);
+                    }
+                }
+                try {
+                    source.removeEntity(entityId);
+                } finally {
+                    fromLevelData.removeEntity(entityId);
+                    toLevelData.addEntity(entityId, targetTreeId);
+                    entityLevels.put(entityId, toLevel);
+                }
+                return;
+            }
         }
-        
-        var sourceTree = getTree(sourceTreeId);
-        if (sourceTree == null) {
-            return;
-        }
-        
-        // Get entity data
-        var content = sourceTree.getSpatialIndex().getEntity(entityId);
-        var position = sourceTree.getSpatialIndex().getEntityPosition(entityId);
-        Object metadata = null; // AbstractSpatialIndex doesn't track metadata separately
-        
-        if (content == null || position == null) {
-            return;
-        }
-        
-        // Remove from source
-        sourceTree.getSpatialIndex().removeEntity(entityId);
-        fromLevelData.removeEntity(entityId);
-        
-        // Insert at new level
-        insertAtLevel(entityId, content, position, toLevel, metadata);
     }
     
     /**

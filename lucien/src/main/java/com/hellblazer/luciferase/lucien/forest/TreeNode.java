@@ -430,12 +430,17 @@ public class TreeNode<Key extends SpatialKey<Key>, ID extends EntityID, Content>
      * @return true if this thread won the race and marked as subdivided, false if already subdivided
      */
     public boolean tryMarkSubdivided() {
-        return subdivided.compareAndSet(false, true);
+        var marked = subdivided.compareAndSet(false, true);
+        if (marked) {
+            TreeGates.split(spatialIndex, "its tree " + treeId + " has been split into children");
+        }
+        return marked;
     }
 
     /** Take back {@link #tryMarkSubdivided}: the split it guarded did not finish, or the last child has gone. */
     void clearSubdivided() {
         subdivided.set(false);
+        TreeGates.unsplit(spatialIndex);
     }
 
     /**
