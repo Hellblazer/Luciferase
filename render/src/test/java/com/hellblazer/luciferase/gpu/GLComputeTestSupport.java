@@ -17,7 +17,6 @@
 package com.hellblazer.luciferase.gpu;
 
 import org.junit.jupiter.api.Tag;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.lwjgl.glfw.GLFWErrorCallback;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.system.Platform;
@@ -91,17 +90,14 @@ import static org.lwjgl.system.MemoryUtil.NULL;
  * for the GLFW loop and {@code ./rawglx 400 <0|1|2>} for the raw GLX loop.</p>
  *
  * <p>The class is {@code @Tag("gl-software")} so the mesa job can select it with
- * {@code -Dgroups=gl-software}. It also carries {@code @EnabledIfEnvironmentVariable(RUN_GPU_TESTS=true)},
- * but that annotation is not {@code @Inherited}, so it applies to this abstract class only, which has
- * no tests: the subclasses run wherever the render suite runs, including the {@code test-other-modules}
- * job of maven.yml (which does not set {@code RUN_GPU_TESTS}), under xvfb and Mesa software GL.</p>
+ * {@code -Dgroups=gl-software}. The subclasses are not gated on {@code RUN_GPU_TESTS}: they run wherever the
+ * render suite runs, including the {@code test-other-modules} job of maven.yml, under xvfb and Mesa software
+ * GL. A gate written here would not reach them, because JUnit's {@code @EnabledIfEnvironmentVariable} is not
+ * {@code @Inherited}. Without a GL 4.3 context they skip, or fail on Linux CI ({@link GLInitFailurePolicy}).</p>
  *
  * @author hal.hildebrand
  */
 @Tag("gl-software")
-@EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true",
-        disabledReason = "GL 4.3 compute context required — run under the mesa-software-test CI job "
-                + "(LIBGL_ALWAYS_SOFTWARE=1, MESA_GL_VERSION_OVERRIDE=4.5) or RUN_GPU_TESTS=true on GL-4.3 hardware")
 public abstract class GLComputeTestSupport {
 
     /** Contexts any one JVM may create: well under the roughly 190 to 200 where glfwCreateWindow stops working. */
