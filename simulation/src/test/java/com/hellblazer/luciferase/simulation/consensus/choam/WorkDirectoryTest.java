@@ -4,6 +4,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -21,11 +22,30 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * What a failure to remove a test's work directory says.
+ * That a test's work directory is removed after it, and what a failure to remove one says.
  *
  * @author hal.hildebrand
  */
 class WorkDirectoryTest {
+
+    /** The directory the annotation gave a test of this class, looked at again once that test's context has closed. */
+    private static Path handedOut;
+
+    @AfterAll
+    static void theWorkDirectoryWasRemovedAfterItsTest() {
+        if (handedOut != null) {
+            assertFalse(Files.exists(handedOut), "left behind: " + handedOut);
+        }
+    }
+
+    /** The other half of this is {@link #theWorkDirectoryWasRemovedAfterItsTest}. */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void theWorkDirectoryIsThereForItsTest(@WorkDirectory Path dir) throws Exception {
+        assertTrue(Files.isDirectory(dir), "not made: " + dir);
+        Files.writeString(Files.createDirectory(dir.resolve("inside")).resolve("file.bin"), "x");
+        handedOut = dir;
+    }
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
