@@ -55,9 +55,9 @@ These batches and loaders update the ghost layer after they have stored, and an 
 One case differs. The update runs once the write lock is let go, so the tree of the index can leave its forest, or be
 split, in between. The index then takes no write to remove the batch with, and **the batch stands**: if the update
 failed only because the index refused it, the failure is logged and the call returns as for a success; any other
-failure is thrown, with the batch still stored. Whether the refusal should reach the caller as an exception instead is
-an open question for the owner. This happens to a call made directly, or to a parallel insert small enough to be one
-batch; a region of a larger one holds the gate until it is done.
+failure is thrown, with the batch still stored. A caller has no public way to detect a standing batch. This happens to a
+call made directly, or to a parallel insert small enough to be one batch; a region of a larger one holds the gate until
+it is done.
 
 `insertAll` takes the caller's ids and does not roll back the list: the entries before the failing one stay stored, and
 the failing one is not stored, or keeps what it was before. Inserting the same list again completes it.
