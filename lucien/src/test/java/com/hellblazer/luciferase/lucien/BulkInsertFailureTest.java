@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -40,7 +41,10 @@ class BulkInsertFailureTest {
             }
             return new LongEntityID(next.incrementAndGet());
         };
-        return new Octree<>(generator, 2, (byte) 21);
+        var index = new Octree<LongEntityID, String>(generator, 2, (byte) 21);
+        // the batches under test turn bulk loading on only when subdivision is deferred
+        index.configureBulkOperations(new BulkOperationConfig().withDeferredSubdivision(true));
+        return index;
     }
 
     private static List<Point3f> positions() {
@@ -84,6 +88,31 @@ class BulkInsertFailureTest {
                      () -> index.insertBatchWithSpanning(bounds, Collections.nCopies(6, "batch"), LEVEL));
 
         assertSubdivisionIsNotDeferred(index);
+    }
+
+    /** The fourth entity's ID fails: the three stored before it go too, as for {@code insertBatch}. */
+    @Test
+    void anInsertBatchWithSpanningThatThrowsStoresNothing() {
+        for (var deferred : List.of(true, false)) {
+            var ids = new AtomicLong();
+            EntityIDGenerator<LongEntityID> generator = () -> {
+                if (ids.get() == 3) {
+                    throw new IllegalStateException("forced");
+                }
+                return new LongEntityID(ids.incrementAndGet());
+            };
+            var index = new Octree<LongEntityID, String>(generator, 2, (byte) 21);
+            index.configureBulkOperations(new BulkOperationConfig().withDeferredSubdivision(deferred));
+            var bounds = positions().stream()
+                                    .map(p -> new EntityBounds(p, new Point3f(p.x + 1, p.y + 1, p.z + 1)))
+                                    .toList();
+
+            assertThrows(IllegalStateException.class,
+                         () -> index.insertBatchWithSpanning(bounds, Collections.nCopies(6, "batch"), LEVEL));
+
+            assertEquals(0, index.entityCount(), "deferred " + deferred);
+            assertTrue(index.nodes().allMatch(node -> node.entityIds().isEmpty()), "no id left in a node");
+        }
     }
 
     /** A caller that was already bulk loading stays in that mode: the batch did not turn it on. */

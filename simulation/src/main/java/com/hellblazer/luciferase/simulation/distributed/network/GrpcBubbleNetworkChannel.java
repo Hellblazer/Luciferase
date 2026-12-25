@@ -37,7 +37,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
 
@@ -59,7 +62,17 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
      * pure address-registry liveness check reports it reachable forever; this failure-count gate marks
      * it unreachable so callers stop attempting delivery and can trigger rollback.
      */
-    private static final int UNREACHABLE_FAILURE_THRESHOLD = 3;
+    static final int UNREACHABLE_FAILURE_THRESHOLD = 3;
+    /** An unreachable node is sent one departure per interval, so that it can show it is back. */
+    static final long PROBE_INTERVAL_NS = TimeUnit.SECONDS.toNanos(1);
+    /**
+     * Departures that do not get through are reported at most once per peer per interval at ERROR, and once at WARN,
+     * and so are the departures of a peer that the listener here refuses. Lines about the retry itself failing are not
+     * held back.
+     */
+    static final long COMPLAINT_INTERVAL_NS = TimeUnit.SECONDS.toNanos(5);
+    /** How long a departure that was taken is remembered: past the arrival of its last retry. */
+    static final long REDELIVERY_WINDOW_NS = TimeUnit.SECONDS.toNanos(30);
 
     private UUID localNodeId;
     private String localAddress;
@@ -69,17 +82,31 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     private volatile Thread shutdownHook;
     private final java.util.concurrent.atomic.AtomicBoolean shutdownHookRegistered =
         new java.util.concurrent.atomic.AtomicBoolean(false);
-    private final Map<UUID, ManagedChannel> remoteChannels = new ConcurrentHashMap<>();
-    private final Map<UUID, String> nodeAddresses = new ConcurrentHashMap<>();
+    // Package-private where a test has to put a send on a path that the network gives no way to choose
+    final Map<UUID, ManagedChannel> remoteChannels = new ConcurrentHashMap<>();
+    final Map<UUID, String> nodeAddresses = new ConcurrentHashMap<>();
     // Per-node consecutive terminal-failure counter for liveness gating (Luciferase-0frcy.99).
-    private final Map<UUID, java.util.concurrent.atomic.AtomicInteger> consecutiveFailures = new ConcurrentHashMap<>();
+    final Map<UUID, java.util.concurrent.atomic.AtomicInteger> consecutiveFailures = new ConcurrentHashMap<>();
+    private final Map<UUID, Throttle> probes = new ConcurrentHashMap<>();
+    // Each kind apart: neither a warning nor a refusal here may keep the first failure to send, which the scaling
+    // drivers look for, quiet
+    private final Map<UUID, Throttle> errors = new ConcurrentHashMap<>();
+    private final Map<UUID, Throttle> warnings = new ConcurrentHashMap<>();
+    private final Map<UUID, Throttle> refusals = new ConcurrentHashMap<>();
+    // Confirmed departures nobody has answered yet: close() answers them
+    private final Set<CompletableFuture<Boolean>> pending = ConcurrentHashMap.newKeySet();
+    private volatile boolean closed;
+    // Incoming departures taken or being taken, by source, entity and lamportClock, which a retry repeats exactly
+    private final Map<String, CompletableFuture<Boolean>> arrivals = new ConcurrentHashMap<>();
+    // The ones taken, oldest first, with when they may be forgotten
+    private final Deque<Taken> takenArrivals = new ArrayDeque<>();
     // Luciferase-zwyf2: bounded pool. newCachedThreadPool() is unbounded — under a migration/RPC
     // storm it spawns one thread per queued callback with no cap, risking thread/stack OOM. Cap at
     // 2x CPU cores; excess callbacks queue rather than spawning unbounded threads.
     private final ExecutorService executorService =
         Executors.newFixedThreadPool(Math.max(2, Runtime.getRuntime().availableProcessors() * 2));
     // Schedules retry attempts for transient RPC failures (Luciferase-0frcy.23).
-    private final ScheduledExecutorService retryScheduler =
+    final ScheduledExecutorService retryScheduler =
         Executors.newSingleThreadScheduledExecutor(r -> {
             var t = new Thread(r, "grpc-bubble-retry");
             t.setDaemon(true);
@@ -268,14 +295,50 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
 
     @Override
     public void registerNode(UUID nodeId, String nodeAddress) {
-        nodeAddresses.put(nodeId, nodeAddress);
+        var previous = nodeAddresses.put(nodeId, nodeAddress);
+        consecutiveFailures.remove(nodeId); // whatever failed was the previous registration
+        if (previous != null && !previous.equals(nodeAddress)) {
+            // The pooled channel goes to the old address; calls in flight on it finish, later ones open a new one.
+            // The address is put first, so a channel being made now either reads it or is the one removed here
+            var stale = remoteChannels.remove(nodeId);
+            if (stale != null) {
+                stale.shutdown();
+            }
+        }
         log.debug("Registered remote node: {} at {}", nodeId, nodeAddress);
     }
 
     @Override
     public boolean sendEntityDeparture(UUID targetNodeId, EntityDepartureEvent event) {
-        if (!isNodeReachable(targetNodeId)) {
-            log.warn("Target node {} unreachable", targetNodeId);
+        return dispatchDeparture(targetNodeId, event, new CompletableFuture<>());
+    }
+
+    @Override
+    public CompletableFuture<Boolean> sendEntityDepartureConfirmed(UUID targetNodeId, EntityDepartureEvent event) {
+        var delivered = new CompletableFuture<Boolean>();
+        pending.add(delivered);
+        delivered.whenComplete((answer, error) -> pending.remove(delivered));
+        // The dispatch reads closed after the add: a close() that it misses finds the future in pending
+        if (!dispatchDeparture(targetNodeId, event, delivered)) {
+            delivered.complete(false);
+        }
+        return delivered;
+    }
+
+    /**
+     * @param delivered completed true once the peer has answered that it took the event; false when it refused or no
+     *                  answer came. In the second case it may still have taken it, so a caller that takes the entity
+     *                  back can leave two copies.
+     * @return false if nothing was dispatched, in which case {@code delivered} is left for the caller
+     */
+    private boolean dispatchDeparture(UUID targetNodeId, EntityDepartureEvent event,
+                                      CompletableFuture<Boolean> delivered) {
+        if (closed) {
+            warnThrottled(targetNodeId, "Channel closed: departure to node {} not sent", targetNodeId);
+            return false;
+        }
+        if (!isNodeReachable(targetNodeId) && !probeDue(targetNodeId)) {
+            warnThrottled(targetNodeId, "Target node {} unreachable", targetNodeId);
             return false;
         }
 
@@ -287,32 +350,132 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                 BubbleMigrationServiceGrpc.newStub(getOrCreateChannel(targetNodeId))
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .initiateMigration(protoEvent, observer),
-                r -> log.debug("Migration initiated: {}", ((MigrationResponse) r).getEntityId()));
+                r -> {
+                    var response = (MigrationResponse) r;
+                    if (response.getAccepted()) {
+                        log.debug("Migration initiated: {}", response.getEntityId());
+                    } else {
+                        // "Failed to send" is what the scaling drivers look for in a node's log
+                        errorThrottled(targetNodeId, "Failed to send EntityDepartureEvent for {} to {}: the peer refused it",
+                                       event.getEntityId(), targetNodeId);
+                    }
+                    delivered.complete(response.getAccepted());
+                },
+                () -> delivered.complete(false));
 
             return true;
 
         } catch (Exception e) {
-            log.error("Failed to send EntityDepartureEvent to {}", targetNodeId, e);
+            errorThrottled(targetNodeId, "Failed to send EntityDepartureEvent to {}", targetNodeId, e);
             return false;
+        }
+    }
+
+    /** Whether it is time to try an unreachable node again. Only for a node whose address is known. */
+    private boolean probeDue(UUID nodeId) {
+        return nodeAddresses.containsKey(nodeId)
+               && probes.computeIfAbsent(nodeId, k -> new Throttle()).pass(clock.nanoTime(), PROBE_INTERVAL_NS) >= 0;
+    }
+
+    private void errorThrottled(UUID peerId, String message, Object... arguments) {
+        var held = errors.computeIfAbsent(peerId, k -> new Throttle()).pass(clock.nanoTime(), COMPLAINT_INTERVAL_NS);
+        if (held >= 0) {
+            log.error(held == 0 ? message : message + " (" + held + " more since the last report)", arguments);
+        }
+    }
+
+    private void warnThrottled(UUID peerId, String message, Object... arguments) {
+        var held = warnings.computeIfAbsent(peerId, k -> new Throttle()).pass(clock.nanoTime(), COMPLAINT_INTERVAL_NS);
+        if (held >= 0) {
+            log.warn(held == 0 ? message : message + " (" + held + " more since the last report)", arguments);
+        }
+    }
+
+    private void refusalThrottled(UUID sourceId, UUID entityId, Exception cause) {
+        var held = refusals.computeIfAbsent(sourceId, k -> new Throttle()).pass(clock.nanoTime(), COMPLAINT_INTERVAL_NS);
+        if (held >= 0) {
+            var more = held == 0 ? "" : " (" + held + " more since the last report)";
+            log.error("Error dispatching EntityDepartureEvent of {} from {}" + more, entityId, sourceId, cause);
+        }
+    }
+
+    /** Say how much was held back since the last report of each peer: nothing else will. */
+    private void reportHeld() {
+        errors.forEach((peerId, throttle) -> {
+            var held = throttle.drain();
+            if (held > 0) {
+                log.error("Sending to {}: {} more errors since the last report", peerId, held);
+            }
+        });
+        warnings.forEach((peerId, throttle) -> {
+            var held = throttle.drain();
+            if (held > 0) {
+                log.warn("Sending to {}: {} more warnings since the last report", peerId, held);
+            }
+        });
+        refusals.forEach((peerId, throttle) -> {
+            var held = throttle.drain();
+            if (held > 0) {
+                log.error("Departures from {}: {} more not taken since the last report", peerId, held);
+            }
+        });
+    }
+
+    /** Forget the arrivals that no retry can repeat any more. */
+    private void forgetOldArrivals() {
+        var now = clock.nanoTime();
+        synchronized (takenArrivals) {
+            while (!takenArrivals.isEmpty() && now - takenArrivals.peekFirst().forgetAt() >= 0) {
+                arrivals.remove(takenArrivals.removeFirst().departure());
+            }
+        }
+    }
+
+    private record Taken(String departure, long forgetAt) {
+    }
+
+    /** Lets one call through per interval and counts the ones it held. */
+    private static final class Throttle {
+        private boolean passed;
+        private long    last;
+        private int     held;
+
+        /** @return -1 to stay quiet, else the number held since the last that was let through */
+        synchronized int pass(long now, long interval) {
+            if (passed && now - last < interval) {
+                held++;
+                return -1;
+            }
+            passed = true;
+            last = now;
+            return drain();
+        }
+
+        /** @return the number held, which is then no longer held */
+        synchronized int drain() {
+            var count = held;
+            held = 0;
+            return count;
         }
     }
 
     /**
      * Dispatch an async unary RPC and retry transient failures (UNAVAILABLE / DEADLINE_EXCEEDED)
      * with exponential backoff up to {@link #MAX_RPC_RETRIES} (Luciferase-0frcy.23). Non-transient
-     * failures and exhausted retries are logged at error level — the boolean returned by the caller
-     * is a queued/dispatched signal only, never a delivery guarantee (see interface javadoc).
+     * failures and exhausted retries are logged at error level and reported to {@code onGiveUp}. The boolean
+     * returned by the caller is a queued/dispatched signal only, never a delivery guarantee (see interface javadoc).
      *
      * @param label    human-readable RPC label for logging
      * @param peerId   target/source node id (for logging)
      * @param attempt  current 0-based attempt number
      * @param rpc      invokes the stub method with the supplied response observer
      * @param onNext   handler for a successful response
+     * @param onGiveUp run once when the call has failed for good
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void sendWithRetry(String label, UUID peerId, int attempt,
                                java.util.function.Consumer<StreamObserver> rpc,
-                               java.util.function.Consumer<Object> onNext) {
+                               java.util.function.Consumer<Object> onNext, Runnable onGiveUp) {
         StreamObserver<Object> observer = new StreamObserver<>() {
             @Override
             public void onNext(Object response) {
@@ -334,14 +497,20 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                 var transient_ = code == Status.Code.UNAVAILABLE || code == Status.Code.DEADLINE_EXCEEDED;
                 if (transient_ && attempt < MAX_RPC_RETRIES) {
                     long backoff = INITIAL_RETRY_BACKOFF_MS * (1L << attempt);
-                    log.warn("Transient failure sending {} to {} (attempt {}/{}, {}); retrying in {}ms",
-                             label, peerId, attempt + 1, MAX_RPC_RETRIES, code, backoff);
+                    warnThrottled(peerId, "Transient failure sending {} to {} (attempt {}/{}, {}); retrying in {}ms",
+                                  label, peerId, attempt + 1, MAX_RPC_RETRIES, code, backoff);
                     try {
-                        retryScheduler.schedule(
-                            () -> sendWithRetry(label, peerId, attempt + 1, rpc, onNext),
-                            backoff, TimeUnit.MILLISECONDS);
+                        retryScheduler.schedule(() -> {
+                            try {
+                                sendWithRetry(label, peerId, attempt + 1, rpc, onNext, onGiveUp);
+                            } catch (RuntimeException e) {
+                                log.error("Failed to send {} to {}: the retry could not be made", label, peerId, e);
+                                onGiveUp.run();
+                            }
+                        }, backoff, TimeUnit.MILLISECONDS);
                     } catch (RejectedExecutionException rejected) {
                         log.warn("Retry scheduler unavailable (shutting down) for {} to {}", label, peerId);
+                        onGiveUp.run();
                     }
                 } else {
                     // Terminal failure (non-transient, or retries exhausted): bump the node's
@@ -350,8 +519,9 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     var failures = consecutiveFailures
                         .computeIfAbsent(peerId, k -> new java.util.concurrent.atomic.AtomicInteger())
                         .incrementAndGet();
-                    log.error("Failed to send {} to {} after {} attempt(s): {} ({}); consecutive failures={}",
-                              label, peerId, attempt + 1, t.getMessage(), code, failures);
+                    errorThrottled(peerId, "Failed to send {} to {} after {} attempt(s): {} ({}); consecutive failures={}",
+                                   label, peerId, attempt + 1, t.getMessage(), code, failures);
+                    onGiveUp.run();
                 }
             }
 
@@ -379,7 +549,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .acknowledgeViewSynchrony(protoAck, observer),
                 r -> log.debug("View synchrony acknowledged: {}",
-                    ((com.hellblazer.luciferase.lucien.distributed.migration.proto.ViewSynchronyAck) r).getEntityId()));
+                    ((com.hellblazer.luciferase.lucien.distributed.migration.proto.ViewSynchronyAck) r).getEntityId()),
+                () -> { });
 
             return true;
 
@@ -405,7 +576,8 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     .withDeadlineAfter(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .rollbackMigration(protoRollback, observer),
                 r -> log.debug("Rollback completed: {}",
-                    ((com.hellblazer.luciferase.lucien.distributed.migration.proto.EntityRollbackEvent) r).getEntityId()));
+                    ((com.hellblazer.luciferase.lucien.distributed.migration.proto.EntityRollbackEvent) r).getEntityId()),
+                () -> { });
 
             return true;
 
@@ -485,6 +657,7 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
     @Override
     public void close() throws Exception {
         log.info("Shutting down gRPC channel: {}", localNodeId);
+        closed = true;
 
         // Deregister the JVM shutdown hook so it does not leak past close() (Luciferase-3l1b5). When close() is
         // itself running from the hook (JVM already shutting down), removeShutdownHook throws
@@ -538,6 +711,10 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
             executorService.shutdownNow();
             Thread.currentThread().interrupt();
         }
+
+        // A retry dropped with the scheduler, or an answer arriving after the executor stopped, reaches nobody
+        pending.forEach(delivered -> delivered.complete(false));
+        reportHeld();
 
         log.info("gRPC channel shutdown complete: {}", localNodeId);
     }
@@ -718,36 +895,68 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                 // Extract source node ID from request
                 var sourceNodeId = UUID.fromString(request.getSourceBubbleId());
 
-                // Dispatch to listener asynchronously
-                if (departureListener != null) {
-                    executorService.execute(() -> {
-                        try {
-                            var event = convertFromProto(request, sourceNodeId);
-                            departureListener.onEntityDeparture(sourceNodeId, event);
-                        } catch (Exception e) {
-                            log.error("Error dispatching EntityDepartureEvent", e);
-                        }
-                    });
+                // A retry comes while the first call may still be in the listener, or after it: either way the listener
+                // has had this departure, and the answer is the first call's
+                forgetOldArrivals();
+                var departure = request.getSourceBubbleId() + "|" + request.getEntityId() + "|"
+                                + request.getTimestampNanos();
+                var outcome = new CompletableFuture<Boolean>();
+                var earlier = arrivals.putIfAbsent(departure, outcome);
+                if (earlier != null) {
+                    log.info("Departure of {} from {} repeated: answering from the first call", request.getEntityId(),
+                             sourceNodeId);
+                    earlier.thenAccept(taken -> answer(request, taken, responseObserver));
+                    return;
                 }
 
-                // Send response
-                var response = MigrationResponse.newBuilder()
-                    .setVersion(1)
-                    .setEntityId(request.getEntityId())
-                    .setSourceBubbleId(request.getSourceBubbleId())
-                    .setTargetBubbleId(request.getTargetBubbleId())
-                    .setAccepted(true)
-                    .setResponseTimestamp(clock.currentTimeMillis())
-                    .build();
-
-                responseObserver.onNext(response);
-                responseObserver.onCompleted();
+                // The answer follows the listener: the sender gives the entity up on a yes, so it is yes only once a
+                // listener has taken it
+                var listener = departureListener;
+                executorService.execute(() -> {
+                    var taken = false;
+                    try {
+                        if (listener != null) {
+                            listener.onEntityDeparture(sourceNodeId, convertFromProto(request, sourceNodeId));
+                            taken = true;
+                        }
+                    } catch (Exception e) {
+                        refusalThrottled(sourceNodeId, UUID.fromString(request.getEntityId()), e);
+                    } finally {
+                        if (taken) {
+                            synchronized (takenArrivals) {
+                                takenArrivals.add(new Taken(departure, clock.nanoTime() + REDELIVERY_WINDOW_NS));
+                            }
+                        } else {
+                            arrivals.remove(departure, outcome); // the next one may be taken
+                        }
+                        outcome.complete(taken);
+                        answer(request, taken, responseObserver);
+                    }
+                });
 
             } catch (Exception e) {
                 log.error("Error handling initiateMigration", e);
                 responseObserver.onError(Status.INTERNAL
                     .withDescription("Error processing migration: " + e.getMessage())
                     .asRuntimeException());
+            }
+        }
+
+        private void answer(com.hellblazer.luciferase.lucien.distributed.migration.proto.EntityDepartureEvent request,
+                            boolean taken, StreamObserver<MigrationResponse> responseObserver) {
+            try {
+                responseObserver.onNext(MigrationResponse.newBuilder()
+                                                         .setVersion(1)
+                                                         .setEntityId(request.getEntityId())
+                                                         .setSourceBubbleId(request.getSourceBubbleId())
+                                                         .setTargetBubbleId(request.getTargetBubbleId())
+                                                         .setAccepted(taken)
+                                                         .setResponseTimestamp(clock.currentTimeMillis())
+                                                         .build());
+                responseObserver.onCompleted();
+            } catch (RuntimeException e) {
+                // The caller stopped waiting
+                log.debug("No answer sent for {}: {}", request.getEntityId(), e.toString());
             }
         }
 

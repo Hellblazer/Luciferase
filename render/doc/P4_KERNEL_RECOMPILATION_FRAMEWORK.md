@@ -53,7 +53,7 @@ The option string from `buildOptionsForDAGTraversal()` and `GPUAutoTuner.generat
 
 `<depth>` and `<size>` come from a `WorkgroupConfig`. Read the methods for the exact option names before relying on one; the list above is the current shape, not a contract.
 
-`-cl-fast-relaxed-math`, `-cl-mad-enable`, and `-O2` are accepted by `compile` as ordinary build-option strings. Which of them to use per vendor is set by `VendorKernelConfig.getCompilerFlags()`, not by this class.
+`compile` passes `-cl-fast-relaxed-math`, `-cl-mad-enable` and the other OpenCL options through to `clBuildProgram`; OpenCL has no `-O2`, and Apple's compiler fails a build that passes it. Which of them to use per vendor is set by `VendorKernelConfig.getCompilerFlags()`, not by this class.
 
 ## Open work
 

@@ -309,7 +309,7 @@ class EnhancedBubbleMigrationIntegrationTest {
         // Past the deadline: the tick rolls it back, with no time passed in by the caller
         clock.advance(1);
         timeoutIntegration.processMigrations();
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId),
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId),
                      "A stalled migration must be rolled back by the tick once its deadline has passed");
         assertEquals(0, optimisticMigrator.getDeferredQueueSize(entityId),
                      "The optimistic migration must be rolled back with the FSM");

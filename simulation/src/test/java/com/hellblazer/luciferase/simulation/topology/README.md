@@ -9,11 +9,11 @@ Counts as of 2026-12-20: 45 main Java files in the `topology` package tree; 316 
 
 ## Quick start: running the demos
 
-`DynamicTopologyDemo` is a test class that prints a narrative of its scenario. Run one scenario with:
+`DynamicTopologyDemoTest` is a test class that prints a narrative of its scenario. Run one scenario with:
 
 ```bash
-mvn test -pl simulation -Dtest=DynamicTopologyDemo#demonstrateDynamicEvolution
-mvn test -pl simulation -Dtest=DynamicTopologyDemo#demonstrateRapidGrowth
+mvn test -pl simulation -Dtest=DynamicTopologyDemoTest#demonstrateDynamicEvolution
+mvn test -pl simulation -Dtest=DynamicTopologyDemoTest#demonstrateRapidGrowth
 mvn test -pl simulation -Dtest=TopologyEvolutionTest
 ```
 
@@ -57,7 +57,7 @@ Test classes sit next to the main classes in the same package. Examples:
 
 ```
 topology/
-  DynamicTopologyDemo.java          demo scenarios (@Test methods, printed narrative)
+  DynamicTopologyDemoTest.java      demo scenarios (@Test methods, printed narrative)
   TopologyEvolutionTest.java        split and merge scenarios; the move scenario asserts the move fails as not implemented
   ByzantineTopologyTest.java        invalid proposal rejection
   BubbleSplitterTest.java           split execution

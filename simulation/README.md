@@ -55,7 +55,7 @@ migration.setClock(testClock);
 testClock.advance(500);                 // T=1500ms
 ```
 
-Four raw time calls remain in `src/main/java`, all `System.nanoTime()` calls outside comments and all in `examples/`: `TwoNodeExample.java:382`, `examples/benchmarks/SimpleMigrationNode.java:91`, and `examples/benchmarks/SimpleCapacityNode.java:52` and `:82`. There are none in the other packages. Checked with grep on 2026-12-16.
+No raw `System.currentTimeMillis()` or `System.nanoTime()` call remains in `src/main/java` outside comments. Checked with grep on 2026-12-23.
 
 **See**: [H3_DETERMINISM_EPIC.md](doc/H3_DETERMINISM_EPIC.md) for the conversion work.
 

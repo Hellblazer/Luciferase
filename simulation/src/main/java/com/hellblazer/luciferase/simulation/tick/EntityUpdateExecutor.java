@@ -113,7 +113,8 @@ public class EntityUpdateExecutor {
                                         Math.min(gridConfig.originY() + gridConfig.totalHeight(), newPosition.y));
                 newPosition.z = Math.max(0f, Math.min(100f, newPosition.z));
 
-                bubble.updateEntityPosition(entity.id(), newPosition);
+                // The velocity goes into the record too: it is what a neighbour reads to see whether this one is charging.
+                bubble.updateEntityPosition(entity.id(), newPosition, newVelocity);
             } catch (Exception e) {
                 log.error("Failed to update entity {}: {}", entity.id(), e.getMessage());
             }

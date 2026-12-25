@@ -502,13 +502,33 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
     }
 
     @Override
+    protected java.util.Collection<MortonKey> nodesMeeting(VolumeBounds box) {
+        return cellsMeeting(box);
+    }
+
+    @Override
     protected NavigableSet<MortonKey> getSpatialIndexRange(VolumeBounds bounds) {
         return getMortonCodeRange(bounds);
     }
 
     @Override
+    protected Point3f nearestPositionWithCell(Point3f position) {
+        return Constants.nearestPositionWithCell(position);
+    }
+
+    @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
+        if (exceedsSpanningCap(bounds, level, 1)) {
+            insertUnspanned(entityId, bounds, level);
+            return;
+        }
+
         var intersectingNodes = findIntersectingNodesForEntity(bounds, level);
+        if (intersectingNodes.isEmpty()) {
+            // A box with no cell at all, one wholly below zero: the entity is filed where its position is
+            super.insertWithSpanning(entityId, bounds, level);
+            return;
+        }
 
         for (var mortonCode : intersectingNodes) {
             var node = spatialIndex.computeIfAbsent(mortonCode, k -> nodePool.acquire());
@@ -642,13 +662,18 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
         var result = new HashSet<MortonKey>();
         var cellSize = Constants.lengthAtLevel(level);
 
-        var minX = (int) Math.floor(bounds.getMinX() / cellSize);
-        var minY = (int) Math.floor(bounds.getMinY() / cellSize);
-        var minZ = (int) Math.floor(bounds.getMinZ() / cellSize);
+        // Only cells of the domain exist: a box that reaches past it is filed in the cells of it that do
+        var minX = Constants.firstCell(bounds.getMinX(), cellSize);
+        var minY = Constants.firstCell(bounds.getMinY(), cellSize);
+        var minZ = Constants.firstCell(bounds.getMinZ(), cellSize);
 
-        var maxX = (int) Math.floor(bounds.getMaxX() / cellSize);
-        var maxY = (int) Math.floor(bounds.getMaxY() / cellSize);
-        var maxZ = (int) Math.floor(bounds.getMaxZ() / cellSize);
+        var maxX = Constants.lastCell(bounds.getMaxX(), cellSize);
+        var maxY = Constants.lastCell(bounds.getMaxY(), cellSize);
+        var maxZ = Constants.lastCell(bounds.getMaxZ(), cellSize);
+
+        if (maxX < minX || maxY < minY || maxZ < minZ) {
+            return result;
+        }
 
         for (var x = minX; x <= maxX; x++) {
             for (var y = minY; y <= maxY; y++) {

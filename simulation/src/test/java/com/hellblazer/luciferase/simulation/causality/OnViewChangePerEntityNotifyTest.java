@@ -93,7 +93,7 @@ class OnViewChangePerEntityNotifyTest {
         fsm.onViewChange();
 
         // Pre-fix: captured would be empty (replaceAll fired no per-entity notifications).
-        assertEquals(2, captured.size(), "one per-entity notification per affected entity");
+        assertEquals(3, captured.size(), "one notification per affected entity, and the rolled-back one's return");
 
         var out = captured.stream().filter(c -> c.entityId().equals("out")).findFirst().orElseThrow();
         assertEquals(EntityMigrationState.MIGRATING_OUT, out.from(), "out: from MIGRATING_OUT");
@@ -106,7 +106,8 @@ class OnViewChangePerEntityNotifyTest {
         // Aggregate notification still fires with correct counts.
         assertEquals(1, rollbackCounts[0], "one rolled back");
         assertEquals(1, rollbackCounts[1], "one ghost");
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState("out"));
+        assertEquals(EntityMigrationState.ROLLBACK_OWNED, captured.getLast().from(), "out: then on to OWNED");
+        assertEquals(EntityMigrationState.OWNED, fsm.getState("out"));
         assertEquals(EntityMigrationState.GHOST, fsm.getState("in"));
     }
 }

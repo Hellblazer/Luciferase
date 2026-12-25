@@ -379,9 +379,8 @@ class CrossProcessMigrationTest {
      * the entity's migration lock out-of-band (the SAME {@link ReentrantLock} instance the
      * migration would use, obtained via {@code getLockForEntity}), then issues a migration
      * for that entity. With the lock already held, {@code acquireLock()} cannot
-     * {@code tryLock()}, exhausts its retries (advancing virtual time via {@code Kronos.sleep}),
-     * and the migration must fail with {@code ALREADY_MIGRATING}. No real concurrency, no
-     * {@code Thread.sleep}, fully reproducible.
+     * {@code tryLock()}, waits for the lock as long as the configuration allows
+     * ({@code maxLockRetries x lockRetryIntervalNs}), and the migration must fail with {@code ALREADY_MIGRATING}.
      */
     @Test
     @Timeout(60)

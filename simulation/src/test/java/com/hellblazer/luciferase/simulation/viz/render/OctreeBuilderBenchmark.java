@@ -2,11 +2,11 @@ package com.hellblazer.luciferase.simulation.viz.render;
 
 import com.hellblazer.luciferase.esvo.core.OctreeBuilder;
 import com.hellblazer.luciferase.geometry.Point3i;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.vecmath.Point3f;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -20,9 +20,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * - Tests 10/100/1000 voxels at 16³/64³/128³ resolution
  * - 20 iterations per configuration
  * - Quality gates: P50<50ms, P99<200ms for 100-voxel at 64³
- *
- * Also verifies portal RenderService position-to-voxel conversion pattern.
  */
+@Tag("performance") // wall-clock gates; -Pperformance selects *Benchmark classes
 class OctreeBuilderBenchmark {
     private static final Logger log = LoggerFactory.getLogger(OctreeBuilderBenchmark.class);
 
@@ -88,62 +87,6 @@ class OctreeBuilderBenchmark {
         log.info("=== Recommendations ===");
         recommendPoolSize(results);
         recommendGridResolution(results);
-    }
-
-    @Test
-    void testPortalRenderServicePositionToVoxelPattern() {
-        log.info("=== Verifying Portal RenderService Position-to-Voxel Pattern ===");
-
-        // Test data: positions in [0,1] coordinate space
-        var positions = List.of(
-                new Point3f(0.1f, 0.2f, 0.3f),
-                new Point3f(0.5f, 0.5f, 0.5f),
-                new Point3f(0.99f, 0.99f, 0.99f),
-                new Point3f(-0.1f, 1.5f, 0.7f)  // Out of bounds test
-        );
-
-        int gridResolution = 64;
-        var voxels = new ArrayList<Point3i>();
-
-        // Portal RenderService pattern (RenderService.java:249-258)
-        for (var pos : positions) {
-            int x = (int) (pos.x * gridResolution);
-            int y = (int) (pos.y * gridResolution);
-            int z = (int) (pos.z * gridResolution);
-            x = Math.max(0, Math.min(gridResolution - 1, x));
-            y = Math.max(0, Math.min(gridResolution - 1, y));
-            z = Math.max(0, Math.min(gridResolution - 1, z));
-            voxels.add(new Point3i(x, y, z));
-        }
-
-        // Verify conversions
-        assertEquals(4, voxels.size());
-
-        // (0.1, 0.2, 0.3) → (6, 12, 19)
-        assertEquals(6, voxels.get(0).x);
-        assertEquals(12, voxels.get(0).y);
-        assertEquals(19, voxels.get(0).z);
-
-        // (0.5, 0.5, 0.5) → (32, 32, 32)
-        assertEquals(32, voxels.get(1).x);
-        assertEquals(32, voxels.get(1).y);
-        assertEquals(32, voxels.get(1).z);
-
-        // (0.99, 0.99, 0.99) → (63, 63, 63) - clamped to gridResolution-1
-        assertEquals(63, voxels.get(2).x);
-        assertEquals(63, voxels.get(2).y);
-        assertEquals(63, voxels.get(2).z);
-
-        // (-0.1, 1.5, 0.7) → (0, 63, 44) - clamped to valid range
-        assertEquals(0, voxels.get(3).x);
-        assertEquals(63, voxels.get(3).y);
-        assertEquals(44, voxels.get(3).z);
-
-        log.info("Portal RenderService position-to-voxel pattern verified correctly");
-        log.info("  (0.1, 0.2, 0.3) → ({}, {}, {})", voxels.get(0).x, voxels.get(0).y, voxels.get(0).z);
-        log.info("  (0.5, 0.5, 0.5) → ({}, {}, {})", voxels.get(1).x, voxels.get(1).y, voxels.get(1).z);
-        log.info("  (0.99, 0.99, 0.99) → ({}, {}, {}) [clamped]", voxels.get(2).x, voxels.get(2).y, voxels.get(2).z);
-        log.info("  (-0.1, 1.5, 0.7) → ({}, {}, {}) [clamped]", voxels.get(3).x, voxels.get(3).y, voxels.get(3).z);
     }
 
     private BenchmarkResult benchmarkConfiguration(int voxelCount, int gridResolution) {

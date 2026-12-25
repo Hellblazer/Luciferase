@@ -81,7 +81,7 @@ Counts are main-source file counts at HEAD, 2026-12-16.
 | `collision/physics/constraints` | 3 | `Constraint`, `ContactConstraint`, `DistanceConstraint` |
 | `cache` | 5 | `KNNCache`, `KnnSearcher`, `KnnProvider`, `KNNQueryKey` |
 | `cull` | 3 | `Culler`, `CullGeometry`, `FrustumCullProvider` |
-| `forest` | 20 | `Forest`, `AdaptiveForest`, `GridForest`, `HierarchicalForest`, `ForestConfig`, tree bounds and connectivity |
+| `forest` | 22 | `Forest`, `AdaptiveForest`, `GridForest`, `HierarchicalForest`, `ForestConfig`, `ForestIndexFactory`, tree bounds and connectivity |
 | `forest/ghost` | 12 | `GhostLayer`, `GhostCoordinator`, `GhostBoundaryDetector`, `DistributedGhostManager`, `ContentSerializer` |
 | `neighbor` | 3 | `NeighborDetector` and the Morton and Tetree implementations |
 | `occlusion` | 13 | DSOC: `DsocController`, `HierarchicalZBuffer`, TBV strategies, `HierarchicalOcclusionCuller` |

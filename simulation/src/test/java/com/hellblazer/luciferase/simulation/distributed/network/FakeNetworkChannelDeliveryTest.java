@@ -66,4 +66,29 @@ class FakeNetworkChannelDeliveryTest {
         sender.close();
         receiver.close();
     }
+
+    /** As over gRPC: yes only when a listener at the other end has taken the entity. */
+    @Test
+    void aConfirmedSendSaysWhetherTheListenerTookIt() throws Exception {
+        var senderId = UUID.randomUUID();
+        var receiverId = UUID.randomUUID();
+        try (var sender = new FakeNetworkChannel(senderId); var receiver = new FakeNetworkChannel(receiverId)) {
+            sender.initialize(senderId, "sender");
+            receiver.initialize(receiverId, "receiver");
+            sender.registerNode(receiverId, "receiver");
+
+            assertFalse(sender.sendEntityDepartureConfirmed(receiverId, new EntityDepartureEvent()).getNow(true),
+                        "No listener");
+            receiver.setEntityDepartureListener((source, event) -> {
+                throw new IllegalStateException("cannot take it");
+            });
+            assertFalse(sender.sendEntityDepartureConfirmed(receiverId, new EntityDepartureEvent()).getNow(true),
+                        "Refused");
+            receiver.setEntityDepartureListener((source, event) -> {
+            });
+            assertTrue(sender.sendEntityDepartureConfirmed(receiverId, new EntityDepartureEvent()).getNow(false));
+            assertFalse(sender.sendEntityDepartureConfirmed(UUID.randomUUID(), new EntityDepartureEvent()).getNow(true),
+                        "Nothing dispatched");
+        }
+    }
 }

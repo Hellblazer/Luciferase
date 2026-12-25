@@ -165,9 +165,9 @@ class EntityMigrationTimeoutProcessingTest {
         // When: Process timeouts
         var rolledBack = fsm.processTimeouts(futureTime);
 
-        // Then: Entity rolled back to ROLLBACK_OWNED
+        // Then: Entity rolled back to OWNED
         assertEquals(1, rolledBack);
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId));
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId));
         assertEquals(1, fsm.getTotalTimeoutRollbacks());
     }
 
@@ -252,9 +252,9 @@ class EntityMigrationTimeoutProcessingTest {
 
         // Then: All entities rolled back
         assertEquals(3, rolledBack);
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entity1));
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entity2));
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entity3));
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entity1));
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entity2));
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entity3));
         assertEquals(3, fsm.getTotalTimeoutRollbacks());
     }
 
@@ -277,7 +277,7 @@ class EntityMigrationTimeoutProcessingTest {
 
         // Then: Entity timed out with aggressive config
         assertEquals(1, rolledBack);
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, aggressiveFsm.getState(entityId));
+        assertEquals(EntityMigrationState.OWNED, aggressiveFsm.getState(entityId));
     }
 
     @Test
@@ -305,7 +305,7 @@ class EntityMigrationTimeoutProcessingTest {
 
         // Then: Entity timed out
         assertEquals(1, rolledBackLate);
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, conservativeFsm.getState(entityId));
+        assertEquals(EntityMigrationState.OWNED, conservativeFsm.getState(entityId));
     }
 
     @Test
@@ -337,7 +337,7 @@ class EntityMigrationTimeoutProcessingTest {
 
         // Then: Timeout triggered
         assertEquals(1, fsm.processTimeouts(after9s));
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId));
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId));
     }
 
     @Test
@@ -439,8 +439,8 @@ class EntityMigrationTimeoutProcessingTest {
 
         // Then: All transitional entities rolled back correctly
         assertEquals(3, rolledBack);
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityOut1));
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityOut2));
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entityOut1));
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entityOut2));
         assertEquals(EntityMigrationState.GHOST, fsm.getState(entityIn1));
     }
 

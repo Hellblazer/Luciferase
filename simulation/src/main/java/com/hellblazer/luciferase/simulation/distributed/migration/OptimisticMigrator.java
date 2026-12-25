@@ -115,6 +115,14 @@ public interface OptimisticMigrator {
     void flushDeferredUpdates(UUID entityId);
 
     /**
+     * Drop the deferred updates of an entity that has left: the target has it, and they will not be applied here.
+     * Counts nothing, neither a flush nor a rollback.
+     *
+     * @param entityId Entity that departed
+     */
+    void discardDeferredUpdates(UUID entityId);
+
+    /**
      * Rollback migration on view change.
      * Called when group membership changes, forcing entity back to source.
      * Source FSM transition: MIGRATING_OUT → ROLLBACK_OWNED (resume physics)

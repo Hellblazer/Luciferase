@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import java.lang.invoke.MethodHandles;
+import com.hellblazer.luciferase.lucien.internal.GateAccess;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import org.slf4j.Logger;
@@ -51,6 +53,8 @@ implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(ParallelBulkOperations.class);
 
     // Dependencies
+    private static final GateAccess GATES = GateAccess.forLibrary(MethodHandles.lookup());
+
     private final AbstractSpatialIndex<Key, ID, Content> spatialIndex;
     private final BulkOperationProcessor<Key, ID, Content>         bulkProcessor;
     private final ParallelConfig                                   config;
@@ -81,6 +85,11 @@ implements AutoCloseable {
             var daemonFactory = new DaemonThreadFactory("lucien-parallel");
             this.fixedThreadPool = Executors.newFixedThreadPool(config.getThreadCount(), daemonFactory);
         }
+    }
+
+    /** The configuration these operations were built with. */
+    ParallelConfig getConfig() {
+        return config;
     }
 
     /**
@@ -134,11 +143,16 @@ implements AutoCloseable {
      * Perform parallel bulk insertion with optimized batch operations.
      *
      * <p>A batch of fewer than {@code threadCount * taskThreshold} inputs is stored by one
-     * {@link AbstractSpatialIndex#insertBatch} call on the calling thread, which waits for the index's lock however
+     * {@link AbstractSpatialIndex#insertBatch} call on the calling thread, as is every batch of a caller that is
+     * inside a write to the index (a listener), which the pool's threads could not get past. That call waits for the index's lock however
      * long it takes: the lock timeout does not apply to it. A larger batch is split into regions stored on the pool. A
      * region that has not begun to store is given up, and stores nothing, when the call has made no progress for the
      * lock timeout: none of its regions storing or finishing. A region that has begun cannot be stopped and is waited
      * for however long it takes, unless it is waiting for this thread (below).
+     *
+     * <p>Every position is checked before anything is stored. A batch holding one the index cannot take stores nothing,
+     * whatever its size: the result names all of its inputs as failed and carries the
+     * {@link IllegalArgumentException}.
      *
      * <p>A region, or a small batch, that fails stores nothing ({@code insertBatch} takes out what it had stored), so
      * the inputs of {@link ParallelOperationResult#getFailedInputs()} are not in the index and can be inserted again.
@@ -171,8 +185,22 @@ implements AutoCloseable {
         List<ID> allInsertedIds = Collections.synchronizedList(new ArrayList<>());
         var failedInputs = new ArrayList<Integer>();
 
-        // For small datasets, use single-threaded batch insertion
-        if (positions.size() < config.getThreadCount() * config.getTaskThreshold()) {
+        try {
+            positions.forEach(spatialIndex::validateEntityPosition);
+        } catch (IllegalArgumentException e) {
+            errors.add(e);
+            allInsertedIds.addAll(Collections.nCopies(positions.size(), null));
+            IntStream.range(0, positions.size()).forEach(failedInputs::add);
+            statistics.put("totalEntities", positions.size());
+            statistics.put("successfulInsertions", 0);
+            statistics.put("errors", 1);
+            timings.put("total", clock.currentTimeMillis() - startTime);
+            return new ParallelOperationResult<>(allInsertedIds, timings, statistics, errors, failedInputs);
+        }
+
+        // For small datasets, use single-threaded batch insertion. So does a caller that holds the write gate, which
+        // the pool's threads could not get past
+        if (positions.size() < config.getThreadCount() * config.getTaskThreshold() || holdsWriteGate()) {
             try {
                 long singleThreadStart = clock.currentTimeMillis();
                 List<ID> ids = spatialIndex.insertBatch(positions, contents, level);
@@ -235,7 +263,7 @@ implements AutoCloseable {
      * concurrent readers that take the global read lock (range queries, collision, {@code entityCount}). Despite the
      * {@code Parallel} name (kept for API shape), the mutation is serial — writes already serialize on the single
      * global lock. Note: kNN uses an independent fine-grained locking strategy and is NOT excluded by this lock
-     * (tracked separately, Luciferase-us4zr).
+     * (tracked separately, Luciferase-us4zr). A caller inside a write to the index runs the batch itself.
      */
     public CompletableFuture<Integer> removeBatchParallel(List<ID> entityIds) {
         // Luciferase-aqx6x: the whole batch removes under a single write-lock critical section, serially. The
@@ -262,7 +290,7 @@ implements AutoCloseable {
                 spatialIndex.lock.writeLock().unlock();
             }
             return removed;
-        }, getExecutor());
+        }, writeExecutor());
     }
 
     /**
@@ -308,7 +336,7 @@ implements AutoCloseable {
      * <p><b>ID semantics:</b> uses {@code updateEntity} which moves each entity in-place; the entity ID is
      * preserved across the call. The returned list contains the same IDs as the input list (in the same order,
      * skipping any entity that was absent or threw). Callers' held IDs remain valid after this call
-     * (Luciferase-7wzml.61).
+     * (Luciferase-7wzml.61). A caller inside a write to the index runs the batch itself.
      */
     public CompletableFuture<List<ID>> updateBatchParallel(List<ID> entityIds, List<Point3f> newPositions, byte level) {
         if (entityIds.size() != newPositions.size()) {
@@ -338,7 +366,21 @@ implements AutoCloseable {
                 spatialIndex.lock.writeLock().unlock();
             }
             return updatedIds;
-        }, getExecutor());
+        }, writeExecutor());
+    }
+
+    /** Whether this thread holds the index's write gate, shared or exclusive. A lock it holds it took the gate for. */
+    private boolean holdsWriteGate() {
+        var gate = GATES.gate(spatialIndex); // null for a lock with no gate, which a test can put in the index
+        return gate != null && (gate.getReadHoldCount() > 0 || gate.isWriteLockedByCurrentThread());
+    }
+
+    /**
+     * Where a serial batch runs: the pool, or the calling thread when it holds the write gate. The gate is per thread,
+     * so a pool thread would wait for the caller, which waits for it.
+     */
+    private Executor writeExecutor() {
+        return holdsWriteGate() ? Runnable::run : getExecutor();
     }
 
     /**
@@ -660,13 +702,22 @@ implements AutoCloseable {
     /**
      * Configuration for parallel processing
      */
-    public static class ParallelConfig {
+    public static class ParallelConfig implements Cloneable {
         private int     threadCount            = Runtime.getRuntime().availableProcessors();
         private int     batchSize              = 1000;
         private int     taskThreshold          = 100; // Minimum entities per task
         private boolean useWorkStealing        = true;
         private boolean enableNUMAOptimization = false;
         private long    lockTimeoutMs          = 5000;
+
+        /** A configuration with these settings, changed independently of this one. */
+        public ParallelConfig copy() {
+            try {
+                return (ParallelConfig) clone();
+            } catch (CloneNotSupportedException e) {
+                throw new AssertionError(e);
+            }
+        }
 
         public int getBatchSize() {
             return batchSize;

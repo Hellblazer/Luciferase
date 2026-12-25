@@ -20,10 +20,16 @@ import com.hellblazer.primeMover.runtime.Kairos;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 /**
  * Simplified benchmark node for migration throughput measurement.
@@ -42,28 +48,86 @@ public class SimpleMigrationNode {
     private static UUID peerNodeId;
     private static EnhancedBubble bubble;
     private static GrpcBubbleNetworkChannel networkChannel;
-    private static ConcurrentHashMap<String, Vector3f> velocities = new ConcurrentHashMap<>();
+    private static Half half;
     // Built at startup and not stepped: this node's tick moves its prey on the trajectories set at spawn
     // and measures the store and the network without the cost of deciding where to go. It is here for a variant of
     // the benchmark that includes that cost.
     private static PreyBehavior behavior;
-    private static float minX;
-    private static float maxX;
 
-    @Entity
-    public static class SimulationEntity {
+    /**
+     * One node's half of the world and the prey in it. The lower node holds x in [0, 50], the upper [50, 100]; a prey
+     * crosses at 50, bounces off the far wall and comes back. An entity's id is a UUID, the one its departure event
+     * carries, so it is the same entity on whichever node holds it.
+     */
+    static final class Half {
         private static final float DELTA_TIME = 0.01f;
-        private final String name;
-        private int tickCount = 0;
+        private static final float BOUNDARY_X = 50f;
+        private static final float FROM_BOUNDARY = 5f;
+        private static final float SPEED = 25f;
 
-        public SimulationEntity(String name) {
-            this.name = name;
+        private final EnhancedBubble bubble;
+        private final UUID peerNodeId;
+        private final Map<String, Vector3f> velocities = new ConcurrentHashMap<>();
+        private final boolean lower;
+        private final Departures departures;
+
+        Half(EnhancedBubble bubble, UUID peerNodeId, boolean lower) {
+            this.bubble = bubble;
+            this.peerNodeId = peerNodeId;
+            this.lower = lower;
+            this.departures = new Departures(bubble);
         }
 
-        public void simulationTick() {
-            // Update entities
-            var entities = bubble.getAllEntityRecords();
-            for (var entity : entities) {
+        /** The ids of the entities held now, those being sent included. */
+        Set<String> ids() {
+            return departures.ids();
+        }
+
+        /** The positions of the entities held now. */
+        List<Point3f> positions() {
+            return bubble.getAllEntityRecords().stream().map(record -> record.position()).toList();
+        }
+
+        /** Where an entity of this node starts or arrives: just inside its own region. */
+        private float insideX() {
+            return lower ? BOUNDARY_X - FROM_BOUNDARY : BOUNDARY_X + FROM_BOUNDARY;
+        }
+
+        /** The x velocity that heads for this node's boundary. */
+        private float towardBoundary() {
+            return lower ? SPEED : -SPEED;
+        }
+
+        /** Put {@code count} prey just inside the boundary, heading for it, spread over a 10 by 10 face. */
+        void spawn(int count) {
+            for (int i = 0; i < count; i++) {
+                var entityId = UUID.nameUUIDFromBytes(("entity-" + i).getBytes(StandardCharsets.UTF_8)).toString();
+                var position = new Point3f(insideX(), (i / 10 % 10) * 10f + 5f, (i % 10) * 10f + 5f);
+                velocities.put(entityId, new Vector3f(towardBoundary(), 0f, 0f));
+                bubble.addEntity(entityId, position, EntityType.PREY);
+            }
+        }
+
+        /** Take in an entity the other node sent: just inside this region, heading for the far wall. */
+        void arrive(EntityDepartureEvent event) {
+            var entityId = event.getEntityId().toString();
+            var position = new Point3f(insideX(), RANDOM.nextFloat() * 100f, RANDOM.nextFloat() * 100f);
+            velocities.put(entityId, new Vector3f(-towardBoundary(), 0f, 0f));
+            bubble.addEntity(entityId, position, EntityType.PREY);
+        }
+
+        /**
+         * Move every entity one tick and hand the ones that crossed the boundary to {@code send}. An entity being sent
+         * is out of the world but still held here until the send is known to have succeeded; if it failed, the entity
+         * goes back where it was and crosses again.
+         *
+         * @param send dispatches a departure to the other node; its result is true once the other node has taken it
+         * @return the number of sends that have succeeded since the last call, not counting one whose entity had been
+         *         sent again before the answer came
+         */
+        int step(Function<EntityDepartureEvent, CompletableFuture<Boolean>> send) {
+            var departed = departures.settle();
+            for (var entity : bubble.getAllEntityRecords()) {
                 var entityId = entity.id();
                 var position = entity.position();
                 var velocity = velocities.getOrDefault(entityId, new Vector3f(0, 0, 0));
@@ -85,30 +149,42 @@ public class SimpleMigrationNode {
                 newPosition.y = Math.max(0.0f, Math.min(100.0f, newPosition.y));
                 newPosition.z = Math.max(0.0f, Math.min(100.0f, newPosition.z));
 
-                // Check for boundary crossing
-                if (newPosition.x < minX || newPosition.x > maxX) {
-                    // Migrate entity
+                if (lower ? newPosition.x > BOUNDARY_X : newPosition.x < BOUNDARY_X) {
                     var departureEvent = new EntityDepartureEvent(
-                        UUID.nameUUIDFromBytes(entityId.getBytes()),
+                        UUID.fromString(entityId),
                         bubble.id(),
                         peerNodeId,
                         EntityMigrationState.MIGRATING_OUT,
                         CLOCK.nanoTime()
                     );
-                    networkChannel.sendEntityDeparture(peerNodeId, departureEvent);
-                    bubble.removeEntity(entityId);
-                    migrationsOut.incrementAndGet();
+                    departures.depart(entityId, position, send.apply(departureEvent));
                 } else {
-                    bubble.updateEntityPosition(entityId, newPosition);
+                    bubble.updateEntityPosition(entityId, newPosition, velocity);
                 }
             }
+            return departed + departures.settle();
+        }
+    }
+
+    @Entity
+    public static class SimulationEntity {
+        private final String name;
+        private int tickCount = 0;
+
+        public SimulationEntity(String name) {
+            this.name = name;
+        }
+
+        public void simulationTick() {
+            // Update entities
+            migrationsOut.addAndGet(half.step(event -> networkChannel.sendEntityDepartureConfirmed(peerNodeId, event)));
 
             tickCount++;
 
             // Emit migration count every 100 ticks
             if (tickCount % 100 == 0) {
                 System.out.println("[" + name + "] MIGRATION_COUNT: " + migrationsOut.get());
-                System.out.println("[" + name + "] ENTITY_COUNT: " + bubble.getAllEntityRecords().size());
+                System.out.println("[" + name + "] ENTITY_COUNT: " + half.ids().size());
             }
 
             // Schedule next tick
@@ -136,73 +212,23 @@ public class SimpleMigrationNode {
         networkChannel.initialize(nodeId, "localhost:" + serverPort);
         networkChannel.registerNode(peerNodeId, "localhost:" + peerPort);
 
-        // Set spatial bounds
-        if (serverPort < peerPort) {
-            minX = 0f;
-            maxX = 50f;
-        } else {
-            minX = 50f;
-            maxX = 100f;
-        }
-
         // Create bubble
         byte spatialLevel = 10;
         long targetFrameMs = 10;
         bubble = new EnhancedBubble(nodeId, spatialLevel, targetFrameMs);
         behavior = new PreyBehavior();
 
-        // Set up network listener - preserve oscillating trajectory
+        // The node on the lower port holds x in [0, 50], the other [50, 100]
+        half = new Half(bubble, peerNodeId, serverPort < peerPort);
+
+        // Set up network listener
         networkChannel.setEntityDepartureListener((sourceNodeId, event) -> {
-            var entityId = "entity-" + Math.abs(event.getEntityId().hashCode() % 10000);
-
-            // Place incoming entity just inside boundary with velocity pointing inward
-            // This ensures it continues oscillating pattern: cross boundary, bounce off wall, return
-            float boundaryX = 50f;
-            float offsetX = (minX < maxX) ? 5f : -5f;  // Just inside this node's region
-            var position = new Point3f(
-                boundaryX + offsetX,
-                RANDOM.nextFloat() * 100f,  // Preserve spatial distribution
-                RANDOM.nextFloat() * 100f
-            );
-
-            // Velocity points away from boundary (toward wall) to complete oscillation
-            float velocityX = (minX < maxX) ? 25.0f : -25.0f;
-            var velocity = new Vector3f(velocityX, 0.0f, 0.0f);
-
-            bubble.addEntity(entityId, position, EntityType.PREY);
-            velocities.put(entityId, velocity);
+            half.arrive(event);
             migrationsIn.incrementAndGet();
         });
 
         // Spawn entities with controlled oscillating trajectories for sustained migration
-        if (entityCount > 0) {
-            for (int i = 0; i < entityCount; i++) {
-                var entityId = "entity-" + i;
-
-                // Position entities near the boundary WITHIN this node's region
-                // Node1 (0-50): spawn at x~45 moving right
-                // Node2 (50-100): spawn at x~55 moving left
-                float boundaryX = 50f;
-                float offsetX = (minX < maxX) ? -5f : 5f;  // Inside this node's region
-                var position = new Point3f(
-                    boundaryX + offsetX,  // Just before boundary
-                    (i / 10) * 10f + 5f,  // Distribute in Y (0-100)
-                    (i % 10) * 10f + 5f   // Distribute in Z (0-100)
-                );
-
-                // Velocity points toward boundary for immediate migration
-                // After bounce, entities oscillate back creating sustained traffic
-                float velocityX = (minX < maxX) ? 25.0f : -25.0f;  // Toward boundary
-                var velocity = new Vector3f(
-                    velocityX,
-                    0.0f,  // No Y movement for predictable behavior
-                    0.0f   // No Z movement for predictable behavior
-                );
-
-                bubble.addEntity(entityId, position, EntityType.PREY);
-                velocities.put(entityId, velocity);
-            }
-        }
+        half.spawn(entityCount);
 
         // Start simulation
         var controller = new RealTimeController(nodeName);

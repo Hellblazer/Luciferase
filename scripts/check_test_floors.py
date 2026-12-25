@@ -62,7 +62,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # python3 -I does not add the script's directory
-from ci_config import (blank_string_literals, effective_surefire, glob_to_regex,  # noqa: E402
+from ci_config import (blank_string_literals, effective_surefire, matches, selection_regex,  # noqa: E402
                        strip_java_comments, workflow_properties)
 
 HELP_BELOW = (
@@ -271,7 +271,8 @@ def scan_sources(src_root, mod, rules=None):
     Comments are removed before any annotation or declaration is matched."""
     if rules is None:
         rules = effective_surefire(src_root, mod, workflow_properties(Path(src_root) / ".github/workflows/maven.yml"))
-    exclude_res = [glob_to_regex(g) for g in rules["excludes"]]
+    # check_ci_coverage.py fails on a pattern selection_regex cannot model (None)
+    exclude_res = [r for r in map(selection_regex, rules["excludes"]) if r]
     tags = sorted(rules["groups"])
     base = Path(src_root) / mod / "src" / "test" / "java"
     names, tests = {}, {}
@@ -363,7 +364,7 @@ def scan_sources(src_root, mod, rules=None):
         stem = main.rsplit(".", 1)[-1]
         rel_decl = (rel.parent / f"{stem}.java").as_posix()
         absent = None
-        if any(r.match(rel_decl) or r.match(rel.as_posix()) for r in exclude_res):
+        if matches(exclude_res, rel_decl) or matches(exclude_res, rel.as_posix()):
             absent = "excluded by surefire <excludes>"
         elif not EXPECTED_ABSENT["name_includes"].match(stem):
             absent = "name not selected by surefire"

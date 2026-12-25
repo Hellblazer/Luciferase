@@ -12,7 +12,7 @@ This package holds the shared performance harness for the Octree and Tetree spat
 - `PerformanceMetrics`: one timing result (operation, entity count, elapsed time, memory delta). Writes the CSV.
 - `SpatialDistribution`: entity layouts: `UNIFORM_RANDOM`, `CLUSTERED`, `DIAGONAL`, `SURFACE_ALIGNED`, `WORST_CASE`.
 - `SpatialIndexCreationPerformanceTest`, `SpatialIndexQueryPerformanceTest`, `SpatialIndexMemoryPerformanceTest`: abstract test classes for creation, queries and memory.
-- `PerformanceReportGenerator`, `PerformanceTestRunner`, `RobustPerformanceUpdater`, `TestResultExtractor`: report and extraction helpers.
+- `PerformanceReportGenerator`, `PerformanceMetricsTest`, `RobustPerformanceUpdater`, `TestResultExtractor`: report and extraction helpers.
 
 The concrete classes that extend the abstract tests are in `octree/` and `tetree/`:
 

@@ -25,12 +25,15 @@ import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.Pane;
 import javafx.stage.Stage;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.testfx.framework.junit5.ApplicationExtension;
 import org.testfx.framework.junit5.Start;
+import org.testfx.util.WaitForAsyncUtils;
 
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
@@ -43,14 +46,29 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
+@Tag("javafx")
 @ExtendWith(ApplicationExtension.class)
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Requires JavaFX display not available in CI")
+        disabledReason = "maven.yml excludes the javafx tag from portal; weekly-javafx.yml runs it")
 class ViewportControllerTest {
 
     private ViewportController controller;
     private Scene scene;
     private MetricsSnapshot testSnapshot;
+
+    /** Hang guard for the FX thread and for the overlay's 500 ms update; not a performance bound. */
+    private static final long HANG_GUARD_SECONDS = 60;
+
+    /** Runs on the FX thread and returns the result; what it throws there is thrown here. */
+    private static <T> T onFx(Callable<T> call) throws Exception {
+        return WaitForAsyncUtils.asyncFx(call).get(HANG_GUARD_SECONDS, TimeUnit.SECONDS);
+    }
+
+    /** Waits until the condition, evaluated on the FX thread, holds. */
+    private static void awaitOnFx(String what, Callable<Boolean> condition) {
+        assertDoesNotThrow(() -> WaitForAsyncUtils.waitFor(HANG_GUARD_SECONDS, TimeUnit.SECONDS,
+                                                           () -> onFx(condition)), what);
+    }
 
     @Start
     void start(Stage stage) {
@@ -89,7 +107,7 @@ class ViewportControllerTest {
             latch.countDown();
         });
 
-        assertTrue(latch.await(2, TimeUnit.SECONDS), "Controller should start");
+        assertTrue(latch.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Controller should start");
 
         // Then: Overlay should exist and be wired
         assertNotNull(controller.getOverlay(), "Overlay should not be null");
@@ -112,7 +130,7 @@ class ViewportControllerTest {
             controller.start();
             latch.countDown();
         });
-        assertTrue(latch.await(2, TimeUnit.SECONDS), "Controller should start");
+        assertTrue(latch.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Controller should start");
 
         var overlay = controller.getOverlay();
         var initialVisibility = overlay.isVisible();
@@ -128,7 +146,7 @@ class ViewportControllerTest {
             toggleLatch.countDown();
         });
 
-        assertTrue(toggleLatch.await(2, TimeUnit.SECONDS), "F3 event should process");
+        assertTrue(toggleLatch.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "F3 event should process");
 
         // Then: Visibility should be toggled
         var newVisibility = overlay.isVisible();
@@ -148,7 +166,7 @@ class ViewportControllerTest {
             controller.start();
             latch.countDown();
         });
-        assertTrue(latch.await(2, TimeUnit.SECONDS), "Controller should start");
+        assertTrue(latch.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Controller should start");
 
         var overlay = controller.getOverlay();
 
@@ -171,7 +189,7 @@ class ViewportControllerTest {
             latch.countDown();
         });
 
-        assertTrue(latch.await(2, TimeUnit.SECONDS),
+        assertTrue(latch.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS),
                   "Position key event should process");
 
         // Verify position was set (test via overlay position getter)
@@ -184,25 +202,18 @@ class ViewportControllerTest {
      * Verifies that metrics flow from source through controller to overlay display.
      */
     @Test
-    void testMetricsFlow() throws InterruptedException {
-        // Given: Controller with metrics source
-        var flowLatch = new CountDownLatch(1);
-        Platform.runLater(() -> {
-            controller.start();
-            flowLatch.countDown();
-        });
-        assertTrue(flowLatch.await(2, TimeUnit.SECONDS), "Controller should start");
+    void testMetricsFlow() throws Exception {
+        // Given: Controller with metrics source, and an overlay that has shown nothing
+        var stats = controller.getOverlay().getStats();
+        assertNull(onFx(stats::getCurrentMetrics), "Nothing is shown before the controller starts");
 
-        // When: Waiting for metrics update cycle (500ms interval)
-        Thread.sleep(600);
+        // When: Starting the controller
+        WaitForAsyncUtils.asyncFx(controller::start).get(HANG_GUARD_SECONDS, TimeUnit.SECONDS);
 
-        // Then: Overlay should display metrics
-        var overlay = controller.getOverlay();
-        assertNotNull(overlay, "Overlay should exist");
-
-        // Verify overlay has been updated with metrics
-        // (this is validated by checking that overlay rendering doesn't crash)
-        assertTrue(overlay.isVisible(), "Overlay should be visible");
+        // Then: The overlay comes to show the source's metrics
+        awaitOnFx("The overlay never showed any metrics", () -> stats.getCurrentMetrics() != null);
+        assertEquals(testSnapshot.dispatch(), onFx(stats::getCurrentMetrics), "The source's metrics are shown");
+        assertTrue(controller.getOverlay().isVisible(), "Overlay should be visible");
     }
 
     /**
@@ -216,7 +227,7 @@ class ViewportControllerTest {
             controller.start();
             latch.countDown();
         });
-        assertTrue(latch.await(2, TimeUnit.SECONDS), "Controller should start");
+        assertTrue(latch.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Controller should start");
 
         assertTrue(controller.isRunning(), "Controller should be running");
 
@@ -226,7 +237,7 @@ class ViewportControllerTest {
             controller.stop();
             stopLatch.countDown();
         });
-        assertTrue(stopLatch.await(2, TimeUnit.SECONDS), "Controller should stop");
+        assertTrue(stopLatch.await(HANG_GUARD_SECONDS, TimeUnit.SECONDS), "Controller should stop");
 
         // Then: Controller should be stopped
         assertFalse(controller.isRunning(), "Controller should be stopped");

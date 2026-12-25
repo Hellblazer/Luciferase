@@ -1,0 +1,153 @@
+syntax = "proto3";
+
+option java_multiple_files = true;
+option java_package = "com.hellblazer.luciferase.lucien.ownership.proto";
+option java_outer_classname = "OwnershipProto";
+option objc_class_prefix = "Own";
+
+package lucien.ownership;
+
+// Entity ownership on CHOAM's ordered log (RDR-025). One Batch is one CHOAM transaction; a Checkpoint is the
+// ownership map and the placement map that the batches build. Every node that has applied the same blocks holds
+// maps with equal bytes, so no message here uses a protobuf map<> (its order is not fixed) and every repeated
+// field of a Checkpoint is written in sorted order.
+//
+// `format` versions the batch format and the rules that apply it. A node that meets a value it does not know is
+// to stop running every entity and exit: that is the node of RDR-025's phase 3, and nothing does it yet. There is
+// no rolling upgrade.
+
+// A member digest: the digest in a member's identifier, by which Delos names it (Delos Digest).
+message MemberDigest {
+    uint32 algorithm = 1;
+    repeated fixed64 hash = 2;
+}
+
+// A tetree cell (TetreeKey).
+message CellKey {
+    uint32 level = 1;
+    fixed64 low_bits = 2;
+    fixed64 high_bits = 3;
+}
+
+message BubbleId {
+    fixed64 most = 1;
+    fixed64 least = 2;
+}
+
+// The run a reassignment names for the lost node. The message absent: the move or entry is not a
+// reassignment's. Present with no run: the lost node never opened one, and only a map with no run for it matches.
+message SourceRun {
+    optional fixed64 run = 1;
+}
+
+message Memory {
+    optional string target = 1;
+    int32 held = 2;
+    int32 effort = 3;
+    int32 recovery = 4;
+    int32 chase = 5;
+    int32 energy = 6;
+}
+
+// What an entity's content is. Absent content: kind CONTENT_NONE and no `content`.
+enum ContentKind {
+    CONTENT_NONE = 0;
+    CONTENT_STRING = 1;
+    CONTENT_TYPE = 2;                        // `content` is an EntityType name
+}
+
+message EntityStateRecord {
+    double x = 1;
+    double y = 2;
+    double z = 3;
+    float vx = 4;
+    float vy = 5;
+    float vz = 6;
+    optional string type = 7;    // EntityType name
+    float sensing_radius = 8;
+    int64 added_bucket = 9;
+    Memory memory = 10;
+    ContentKind content_kind = 11;
+    optional string content = 12;            // at most 4096 bytes of UTF-8
+}
+
+message MoveRecord {
+    string entity_id = 1;
+    uint64 version = 2;
+    MemberDigest source = 3;
+    MemberDigest target = 4;
+    BubbleId target_bubble = 5;
+    EntityStateRecord state = 6;
+    SourceRun source_run = 7;
+}
+
+message RemovalRecord {
+    string entity_id = 1;
+    uint64 version = 2;
+}
+
+message PlacementChange {
+    MemberDigest lost = 1;
+    SourceRun source_run = 2;
+}
+
+// A seed entry of a batch 0 (no `change`), a reassignment's change, or an entry of the placement map.
+message PlacementRecord {
+    BubbleId bubble = 1;
+    CellKey cell = 2;
+    MemberDigest node = 3;
+    PlacementChange change = 4;
+}
+
+message BatchRecord {
+    uint32 format = 1;
+    MemberDigest node = 2;
+    fixed64 run = 3;
+    uint64 sequence = 4;
+    bool padding = 5;                       // batch 0 only
+    repeated PlacementRecord placement = 6;
+    MemberDigest view_id = 7;               // logs and reports only
+    uint64 tick = 8;                        // logs and reports only
+    repeated MoveRecord moves = 9;
+    repeated RemovalRecord removals = 10;
+    uint64 seen = 11;
+}
+
+message OwnedRecord {
+    string entity_id = 1;
+    MemberDigest owner = 2;
+    BubbleId bubble = 3;
+    uint64 version = 4;
+    MemberDigest creator = 5;
+    EntityStateRecord state = 6;
+}
+
+message TombstoneRecord {
+    string entity_id = 1;
+    uint64 version = 2;
+    MemberDigest creator = 3;
+    uint64 height = 4;
+}
+
+message AppliedAbove {
+    uint64 sequence = 1;
+    uint64 seen = 2;
+}
+
+message NodeRunRecord {
+    MemberDigest node = 1;
+    fixed64 run = 2;
+    bool padding = 3;
+    uint64 applied_through = 4;
+    uint64 applied_through_seen = 5;
+    repeated AppliedAbove above = 6;
+    repeated fixed64 closed = 7;
+}
+
+message Checkpoint {
+    uint32 format = 1;
+    repeated OwnedRecord owned = 2;
+    repeated TombstoneRecord tombstones = 3;
+    repeated NodeRunRecord nodes = 4;
+    repeated PlacementRecord placement = 5;
+}

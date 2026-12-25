@@ -175,8 +175,8 @@ public class DynamicForestManagerTest {
                 (float)(rng.nextDouble() * 100),
                 (float)(rng.nextDouble() * 100)
             );
-            originalTree.getSpatialIndex().insert(id, pos, (byte)10, "Entity " + i);
-            entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos));
+            assertEquals(originalTreeId,
+                         entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos)));
         }
         
         // Update statistics
@@ -222,8 +222,7 @@ public class DynamicForestManagerTest {
             var id = new LongEntityID(i);
             var pos = new Point3f((float) (rng.nextDouble() * 100), (float) (rng.nextDouble() * 100),
                                   (float) (rng.nextDouble() * 100));
-            originalTree.getSpatialIndex().insert(id, pos, (byte) 10, "Entity " + i);
-            entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos));
+            assertNotNull(entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos)));
         }
         originalTree.refreshStatistics();
 
@@ -351,9 +350,9 @@ public class DynamicForestManagerTest {
         dynamicManager.enableAutoManagement(100); // 100ms interval
         
         var trees = forest.getAllTrees();
-        var originalTree = trees.get(0).getSpatialIndex();
         
-        // Add entities to trigger auto-split
+        // Add entities to trigger auto-split. Through the manager only: a split may take the tree away at any moment,
+        // and its index then takes no more writes
         for (int i = 0; i < 15000; i++) { // More than default max
             var id = new LongEntityID(i);
             var pos = new Point3f(
@@ -361,7 +360,6 @@ public class DynamicForestManagerTest {
                 (float)(Math.random() * 100),
                 (float)(Math.random() * 100)
             );
-            originalTree.insert(id, pos, (byte)10, "Entity " + i);
             entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos));
         }
         
@@ -531,11 +529,9 @@ public class DynamicForestManagerTest {
             );
             
             // Add one entity to each
-            var tree = forest.getTree(treeId).getSpatialIndex();
             var id = new LongEntityID(i);
             var pos = new Point3f(i * 100 + 50, 50, 50);
-            tree.insert(id, pos, (byte)10, "Entity " + i);
-            entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos));
+            entityManager.insertInto(treeId, id, "Entity " + i, pos, new EntityBounds(pos, pos));
         }
         
         // Refresh all statistics
@@ -560,6 +556,19 @@ public class DynamicForestManagerTest {
         
         // Should have fewer trees after merging
         assertTrue(forest.getTreeCount() < 5);
+
+        // Every entity is in the tree its manager has it in, and in no other
+        for (int i = 0; i < 4; i++) {
+            var id = new LongEntityID(i);
+            var holders = forest.getAllTrees()
+                                .stream()
+                                .filter(tree -> tree.getSpatialIndex().containsEntity(id))
+                                .map(TreeNode::getTreeId)
+                                .toList();
+            assertEquals(1, holders.size(), "trees holding " + id);
+            assertEquals(holders.get(0), entityManager.getEntityLocation(id).getTreeId());
+            assertEquals("Entity " + i, entityManager.getEntityContent(id));
+        }
     }
     
     @Test

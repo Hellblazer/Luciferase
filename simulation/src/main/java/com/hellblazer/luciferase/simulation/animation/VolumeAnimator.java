@@ -26,6 +26,7 @@ import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.simulation.tick.EventChain;
 import com.hellblazer.primeMover.annotations.Entity;
 import com.hellblazer.primeMover.annotations.NonEvent;
 import com.hellblazer.primeMover.api.Kronos;
@@ -36,7 +37,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * An event controller for a volume of space.
@@ -69,8 +74,14 @@ public class VolumeAnimator implements AutoCloseable {
     private static final float  WORLD_SCALE = 32200f; // Scale for normalizing world coords to [0,1]
 
     private volatile Clock   clock         = Clock.system();
+    private volatile boolean closed; // close() was called: the controller is not started again
     /** Thread that called start() and owns the Kairos ThreadLocal binding. */
     private volatile Thread  bindingThread = null;
+    /** The frames of the last start(); null before it. */
+    private volatile EventChain chain;
+    private final List<EventChain> unended = new ArrayList<>(); // runs with a frame maybe queued; guarded by this
+    private final Clock wallClock = Clock.system(); // for waits on other threads, which setClock() must not stop
+    private static final Duration STOP_WAIT = Duration.ofSeconds(2);
 
     private final Tetree<LongEntityID, Void> index;
     private final RealTimeController         controller;
@@ -113,16 +124,38 @@ public class VolumeAnimator implements AutoCloseable {
         return frame;
     }
 
-    public void start() {
+    /**
+     * Start the frame loop and the controller. Does nothing if it is running. Each start begins a chain of frames of
+     * its own: a frame left queued by an earlier {@link AnimationFrame#stop()} does nothing when it falls due.
+     *
+     * @throws IllegalStateException after {@link #close()}: a Prime-Mover controller started again after a stop can lose
+     *                               events and run two at once
+     */
+    public synchronized void start() {
+        if (closed) {
+            throw new IllegalStateException("VolumeAnimator has been closed");
+        }
+        if (frame.running) {
+            return;
+        }
         bindingThread = Thread.currentThread();
+        var run = new EventChain(controller::getTotalEvents, wallClock);
+        unended.removeIf(EventChain::hasEnded);
+        unended.add(run);
+        chain = run;
         frame.running = true;
-        frame.track();
+        frame.track(run);
         controller.start();
     }
 
     /**
      * Stop the RealTimeController scheduling thread and clear the thread-local
      * Kairos controller binding for the calling thread.
+     * <p>
+     * The controller is stopped once no frame is queued on it or being evaluated, since Prime-Mover, stopped while it
+     * evaluates an event, throws on that event's thread ({@link EventChain}). This waits up to two seconds per
+     * pending run for that; after that, a thread of its own stops the controller when the frames have ended. Events of the caller's own on
+     * this controller are not waited for.
      * <p>
      * <b>Precondition:</b> must be called on the same thread that called {@link #start()}.
      * The Kairos controller binding is thread-local; only the thread that set it can clear it.
@@ -136,8 +169,13 @@ public class VolumeAnimator implements AutoCloseable {
     @Override
     @NonEvent
     public void close() {
-        frame.stop();
-        controller.stop();
+        List<EventChain> runs;
+        synchronized (this) {
+            closed = true;
+            frame.stop();
+            runs = List.copyOf(unended);
+        }
+        stopController(runs);
         var bt = bindingThread;
         if (bt != null && bt != Thread.currentThread()) {
             log.warn("VolumeAnimator.close() called from thread '{}' but Kairos was bound on thread '{}'; "
@@ -146,6 +184,23 @@ public class VolumeAnimator implements AutoCloseable {
         } else {
             Kairos.setController(null);
         }
+    }
+
+    private void stopController(List<EventChain> runs) {
+        var ended = true;
+        for (var run : runs) {
+            ended &= run.awaitEnd(STOP_WAIT);
+        }
+        if (ended) {
+            controller.stop();
+            return;
+        }
+        Thread.ofVirtual().name("VolumeAnimator-stop").start(() -> {
+            while (!runs.stream().allMatch(EventChain::hasEnded)) {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+            }
+            controller.stop();
+        });
     }
 
     /**
@@ -223,6 +278,10 @@ public class VolumeAnimator implements AutoCloseable {
         @NonEvent
         public void stop() {
             running = false;
+            var run = chain;
+            if (run != null) {
+                run.stop();
+            }
         }
 
         @NonEvent
@@ -252,13 +311,43 @@ public class VolumeAnimator implements AutoCloseable {
          * reschedule so they are captured under both interpretations (literal and event).
          */
         public void track() {
-            if (!running) {
-                return; // termination guard: stop() was called
+            this.track(chain);
+        }
+
+        /**
+         * One frame of the chain {@code run}, which posts the next. A frame of a chain that is stopped, or that a later
+         * {@link VolumeAnimator#start()} has replaced, does nothing and posts nothing.
+         *
+         * @param run the chain the frame belongs to; null when {@link #track()} is called with no start() before it
+         */
+        public void track(EventChain run) {
+            if (run != null && !run.enter()) {
+                return;
             }
-            long duration = recordFrameTiming();
-            Kronos.sleep(VolumeAnimator.frameSleepNs(frameRateNs, duration, eventOverhead));
-            if (running) {
-                this.track(); // reschedule next frame (PrimeMover event, not real recursion)
+            if (!running || run != chain) { // termination guard: stop() was called, or a later start() took over
+                end(run);
+                return;
+            }
+            try {
+                long duration = recordFrameTiming();
+                Kronos.sleep(VolumeAnimator.frameSleepNs(frameRateNs, duration, eventOverhead));
+            } catch (RuntimeException | Error e) {
+                if (run != null) {
+                    run.fail();
+                }
+                throw e;
+            }
+            if (running && run == chain) {
+                this.track(run); // reschedule next frame (PrimeMover event, not real recursion)
+            } else {
+                end(run);
+            }
+        }
+
+        @NonEvent
+        private void end(EventChain run) {
+            if (run != null) {
+                run.end();
             }
         }
 

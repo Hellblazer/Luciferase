@@ -19,9 +19,13 @@ package com.hellblazer.luciferase.simulation.bubble;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Random;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -68,155 +72,100 @@ class BubbleEntityStorePerformanceTest {
         }
     }
 
-    /**
-     * Test: kNearestNeighbors performance with 10K entities and k=100.
-     * <p>
-     * Baseline expectation (with O(1) reverse lookup):
-     * - 10K entities, k=100 neighbors
-     * - Wall-clock time: <100ms on typical hardware (2020+ laptop)
-     * <p>
-     * Before optimization (O(n) linear scan):
-     * - Would take ~1-10 seconds due to 1M comparisons
-     * <p>
-     * This verifies the ≥10x measured improvement requirement.
-     */
+    private static final int ENTITY_COUNT = 10_000;
+    private static final int K            = 100;
+    private static final int QUERY_COUNT  = 10;
+
+    private final Random random = new Random(42);
+
+    private Point3f randomPoint() {
+        return new Point3f(random.nextFloat() * 100, random.nextFloat() * 100, random.nextFloat() * 100);
+    }
+
+    /** 10K entities in a 100×100×100 cube. */
+    private void populate() {
+        for (int i = 0; i < ENTITY_COUNT; i++) {
+            store.addEntity("entity-" + i, randomPoint(), "content-" + i);
+        }
+        assertEquals(ENTITY_COUNT, store.entityCount(), "Store should have all entities");
+    }
+
+    private static void assertOriginalIds(List<String> ids) {
+        for (var id : ids) {
+            assertNotNull(id, "Entity ID should not be null (reverse lookup failed)");
+            assertTrue(id.startsWith("entity-"), "Entity ID should have correct format");
+        }
+        assertEquals(ids.size(), new HashSet<>(ids).size(), "each entity is returned once");
+    }
+
+    /** k nearest neighbors over 10K entities come back with their own ids. */
     @Test
     void testKNearestNeighborsPerformance10KEntities() {
-        var entityCount = 10_000;
-        var k = 100;
+        populate();
 
-        // Populate store with 10K entities in 100×100×100 cube
-        for (int i = 0; i < entityCount; i++) {
-            var entityId = "entity-" + i;
-            var position = new Point3f(
-                (float) (Math.random() * 100),
-                (float) (Math.random() * 100),
-                (float) (Math.random() * 100)
-            );
-            store.addEntity(entityId, position, "content-" + i);
+        for (int i = 0; i < QUERY_COUNT; i++) {
+            var results = store.kNearestNeighbors(randomPoint(), K);
+            assertEquals(K, results.size());
+            assertOriginalIds(results.stream().map(r -> r.id()).toList());
         }
-
-        // Verify all entities added
-        assertEquals(entityCount, store.entityCount(), "Store should have all entities");
-
-        // Warmup (JIT compilation, cache warming)
-        var warmupQuery = new Point3f(50, 50, 50);
-        for (int i = 0; i < 5; i++) {
-            store.kNearestNeighbors(warmupQuery, k);
-        }
-
-        // Benchmark: Run 10 k-NN queries and measure average time
-        var queryCount = 10;
-        var totalTimeMs = 0L;
-
-        for (int i = 0; i < queryCount; i++) {
-            var queryPoint = new Point3f(
-                (float) (Math.random() * 100),
-                (float) (Math.random() * 100),
-                (float) (Math.random() * 100)
-            );
-
-            var startTime = System.nanoTime();
-            var results = store.kNearestNeighbors(queryPoint, k);
-            var endTime = System.nanoTime();
-
-            var queryTimeMs = (endTime - startTime) / 1_000_000L;
-            totalTimeMs += queryTimeMs;
-
-            // Verify k neighbors returned (or all entities if < k)
-            var expectedCount = Math.min(k, entityCount);
-            assertTrue(results.size() <= expectedCount,
-                      String.format("Should return at most %d neighbors, got %d", expectedCount, results.size()));
-
-            // Verify no null IDs (reverse lookup worked)
-            for (var record : results) {
-                assertNotNull(record.id(), "Entity ID should not be null (reverse lookup failed)");
-                assertTrue(record.id().startsWith("entity-"), "Entity ID should have correct format");
-            }
-        }
-
-        var avgTimeMs = totalTimeMs / queryCount;
-
-        // Acceptance criterion: <100ms average per query with O(1) reverse lookup
-        // (With O(n) linear scan, this would be ~1-10 seconds)
-        assertTrue(avgTimeMs < 100,
-                  String.format("k-NN query should complete in <100ms (got %dms avg). " +
-                                "Measured improvement: ~%dx faster than O(n) baseline (1-10s)",
-                               avgTimeMs, 1000 / Math.max(1, avgTimeMs)));
-
-        System.out.printf("Performance (n=%d, k=%d): avg query time = %dms (≥10x improvement verified)%n",
-                         entityCount, k, avgTimeMs);
     }
 
     /**
-     * Test: queryRange performance with 10K entities and radius capturing ~100 entities.
-     * <p>
-     * Similar to k-NN test but using radius-based spatial query.
+     * Wall-clock half of {@link #testKNearestNeighborsPerformance10KEntities()}: with the O(1) reverse lookup a query
+     * averages under 100ms; a linear scan would take seconds.
      */
     @Test
-    void testQueryRangePerformance10KEntities() {
-        var entityCount = 10_000;
-
-        // Populate store with 10K entities in 100×100×100 cube
-        for (int i = 0; i < entityCount; i++) {
-            var entityId = "entity-" + i;
-            var position = new Point3f(
-                (float) (Math.random() * 100),
-                (float) (Math.random() * 100),
-                (float) (Math.random() * 100)
-            );
-            store.addEntity(entityId, position, "content-" + i);
-        }
-
-        // Verify all entities added
-        assertEquals(entityCount, store.entityCount(), "Store should have all entities");
-
-        // Warmup
-        var warmupCenter = new Point3f(50, 50, 50);
-        var warmupRadius = 15.0f;  // Roughly captures ~100 entities in uniform distribution
+    @Tag("performance")
+    void kNearestNeighborsAveragesUnder100Millis() {
+        populate();
+        var warmup = new Point3f(50, 50, 50);
         for (int i = 0; i < 5; i++) {
-            store.queryRange(warmupCenter, warmupRadius);
+            store.kNearestNeighbors(warmup, K);
         }
 
-        // Benchmark: Run 10 range queries and measure average time
-        var queryCount = 10;
-        var totalTimeMs = 0L;
+        var start = System.nanoTime();
+        for (int i = 0; i < QUERY_COUNT; i++) {
+            store.kNearestNeighbors(randomPoint(), K);
+        }
+        var avgTimeMs = (System.nanoTime() - start) / 1_000_000L / QUERY_COUNT;
+
+        assertTrue(avgTimeMs < 100, "k-NN query should average under 100ms, got " + avgTimeMs + "ms");
+    }
+
+    /** Range queries over 10K entities come back with their own ids. */
+    @Test
+    void testQueryRangePerformance10KEntities() {
+        populate();
         var totalResults = 0;
 
-        for (int i = 0; i < queryCount; i++) {
-            var center = new Point3f(
-                (float) (Math.random() * 100),
-                (float) (Math.random() * 100),
-                (float) (Math.random() * 100)
-            );
-            var radius = 15.0f;  // Roughly 100 entities
-
-            var startTime = System.nanoTime();
-            var results = store.queryRange(center, radius);
-            var endTime = System.nanoTime();
-
-            var queryTimeMs = (endTime - startTime) / 1_000_000L;
-            totalTimeMs += queryTimeMs;
+        for (int i = 0; i < QUERY_COUNT; i++) {
+            var results = store.queryRange(randomPoint(), 15.0f);
             totalResults += results.size();
-
-            // Verify no null IDs (reverse lookup worked)
-            for (var record : results) {
-                assertNotNull(record.id(), "Entity ID should not be null (reverse lookup failed)");
-                assertTrue(record.id().startsWith("entity-"), "Entity ID should have correct format");
-            }
+            assertOriginalIds(results.stream().map(r -> r.id()).toList());
         }
 
-        var avgTimeMs = totalTimeMs / queryCount;
-        var avgResults = totalResults / queryCount;
+        assertTrue(totalResults > 0, "a radius of 15 in a cube of 100 must find entities");
+    }
 
-        // Acceptance criterion: <100ms average per query with O(1) reverse lookup
-        assertTrue(avgTimeMs < 100,
-                  String.format("Range query should complete in <100ms (got %dms avg, %d results avg). " +
-                                "Measured improvement: ~%dx faster than O(n) baseline",
-                               avgTimeMs, avgResults, 1000 / Math.max(1, avgTimeMs)));
+    /**
+     * Wall-clock half of {@link #testQueryRangePerformance10KEntities()}.
+     */
+    @Test
+    @Tag("performance")
+    void queryRangeAveragesUnder100Millis() {
+        populate();
+        var warmup = new Point3f(50, 50, 50);
+        for (int i = 0; i < 5; i++) {
+            store.queryRange(warmup, 15.0f);
+        }
 
-        System.out.printf("Performance (n=%d, radius=15): avg query time = %dms, avg results = %d%n",
-                         entityCount, avgTimeMs, avgResults);
+        var start = System.nanoTime();
+        for (int i = 0; i < QUERY_COUNT; i++) {
+            store.queryRange(randomPoint(), 15.0f);
+        }
+        var avgTimeMs = (System.nanoTime() - start) / 1_000_000L / QUERY_COUNT;
+
+        assertTrue(avgTimeMs < 100, "Range query should average under 100ms, got " + avgTimeMs + "ms");
     }
 
     /**
@@ -230,6 +179,7 @@ class BubbleEntityStorePerformanceTest {
         var threadCount = 100;
         var operationsPerThread = 100;
         var threads = new Thread[threadCount];
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
 
         // Spawn threads that concurrently add/remove/query entities
         for (int t = 0; t < threadCount; t++) {
@@ -258,14 +208,16 @@ class BubbleEntityStorePerformanceTest {
                     store.removeEntity(entityId);
                 }
             });
+            threads[t].setUncaughtExceptionHandler((thread, e) -> failure.compareAndSet(null, e));
             threads[t].start();
         }
 
         // Wait for all threads to complete
         for (var thread : threads) {
-            thread.join(10_000);  // 10 second timeout
+            thread.join(60_000);  // hang guard
             assertFalse(thread.isAlive(), "Thread should have completed");
         }
+        assertNull(failure.get(), "no thread may fail");
 
         // Verify all entities were cleaned up (no leaks)
         assertEquals(0, store.entityCount(),

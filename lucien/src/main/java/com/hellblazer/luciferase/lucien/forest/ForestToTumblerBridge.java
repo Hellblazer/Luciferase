@@ -263,9 +263,10 @@ public class ForestToTumblerBridge implements ForestEventListener {
     }
 
     /**
-     * Handle tree merge by reassigning merged tree.
+     * Handle tree merge: the sources lose their assignments. A split parent that its children have merged back into
+     * keeps its server; a new merged tree is assigned one.
      *
-     * Mock implementation: Assign merged tree to new server.
+     * Mock implementation.
      * Real Tumbler would consider load balancing and locality.
      *
      * @param event tree merge event
@@ -276,8 +277,11 @@ public class ForestToTumblerBridge implements ForestEventListener {
             removeAssignment(sourceId);
         }
 
-        // Assign merged tree
-        var serverId = chooseRootServer();
+        // Recorded again even on the same server: a weigher has to see what the tree holds now
+        var serverId = treeToServerAssignments.get(event.mergedId());
+        if (serverId == null) {
+            serverId = chooseRootServer();
+        }
         recordAssignment(event.mergedId(), serverId);
 
         log.debug("Merged {} trees into {} on {}", event.sourceIds().size(), event.mergedId(), serverId);

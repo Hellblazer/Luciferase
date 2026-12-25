@@ -21,11 +21,27 @@ import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.entity.*;
 
 import javax.vecmath.Point3f;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Utility methods for forest tests
  */
 public class ForestTestUtil {
+
+    /**
+     * Run one adaptation check on {@code forest} and wait until everything it queued has finished.
+     */
+    public static void adapt(AdaptiveForest<?, ?, ?> forest) {
+        forest.checkAndAdapt();
+        awaitAdaptation(forest);
+    }
+
+    /**
+     * Wait until every adaptation asked for so far has finished. The timeout only guards against a hang.
+     */
+    public static void awaitAdaptation(AdaptiveForest<?, ?, ?> forest) {
+        forest.whenAdaptationQuiescent().orTimeout(60, TimeUnit.SECONDS).join();
+    }
     
     /**
      * Add a tree with bounds to the forest
