@@ -1156,6 +1156,11 @@ public class WriteAheadLog implements AutoCloseable {
         return events;
     }
 
+    /** True once {@link #close()} has run. */
+    boolean isClosed() {
+        return isClosed.get();
+    }
+
     private void checkNotClosed() {
         if (isClosed.get()) {
             throw new IllegalStateException("WriteAheadLog is closed");

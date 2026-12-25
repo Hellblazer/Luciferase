@@ -118,13 +118,13 @@ This test method carries `@DisabledIfEnvironmentVariable(named = "CI", matches =
 
 **Location**: `simulation/src/test/java/com/hellblazer/luciferase/simulation/animation/VolumeAnimatorGhostTest.java`
 
-**Threshold**: `testNoPerformanceRegression` requires that 100 ghosts add less than 150% to the cost of an animated frame (`animator.tick`, `bubble.tickGhosts`, `animator.getAnimatedEntities`) over 100 owned entities. It is tagged `performance`, so it runs under `-Pperformance` only; it carries no CI-disable annotation. The other tests in the class run in the default build and in CI. An earlier `@DisabledIfEnvironmentVariable` on this method added nothing to the tag and was removed (Luciferase-8znoq.61, commit `172b5a80`). Run it locally with `mvn test -pl simulation -Dtest=VolumeAnimatorGhostTest`.
+**Threshold**: `testNoPerformanceRegression` requires that a live ghost cost less than 400 ns a frame, on the median of 21 passes (owner's decision of 2026-12-25, Luciferase-8znoq.71). It replaces a ratio: 100 ghosts added less than 150% to the cost of an animated frame. The method is tagged `performance`, so the default build and CI exclude it; the other tests in the class run in both. Run it locally with `mvn test -pl simulation -Dtest=VolumeAnimatorGhostTest`.
 
-**It fails** (Luciferase-8znoq.71): on hellmini on 2026-12-23 the ghosts added about 190%. That was before three changes to the ghost path (a frame rewrites only the ghosts with a correction pending, the expiry scan looks each ghost up once, clamping converts a position once). hellmini has not measured them. On a laptop on 2026-12-25 the test read 171% and 204% with them and 237% without (one paired run), so it still fails. The owner has not decided what to do about it. Do not change the 150% without that decision.
+**What it times**: a frame receives every ghost again (`GhostStateManager.updateGhost`), calls `animator.tick` and `bubble.tickGhosts`, and reads `animator.getAnimatedEntities`. One bubble holds 100 owned entities and 250 ghosts, another the same 100 entities and no ghost. A pass is 500 frames; after 20 warm-up passes of each, 21 passes of each are timed in alternation, and a pass's cost of a ghost is the difference divided by 250. The test counts the live ghosts before timing and the animated entities in every pass. The ghosts move where their velocity says, so no correction is pending, and they lie outside the receiving bubble's bounds, so their positions are clamped. The log line and the failure message give the median, minimum and maximum.
 
-Targets recorded for this overhead before: under 5% for 100 ghosts (the test's first comments) and under 100% after caching and batching; 189% was recorded under CI load. If a change to the ghost path reduces the overhead, the owner may lower the 150% toward 100%.
+**Figures**: a probe of the same frames, which took the difference of the two medians of 21 passes, read a median of 189 ns on main and 185 ns with this change on hellmini on 2026-12-25 (20 JVM runs each, one fork). The test has not been run on hellmini, or under the weekly job's four forks.
 
-**What changed in the measurement**: until 2026-12-23 the ghosts were added at simulation time 0 and a warm-up then ticked them past their 500 ms lifetime, so the "with 100 ghosts" loop held no ghost. It compared two equal loops of about 0.5 ms, and its failures (154% on hellmini, 189% recorded earlier under CI load) were differences between them. The frames now keep the ghosts alive, check how many entities they animated, read the positions every frame (`tick` alone reads them every 100th frame, for a log line), and compare medians of 21 passes of 10,000 frames, alternating the two bubbles.
+**Why the ratio went**: until 2026-12-23 it added its ghosts at simulation time 0 and a warm-up ticked them past their 500 ms lifetime, so it compared two loops with no ghost. With live ghosts it read about 160% to 190% on hellmini, and the ratio also moved with the cost of reading the owned entities.
 
 #### 3. MultiBubbleLoadTest (simulation module)
 
@@ -204,7 +204,7 @@ Owner decision of 2026-12-23 (Luciferase-8znoq.71): three bounds set when the te
 
 **Rule**: the bound is twice the median of the samples on the host of the weekly run, rounded up to one significant figure, and above the worst sample seen. A sample is what one JVM asserts on. Take at least ten.
 
-**Samples**: hellmini, `lab-mac-m`, 2026-12-23, 12 JVM runs for each test, one fork. The `processTimeouts` samples ran the three test methods of the first version of this table together; the memory samples ran that test alone (it reads less, 0.27 MB, when it follows the timing tests in one JVM). The queue samples were taken again after the migrator stopped logging every overflowing update. Runs of the simulation module's tagged tests as the weekly job runs them (`-Pperformance -Dtest.forks=4`) were made before that change to the migrator: `processTimeouts()` was at worst 12.0 ms in seven of them, and the retained heap 0.20 MB in each of the three that used the present memory measure. The queue bound of 0.8 ms has not been checked under the weekly job's four forks: no such run has been made on hellmini since the change.
+**Samples**: hellmini, `lab-mac-m`, 2026-12-23, 12 JVM runs for each test, one fork. The `processTimeouts` samples ran `testPerformance1000QueueOps`, `testTimeoutPerformanceScalingCheck` and `benchmarkMemoryUsage` together; the memory samples ran that test alone (it reads less, 0.27 MB, when it follows the timing tests in one JVM). The queue samples were taken again after the migrator stopped logging every overflowing update. Runs of the simulation module's tagged tests as the weekly job runs them (`-Pperformance -Dtest.forks=4`) were made before that change to the migrator: `processTimeouts()` was at worst 12.0 ms in seven of them, and the retained heap 0.20 MB in each of the three that used the present memory measure. The queue bound of 0.8 ms has not been checked under the weekly job's four forks: no such run has been made on hellmini since the change.
 
 | Test | Asserts on | Median | Worst | Bound (before) |
 |------|------------|--------|-------|----------------|
@@ -417,7 +417,7 @@ assertTrue(latch.await(45, TimeUnit.SECONDS), ...);
 
 ### Ghost Animation Overhead
 
-100 ghosts added about 190% to an animated frame of 100 owned entities on hellmini on 2026-12-23, against a 150% threshold: about 4 microseconds a frame (2 without ghosts, 6 with), before the ghost-path changes named below. See "2. VolumeAnimatorGhostTest" above.
+A live ghost cost about 190 ns a frame on hellmini on 2026-12-25 (received, ticked and read), against a bound of 400 ns. See "2. VolumeAnimatorGhostTest" above.
 
 ### Network Simulation Timing
 
@@ -558,13 +558,9 @@ assertTrue(latch.await(60, TimeUnit.SECONDS), ...);
 
 ### VolumeAnimatorGhostTest Fails Under -Pperformance
 
-**Symptom**: `testNoPerformanceRegression` reports more than 150% overhead (about 190% on hellmini on 2026-12-23)
+**Symptom**: `testNoPerformanceRegression` reports a median of 400 ns or more per ghost per frame
 
-**Cause**: a ghost costs more to animate than an owned entity; see "2. VolumeAnimatorGhostTest" above
-
-**Status**: awaiting the owner's decision (Luciferase-8znoq.71)
-
-**Current**: `testNoPerformanceRegression` is tagged `performance`, so the default build and CI exclude it
+**Cause**: the path a ghost takes in a frame has become slower, or the host is loaded; see "2. VolumeAnimatorGhostTest" above
 
 **Run it**: `mvn test -pl simulation -Dtest=VolumeAnimatorGhostTest` (naming a class clears the tag exclusion)
 

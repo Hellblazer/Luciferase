@@ -85,6 +85,9 @@ public class SpatialNodeImpl<ID extends EntityID> implements SpatialNodeStorage<
      * Add an entity the way {@link #addEntity} does, but keep the record of a declined split. Only the insert at this
      * node's own position uses it: that caller compares the new entity's child cell with the record afterwards
      * ({@link #shouldRetrySplit}), so the record stays valid.
+     * <p>
+     * A node lists an entity once however often it is added: an insert under an id the node has, and a split retried
+     * after a failure, add it again.
      *
      * @return whether the node is now over its split threshold
      */

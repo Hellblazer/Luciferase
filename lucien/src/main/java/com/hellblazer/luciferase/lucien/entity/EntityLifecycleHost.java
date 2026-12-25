@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.entity;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import com.hellblazer.luciferase.lucien.BulkOperationConfig;
 import com.hellblazer.luciferase.lucien.BulkOperationProcessor;
 import com.hellblazer.luciferase.lucien.DeferredSubdivisionManager;
@@ -114,6 +115,13 @@ public interface EntityLifecycleHost<Key extends SpatialKey<Key>, ID extends Ent
 
     /** Notify the ghost coordinator that a bulk insert just landed (triggers the configured update strategy). */
     void triggerGhostUpdateAfterBulkInsert();
+
+    /**
+     * The flag of the parallel insert's region that the batch now beginning on this thread is, or null; asked under the
+     * write lock, and given once. Whoever sets it first decides: the batch, once it is stored and its ghosts updated,
+     * keeps itself; the caller of the parallel insert gives it up, and the batch then takes itself out.
+     */
+    AtomicBoolean takeRegion();
 
     /** Tell the ghost layer that the tree changed, as {@link #finalizeBulkLoading} does for a deferred batch. */
     void triggerGhostUpdateAfterAdaptation();

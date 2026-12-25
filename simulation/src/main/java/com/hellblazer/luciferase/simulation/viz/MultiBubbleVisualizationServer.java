@@ -8,6 +8,7 @@
  */
 package com.hellblazer.luciferase.simulation.viz;
 
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.simulation.bubble.EnhancedBubble;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
@@ -93,6 +94,10 @@ public class MultiBubbleVisualizationServer {
 
     // Pluggable clock for deterministic testing - defaults to system time
     private volatile Clock clock = Clock.system();
+    // One for the server, not one for each start of streaming, so that its bound on the log lines holds across them
+    private final PeriodicTask broadcastTask = new PeriodicTask("Entity broadcast", log,
+                                                                () -> this.clock.currentTimeMillis(),
+                                                                this::broadcastEntities);
 
     /**
      * Create server with default port.
@@ -586,7 +591,7 @@ public class MultiBubbleVisualizationServer {
     private void startStreamingInternal() {
         if (streaming.compareAndSet(false, true)) {
             streamTask = scheduler.scheduleAtFixedRate(
-                this::broadcastEntities,
+                broadcastTask,
                 0,
                 streamIntervalMs,
                 TimeUnit.MILLISECONDS

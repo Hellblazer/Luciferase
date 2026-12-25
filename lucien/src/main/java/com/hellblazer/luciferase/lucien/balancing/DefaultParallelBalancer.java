@@ -29,6 +29,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Default implementation of ParallelBalancer for distributed tree balancing.
@@ -39,15 +40,25 @@ import java.util.Objects;
  *       to balance trees within each partition independently</li>
  *   <li><b>Phase 2 (Ghost Exchange)</b>: Uses {@link GhostExchangePhase} to exchange ghost
  *       elements with level information across partition boundaries</li>
- *   <li><b>Phase 3 (Cross-Partition Balance)</b>: Performs O(log P) rounds of distributed
- *       refinement to achieve global 2:1 balance invariant</li>
+ *   <li><b>Phase 3 (Cross-Partition Balance)</b>: Runs {@link CrossPartitionBalancePhase} with the exchange of
+ *       {@link #createRefinementExchange}. No exchange is configured in this class (that method returns null and is
+ *       package-private), so over more than one partition {@link #balance} and {@link #crossPartitionBalance} report
+ *       failure: the refinement did not run. With one partition there is nothing to refine across, and they succeed.
+ *       A direct {@link #crossPartitionBalance} outside a balance has no forest to look at, so over more than one
+ *       partition it reports failure even with an exchange.</li>
  * </ul>
+ *
+ * <p><b>Paused for recovery</b> ({@link #pauseCrossPartitionBalance}): a call made while paused to {@link #balance}
+ * or {@link #crossPartitionBalance} is skipped and reports success, whatever the partition count. Nothing was compared;
+ * the result's message says that the call was skipped and nothing was balanced. A balance already running when the
+ * pause is asked for goes on, without Phase 3 if it has not reached it, and still fails if its ghost exchange was
+ * incomplete.
+ *
+ * <p><b>One balancer per registry</b>: the numbers given to the registry's barrier are counted by the balancer, so two
+ * balancers on one registry give the same ones. Nothing refuses a second.
  *
  * <p><b>Thread Safety</b>: This class is thread-safe. Metrics are tracked using atomic operations,
  * and balance operations can be called concurrently (though typically executed sequentially by design).
- *
- * <p><b>TDD RED PHASE</b>: This is a skeleton implementation that compiles but does NOT work yet.
- * Tests in DefaultParallelBalancerPhase1Test should FAIL until full implementation is complete.
  *
  * @param <Key> the spatial key type (MortonKey, TetreeKey, etc.)
  * @param <ID> the entity ID type
@@ -72,7 +83,9 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
     // Context for current balance cycle (set during balance() execution)
     private volatile Forest<Key, ID, Content> currentForest;
     private volatile DistributedGhostManager<Key, ID, Content> currentGhostManager;
-    private volatile CrossPartitionBalancePhase<Key, ID, Content> crossPartitionPhase;
+
+    // How many balances this balancer has been asked to run, for the numbers the phase gives the registry's barrier
+    private final AtomicInteger balances = new AtomicInteger();
 
     // Recovery support: pause cross-partition balance during recovery
     private volatile boolean crossPartitionBalancePaused = false;
@@ -150,7 +163,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
     }
 
     @Override
-    public void exchangeGhosts(DistributedGhostManager<Key, ID, Content> ghostManager) {
+    public DistributedGhostManager.SyncOutcome exchangeGhosts(DistributedGhostManager<Key, ID, Content> ghostManager) {
         if (ghostManager == null) {
             throw new IllegalArgumentException("Ghost manager cannot be null");
         }
@@ -169,6 +182,11 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
 
         log.debug("Ghost exchange completed: sent {}, received {}",
                  exchangeResult.ghostsSent(), exchangeResult.ghostsReceived());
+
+        var sync = exchangeResult.sync();
+        sync.timedOut().forEach(rank -> metrics.recordResyncUnanswered());
+        sync.failed().forEach(rank -> metrics.recordResyncUnanswered());
+        return sync;
     }
 
     @Override
@@ -176,61 +194,78 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
         if (registry == null) {
             throw new IllegalArgumentException("Partition registry cannot be null");
         }
+        return refine(registry, currentForest, currentGhostManager, false, balances.incrementAndGet()).result();
+    }
 
+    /** What Phase 3 returned, and whether the refinement phase was run to get it. */
+    private record Refined(BalanceResult result, boolean ran) {}
+
+    /**
+     * Phase 3 for one balance, whose context is passed to it: balances may run concurrently.
+     *
+     * @param forest      the local forest, or null outside a balance
+     * @param ghostManager the ghost manager, or null outside a balance
+     * @param owed        whether the ghost exchange of this balance was incomplete
+     * @param balance     the number of this balance
+     */
+    private Refined refine(PartitionRegistry registry, Forest<Key, ID, Content> forest,
+                           DistributedGhostManager<Key, ID, Content> ghostManager, boolean owed, int balance) {
         // Check if cross-partition balance is paused (during recovery)
         if (crossPartitionBalancePaused) {
-            log.debug("Cross-partition balance skipped (paused for recovery)");
-            return BalanceResult.success(metrics.snapshot(), 0);
+            return new Refined(skipped("Cross-partition balance skipped while paused for recovery: nothing was balanced "
+                                       + "across partitions"), false);
         }
 
         log.debug("Starting Phase 3: Cross-partition balance");
 
-        // Check if forest context and exchange are available for full implementation
         var exchange = createRefinementExchange(registry);
-        if (currentForest != null && currentGhostManager != null && exchange != null) {
+        var partitions = registry.getPartitionCount();
+        // Without an exchange and a forest nothing is compared across a partition boundary, which is a success only if
+        // there is no boundary. This is the one place that decides it.
+        if (partitions > 1 && (exchange == null || forest == null || ghostManager == null)) {
+            var missing = exchange == null ? "no refinement exchange is configured"
+                                           : "there is no forest to look at outside a balance";
+            var message = "Cross-partition refinement did not run: " + missing + ", and there are " + partitions
+                          + " partitions";
+            log.warn(message);
+            return new Refined(BalanceResult.failure(metrics.snapshot(), message), false);
+        }
+
+        if (forest != null && ghostManager != null && exchange != null) {
             log.debug("Full forest context and exchange available, using CrossPartitionBalancePhase");
 
             try {
-                // Get ghost layer from the ghost manager
-                var ghostLayer = currentGhostManager.getGhostLayer();
-
-                // Create cross-partition balance phase if not already created
-                if (crossPartitionPhase == null) {
-                    crossPartitionPhase = new CrossPartitionBalancePhase<>(
-                        exchange,
-                        registry,
-                        configuration
-                    );
-                    crossPartitionPhase.setClock(phaseClock);
-                }
+                var phase = new CrossPartitionBalancePhase<>(exchange, registry, configuration);
+                phase.setClock(phaseClock);
 
                 // Set forest context for violation detection
-                crossPartitionPhase.setForestContext(currentForest, ghostLayer);
+                phase.setForestContext(forest, ghostManager.getGhostLayer());
 
-                // Luciferase-m27q (S9): re-synchronize the ghost layer after each round's local subdivisions so a
-                // stale ghost cannot hide a violation before the next balance-check. Wires the phase's ghost-resync
-                // hook to the distributed ghost manager's refresh (review SIG-3 — previously the hook was the no-op
-                // default in this production path).
-                var ghostManager = currentGhostManager;
-                crossPartitionPhase.setGhostResync(ghostManager::updateDistributedGhostLayer);
+                // Luciferase-m27q (S9): run the ghost manager's refresh after each round's local subdivisions, before
+                // the next balance-check (review SIG-3 — previously the hook was the no-op default in this production
+                // path). What the refresh delivers is the ghost channel's.
+                phase.setGhostResync(ghostManager::updateDistributedGhostLayer);
 
-                log.debug("Phase 3: Executing O(log P) cross-partition refinement");
+                log.debug("Phase 3: Executing cross-partition refinement");
 
                 // Execute cross-partition balance with forest integration
-                return crossPartitionPhase.execute(
-                    currentForest,
-                    registry.getCurrentPartitionId(),
-                    registry.getPartitionCount()
-                );
+                var result = phase.execute(forest, registry.getCurrentPartitionId(), registry.getPartitionCount(), owed,
+                                           balance);
+                metrics.add(result.finalMetrics());
+                if (phase.resyncOwed()) {
+                    ghostManager.markSyncOwed();
+                }
+                return new Refined(result, true);
 
             } catch (Exception e) {
                 log.error("Cross-partition balance failed", e);
-                return BalanceResult.failure(metrics.snapshot(), "Cross-partition balance failed: " + e.getMessage());
+                return new Refined(BalanceResult.failure(metrics.snapshot(),
+                                                         "Cross-partition balance failed: " + e.getMessage()), false);
             }
         } else {
-            // Fallback: skeleton implementation for testing without full context
+            // One partition, without an exchange or a forest
             if (exchange == null) {
-                log.debug("Refinement exchange not available, using skeleton implementation");
+                log.debug("One partition: nothing to refine across");
             } else {
                 log.debug("No forest context available, using skeleton implementation");
             }
@@ -250,24 +285,32 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
 
             log.debug("Cross-partition balance skeleton completed: {} rounds", metrics.roundCount());
 
-            return BalanceResult.success(metrics.snapshot(), 0);
+            return new Refined(BalanceResult.success(metrics.snapshot(), 0), false);
         }
+    }
+
+    /** A call skipped because the balancer is paused reports success; its message says that nothing was done. */
+    private BalanceResult skipped(String message) {
+        log.info(message);
+        return new BalanceResult(true, metrics.snapshot(), 0, message);
     }
 
     @Override
     public BalanceResult balance(DistributedForest<Key, ID, Content> distributedForest) {
         Objects.requireNonNull(distributedForest, "Distributed forest cannot be null");
 
+        // Counted whatever becomes of it: the other partitions count this balance too
+        var balance = balances.incrementAndGet();
+
         // Try to begin operation (skip if paused for recovery)
         var tokenOpt = operationTracker.tryBeginOperation();
         if (tokenOpt.isEmpty()) {
-            log.info("Balance skipped - operations paused for recovery");
-            return BalanceResult.success(metrics.snapshot(), 0);
+            return skipped("Balance skipped while paused for recovery: nothing was balanced");
         }
 
         // Track operation while executing balance
         try (var token = tokenOpt.get()) {
-            return executeFullBalance(distributedForest);
+            return executeFullBalance(distributedForest, balance);
         } catch (Exception e) {
             log.error("Operation tracking failed during balance", e);
             return BalanceResult.failure(metrics.snapshot(), "Balance failed: " + e.getMessage());
@@ -278,25 +321,50 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
      * Execute the full balance cycle (all three phases).
      * This is called from balance() after acquiring operation token.
      */
-    private BalanceResult executeFullBalance(DistributedForest<Key, ID, Content> distributedForest) {
+    private BalanceResult executeFullBalance(DistributedForest<Key, ID, Content> distributedForest, int balance) {
         log.info("Starting full parallel balance cycle");
 
         try {
-            // Store context for use in balance phases
-            this.currentForest = distributedForest.getLocalForest();
-            this.currentGhostManager = distributedForest.getGhostManager();
+            // Store context for a direct call of crossPartitionBalance
+            var forest = distributedForest.getLocalForest();
+            var ghostManager = distributedForest.getGhostManager();
+            this.currentForest = forest;
+            this.currentGhostManager = ghostManager;
 
             // Phase 1: Local balance
-            var localResult = localBalance(currentForest);
+            var localResult = localBalance(forest);
             if (!localResult.successful()) {
                 return localResult;
             }
 
             // Phase 2: Ghost exchange
-            exchangeGhosts(currentGhostManager);
+            var exchange = exchangeGhosts(ghostManager);
+            if (exchange.interrupted()) {
+                return new BalanceResult(false, metrics.snapshot(), localResult.refinementsApplied(),
+                                         "Interrupted during ghost exchange");
+            }
+            var owed = !exchange.complete();
 
             // Phase 3: Cross-partition balance
-            var crossPartitionResult = crossPartitionBalance(distributedForest.getPartitionRegistry());
+            var refined = refine(distributedForest.getPartitionRegistry(), forest, ghostManager, owed, balance);
+            var crossPartitionResult = refined.result();
+            // A refinement that did not run refined nothing: what Phase 1 did is what there is to report
+            var applied = refined.ran() ? crossPartitionResult.refinementsApplied() : localResult.refinementsApplied();
+
+            // The refinement phase, where it ran, has run the exchange again and judged by the outcome. Where it did
+            // not, the exchange is as incomplete as it was.
+            if (owed && !refined.ran()) {
+                var incomplete = "the ghost exchange was incomplete (timed out: rank(s) " + exchange.timedOut()
+                                 + ", failed: rank(s) " + exchange.failed()
+                                 + (exchange.error() == null ? "" : ", " + exchange.error()) + ")";
+                var message = crossPartitionResult.successful() ? "Balance did not converge: " + incomplete
+                                                                : crossPartitionResult.message() + "; " + incomplete;
+                log.warn(message);
+                return new BalanceResult(false, metrics.snapshot(), applied, message);
+            }
+            if (!refined.ran() && !crossPartitionResult.successful()) {
+                return new BalanceResult(false, metrics.snapshot(), applied, crossPartitionResult.message());
+            }
 
             // Return final result
             return crossPartitionResult;
@@ -308,7 +376,6 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
             // Clear context after balance cycle
             this.currentForest = null;
             this.currentGhostManager = null;
-            this.crossPartitionPhase = null;
         }
     }
 
@@ -394,15 +461,14 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
     /**
      * Create a domain RefinementExchange for cross-partition refinement communication.
      *
-     * <p>Returns null (stub) until gRPC integration is complete (RDR-007 P1).
-     * The concrete adapter ({@code GrpcBalanceExchange}) lives in the grpc adapter package. Package-private so that a
-     * test can supply an exchange and reach the cross-partition phase.
+     * <p>Returns null: no exchange is configured in this class, so a balance over more than one partition fails.
+     * The gRPC adapter ({@code GrpcBalanceExchange}, in lucien-distributed) is not wired here. Package-private so that
+     * a test can supply an exchange and reach the cross-partition phase.
      *
      * @param registry the partition registry for client configuration
      * @return a domain RefinementExchange, or null if not yet available
      */
     RefinementExchange<Key, ID, Content> createRefinementExchange(PartitionRegistry registry) {
-        // TODO: return the grpc adapter wrapping the coordinator client (RDR-007 P1)
         log.debug("RefinementExchange not yet available for partition {}", registry.getCurrentPartitionId());
         return null;
     }

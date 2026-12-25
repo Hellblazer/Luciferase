@@ -205,7 +205,7 @@ public class RealTimeController {
             log.info("RealTimeController started: bubble={}, name={}", bubbleId, name);
 
             // Start the tick thread
-            tickThread = new Thread(this::tickLoop, name + "-tick");
+            tickThread = new Thread(this::runTickLoop, name + "-tick");
             // Daemon so a forgotten/leaked controller cannot pin the JVM open
             // (Luciferase-0frcy.57). Orderly shutdown still goes through stop(),
             // which interrupts and joins the tick thread; the daemon flag only
@@ -238,6 +238,20 @@ public class RealTimeController {
             }
             log.info("RealTimeController stopped: bubble={}, name={}, finalTime={}, finalClock={}",
                    bubbleId, name, simulationTime.get(), clockGenerator.getLamportClock());
+        }
+    }
+
+    /** The tick thread's body. An unchecked exception ends the loop: it is logged, and the controller stops. */
+    private void runTickLoop() {
+        try {
+            tickLoop();
+        } catch (RuntimeException | Error e) {
+            log.error("Tick loop ended, the controller has stopped: bubble={}, simTime={}", bubbleId,
+                      simulationTime.get(), e);
+            if (Thread.currentThread() == tickThread) {
+                running.set(false);
+            }
+            throw e;
         }
     }
 

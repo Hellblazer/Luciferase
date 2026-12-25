@@ -19,6 +19,7 @@ package com.hellblazer.luciferase.lucien.balancing;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -38,7 +39,8 @@ import java.util.concurrent.CompletableFuture;
 public interface RefinementExchange<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
     /**
-     * Request refinement from a remote partition asynchronously.
+     * Request refinement from a remote partition asynchronously. A caller that stops waiting cancels the returned
+     * future; an implementation releases the call to the remote partition when that happens.
      *
      * @param targetRank the rank of the target partition
      * @param treeId the tree ID to request refinement for
@@ -49,4 +51,14 @@ public interface RefinementExchange<Key extends SpatialKey<Key>, ID extends Enti
      */
     CompletableFuture<RefinementResponse<Key, ID, Content>> requestRefinementAsync(
         int targetRank, long treeId, int roundNumber, int treeLevel, List<Key> boundaryKeys);
+
+    /**
+     * How long a caller is going to wait for the response of a request made after this. An implementation whose calls
+     * carry a deadline of their own sets it from this, so that the deadline neither cuts a wait short nor outlives it
+     * by much. The default does nothing.
+     *
+     * @param timeout the wait, positive
+     */
+    default void setRequestTimeout(Duration timeout) {
+    }
 }

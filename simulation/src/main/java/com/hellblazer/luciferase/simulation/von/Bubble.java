@@ -17,6 +17,8 @@
 
 package com.hellblazer.luciferase.simulation.von;
 
+import com.hellblazer.luciferase.common.concurrent.LoggedTask;
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import com.hellblazer.luciferase.simulation.von.transport.VonWireConverter;
 import com.hellblazer.luciferase.simulation.bubble.BubbleBounds;
@@ -126,7 +128,8 @@ public class Bubble extends EnhancedBubble implements Node {
 
         // Schedule periodic sweep to clean up orphaned JOIN response entries
         // (Fix for Luciferase-ziyl: prevent memory leak from failed JOINs)
-        retryScheduler.scheduleAtFixedRate(() -> {
+        retryScheduler.scheduleAtFixedRate(new PeriodicTask("JOIN response sweep", log,
+                                                            () -> clockContext.clock.currentTimeMillis(), () -> {
             try {
                 var ctx = clockContext;  // Single volatile read
                 var now = ctx.clock.currentTimeMillis();
@@ -153,7 +156,7 @@ public class Bubble extends EnhancedBubble implements Node {
             } catch (Exception e) {
                 log.error("Error during JOIN response sweep: {}", LogText.bounded(e.getMessage()), LogText.loggable(e));
             }
-        }, 60, 60, TimeUnit.SECONDS);
+        }), 60, 60, TimeUnit.SECONDS);
 
         // Register message handler
         this.messageHandler = this::handleMessage;
@@ -685,11 +688,11 @@ public class Bubble extends EnhancedBubble implements Node {
             pendingJoinResponses.remove(joinerId);
             log.debug("Successfully sent JOIN response to {} after {} attempts", joinerId, attemptCount + 1);
 
-        } catch (Transport.TransportException e) {
+        } catch (RuntimeException e) {        // a TransportException, or anything else: either way, try again
             if (attemptCount >= MAX_JOIN_RETRIES - 1) {
                 // Max retries exceeded - perform compensation
                 log.error("Failed to send JOIN response to {} after {} attempts: {}. Removing neighbor.",
-                         joinerId, attemptCount + 1, LogText.bounded(e.getMessage()));
+                         joinerId, attemptCount + 1, LogText.bounded(e.getMessage()), LogText.loggable(e));
                 compensateFailedJoin(joinerId);
             } else {
                 // Schedule retry with exponential backoff
@@ -697,10 +700,12 @@ public class Bubble extends EnhancedBubble implements Node {
                 var delayMs = INITIAL_RETRY_DELAY_MS * (1L << attemptCount);  // 50, 100, 200, 400, 800
 
                 log.warn("Failed to send JOIN response to {} (attempt {}/{}): {}. Retrying in {}ms",
-                        joinerId, attemptCount + 1, MAX_JOIN_RETRIES, LogText.bounded(e.getMessage()), delayMs);
+                        joinerId, attemptCount + 1, MAX_JOIN_RETRIES, LogText.bounded(e.getMessage()), delayMs,
+                        LogText.loggable(e));
 
                 var retryFuture = retryScheduler.schedule(
-                    () -> sendJoinResponseWithRetry(joinerId, response, nextAttempt),
+                    new LoggedTask("JOIN response retry to " + joinerId, log,
+                                   () -> sendJoinResponseWithRetry(joinerId, response, nextAttempt)),
                     delayMs,
                     TimeUnit.MILLISECONDS
                 );

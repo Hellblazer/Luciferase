@@ -85,7 +85,9 @@ class DistributedGhostManagerAsyncSyncTest {
 
         try {
             assertTimeoutPreemptively(java.time.Duration.ofSeconds(60),
-                                      manager::synchronizeWithAllProcesses,
+                                      () -> {
+                                          manager.synchronizeWithAllProcesses();
+                                      },
                                       "parallel fan-out must complete promptly, not serialize");
             assertTrue(channel.allArrived, "all three flushes must run concurrently (arrival latch trips)");
             // The latch (allArrived) is the deadlock-if-sequential oracle. maxInFlight only needs to show

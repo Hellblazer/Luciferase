@@ -32,6 +32,7 @@ import io.grpc.StatusRuntimeException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -81,16 +82,29 @@ public class GrpcBalanceExchange<Key extends SpatialKey<Key>, ID extends EntityI
         for (var key : boundaryKeys) {
             protoKeys.add(ProtobufConverters.spatialKeyToProtobuf(key));
         }
-        return client.requestRefinementAsync(targetRank, treeId, roundNumber, treeLevel, protoKeys)
-                     .thenApply(this::toDomainResponse);
+        var call = client.requestRefinementAsync(targetRank, treeId, roundNumber, treeLevel, protoKeys);
+        var response = call.thenApply(proto -> toDomainResponse(targetRank, proto));
+        // Cancelling a dependent future does not cancel the one it came from
+        response.whenComplete((r, t) -> {
+            if (response.isCancelled()) {
+                call.cancel(true);
+            }
+        });
+        return response;
+    }
+
+    /** The deadline of the client's calls, which bounds each request. It sets it for every call of the client. */
+    @Override
+    public void setRequestTimeout(Duration timeout) {
+        client.setCallTimeout(timeout);
     }
 
     private RefinementResponse<Key, ID, Content> toDomainResponse(
-            com.hellblazer.luciferase.lucien.balancing.proto.RefinementResponse proto) {
-        // The wrapped client returns null when no connection is available. The domain port contract is
-        // non-null (downstream reads ghostElements()), so map null to an empty response.
+            int targetRank, com.hellblazer.luciferase.lucien.balancing.proto.RefinementResponse proto) {
+        // The client returns null for a request that got no response it accepts: no endpoint, an unreachable rank, a
+        // deadline, a rank out of bounds. The request failed; an empty response would read as an answer.
         if (proto == null) {
-            return RefinementResponse.empty();
+            throw new IllegalStateException("rank " + targetRank + " did not answer the refinement request");
         }
 
         var ghostElements = new ArrayList<GhostElement<Key, ID, Content>>();
@@ -141,7 +155,8 @@ public class GrpcBalanceExchange<Key extends SpatialKey<Key>, ID extends EntityI
             .setRequesterRank(batch.requesterRank())
             .setResponderRank(batch.responderRank())
             .setRoundNumber(batch.roundNumber())
-            .setTimestamp(batch.timestamp());
+            .setTimestamp(batch.timestamp())
+            .addAllMissingRanks(batch.missingRanks());
         for (var violation : batch.violations()) {
             builder.addViolations(toProtoViolation(violation));
         }
@@ -185,7 +200,8 @@ public class GrpcBalanceExchange<Key extends SpatialKey<Key>, ID extends EntityI
             proto.getResponderRank(),
             proto.getRoundNumber(),
             violations,
-            proto.getTimestamp());
+            proto.getTimestamp(),
+            proto.getMissingRanksList());
     }
 
     @SuppressWarnings("unchecked")

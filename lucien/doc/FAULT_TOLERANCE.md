@@ -41,7 +41,8 @@ Two classes outside this package take part:
 - `balancing.TwoOneBalanceChecker` finds 2:1 level violations between local elements and ghosts.
   `findViolations(GhostLayer, Forest)` returns `BalanceViolation` records.
 - `balancing.CrossPartitionBalancePhase` runs the cross-partition refinement exchange. It is built from a
-  `RefinementExchange`, a `ParallelBalancer.PartitionRegistry` and a `BalanceConfiguration`.
+  `RefinementExchange`, a `ParallelBalancer.PartitionRegistry` and a `BalanceConfiguration`. Use one phase, or one
+  `DefaultParallelBalancer`, per registry: the numbers given to the registry's barrier are counted per instance.
 
 ## Detection
 

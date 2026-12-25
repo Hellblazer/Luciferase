@@ -45,10 +45,12 @@ import org.slf4j.LoggerFactory;
 import javax.vecmath.Point3f;
 import javax.vecmath.Tuple3f;
 import javax.vecmath.Vector3f;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
@@ -139,6 +141,9 @@ implements SpatialIndex<Key, ID, Content>,
     // volatile (Luciferase-3vwqb): swapped at runtime via configureParallelOperations; volatile publishes the
     // fully-constructed ParallelBulkOperations atomically to readers that don't hold the write lock.
     protected volatile ParallelBulkOperations<Key, ID, Content>      parallelOperations;
+    // Of the region of a parallel insert that is storing, else null. Written and read under the write lock, which that
+    // region holds throughout: set by whoever keeps the region's batch, or by the caller that gives the region up.
+    AtomicBoolean                                                    regionSettled;
 
     protected       SubdivisionStrategy<Key, ID, Content>            subdivisionStrategy;
     protected       StackBasedTreeBuilder<Key, ID, Content>          treeBuilder;
@@ -198,8 +203,7 @@ implements SpatialIndex<Key, ID, Content>,
      */
     protected AbstractSpatialIndex(EntityIDGenerator<ID> idGenerator, int maxEntitiesPerNode, byte maxDepth,
                                    EntitySpanningPolicy spanningPolicy) {
-        this.entityManager = new EntityManager<>(idGenerator, new java.util.concurrent.ConcurrentHashMap<>(),
-                                                 this::validateEntityPosition);
+        this.entityManager = EntityManager.withOwnStorage(idGenerator, this::validateEntityPosition);
         this.entityManager.setClock(indexClock);
         this.maxEntitiesPerNode = maxEntitiesPerNode;
         this.maxDepth = maxDepth;
@@ -1130,14 +1134,21 @@ implements SpatialIndex<Key, ID, Content>,
     // ===== Common k-NN Search Implementation =====
 
     /**
-     * Bulk insert with full {@link EntityData} records. The entities are inserted one by one, and not all-or-nothing:
-     * one that is refused leaves those before it inserted. RDR-008 P6: delegates to {@code EntityLifecycleManager}.
+     * Bulk insert with full {@link EntityData} records, under the ids they carry. RDR-008 P6: delegates to
+     * {@code EntityLifecycleManager}. The entities are inserted one by one, and not all-or-nothing: on a throw the
+     * entries before the failing one stay stored, and the failing one is not stored, or keeps what it was before the
+     * call. The ghost update of a large list, outside a bulk load, follows the inserts: when it fails, this throws with
+     * every entry stored. Inserting the same list again completes it.
      */
     public void insertAll(List<EntityData<ID, Content>> entities) {
         entityLifecycle.insertAll(entities);
     }
 
-    /** Bulk position+content batch insert. RDR-008 P6: delegates to {@code EntityLifecycleManager}. */
+    /**
+     * Bulk position+content batch insert. RDR-008 P6: delegates to {@code EntityLifecycleManager}. A batch that throws
+     * stores nothing: what it had stored is removed again, which change listeners see. The exception is a batch whose
+     * tree left its forest or was split before its ghost update, which stands: see {@link SpatialIndex#insertBatch}.
+     */
     @Override
     public List<ID> insertBatch(List<Point3f> positions, List<Content> contents, byte level) {
         return entityLifecycle.insertBatch(positions, contents, level);
@@ -1151,9 +1162,9 @@ implements SpatialIndex<Key, ID, Content>,
      * and the lock timeout does not apply to it. In a larger batch a region that has not begun is given up when the
      * call has made no progress for the lock timeout, and one that has begun is waited for. An interrupt gives up the
      * regions not yet begun, waits for the rest and leaves the interrupt status set; {@link InterruptedException} is
-     * declared but not thrown. A caller that holds a monitor which a change listener also takes will hang on a batch
-     * large enough to be split. A batch with a refused position stores nothing, whatever its size. See
-     * {@link ParallelBulkOperations#insertBatchParallel}.
+     * declared but not thrown. A batch with a refused position stores nothing, whatever its size. A region whose change
+     * listener waits for a lock the caller holds is given up too; see
+     * {@link ParallelBulkOperations#insertBatchParallel} for that and for the waits it cannot find.
      */
     public ParallelBulkOperations.ParallelOperationResult<ID> insertBatchParallel(List<Point3f> positions,
                                                                                   List<Content> contents, byte level)
@@ -1161,7 +1172,12 @@ implements SpatialIndex<Key, ID, Content>,
         return entityLifecycle.insertBatchParallel(positions, contents, level);
     }
 
-    /** Bulk insert with explicit bounds. RDR-008 P6: delegates to {@code EntityLifecycleManager}. */
+    /**
+     * Bulk insert with explicit bounds. RDR-008 P6: delegates to {@code EntityLifecycleManager}. A batch that throws
+     * stores nothing: what it had stored is removed again, which change listeners see. The exception is a batch whose
+     * tree left its forest or was split before its ghost update, which stands: see
+     * {@link SpatialIndex#insertBatchWithSpanning}.
+     */
     @Override
     public List<ID> insertBatchWithSpanning(List<EntityBounds> bounds, List<Content> contents, byte level) {
         return entityLifecycle.insertBatchWithSpanning(bounds, contents, level);
@@ -1977,10 +1993,20 @@ implements SpatialIndex<Key, ID, Content>,
             lastBalancingTime.compareAndSet(currentTime, prev);
             return;
         }
-        treeBalancer.rebalanceTree();
+        try (var held = entityManager.holdListenerFailures()) {
+            treeBalancer.rebalanceTree();
+        }
     }
 
     // ===== Frustum Culling Implementation =====
+
+    /**
+     * Insert every entity under the id it gives, or none, for a subclass's bulk loaders: see
+     * {@link com.hellblazer.luciferase.lucien.entity.EntityLifecycleManager#insertAllOrNothing}.
+     */
+    protected List<ID> insertAllOrNothing(List<EntityData<ID, Content>> entities) {
+        return entityLifecycle.insertAllOrNothing(entities);
+    }
 
     /**
      * Clean up empty nodes from the spatial index
@@ -2400,6 +2426,13 @@ implements SpatialIndex<Key, ID, Content>,
         @Override
         public void triggerGhostUpdateAfterBulkInsert() {
             AbstractSpatialIndex.this.triggerGhostUpdateAfterBulkInsert();
+        }
+
+        @Override
+        public AtomicBoolean takeRegion() {
+            var region = regionSettled;
+            regionSettled = null;
+            return region;
         }
 
         @Override
@@ -3348,10 +3381,14 @@ implements SpatialIndex<Key, ID, Content>,
     // shouldSpanEntity moved into EntityLifecycleManager (RDR-008 P6). No subclass overrode it.
 
     /**
-     * Perform spatial range query with optimization
+     * Perform spatial range query with optimization.
+     * <p>
+     * With {@code includeIntersecting} the answer is a superset: it may hold nodes that do not meet the bounds at all,
+     * since an index may cut the range no closer than whole cells around it. Collision queries rely on that. A caller
+     * that needs the nodes of a volume tests them, as {@link #bounding} does through {@link #boundingCandidates}.
      *
      * @param bounds              the volume bounds to query
-     * @param includeIntersecting whether to include intersecting nodes
+     * @param includeIntersecting whether to take the nodes that intersect the bounds, not only those inside them
      * @return stream of node entries that match the query
      */
     protected Stream<Map.Entry<Key, SpatialNodeImpl<ID>>> spatialRangeQuery(VolumeBounds bounds,
@@ -4028,7 +4065,9 @@ implements SpatialIndex<Key, ID, Content>,
     // ========================================
     
     /**
-     * Called after bulk insertions to trigger ghost updates if enabled.
+     * Called after bulk insertions to trigger ghost updates if enabled. A parallel insert's regions call it holding
+     * the index's write lock, so that a failed update rolls its region back unseen: an override must not wait for
+     * another thread that takes that lock.
      */
     protected void triggerGhostUpdateAfterBulkInsert() {
         ghost.triggerGhostUpdateAfterBulkInsert();
@@ -4124,6 +4163,17 @@ implements SpatialIndex<Key, ID, Content>,
      */
     public void setDistributedGhostAutoSync(boolean enabled) {
         ghost.setDistributedGhostAutoSync(enabled);
+    }
+    
+    /**
+     * Set how long a distributed ghost synchronization waits for the other ranks, 30 seconds unless set. A batch whose
+     * ghost update synchronizes and is not complete in that time fails. Does nothing before
+     * {@link #setupDistributedGhosts}.
+     *
+     * @param timeout the wait, positive
+     */
+    public void setDistributedGhostSyncTimeout(Duration timeout) {
+        ghost.setDistributedGhostSyncTimeout(timeout);
     }
     
     /**

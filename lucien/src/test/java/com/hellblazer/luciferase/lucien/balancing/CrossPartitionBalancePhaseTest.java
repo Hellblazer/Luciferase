@@ -296,7 +296,9 @@ public class CrossPartitionBalancePhaseTest {
 
         var result = phase.execute(forest, 0, 4);
 
-        assertTrue(result.successful(), "Should handle refinement requests");
+        // The exchange's answers never change the coarse ghost, so the violation stands to the last round
+        assertFalse(result.successful(), "A violation that stands is not a balanced forest");
+        assertTrue(result.message().contains("2:1 violations remain"), result.message());
         assertTrue(exchange.getRequestCount() > 0, "Should send a refinement request for the ghost-coarser violation");
 
         var sent = exchange.getSentRequests();
