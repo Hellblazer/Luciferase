@@ -154,7 +154,8 @@ Writes and reads that do not wait:
 - A query does not wait, with two exceptions.
   - The entity queries of `Forest` and `ForestSpatialQueries` (region, nearest neighbours, within a distance, ray and
     frustum) wait while an `AdaptiveForest` takes the entities of a split or a merge out of their old trees, and hold
-    that step off while they run. So such a query finds an entity that is moving, in one tree or the other.
+    that step off while they run. So such a query finds an entity that is moving, in one tree or the other. One made by
+    a thread that must not wait (below) is refused with `IllegalStateException` when it would have to.
   - A DSOC cull that has deferred moves to apply writes to the index. It applies none to an index that takes no writes,
     one whose tree has gone or been split while it waited included.
 
@@ -172,14 +173,14 @@ tree supplier. A call on a
 forest from such code that would have to wait is refused: a `ForestEntityManager` write and
 `HierarchicalForest.insertAtLevel` throw `IllegalStateException` ("a tree this write needs is in use, and this thread
 must not wait for it"), `Forest.removeTree` and `DynamicForestManager.removeTree`, `splitTree` and `mergeTrees` return
-false, and `ForestLoadBalancer` and a level move leave the entity where it is.
+false, `ForestLoadBalancer` and a level move leave the entity where it is, and an entity query of `Forest` or
+`ForestSpatialQueries` that meets a split or a merge taking entities out of their old trees throws
+`IllegalStateException` ("this thread's query must not wait for it"). With no such step running, the query is answered.
 
 What still waits, and can deadlock:
 
 - a write made straight to an index, its batch methods included, from any of that code;
 - a DSOC cull run from a listener, of an index with deferred moves to apply: applying them is a write, so it waits;
-- a query of `Forest` or `ForestSpatialQueries` from a visitor of a traversal of a tree that an `AdaptiveForest` is
-  splitting or merging: the query waits for the split, and the split waits for the traversal;
 - a call on a forest from a visitor of a traversal of a tree of another forest: that thread holds only the index's lock,
   which this forest does not see;
 - a `ForestLoadBalancer` move made from a visitor of a tree that is not in the map the balancer is given, whose lock it

@@ -10,6 +10,8 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.visitor.TraversalStrategy;
+import com.hellblazer.luciferase.lucien.visitor.TreeVisitor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -29,12 +31,14 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The move of an entity from one tree of an adaptive forest to another: a query of the forest made while a split is
- * taking the entity out of its old tree waits and finds it once, and what the entity carries goes with it.
+ * taking the entity out of its old tree waits and finds it once, or is refused when its thread must not wait, and what
+ * the entity carries goes with it.
  *
  * @author hal.hildebrand
  */
@@ -210,5 +214,138 @@ class AdaptiveForestMoveTest {
             positions.add(p);
         }
         return positions;
+    }
+
+    /**
+     * A query that would have to wait for a hand-over, made from a traversal of the tree being split: the split waits
+     * for the traversal, so the query is refused, and the split then completes.
+     */
+    @ParameterizedTest
+    @EnumSource(Query.class)
+    void aQueryFromATraversalOfTheTreeBeingSplitIsRefused(Query query) throws Exception {
+        var forest = forest();
+        var queries = new ForestSpatialQueries<>(forest, ForestSpatialQueries.QueryConfig.defaultConfig()
+                                                                                         .withMinTreesForParallel(1000)
+                                                                                         .withMinKForParallel(1000));
+        try {
+            var index = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+            var root = root(forest, index);
+            var positions = fill(forest, index, root);
+            var split = new Thread(forest::checkAndAdapt);
+            var answer = new AtomicReference<Object>();
+            var traversal = new Thread(() -> index.traverse(duringTheFirstNode(() -> {
+                split.start();
+                awaitHandOver(forest);
+                try {
+                    answer.set(query.ask(forest, queries, positions.get(0)));
+                } catch (Throwable e) {
+                    answer.set(e);
+                }
+            }), TraversalStrategy.DEPTH_FIRST));
+            // a regression leaves both threads blocked for good: they must not keep the JVM up
+            split.setDaemon(true);
+            traversal.setDaemon(true);
+
+            traversal.start();
+            traversal.join(TimeUnit.SECONDS.toMillis(10));
+
+            assertFalse(traversal.isAlive(), "the query did not wait");
+            var refusal = assertInstanceOf(IllegalStateException.class, answer.get(), "answer " + answer.get());
+            assertTrue(refusal.getMessage().contains("must not wait"), refusal.getMessage());
+            split.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(split.isAlive(), "the split completed");
+            assertFalse(root.isLeaf(), "the tree split");
+            assertEquals(1, query.ask(forest, queries, positions.get(0))
+                                 .stream()
+                                 .filter(new LongEntityID(0)::equals)
+                                 .count(), "the same query, holding nothing, finds the entity");
+        } finally {
+            queries.shutdown();
+            forest.shutdown();
+        }
+    }
+
+    /** With no hand-over running there is nothing to wait for, so a traversal's query is answered. */
+    @Test
+    void aQueryFromATraversalIsAnsweredWhileNothingMoves() throws Exception {
+        var forest = forest();
+        try {
+            var index = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+            var root = root(forest, index);
+            var positions = fill(forest, index, root);
+            var found = new AtomicReference<List<LongEntityID>>();
+
+            index.traverse(duringTheFirstNode(() -> found.set(forest.findKNearestNeighbors(positions.get(0), 1))),
+                           TraversalStrategy.DEPTH_FIRST);
+
+            assertEquals(List.of(new LongEntityID(0)), found.get());
+        } finally {
+            forest.shutdown();
+        }
+    }
+
+    /**
+     * A change listener told from inside a managed write holds the manager's lock, which the hand-over of a split takes
+     * to record each move: its query is refused too.
+     */
+    @Test
+    void aQueryFromAListenerInsideAManagedWriteDuringAHandOverIsRefused() throws Exception {
+        var forest = forest();
+        try {
+            var index = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+            var root = root(forest, index);
+            var manager = new ForestEntityManager<>(forest, new SequentialLongIDGenerator());
+            var positions = fill(forest, index, root);
+            var other = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+            var otherId = forest.addTree(other, TreeMetadata.builder()
+                                                           .name("other")
+                                                           .treeType(TreeMetadata.TreeType.OCTREE)
+                                                           .build());
+            var split = new Thread(() -> forest.checkAndAdapt());
+            var answer = new AtomicReference<Object>();
+            other.getEntityManager().addChangeListener(changed -> {
+                split.start();
+                awaitHandOver(forest);
+                try {
+                    answer.set(forest.findKNearestNeighbors(positions.get(0), 1));
+                } catch (Throwable e) {
+                    answer.set(e);
+                }
+            });
+            var write = new Thread(() -> manager.insertInto(otherId, new LongEntityID(5000), "other",
+                                                            new Point3f(2000, 2000, 2000), null));
+            split.setDaemon(true);
+            write.setDaemon(true);
+
+            write.start();
+            write.join(TimeUnit.SECONDS.toMillis(10));
+
+            assertFalse(write.isAlive(), "the query did not wait");
+            assertInstanceOf(IllegalStateException.class, answer.get(), "answer " + answer.get());
+            split.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(split.isAlive(), "the split completed");
+            assertFalse(root.isLeaf(), "the tree split");
+        } finally {
+            forest.shutdown();
+        }
+    }
+
+    private static TreeVisitor<MortonKey, LongEntityID, String> duringTheFirstNode(Runnable action) {
+        var done = new AtomicBoolean();
+        return (node, level, parent) -> {
+            if (done.compareAndSet(false, true)) {
+                action.run();
+            }
+            return true;
+        };
+    }
+
+    /** Wait until the split is handing over, and so blocked on what this thread holds. */
+    private static void awaitHandOver(AdaptiveForest<MortonKey, LongEntityID, String> forest) {
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!forest.moves.isWriteLocked()) {
+            assertTrue(System.nanoTime() < deadline, "the split never began to hand over");
+            Thread.onSpinWait();
+        }
     }
 }

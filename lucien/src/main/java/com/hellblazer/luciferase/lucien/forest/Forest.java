@@ -687,13 +687,27 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         };
     }
     
-    /** Run a query with no entity between two trees. */
+    /**
+     * Run a query with no entity between two trees. It waits while a split or a merge takes entities out of their old
+     * trees, unless this thread {@link #mustNotWait must not wait}: the split or merge may then be waiting for it.
+     *
+     * @throws IllegalStateException if it would have to wait and must not
+     */
     <T> T betweenMoves(Supplier<T> query) {
-        moves.readLock().lock();
+        var read = moves.readLock();
+        if (mustNotWait()) {
+            // tryLock goes ahead of a hand-over that is only queued, so this fails only while one is running
+            if (!read.tryLock()) {
+                throw new IllegalStateException("a split or a merge is taking entities out of their old trees, and this "
+                                                + "thread's query must not wait for it: " + TreeGates.WHY_NOT_WAIT);
+            }
+        } else {
+            read.lock();
+        }
         try {
             return query.get();
         } finally {
-            moves.readLock().unlock();
+            read.unlock();
         }
     }
 
