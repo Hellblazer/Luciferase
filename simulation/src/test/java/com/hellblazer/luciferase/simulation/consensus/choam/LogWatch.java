@@ -13,6 +13,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.AppenderBase;
 import org.slf4j.LoggerFactory;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
@@ -61,12 +62,12 @@ final class LogWatch implements AutoCloseable {
     }
 
     /**
-     * Keep only the messages whose pattern starts with the prefix, logged at TRACE or above, and pass nothing on to the
-     * configured appenders until closed. For a TRACE line in a class that logs too much at TRACE to print.
+     * Keep only the messages whose pattern starts with one of the prefixes, logged at TRACE or above, and pass nothing on
+     * to the configured appenders until closed. For a TRACE line in a class that logs too much at TRACE to print.
      */
-    static LogWatch only(String loggerName, String prefix) {
+    static LogWatch only(String loggerName, String... prefixes) {
         var watch = new LogWatch(loggerName, Level.TRACE);
-        watch.keep = pattern -> pattern.startsWith(prefix);
+        watch.keep = pattern -> Arrays.stream(prefixes).anyMatch(pattern::startsWith);
         watch.logger.setAdditive(false);
         return watch;
     }
