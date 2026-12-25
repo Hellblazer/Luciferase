@@ -143,13 +143,13 @@ A `DynamicForestManager` run on the forest picks candidates with its own strateg
 
 Split guards use `AtomicBoolean`. Fields that are read across threads are `volatile`. Child and listener lists are `CopyOnWriteArrayList`, and parent links are `AtomicReference`. `TreeNode.expandGlobalBounds` uses a `synchronized (this)` block.
 
-Nothing locks the forest during a split or a merge. An entity added to, removed from or updated in a tree while that tree is being split or merged can be lost, can come back, or can have the update undone. Subdivisions run on the forest's own thread, and its periodic analysis runs there every ten seconds, so a caller that uses the forest from one thread is exposed too while automatic subdivision or merging is on. `setAdaptationEnabled(false)` stops the periodic analysis, but not the checks that `trackEntityInsertion` and `checkAndAdapt()` make. A caller that needs its writes kept has to make them when no split or merge is queued or running (`whenAdaptationQuiescent()`), with nothing that could start one in between.
+A split or a merge holds the write gates of its trees (`AbstractSpatialIndex.writeGate()`): writes to them wait until it has finished, writes to other trees and reads go on. [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md) has the rules, including what a listener may not do. Subdivisions run on the forest's own thread, and its periodic analysis runs there every ten seconds. `setAdaptationEnabled(false)` stops the periodic analysis, but not the checks that `trackEntityInsertion` and `checkAndAdapt()` make.
 
 ## Known limitations
 
 - Only a grid cell can be split into tetrahedra, as described above.
 - A set of children that has lost one to `removeTree` is never merged back.
-- Nothing locks the forest during a split or a merge (see Concurrency).
+- A query made during a split or a merge is not a snapshot (see Concurrency).
 - `DensityRegion.bounds` is a `final` field captured when the tree is added. If the bounds change after `addTree`, the density region keeps the old volume, which skews `considerSubdivision`. Set the bounds before calling `addTree`.
 - `TetrahedralForestE2ETest` covers the end-to-end path. This document does not record its current pass state.
 - Benchmarks: `SubdivisionPerformanceBenchmark` is in lucien/src/test/java/com/hellblazer/luciferase/lucien/forest/. Figures are not kept in this file; see `PERFORMANCE_METRICS_MASTER.md`.
@@ -175,4 +175,3 @@ All are in lucien/src/test/java/com/hellblazer/luciferase/lucien/forest/. The Te
 - End-to-end tests for the `DensityRegion.bounds` case.
 - Benchmarks for split time, redistribution and traversal. The original design set targets of under 10 ms per split, under 5 ms per 1000 entities for redistribution, and under 1 ms per root-to-leaf traversal. No measurement against them is recorded.
 - Checking `TreeBounds.toAABB()` against the ghost layer.
-- Locking the forest during a split or a merge.

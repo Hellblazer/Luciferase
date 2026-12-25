@@ -381,6 +381,9 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
      * <p>Each entity goes into the target before it leaves its source, so one the target refuses, or whose ID the target
      * already holds, stays in its source. An entity takes its bounds and collision shape with it. The method takes plain
      * indexes, so it cannot see whether a tree is split or is a child of a split.
+     * <p>
+     * Each move waits for a split or a merge of either tree to finish, and none starts while it is under way. A plan
+     * made before the split or the merge still names the old trees.
      *
      * @param plan                  the migration plan
      * @param trees                 the tree id → index map
@@ -403,7 +406,14 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
         try {
             for (var entityId : plan.getEntityIds()) {
                 var moved = false;
-                try {
+                // Both trees are held over the move, so that no split or merge of either sees it half made
+                var mayWait = !TreeGates.isHeld(sourceTree) && !TreeGates.isHeld(targetTree);
+                try (var gates = TreeGates.shared(List.of(sourceTree, targetTree), mayWait)) {
+                    if (gates == null) {
+                        log.warn("Entity {} stays in tree {}: a tree of the move is being split or merged", entityId,
+                                 plan.getSourceTreeId());
+                        continue;
+                    }
                     var content = sourceTree.getEntity(entityId);
                     if (content == null) {
                         continue;

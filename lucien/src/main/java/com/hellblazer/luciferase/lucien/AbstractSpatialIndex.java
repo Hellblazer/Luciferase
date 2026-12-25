@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.internal.GatedReadWriteLock;
 import com.hellblazer.luciferase.lucien.internal.SettingsComparison;
 import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.lucien.FineGrainedLockingStrategy.LockingConfig;
@@ -194,7 +195,7 @@ implements SpatialIndex<Key, ID, Content>,
         this.maxDepth = maxDepth;
         this.spanningPolicy = Objects.requireNonNull(spanningPolicy);
         this.spatialIndex = createSpatialIndexMap();
-        this.lock = new ReentrantReadWriteLock();
+        this.lock = new GatedReadWriteLock();
         this.balancingStrategy = new DefaultBalancingStrategy<>(0.25, 0.9, 0.3, 60000, maxEntitiesPerNode);
         this.treeBalancer = createTreeBalancer();
         this.bulkProcessor = new BulkOperationProcessor<>(this);
@@ -1481,6 +1482,17 @@ implements SpatialIndex<Key, ID, Content>,
     /** Parallel batch removal. RDR-008 P6: delegates to {@code EntityLifecycleManager}. */
     public CompletableFuture<Integer> removeBatchParallel(List<ID> entityIds) {
         return entityLifecycle.removeBatchParallel(entityIds);
+    }
+
+    /**
+     * The gate in front of this index's writes. Every write holds its read lock while it writes, and reads do not touch
+     * it. A thread that holds its write lock is the only one that can write to the index until it lets go, across as
+     * many writes as it makes: a forest holds it over a split or a merge, and every other writer waits. A thread that
+     * holds its read lock keeps that out in turn, over several writes. Take it before any lock of your own that you
+     * write under, never from inside a write to this index, and hold it no longer than needed.
+     */
+    public final ReentrantReadWriteLock writeGate() {
+        return ((GatedReadWriteLock) lock).gate();
     }
 
     /** Remove an entity by ID. RDR-008 P6: delegates to {@code EntityLifecycleManager}. */

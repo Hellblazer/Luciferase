@@ -68,8 +68,13 @@ import java.util.stream.Collectors;
  *       nothing. {@link #removeTree}, which moves a tree's entities into another, is held to two of the rules: a target
  *       with {@link TetrahedralBounds}, or with an index of another kind or settings, is refused</li>
  *   <li>Entity migration during split, merge and removal: every entity the source tree's index holds is moved, with its
- *       content, position, bounds, level and collision shape, and no tree is removed while it still holds one. That
- *       holds only while nothing else writes to the tree: the operations lock no tree against other writers</li>
+ *       content, position, bounds, level and collision shape, and no tree is removed while it still holds one</li>
+ *   <li>A split, a merge and a removal hold the write gates of the trees they work on
+ *       ({@link com.hellblazer.luciferase.lucien.AbstractSpatialIndex#writeGate()}) from their first check to their
+ *       last move: a write to one of those trees, and another split, merge or removal of it, waits until the call has
+ *       finished; reads go on, and may see an entity in two trees while it moves. A call made from within a write, a
+ *       split or a merge, by a listener, does not wait: where it would have to, it returns false. Listeners told while
+ *       a call is under way must not wait for another thread that writes to its trees</li>
  *   <li>Thread-safe concurrent operations</li>
  *   <li>Pluggable split/merge strategies</li>
  *   <li>Performance monitoring and statistics</li>
@@ -549,77 +554,106 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * @return true if the tree was removed
      */
     public boolean removeTree(String treeId, String targetTreeId) {
-        var tree = forest.getTree(treeId);
-        if (tree == null) {
-            log.warn("Tree {} not found for removal", treeId);
-            return false;
-        }
-        if (tree.isSubdivided()) {
-            log.warn("Tree {} is not removed: it is split, and its {} children belong to it", treeId,
-                     tree.getChildTreeIds().size());
-            return false;
-        }
-        var named = targetTreeId == null ? null : forest.getTree(targetTreeId);
-        if (named != null && inSplitSet(named)) {
-            log.warn("Tree {} is not removed: target {} is split or is a child of a split", treeId, targetTreeId);
-            return false;
-        }
-        var refusal = named == null ? null : forest.removalRefusal(tree, named);
-        if (refusal != null) {
-            log.warn("Tree {} is not removed into {}: {}", treeId, targetTreeId, refusal);
-            return false;
-        }
-        
-        // Migrate entities if any exist
-        var held = tree.getSpatialIndex().entityCount();
-        if (held > 0) {
-            if (targetTreeId == null) {
-                // Select a target tree automatically
-                var otherTrees = forest.getAllTrees().stream()
-                    .filter(t -> !t.getTreeId().equals(treeId) && !inSplitSet(t))
-                    .collect(Collectors.toList());
-                
-                if (otherTrees.isEmpty()) {
-                    log.error("Cannot remove tree {} with entities: no other tree outside a split set can take them",
-                              treeId);
-                    return false;
-                }
-                
-                // Choose the tree with the fewest entities among those the forest lets take them
-                var able = otherTrees.stream()
-                    .filter(t -> forest.removalRefusal(tree, t) == null)
-                    .min(Comparator.comparingInt(TreeNode::getEntityCount));
-                if (able.isEmpty()) {
-                    var reasons = otherTrees.stream()
-                        .map(t -> forest.removalRefusal(tree, t))
-                        .distinct()
-                        .collect(Collectors.joining("; "));
-                    log.warn("Tree {} is not removed: none of the {} other trees can take its entities: {}", treeId,
-                             otherTrees.size(), reasons);
-                    return false;
-                }
-                targetTreeId = able.get().getTreeId();
-            }
-            
-            log.info("Migrating {} entities from tree {} to {}", held, treeId, targetTreeId);
-            
-            migrateEntities(treeId, targetTreeId);
-            
-            var stillThere = tree.getSpatialIndex().entityCount();
-            if (stillThere > 0) {
-                log.error("Tree {} still holds {} entities after migration into {}; it is kept", treeId, stillThere,
-                          targetTreeId);
+        // The target whose gate to hold: the named one, or the one picked on the pass before
+        var chosen = targetTreeId;
+        while (true) {
+            var tree = forest.getTree(treeId);
+            if (tree == null) {
+                log.warn("Tree {} not found for removal", treeId);
                 return false;
             }
+            var indexes = new ArrayList<AbstractSpatialIndex<Key, ID, Content>>(2);
+            indexes.add(tree.getSpatialIndex());
+            var picked = chosen == null ? null : forest.getTree(chosen);
+            if (picked != null) {
+                indexes.add(picked.getSpatialIndex());
+            }
+            try (var gates = TreeGates.exclusive(indexes, !forest.holdsAGate())) {
+                if (gates == null) {
+                    log.warn("Tree {} is not removed: it or its target is in use, and a call from within a write, a "
+                             + "split or a merge cannot wait", treeId);
+                    return false;
+                }
+                // Either tree may have gone while this waited for them
+                if (forest.getTree(treeId) != tree) {
+                    continue;
+                }
+                if (tree.isSubdivided()) {
+                    log.warn("Tree {} is not removed: it is split, and its {} children belong to it", treeId,
+                             tree.getChildTreeIds().size());
+                    return false;
+                }
+                var named = targetTreeId == null ? null : forest.getTree(targetTreeId);
+                if (named != null && inSplitSet(named)) {
+                    log.warn("Tree {} is not removed: target {} is split or is a child of a split", treeId,
+                             targetTreeId);
+                    return false;
+                }
+                var refusal = named == null ? null : forest.removalRefusal(tree, named);
+                if (refusal != null) {
+                    log.warn("Tree {} is not removed into {}: {}", treeId, targetTreeId, refusal);
+                    return false;
+                }
+
+                // Migrate entities if any exist
+                var held = tree.getSpatialIndex().entityCount();
+                if (held > 0) {
+                    var target = targetTreeId;
+                    if (target == null) {
+                        // A target picked on the pass before is kept while it can still take the entities
+                        var kept = chosen == null ? null : forest.getTree(chosen);
+                        if (kept == null || inSplitSet(kept) || forest.removalRefusal(tree, kept) != null) {
+                            // Select a target tree automatically
+                            var otherTrees = forest.getAllTrees().stream()
+                                .filter(t -> !t.getTreeId().equals(treeId) && !inSplitSet(t))
+                                .collect(Collectors.toList());
+
+                            if (otherTrees.isEmpty()) {
+                                log.error("Cannot remove tree {} with entities: no other tree outside a split set can "
+                                          + "take them", treeId);
+                                return false;
+                            }
+
+                            // Choose the tree with the fewest entities among those the forest lets take them
+                            var able = otherTrees.stream()
+                                .filter(t -> forest.removalRefusal(tree, t) == null)
+                                .min(Comparator.comparingInt(TreeNode::getEntityCount));
+                            if (able.isEmpty()) {
+                                var reasons = otherTrees.stream()
+                                    .map(t -> forest.removalRefusal(tree, t))
+                                    .distinct()
+                                    .collect(Collectors.joining("; "));
+                                log.warn("Tree {} is not removed: none of the {} other trees can take its entities: {}",
+                                         treeId, otherTrees.size(), reasons);
+                                return false;
+                            }
+                            chosen = able.get().getTreeId();
+                            continue;
+                        }
+                        target = chosen;
+                    }
+
+                    log.info("Migrating {} entities from tree {} to {}", held, treeId, target);
+
+                    migrateEntities(treeId, target);
+
+                    var stillThere = tree.getSpatialIndex().entityCount();
+                    if (stillThere > 0) {
+                        log.error("Tree {} still holds {} entities after migration into {}; it is kept", treeId,
+                                  stillThere, target);
+                        return false;
+                    }
+                }
+
+                // Remove the tree
+                var removed = forest.removeTree(treeId);
+                if (removed) {
+                    log.info("Removed tree {} from forest", treeId);
+                }
+
+                return removed;
+            }
         }
-        
-        // Remove the tree
-        var removed = forest.removeTree(treeId);
-        if (removed) {
-            log.info("Removed tree {} from forest", treeId);
-        }
-        
-        return removed;
     }
     
     /**
@@ -644,10 +678,14 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             if (remaining <= 1) {
                 break;
             }
-            // The index says what the tree holds: the cached count and the entity manager know only some of it
-            if (!inSplitSet(tree) && tree.getSpatialIndex().entityCount() == 0 && removeTree(tree.getTreeId(), null)) {
-                removed++;
-                remaining--;
+            // Held from the count to the removal: an entity that arrives in between keeps its tree
+            try (var gates = TreeGates.exclusive(List.of(tree.getSpatialIndex()), !forest.holdsAGate())) {
+                // The index says what the tree holds: the cached count and the entity manager know only some of it
+                if (gates != null && !inSplitSet(tree) && tree.getSpatialIndex().entityCount() == 0
+                && removeTree(tree.getTreeId(), null)) {
+                    removed++;
+                    remaining--;
+                }
             }
         }
         return removed;
@@ -869,7 +907,17 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                      + "subdivides", treeId);
             return false;
         }
-        try {
+        try (var gates = TreeGates.exclusive(List.of(tree.getSpatialIndex()), !forest.holdsAGate())) {
+            if (gates == null) {
+                log.warn("Tree {} is not split: it is in use, and a call from within a write, a split or a merge "
+                         + "cannot wait for it", treeId);
+                return false;
+            }
+            // Another split, a merge or a removal may have got there while this waited
+            if (forest.getTree(treeId) != tree || inSplitSet(tree)) {
+                log.warn("Tree {} is not split: it has been split or removed", treeId);
+                return false;
+            }
             // Create split specifications
             var splits = splitStrategy.createSplits(tree);
             if (splits.isEmpty()) {
@@ -889,6 +937,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
 
             // Create new trees
             var newTreeIds = new ArrayList<String>();
+            // Held before any of them is in the forest, so nothing writes to a new tree until the split is over
+            indexes.forEach(gates::add);
             for (var i = 0; i < splits.size(); i++) {
                 var split = splits.get(i);
                 var newTreeId = addTree(indexes.get(i), treeType, split.getName(), split.getBounds(),
@@ -1008,19 +1058,11 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * moved stay in the target. A tree of the group that goes from the forest before its turn is not moved. The
      * statistics of a removed source tree count the entities that moved out of it.
      *
-     * <p>Nothing locks the forest against the move, so a change the forest makes during it can leave an entity held
-     * twice. A lock of the forest's own is what would close these:
-     * <ul>
-     * <li>If the target goes while it is being filled, the entities not yet moved stay in their source, and those
-     * already moved went with the target. The entity being copied at that moment can end up held twice, in its source
-     * and wherever the forest took the target's entities.</li>
-     * <li>If the forest splits a source while its entities are moving, and the split has finished when the move ends,
-     * the copies of what the source or a tree below it holds are taken out of the target again; what had left the source
-     * before the split stays in the target. While the split is still running, copies can be left, and those entities are
-     * then held twice.</li>
-     * <li>If an {@link Error} escapes the move, no copy is taken back.</li>
-     * <li>A change that falls between a test and the move it guards is not caught.</li>
-     * </ul>
+     * <p>Every tree of the group is held over the whole call, so no other thread writes to one, splits one or removes
+     * one between the check and the end of the move. A listener told of a move on the merging thread is not held off:
+     * if it removes the target, or splits a source, what had not moved stays where it was, the copies of what a split
+     * source or a tree below it holds are taken out of the target again, and the method returns false. If an
+     * {@link Error} escapes the move, no copy is taken back.
      *
      * @param mergeGroup the group of trees to merge
      * @return true if every source tree was emptied into the target and removed
@@ -1046,63 +1088,76 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             members.addAll(sourceIds);
             // Noted before the check, so that a tree which goes during it or after it is known to have gone
             var present = members.stream().filter(id -> forest.getTree(id) != null).collect(Collectors.toSet());
-            var reason = refusal(members);
-            if (reason != null) {
-                if (refused == null) {
-                    log.warn("Trees {} are not merged into {}: {}", sourceIds, targetId, reason);
-                } else {
-                    report(members, sourceIds, targetId, reason, refused);
+            var indexes = present.stream()
+                                 .map(forest::getTree)
+                                 .filter(Objects::nonNull)
+                                 .map(TreeNode::getSpatialIndex)
+                                 .toList();
+            // Held from the check to the last move
+            try (var gates = TreeGates.exclusive(indexes, !forest.holdsAGate())) {
+                if (gates == null) {
+                    log.warn("Trees {} are not merged into {}: one of them is in use, and a call from within a write, "
+                             + "a split or a merge cannot wait for it", sourceIds, targetId);
+                    return false;
                 }
-                return false;
-            }
-            log.info("Merging {} trees into tree {}", sourceIds.size(), targetId);
-            var migratedCount = 0;
-            var complete = true;
+                var reason = refusal(members);
+                if (reason != null) {
+                    if (refused == null) {
+                        log.warn("Trees {} are not merged into {}: {}", sourceIds, targetId, reason);
+                    } else {
+                        report(members, sourceIds, targetId, reason, refused);
+                    }
+                    return false;
+                }
+                log.info("Merging {} trees into tree {}", sourceIds.size(), targetId);
+                var migratedCount = 0;
+                var complete = true;
             
-            for (var sourceId : sourceIds) {
-                if (hasGone(present, sourceId) || hasGone(present, targetId)) {
-                    complete = false;
-                    log.error("Tree {} is not merged into {}: one of them has left the forest", sourceId, targetId);
-                    continue;
-                }
-                var source = forest.getTree(sourceId);
-                var target = forest.getTree(targetId);
-                var moved = migrateEntities(sourceId, targetId);
-                var stillThere = source == null ? 0 : source.getSpatialIndex().entityCount();
+                for (var sourceId : sourceIds) {
+                    if (hasGone(present, sourceId) || hasGone(present, targetId)) {
+                        complete = false;
+                        log.error("Tree {} is not merged into {}: one of them has left the forest", sourceId, targetId);
+                        continue;
+                    }
+                    var source = forest.getTree(sourceId);
+                    var target = forest.getTree(targetId);
+                    var moved = migrateEntities(sourceId, targetId);
+                    var stillThere = source == null ? 0 : source.getSpatialIndex().entityCount();
                 
-                // Remove source tree. This merges into a PRE-EXISTING targetId (entities migrated above),
-                // so — unlike AdaptiveForest.mergeTrees which creates a NEW merged tree — the correct event
-                // is TreeRemoved per source (emitted by AdaptiveForest.removeTree, RDR-010 Luciferase-juts),
-                // NOT TreesMerged. The target keeps its own server assignment; the gone sources are cleared.
-                // Do NOT "fix" this to emit TreesMerged: handleTreesMerged would reassign the live target to
-                // a new server, corrupting its assignment.
-                // The forest refuses to remove a source it has split since the move began.
-                if (stillThere == 0 && (source == null || forest.removeTree(sourceId))) {
-                    migratedCount += moved.size();
-                    getOrCreateStats(sourceId).recordMerge(moved.size());
-                    continue;
+                    // Remove source tree. This merges into a PRE-EXISTING targetId (entities migrated above),
+                    // so — unlike AdaptiveForest.mergeTrees which creates a NEW merged tree — the correct event
+                    // is TreeRemoved per source (emitted by AdaptiveForest.removeTree, RDR-010 Luciferase-juts),
+                    // NOT TreesMerged. The target keeps its own server assignment; the gone sources are cleared.
+                    // Do NOT "fix" this to emit TreesMerged: handleTreesMerged would reassign the live target to
+                    // a new server, corrupting its assignment.
+                    // The forest refuses to remove a source it has split since the move began.
+                    if (stillThere == 0 && (source == null || forest.removeTree(sourceId))) {
+                        migratedCount += moved.size();
+                        getOrCreateStats(sourceId).recordMerge(moved.size());
+                        continue;
+                    }
+                    complete = false;
+                    var takenBack = source != null && target != null && source.isSubdivided()
+                                    ? takeBackCopies(source, target, moved) : 0;
+                    migratedCount += moved.size() - takenBack;
+                    log.error("Source tree {} is kept: {} entities are still in it, {} were taken back out of {}", sourceId,
+                              source == null ? 0 : source.getSpatialIndex().entityCount(), takenBack, targetId);
                 }
-                complete = false;
-                var takenBack = source != null && target != null && source.isSubdivided()
-                                ? takeBackCopies(source, target, moved) : 0;
-                migratedCount += moved.size() - takenBack;
-                log.error("Source tree {} is kept: {} entities are still in it, {} were taken back out of {}", sourceId,
-                          source == null ? 0 : source.getSpatialIndex().entityCount(), takenBack, targetId);
+            
+                // Update target tree statistics
+                getOrCreateStats(targetId).recordMerge(migratedCount);
+            
+                if (!complete) {
+                    log.error("Merge into {} incomplete: {} entities moved; source trees that were not emptied are kept",
+                              targetId, migratedCount);
+                    return false;
+                }
+                log.info("Successfully merged {} trees into {}, migrated {} entities",
+                        sourceIds.size(), targetId, migratedCount);
+            
+                return true;
             }
-            
-            // Update target tree statistics
-            getOrCreateStats(targetId).recordMerge(migratedCount);
-            
-            if (!complete) {
-                log.error("Merge into {} incomplete: {} entities moved; source trees that were not emptied are kept",
-                          targetId, migratedCount);
-                return false;
-            }
-            log.info("Successfully merged {} trees into {}, migrated {} entities",
-                    sourceIds.size(), targetId, migratedCount);
-            
-            return true;
-            
+
         } catch (Exception e) {
             log.error("Failed to merge trees into {}", targetId, e);
             return false;

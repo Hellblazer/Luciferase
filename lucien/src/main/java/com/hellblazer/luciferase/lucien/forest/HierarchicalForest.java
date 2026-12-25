@@ -323,42 +323,60 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         // Clamp to valid level
         int level = Math.max(0, Math.min(preferredLevel, hierarchyConfig.maxLevels - 1));
         
-        // Find best tree at this level
-        var levelData = levels.get(level);
-        String targetTreeId = null;
+        // A tree that is split, merged or removed while this waits for it may be gone by then: choose again
+        while (true) {
+            // Find best tree at this level
+            var levelData = levels.get(level);
+            String targetTreeId = null;
         
-        // First try to find tree that contains position
-        for (var treeId : levelData.treeIds) {
-            var tree = getTree(treeId);
-            if (tree != null && tree.getGlobalBounds() != null && 
-                containsPoint(tree.getGlobalBounds(), position)) {
-                targetTreeId = treeId;
-                break;
+            // First try to find tree that contains position
+            for (var treeId : levelData.treeIds) {
+                var tree = getTree(treeId);
+                if (tree != null && tree.getGlobalBounds() != null && 
+                    containsPoint(tree.getGlobalBounds(), position)) {
+                    targetTreeId = treeId;
+                    break;
+                }
             }
-        }
         
-        // If no containing tree, find nearest
-        if (targetTreeId == null && !levelData.treeIds.isEmpty()) {
-            targetTreeId = findNearestTree(position, levelData.treeIds);
-        }
+            // If no containing tree, find nearest
+            if (targetTreeId == null && !levelData.treeIds.isEmpty()) {
+                targetTreeId = findNearestTree(position, levelData.treeIds);
+            }
         
-        // If still no tree, create one
-        if (targetTreeId == null) {
-            var bounds = new EntityBounds(
-                new Point3f(position.x - 50, position.y - 50, position.z - 50),
-                new Point3f(position.x + 50, position.y + 50, position.z + 50)
-            );
-            targetTreeId = createLevelTree(level, bounds, null);
-        }
+            // If still no tree, create one
+            if (targetTreeId == null) {
+                var bounds = new EntityBounds(
+                    new Point3f(position.x - 50, position.y - 50, position.z - 50),
+                    new Point3f(position.x + 50, position.y + 50, position.z + 50)
+                );
+                targetTreeId = createLevelTree(level, bounds, null);
+            }
         
-        // Insert entity
-        var tree = getTree(targetTreeId);
-        if (tree != null) {
-            tree.getSpatialIndex().insert(entityId, position, (byte)0, content);
-            levelData.addEntity(entityId, targetTreeId);
-            entityLevels.put(entityId, level);
-            
-            log.trace("Inserted entity {} at level {} in tree {}", entityId, level, targetTreeId);
+            // Insert entity
+            var tree = getTree(targetTreeId);
+            if (tree == null) {
+                return;
+            }
+            var index = tree.getSpatialIndex();
+            try (var gates = TreeGates.tryShared(List.of(index))) {
+                if (gates != null) {
+                    if (getTree(targetTreeId) != tree) {
+                        continue;
+                    }
+                    index.insert(entityId, position, (byte)0, content);
+                    levelData.addEntity(entityId, targetTreeId);
+                    entityLevels.put(entityId, level);
+
+                    log.trace("Inserted entity {} at level {} in tree {}", entityId, level, targetTreeId);
+                    return;
+                }
+            }
+            if (holdsAGate()) {
+                throw new IllegalStateException("tree " + targetTreeId + " is being split or merged, and a write made "
+                                                + "from within another cannot wait for it");
+            }
+            TreeGates.await(index);
         }
     }
     
@@ -466,19 +484,28 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
             return;
         }
         
-        // Get entity data
-        var content = sourceTree.getSpatialIndex().getEntity(entityId);
-        var position = sourceTree.getSpatialIndex().getEntityPosition(entityId);
         Object metadata = null; // AbstractSpatialIndex doesn't track metadata separately
-        
-        if (content == null || position == null) {
-            return;
+        Content content;
+        Point3f position;
+        // Held so that no split or merge moves the entity between the look at it and its removal
+        try (var gates = TreeGates.shared(List.of(sourceTree.getSpatialIndex()), !holdsAGate())) {
+            if (gates == null) {
+                log.warn("Entity {} stays at level {}: its tree is being split or merged", entityId, fromLevel);
+                return;
+            }
+            // Get entity data
+            content = sourceTree.getSpatialIndex().getEntity(entityId);
+            position = sourceTree.getSpatialIndex().getEntityPosition(entityId);
+
+            if (content == null || position == null) {
+                return;
+            }
+
+            // Remove from source
+            sourceTree.getSpatialIndex().removeEntity(entityId);
+            fromLevelData.removeEntity(entityId);
         }
-        
-        // Remove from source
-        sourceTree.getSpatialIndex().removeEntity(entityId);
-        fromLevelData.removeEntity(entityId);
-        
+
         // Insert at new level
         insertAtLevel(entityId, content, position, toLevel, metadata);
     }

@@ -51,9 +51,12 @@ import java.util.stream.Stream;
  *   <li>Load balancing across trees based on entity distribution</li>
  * </ul>
  *
- * <p>Thread Safety: This class is thread-safe for concurrent access. Trees can be added,
- * removed, and queried concurrently. The CopyOnWriteArrayList ensures thread-safe iteration
- * over trees during queries.
+ * <p>Thread Safety: trees can be added, removed and queried concurrently. A tree's index takes writes and reads from
+ * several threads. A split, a merge or the removal of a tree holds the write gate of each tree it works on
+ * ({@link AbstractSpatialIndex#writeGate()}): writes to those trees wait until it has finished, writes to other trees
+ * and all reads go on. A read made meanwhile is not a snapshot: it can see an entity in the old tree and in the new
+ * one, and a read that goes from tree to tree can miss one that is moving. The nearest-neighbor and region queries
+ * report an entity once.
  *
  * @param <Key>     The spatial key type (e.g., MortonKey, TetreeKey)
  * @param <ID>      The entity ID type
@@ -430,11 +433,40 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * A tree that has been split is not removed while it has children: they would have no parent to merge back into.
      * The call logs why and returns false. Removing a child is allowed; the set it belonged to is then incomplete, and
      * an {@link AdaptiveForest} does not merge it back.
+     * <p>
+     * The call waits until no write to the tree, split of it or merge of it is under way. A call from within one, by a
+     * listener, does not wait: where it would have to, it logs why and returns false.
      *
      * @param treeId the ID of the tree to remove
-     * @return true if the tree was removed, false if not found or if it is split
+     * @return true if the tree was removed, false if not found, if it is split, or if it is in use and cannot be
+     *         waited for
      */
     public boolean removeTree(String treeId) {
+        var found = treeMap.get(treeId);
+        if (found == null) {
+            return false;
+        }
+        // The tree goes only when nothing is writing to it, splitting it or merging it
+        try (var gates = TreeGates.exclusive(List.of(found.getSpatialIndex()), !holdsAGate())) {
+            if (gates == null) {
+                log.warn("Tree {} is not removed: it is in use, and a call from within a write, a split or a merge "
+                         + "cannot wait for it", treeId);
+                return false;
+            }
+            return retract(treeId);
+        }
+    }
+
+    /**
+     * Whether this thread is in the middle of a write to one of the trees, or is splitting or merging one. Such a thread
+     * must not wait for a tree's gate: whoever holds that one may be waiting for this thread.
+     */
+    boolean holdsAGate() {
+        return treeMap.values().stream().anyMatch(tree -> TreeGates.isHeld(tree.getSpatialIndex()));
+    }
+
+    /** Remove the tree. The caller holds its gate. */
+    private boolean retract(String treeId) {
         var current = treeMap.get(treeId);
         if (current != null && current.isSubdivided()) {
             log.warn("Tree {} is not removed: it is split, and its {} children belong to it", treeId,
@@ -620,8 +652,10 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         // Sort globally and return top K
         return candidates.stream()
             .sorted(Comparator.comparingDouble(EntityDistance::distance))
-            .limit(k)
             .map(EntityDistance::entityId)
+            // A split or a merge holds an entity in two trees while it moves it
+            .distinct()
+            .limit(k)
             .collect(Collectors.toList());
     }
     

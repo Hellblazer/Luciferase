@@ -68,7 +68,7 @@ the forest forgets them, and density tracking no longer counts them. Lookups: `g
 
 ## Adaptive forest
 
-`AdaptiveForest` subdivides a tree when it grows past a threshold, and merges trees that become small (below). It decides from per-tree density counts. `trackEntityInsertion`, `trackEntityRemoval` and `trackEntityMovement` update them, and so does every split, merge or `DynamicForestManager` move, which counts each entity it copies against the receiving tree. A `ForestEntityManager` `insert`, `insertInto` and migration count the entity the same way, and its `remove` and `clear()` take it out of the count; a refused insert, or one undone because the tree did not take it, counts nothing. So a tree filled through the entity manager is split without the caller tracking anything (a caller that also calls `trackEntityInsertion` counts the entity once). Counting such an insert starts no check of its own: the periodic density analysis, every ten seconds, is what splits a crowded tree. An entity inserted while its tree is being split or merged can be lost ([TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md)). The thresholds are
+`AdaptiveForest` subdivides a tree when it grows past a threshold, and merges trees that become small (below). It decides from per-tree density counts. `trackEntityInsertion`, `trackEntityRemoval` and `trackEntityMovement` update them, and so does every split, merge or `DynamicForestManager` move, which counts each entity it copies against the receiving tree. A `ForestEntityManager` `insert`, `insertInto` and migration count the entity the same way, and its `remove` and `clear()` take it out of the count; a refused insert, or one undone because the tree did not take it, counts nothing. So a tree filled through the entity manager is split without the caller tracking anything (a caller that also calls `trackEntityInsertion` counts the entity once). Counting such an insert starts no check of its own. A crowded tree is split by the periodic density analysis, every ten seconds and only with auto-subdivision on, or by `checkAndAdapt()` or the check `trackEntityInsertion` runs every `densityCheckInterval` insertions, which split it whether auto-subdivision is on or off. The thresholds are
 set on an `AdaptiveForest.AdaptationConfig`, which has a `builder()`:
 
 ```java
@@ -93,14 +93,33 @@ A split or a merge moves every entity the source index holds, whether or not it 
 bounds, level and collision shape; `ForestEntityManager` follows the move. A move that DSOC has deferred is applied
 first. Velocity history (dynamics) is not carried.
 
-Nothing locks the forest during a split or a merge. An entity added to, removed from or updated in a tree while that
-tree is being split or merged can be lost, can come back, or can have the update undone. The splits and merges run on a
-thread of the forest's own, and its periodic analysis runs there every ten seconds, so a caller that uses the forest
-from one thread is exposed too while automatic subdivision or merging is on.
-
-`ForestEntityManager.insert`, `insertInto` and `updatePosition` never put an entity into a split tree, except while that tree is being split: they go to the leaf below it
+`ForestEntityManager.insert`, `insertInto` and `updatePosition` never put an entity into a split tree: they go to the leaf below it
 whose bounds contain the position, or failing that the nearest. When a tree is removed, the manager forgets the entities
 it still had in it.
+
+### Writes and reads while a tree is split or merged
+
+A split, a merge and a removal hold the write gate of every tree they work on, the new ones included, from their first
+check until the last entity has moved and the old trees are gone. The gate (`AbstractSpatialIndex.writeGate()`) sits in
+front of the index's write lock, so it holds off every write to the index, whoever makes it.
+
+- A write to one of those trees waits, and then acts on where the entity is by then. That covers `ForestEntityManager`
+  `insert`, `insertInto`, `updatePosition`, `remove` and `clear()`, `HierarchicalForest`, `ForestLoadBalancer` and a
+  write made straight to the index. A write made straight to an index that has since been split or removed does what it
+  would do after the fact: the manager and the forest route a write to a leaf, the index itself does not. `insertInto`
+  a tree that a merge has taken returns null, as for any tree that is not in the forest.
+- A write to any other tree does not wait.
+- A query does not wait, with one exception: a DSOC cull that has deferred moves to apply writes to the index. A query
+  made while a tree is split or merged is not a snapshot: it can see an entity in the old tree and the new one, and one
+  that goes from tree to tree can miss an entity that is moving. The nearest-neighbor and region queries of `Forest` and
+  `ForestSpatialQueries` report an entity once.
+- A write, a split, a merge or a removal made from within another one, by a change or event listener, cannot wait without
+  risking a deadlock. Where it would have to, a `ForestEntityManager` write and a `HierarchicalForest` insert throw
+  `IllegalStateException`, `Forest.removeTree`, `splitTree` and `mergeTrees` return false, and `ForestLoadBalancer` leaves
+  the entity where it is. A listener must not make another thread write to the trees of the operation that calls it and
+  wait for it, nor write straight into the index of another tree.
+- A writer of its own can keep splits and merges out over several writes by holding `writeGate().readLock()`. The gate
+  comes before any lock the writer writes under.
 
 A child tree, or the new tree of a pairwise merge, gets a new index from the forest's `ForestIndexFactory`, of the
 source's class (the tetrahedra of a cube are `Tetree`s) and with these settings of the source:
@@ -221,8 +240,8 @@ may be merged. These are the rules, taken over all the trees of a group:
 
 A group a caller passes to `mergeTrees` is allowed or refused as a whole. A refused group changes nothing, and
 `mergeTrees` returns false with a warning that gives the reason. An allowed group can still fail partway, when a tree
-does not take an entity or the forest changes the trees during the move; the method then returns false, what had moved
-stays in the target, and a source that was not emptied is kept (see the `mergeTrees` Javadoc).
+does not take an entity; the method then returns false, what had moved stays in the target, and a source that was not
+emptied is kept (see the `mergeTrees` Javadoc).
 
 A pass of `checkAndMergeTrees` settles each group before anything in it moves. A group that keeps the rules is merged
 whole. Otherwise sources join the target one at a time, each only if the group so far with it keeps the rules, and only
