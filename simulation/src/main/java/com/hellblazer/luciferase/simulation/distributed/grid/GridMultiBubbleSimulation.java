@@ -738,7 +738,8 @@ public class GridMultiBubbleSimulation implements AutoCloseable {
                                          Math.min(Math.min(cellMax.y + CELL_OVERSHOOT_LIMIT, gridMaxY), newPosition.y));
                 newPosition.z = worldBounds.clamp(newPosition.z);
 
-                bubble.updateEntityPosition(entity.id(), newPosition);
+                // The velocity goes into the record too: it is what a neighbour reads to see whether this one is charging.
+                bubble.updateEntityPosition(entity.id(), newPosition, newVelocity);
             } catch (Exception e) {
                 // Per-entity isolation (intentional): a throwing entity is skipped so it cannot abort the
                 // whole bubble's tick. Count it (Luciferase-nqk13) so the otherwise-silent swallow is

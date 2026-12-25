@@ -14,6 +14,7 @@ import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
 import com.hellblazer.luciferase.simulation.distributed.network.GrpcBubbleNetworkChannel;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
+import com.hellblazer.luciferase.simulation.examples.benchmarks.Departures;
 import com.hellblazer.primeMover.annotations.Entity;
 import com.hellblazer.primeMover.annotations.NonEvent;
 import com.hellblazer.primeMover.api.Kronos;
@@ -22,6 +23,7 @@ import com.hellblazer.primeMover.runtime.Kairos;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.nio.charset.StandardCharsets;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -42,6 +44,7 @@ public class SimpleMigrationNode {
     private static UUID nodeId;
     private static UUID peerNodeId;
     private static EnhancedBubble bubble;
+    private static Departures departures;
     private static GrpcBubbleNetworkChannel networkChannel;
     private static ConcurrentHashMap<String, Vector3f> velocities = new ConcurrentHashMap<>();
     private static PreyBehavior behavior;
@@ -59,6 +62,9 @@ public class SimpleMigrationNode {
         }
 
         public void simulationTick() {
+            // Sends finish on the channel's threads; their outcomes are applied here
+            migrationsOut.addAndGet(departures.settle());
+
             // Update entities
             var entities = bubble.getAllEntityRecords();
             for (var entity : entities) {
@@ -82,26 +88,27 @@ public class SimpleMigrationNode {
                 if (newPosition.x < minX || newPosition.x > maxX) {
                     // Migrate entity
                     var departureEvent = new EntityDepartureEvent(
-                        UUID.nameUUIDFromBytes(entityId.getBytes()),
+                        UUID.fromString(entityId),
                         bubble.id(),
                         peerNodeId,
                         EntityMigrationState.MIGRATING_OUT,
                         System.nanoTime()
                     );
-                    networkChannel.sendEntityDeparture(peerNodeId, departureEvent);
-                    bubble.removeEntity(entityId);
-                    migrationsOut.incrementAndGet();
+                    // The entity is given up only once the peer has it; a send that fails puts it back
+                    departures.depart(entityId, position,
+                                      networkChannel.sendEntityDepartureConfirmed(peerNodeId, departureEvent));
                 } else {
-                    bubble.updateEntityPosition(entityId, newPosition);
+                    bubble.updateEntityPosition(entityId, newPosition, velocity);
                 }
             }
 
+            migrationsOut.addAndGet(departures.settle());
             tickCount++;
 
             // Emit migration count every 100 ticks
             if (tickCount % 100 == 0) {
                 System.out.println("[" + name + "] MIGRATION_COUNT: " + migrationsOut.get());
-                System.out.println("[" + name + "] ENTITY_COUNT: " + bubble.getAllEntityRecords().size());
+                System.out.println("[" + name + "] ENTITY_COUNT: " + departures.ids().size());
             }
 
             // Schedule next tick
@@ -149,10 +156,11 @@ public class SimpleMigrationNode {
         long targetFrameMs = 10;
         bubble = new EnhancedBubble(nodeId, spatialLevel, targetFrameMs);
         behavior = new PreyBehavior();
+        departures = new Departures(bubble);
 
         // Set up network listener
         networkChannel.setEntityDepartureListener((sourceNodeId, event) -> {
-            var entityId = "entity-" + Math.abs(event.getEntityId().hashCode() % 10000);
+            var entityId = event.getEntityId().toString();
             var x = (minX + maxX) / 2f;
             var position = new Point3f(x, RANDOM.nextFloat() * 50f, RANDOM.nextFloat() * 50f);
             var velocity = new Vector3f(
@@ -169,7 +177,7 @@ public class SimpleMigrationNode {
         // Spawn entities (if this is the spawning node)
         if (entityCount > 0) {
             for (int i = 0; i < entityCount; i++) {
-                var entityId = "entity-" + i;
+                var entityId = UUID.nameUUIDFromBytes(("entity-" + i).getBytes(StandardCharsets.UTF_8)).toString();
                 var position = new Point3f(
                     minX + RANDOM.nextFloat() * (maxX - minX),
                     RANDOM.nextFloat() * 50f,

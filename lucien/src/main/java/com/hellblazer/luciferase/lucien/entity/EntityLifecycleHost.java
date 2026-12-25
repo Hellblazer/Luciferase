@@ -59,6 +59,12 @@ public interface EntityLifecycleHost<Key extends SpatialKey<Key>, ID extends Ent
     /** Maximum entities per node before subdivision triggers. */
     int maxEntitiesPerNode();
 
+    /**
+     * The entity count a node at {@code level} may hold before it splits: the index's maximum, or with adaptive
+     * subdivision configured, a count that grows with depth.
+     */
+    int splitThreshold(byte level);
+
     /** Maximum subdivision depth allowed by the index. */
     byte maxDepth();
 
@@ -116,6 +122,9 @@ public interface EntityLifecycleHost<Key extends SpatialKey<Key>, ID extends Ent
      * keeps itself; the caller of the parallel insert gives it up, and the batch then takes itself out.
      */
     AtomicBoolean takeRegion();
+
+    /** Tell the ghost layer that the tree changed, as {@link #finalizeBulkLoading} does for a deferred batch. */
+    void triggerGhostUpdateAfterAdaptation();
 
     /** Run the auto-balancing check after a structural mutation; no-op when auto-balance is disabled. */
     void checkAutoBalance();

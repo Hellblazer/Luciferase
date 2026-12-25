@@ -94,7 +94,7 @@ class EntityMigrationStateMachineTest {
         var result = fsm.transition(entityId, EntityMigrationState.ROLLBACK_OWNED);
 
         assertTrue(result.success, "Rollback should always succeed");
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId));
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId));
     }
 
     @Test
@@ -170,12 +170,13 @@ class EntityMigrationStateMachineTest {
     @Test
     void testRollbackToOwned() {
         fsm.transition(entityId, EntityMigrationState.MIGRATING_OUT);
-        fsm.transition(entityId, EntityMigrationState.ROLLBACK_OWNED);
 
-        var result = fsm.transition(entityId, EntityMigrationState.OWNED);
+        var result = fsm.transition(entityId, EntityMigrationState.ROLLBACK_OWNED);
 
-        assertTrue(result.success, "ROLLBACK_OWNED -> OWNED should succeed");
+        assertTrue(result.success, "A rolled-back entity goes on to OWNED by itself");
         assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId));
+        assertFalse(fsm.transition(entityId, EntityMigrationState.OWNED).success, "Nothing is left for the caller");
+        assertTrue(fsm.transition(entityId, EntityMigrationState.MIGRATING_OUT).success, "It is owned in full");
     }
 
     @Test
@@ -212,7 +213,7 @@ class EntityMigrationStateMachineTest {
         // View change happens
         fsm.onViewChange();
 
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId), "Should rollback to ROLLBACK_OWNED");
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId), "Should rollback to OWNED");
         assertEquals(1L, fsm.getTotalRollbacks(), "Should have 1 rollback");
     }
 
@@ -266,7 +267,6 @@ class EntityMigrationStateMachineTest {
     void testMetricsTracking() {
         fsm.transition(entityId, EntityMigrationState.MIGRATING_OUT);
         fsm.transition(entityId, EntityMigrationState.ROLLBACK_OWNED);
-        fsm.transition(entityId, EntityMigrationState.OWNED);
 
         assertEquals(3L, fsm.getTotalTransitions(), "Should have 3 transitions");
         assertEquals(0L, fsm.getTotalRollbacks(), "Should have 0 rollbacks from view change");

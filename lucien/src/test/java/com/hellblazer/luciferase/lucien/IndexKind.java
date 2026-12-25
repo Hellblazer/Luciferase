@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
+import com.hellblazer.luciferase.lucien.pyramid.PyramidKey;
+import com.hellblazer.luciferase.lucien.prism.PrismKey;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.entity.EntityIDGenerator;
 import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
@@ -37,11 +41,27 @@ enum IndexKind {
      * entities (a prism keeps its own threshold).
      */
     AbstractSpatialIndex<?, LongEntityID, String> create(EntityIDGenerator<LongEntityID> ids, Runnable ghostUpdate) {
+        return create(ids, ghostUpdate, () -> {
+        });
+    }
+
+    /**
+     * {@link #create(EntityIDGenerator, Runnable)}, running {@code onSplitCheck} whenever the index asks whether a node
+     * is split, as every insert does once it has written the entity: a place for a test to fail a write from inside.
+     */
+    AbstractSpatialIndex<?, LongEntityID, String> create(EntityIDGenerator<LongEntityID> ids, Runnable ghostUpdate,
+                                                         Runnable onSplitCheck) {
         return switch (this) {
             case OCTREE -> new Octree<LongEntityID, String>(ids, 3, (byte) 21, EntitySpanningPolicy.withSpanning()) {
                 @Override
                 protected void triggerGhostUpdateAfterBulkInsert() {
                     ghostUpdate.run();
+                }
+
+                @Override
+                public boolean hasChildren(MortonKey key) {
+                    onSplitCheck.run();
+                    return super.hasChildren(key);
                 }
             };
             case SFC -> new SFCArrayIndex<LongEntityID, String>(ids, 3, (byte) 21, EntitySpanningPolicy.withSpanning()) {
@@ -49,11 +69,23 @@ enum IndexKind {
                 protected void triggerGhostUpdateAfterBulkInsert() {
                     ghostUpdate.run();
                 }
+
+                @Override
+                public boolean hasChildren(MortonKey key) {
+                    onSplitCheck.run();
+                    return super.hasChildren(key);
+                }
             };
             case TETREE -> new Tetree<LongEntityID, String>(ids, 3, (byte) 21, EntitySpanningPolicy.withSpanning()) {
                 @Override
                 protected void triggerGhostUpdateAfterBulkInsert() {
                     ghostUpdate.run();
+                }
+
+                @Override
+                public boolean hasChildren(TetreeKey<? extends TetreeKey<?>> key) {
+                    onSplitCheck.run();
+                    return super.hasChildren(key);
                 }
             };
             case PYRAMID -> new PyramidIndex<LongEntityID, String>(ids, 3, LEVEL, EntitySpanningPolicy.withSpanning()) {
@@ -61,11 +93,23 @@ enum IndexKind {
                 protected void triggerGhostUpdateAfterBulkInsert() {
                     ghostUpdate.run();
                 }
+
+                @Override
+                public boolean hasChildren(PyramidKey key) {
+                    onSplitCheck.run();
+                    return super.hasChildren(key);
+                }
             };
             case PRISM -> new Prism<LongEntityID, String>(ids, 1_000_000f, 21) {
                 @Override
                 protected void triggerGhostUpdateAfterBulkInsert() {
                     ghostUpdate.run();
+                }
+
+                @Override
+                public boolean hasChildren(PrismKey key) {
+                    onSplitCheck.run();
+                    return super.hasChildren(key);
                 }
             };
         };

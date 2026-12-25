@@ -49,9 +49,9 @@ class MigrationTimeoutAndLoggingRemediationWave2Test {
 
         // The integration must NOT call the batch processTimeouts() (which itself re-runs
         // checkTimeouts and would reprocess every timed-out entity N+1 times). It must instead
-        // drive a single per-entity ROLLBACK_OWNED transition.
+        // drive a single per-entity rollback.
         verify(fsm, never()).processTimeouts(anyLong());
-        verify(fsm, times(1)).transition(eq(entityId), eq(EntityMigrationState.ROLLBACK_OWNED));
+        verify(fsm, times(1)).rollbackTimedOut(entityId);
     }
 
     // ---- Luciferase-0frcy.16: TetrahedralMigration must use SLF4J, not System.err ----

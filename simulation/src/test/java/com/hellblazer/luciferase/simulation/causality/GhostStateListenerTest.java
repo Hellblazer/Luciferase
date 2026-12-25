@@ -191,7 +191,7 @@ class GhostStateListenerTest {
 
         // Then: Transition succeeds
         assertTrue(result.success, "Rollback transition should succeed");
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId));
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId));
 
         // And: Ghost cleaned up
         assertNull(ghostStateManager.getGhost(entityId), "Ghost should be removed on rollback");

@@ -1,6 +1,6 @@
 # Dependency Versions - Consolidated Guide
 
-**Last Updated**: 2026-12-20
+**Last Updated**: 2026-12-24
 **Status**: Active
 **Owner**: Project Maintainers
 
@@ -37,7 +37,7 @@ Root `pom.xml` `<properties>`:
 | `delos.version` | 0.5.1 |
 | `jmh.version` | 1.37 |
 | `lwjgl.version` | 3.3.6 |
-| `gpu-support.version` | 1.0.8 |
+| `gpu-support.version` | 1.0.11 |
 | `javalin.version` | 6.3.0 |
 
 ---
@@ -89,9 +89,9 @@ See `docs/PRIMEMOVER_1_0_6_UPGRADE.md`.
 
 | Artifact | Version property |
 |----------|------------------|
-| `resource` | `gpu-support.version` (1.0.8) |
-| `gpu-test-framework` | `gpu-support.version` (1.0.8) |
-| `resource-lifecycle-testing` | `gpu-support.version` (1.0.8) |
+| `resource` | `gpu-support.version` (1.0.11) |
+| `gpu-test-framework` | `gpu-support.version` (1.0.11) |
+| `resource-lifecycle-testing` | `gpu-support.version` (1.0.11) |
 
 ### Delos
 
@@ -201,4 +201,6 @@ To add a dependency, put its version in the root `<dependencyManagement>` (using
 
 - 2026-12-16: every version above was compared against the root `pom.xml` and `grpc/pom.xml`. Versions not listed here (for example transitive dependencies and the Maven wrapper) were not checked.
 - 2026-12-20: the rows added with Luciferase-8znoq.66 (jackson-core and jackson-annotations, the Jetty artifacts, joou, micrometer-core, okhttp, the Delos grpc, cryptography and stereotomy artifacts, logback-core, opentest4j) were compared against the root `pom.xml`. The `commons-lang3` entry was checked with `dependency:tree -Dverbose`.
+- 2026-12-24: `gpu-support.version` raised to 1.0.10. No other row was compared again.
+- 2026-12-25: `gpu-support.version` raised to 1.0.11 (`setFloat3Arg` passes 16 bytes). No other row was compared again.
 - The enforcer result and build status were not re-run for this revision.

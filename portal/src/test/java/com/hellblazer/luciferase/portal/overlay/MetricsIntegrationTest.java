@@ -19,7 +19,6 @@ package com.hellblazer.luciferase.portal.overlay;
 import com.hellblazer.luciferase.esvo.gpu.beam.metrics.CoherenceSnapshot;
 import com.hellblazer.luciferase.esvo.gpu.beam.metrics.DispatchMetrics;
 import com.hellblazer.luciferase.esvo.gpu.beam.metrics.MetricsSnapshot;
-import javafx.application.Platform;
 import javafx.scene.Scene;
 import javafx.stage.Stage;
 import org.junit.jupiter.api.Tag;
@@ -28,8 +27,9 @@ import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.testfx.framework.junit5.ApplicationExtension;
 import org.testfx.framework.junit5.Start;
+import org.testfx.util.WaitForAsyncUtils;
 
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -41,18 +41,34 @@ import static org.junit.jupiter.api.Assertions.*;
  * Validates end-to-end metrics flow from metrics source through overlay.
  *
  * Note: These are lightweight integration tests that don't require GPU/OpenCL.
- * Full GPU integration testing is done separately with actual renderers.
+ * Full GPU integration testing is done separately with actual renderers. The time bounds are in
+ * {@link MetricsPerformanceTest}, which needs no toolkit.
  *
  * @author hal.hildebrand
  */
+@Tag("javafx")
 @ExtendWith(ApplicationExtension.class)
 @DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-        disabledReason = "Requires JavaFX display not available in CI")
+        disabledReason = "maven.yml excludes the javafx tag from portal; weekly-javafx.yml runs it")
 class MetricsIntegrationTest {
 
     private TestMetricsSource metricsSource;
     private ViewportController controller;
     private Scene scene;
+
+    /** Hang guard for the FX thread and for the overlay's 500 ms update; not a performance bound. */
+    private static final long HANG_GUARD_SECONDS = 60;
+
+    /** Runs on the FX thread and returns the result; what it throws there is thrown here. */
+    private static <T> T onFx(Callable<T> call) throws Exception {
+        return WaitForAsyncUtils.asyncFx(call).get(HANG_GUARD_SECONDS, TimeUnit.SECONDS);
+    }
+
+    /** Waits until the condition, evaluated on the FX thread, holds. */
+    private static void awaitOnFx(String what, Callable<Boolean> condition) {
+        assertDoesNotThrow(() -> WaitForAsyncUtils.waitFor(HANG_GUARD_SECONDS, TimeUnit.SECONDS,
+                                                           () -> onFx(condition)), what);
+    }
 
     /**
      * Test metrics source that simulates a renderer collecting metrics.
@@ -107,29 +123,21 @@ class MetricsIntegrationTest {
      * Simulates render loop recording metrics and verifies they reach the overlay.
      */
     @Test
-    void testMetricsCollectionDuringRender() throws InterruptedException {
-        // Given: Controller is started
-        var startLatch = new CountDownLatch(1);
-        Platform.runLater(() -> {
-            controller.start();
-            startLatch.countDown();
-        });
-        assertTrue(startLatch.await(2, TimeUnit.SECONDS), "Controller should start");
+    void testMetricsCollectionDuringRender() throws Exception {
+        // Given: Controller is started, and the overlay has had an update with nothing recorded yet
+        WaitForAsyncUtils.asyncFx(controller::start).get(HANG_GUARD_SECONDS, TimeUnit.SECONDS);
+        var stats = controller.getOverlay().getStats();
+        awaitOnFx("The overlay never showed the first update",
+                  () -> stats.getCurrentMetrics() != null && stats.getCurrentMetrics().totalDispatches() == 0);
 
         // When: Simulating render loop recording metrics
         for (int i = 0; i < 5; i++) {
             metricsSource.recordFrame(10);  // 10 dispatches per frame
-            Thread.sleep(2);  // Small delay between frames
         }
 
-        // Then: Snapshot should contain recorded metrics
-        var snapshot = metricsSource.get();
-        assertNotNull(snapshot, "Snapshot should not be null");
-        assertTrue(snapshot.avgFrameTimeMs() > 0, "Frame time should be recorded");
-        assertEquals(50, snapshot.dispatch().totalDispatches(), "Should have 5 frames * 10 dispatches");
-
-        // Verify overlay exists and is wired
-        assertNotNull(controller.getOverlay(), "Overlay should exist");
+        // Then: A later update shows all five frames' dispatches
+        awaitOnFx("The overlay never showed 5 frames * 10 dispatches",
+                  () -> stats.getCurrentMetrics().totalDispatches() == 50);
         assertTrue(controller.isRunning(), "Controller should be running");
     }
 
@@ -138,159 +146,21 @@ class MetricsIntegrationTest {
      * Verifies that overlay components are updated with metrics data.
      */
     @Test
-    void testOverlayDisplaysMetrics() throws InterruptedException {
-        // Given: Controller is started and metrics are recorded
-        var startLatch = new CountDownLatch(1);
-        Platform.runLater(() -> {
-            controller.start();
-            startLatch.countDown();
-        });
-
-        assertTrue(startLatch.await(2, TimeUnit.SECONDS), "Setup should complete");
-
-        // Record some metrics
+    void testOverlayDisplaysMetrics() throws Exception {
+        // Given: Metrics are recorded and the controller is started
         metricsSource.recordFrame(10);
+        WaitForAsyncUtils.asyncFx(controller::start).get(HANG_GUARD_SECONDS, TimeUnit.SECONDS);
 
-        // When: Waiting for overlay update cycle (500ms + buffer)
-        Thread.sleep(700);
-
-        // Then: Overlay should be displaying metrics
+        // When: The overlay has had an update
         var overlay = controller.getOverlay();
-        assertNotNull(overlay, "Overlay should exist");
+        awaitOnFx("The overlay never showed any metrics", () -> overlay.getStats().getCurrentMetrics() != null);
+
+        // Then: Each component shows the source's figures
+        var expected = metricsSource.get();
+        assertEquals(expected.dispatch(), onFx(() -> overlay.getStats().getCurrentMetrics()), "Dispatch figures");
+        assertEquals(expected.coherence(), onFx(() -> overlay.getHeatmap().getCurrentSnapshot()), "Coherence");
+        assertEquals(50.0, onFx(() -> overlay.getMemory().getCurrentUsagePercent()), 0.01, "512 MB of 1 GB used");
+        assertEquals(60.0, onFx(() -> overlay.getFrameTime().getCurrentFPS()), 0.5, "Frame rate");
         assertTrue(overlay.isVisible(), "Overlay should be visible");
-
-        // Verify child components exist
-        assertNotNull(overlay.getHeatmap(), "Heatmap should exist");
-        assertNotNull(overlay.getStats(), "Stats should exist");
-        assertNotNull(overlay.getFrameTime(), "Frame time should exist");
-        assertNotNull(overlay.getMemory(), "Memory should exist");
-    }
-
-    /**
-     * T36: testNoPerformanceRegression - Overlay overhead is minimal.
-     * Measures overhead of metrics source updates and snapshot retrieval.
-     *
-     * <p>{@code @Tag("performance")} (Luciferase-r389w): the sub-millisecond absolute-timing
-     * assertions below are inherently noise-sensitive (GC, scheduling, JIT) and flaked under
-     * full-suite CPU contention while passing in isolation. Tagging routes it out of the default
-     * run (excluded via {@code test.excluded.groups=performance}); the measurements also take the
-     * MEDIAN of several samples to resist scheduling noise without hiding a real regression (min
-     * would pass on one lucky fast batch).
-     *
-     * <p><b>Execution path (accepted trade-off):</b> the class is already
-     * {@code @DisabledIfEnvironmentVariable(CI)}, so combined with this tag the test runs ONLY
-     * on-demand under {@code mvn -pl portal test -Pperformance} on a developer machine — a deliberate
-     * run-when-checking benchmark, not a per-commit gate. That is the correct home for a
-     * contention-sensitive micro-benchmark; gating it on every run is what caused the flake.
-     */
-    @Tag("performance")
-    @Test
-    void testNoPerformanceRegression() throws InterruptedException {
-        // Given: Controller is started
-        var startLatch = new CountDownLatch(1);
-        Platform.runLater(() -> {
-            controller.start();
-            startLatch.countDown();
-        });
-        assertTrue(startLatch.await(2, TimeUnit.SECONDS), "Controller should start");
-
-        // When: Measuring metrics updates overhead. Warm up first (JIT + first-touch), then take the
-        // MEDIAN of several timed batches. Median (not min) is the honest deflaker for a regression
-        // test: it rejects single scheduling/GC outliers (what flaked the old single-shot under load,
-        // Luciferase-r389w) while still rising if the TYPICAL case slows down — min would pass on one
-        // lucky fast batch and hide a real regression.
-        var iterations = 1000;
-        for (int i = 0; i < iterations; i++) {
-            metricsSource.recordFrame(2);  // warmup
-        }
-        var avgPerFrameSamples = new double[5];
-        for (int rep = 0; rep < avgPerFrameSamples.length; rep++) {
-            var startNs = System.nanoTime();
-            for (int i = 0; i < iterations; i++) {
-                metricsSource.recordFrame(2);
-            }
-            avgPerFrameSamples[rep] = (System.nanoTime() - startNs) / 1_000_000.0 / iterations;
-        }
-        var medianAvgPerFrameMs = median(avgPerFrameSamples);
-
-        // Then: Overhead should be minimal (< 0.1ms per frame on average, median batch)
-        assertTrue(medianAvgPerFrameMs < 0.1,
-                  String.format("Median average overhead %.3fms should be < 0.1ms", medianAvgPerFrameMs));
-
-        // Verify snapshot retrieval is fast (< 1ms) — warm up, then take the median of several samples.
-        for (int i = 0; i < 100; i++) {
-            metricsSource.get();  // warmup
-        }
-        var snapshotSamples = new double[11];
-        MetricsSnapshot snapshot = null;
-        for (int rep = 0; rep < snapshotSamples.length; rep++) {
-            var snapshotStartNs = System.nanoTime();
-            snapshot = metricsSource.get();
-            snapshotSamples[rep] = (System.nanoTime() - snapshotStartNs) / 1_000_000.0;
-        }
-        var medianSnapshotMs = median(snapshotSamples);
-
-        assertTrue(medianSnapshotMs < 1.0,
-                  String.format("Median snapshot retrieval %.3fms should be < 1ms", medianSnapshotMs));
-        assertNotNull(snapshot, "Snapshot should not be null");
-    }
-
-    /** Median of the samples (sorts a copy; for odd length returns the middle element). */
-    private static double median(double[] samples) {
-        var sorted = samples.clone();
-        java.util.Arrays.sort(sorted);
-        int mid = sorted.length / 2;
-        return sorted.length % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2.0;
-    }
-
-    /**
-     * T36b: testOverlayUpdatePerformance - Overlay updates are efficient.
-     *
-     * <p>{@code @Tag("performance")} (Luciferase-8znoq.56): the 1 ms per-update bound is an absolute wall-clock
-     * bound (1.137 ms observed on a loaded host, 4 of 4 passes alone), the same kind as
-     * {@link #testNoPerformanceRegression()}. It runs under {@code -Pperformance}, and takes the median of
-     * several warmed-up batches for the same reason (Luciferase-r389w). The class is already CI-gated, so this
-     * moves no test out of CI. {@code testOverlayDisplaysMetrics} covers {@code updateMetrics} for correctness.
-     */
-    @Tag("performance")
-    @Test
-    void testOverlayUpdatePerformance() throws InterruptedException {
-        // Given: Controller is started
-        var startLatch = new CountDownLatch(1);
-        Platform.runLater(() -> {
-            controller.start();
-            startLatch.countDown();
-        });
-        assertTrue(startLatch.await(2, TimeUnit.SECONDS), "Controller should start");
-
-        // When: Measuring overlay update performance (warm up, then several timed batches on the FX thread)
-        var snapshot = metricsSource.get();
-        var overlay = controller.getOverlay();
-
-        var iterations = 100;
-        var updateLatch = new CountDownLatch(1);
-        var avgPerUpdateSamples = new double[5];
-
-        Platform.runLater(() -> {
-            for (int i = 0; i < iterations; i++) {
-                overlay.updateMetrics(snapshot);  // warmup
-            }
-            for (int rep = 0; rep < avgPerUpdateSamples.length; rep++) {
-                var startNs = System.nanoTime();
-                for (int i = 0; i < iterations; i++) {
-                    overlay.updateMetrics(snapshot);
-                }
-                avgPerUpdateSamples[rep] = (System.nanoTime() - startNs) / 1_000_000.0 / iterations;
-            }
-            updateLatch.countDown();
-        });
-
-        assertTrue(updateLatch.await(3, TimeUnit.SECONDS), "Updates should complete");
-
-        var medianPerUpdateMs = median(avgPerUpdateSamples);
-
-        // Then: Update overhead should be minimal (< 1ms per update, median batch)
-        assertTrue(medianPerUpdateMs < 1.0,
-                  String.format("Median update overhead %.3fms should be < 1ms", medianPerUpdateMs));
     }
 }

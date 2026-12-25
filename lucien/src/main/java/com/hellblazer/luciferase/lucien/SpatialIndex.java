@@ -428,7 +428,10 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     List<ID> kNearestNeighbors(Point3f queryPoint, int k, float maxDistance);
 
     /**
-     * Look up all entities at a specific position
+     * Look up all entities at a specific position. The answer is what the cell holding the position at the given level
+     * holds: below a split node, the entities of the cell at that position further down; and, in Octree and Tetree,
+     * the entities held by a coarser node (after a merge, or after an insert at a coarser level) whose position is in
+     * the cell, or whose spanning bounds meet it.
      *
      * @param position the 3D position
      * @param level    the refinement level

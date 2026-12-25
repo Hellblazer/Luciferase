@@ -196,7 +196,48 @@ the latest seven; batch 4 is 10% and 27% lower; batch 5 is 24% lower in both. Th
 change (192, 184, 186 s), because one class sets its length. `test-other-modules` does not change either:
 453, 453 and 436 s, inside the spread of each column. No job in batches 1 to 5 is on the critical path:
 compile (median 80 to 98 s, about 100 s) and then `test-other-modules` (about 440 to 450 s). Decision for
-8znoq.90: keep 4. Not shown: whether 6 forks does better on batch 1.
+8znoq.90: keep 4. Batch 1 at 4 against 6 forks on 4 CPUs is measured below (2026-12-23), and it keeps 4.
+
+**Batch 1 at 4 and 6 forks on 4 enforced CPUs (2026-12-23).** qwent under `lab-remote -c lab-4c8g` (4 CPUs and
+8 GiB, `nproc` 4), three runs per count, interleaved in the order listed, `surefire:test -pl simulation
+-Pci-batch-1 -Dtest.forks=N`, 2015 tests and 1 skipped per run. Summed class time adds the surefire time of
+every class. Load is the one-minute average at the start and end of the run.
+
+| Run | Forks | Wall time (s) | Summed class time (s) | Load | Failed tests |
+|-----|-------|---------------|-----------------------|------|--------------|
+| 1 | 4 | 91.6 | 314 | 0.9 to 6.5 | 0 |
+| 2 | 6 | 95.0 | 457 | 6.5 to 9.2 | 0 |
+| 3 | 4 | 91.9 | 308 | 9.2 to 7.0 | 0 |
+| 4 | 6 | 96.5 | 461 | 7.0 to 8.5 | 0 |
+| 5 | 4 | 93.8 | 317 | 8.5 to 7.3 | 0 |
+| 6 | 6 | 97.6 | 468 | 7.3 to 8.8 | 0 |
+
+On 4 CPUs, 6 forks takes 4% more wall time than 4 (mean 96.4 s against 92.4 s) and 48% more summed class time
+(462 s against 313 s), which brings a test closer to its hang guard. Decision: keep 4. Bead 8rfa8 measured
+357, 185 and 163 s of summed class time at 15, 6 and 4 forks on the same class of host, with a smaller batch.
+A GitHub runner is different hardware, so these wall times do not transfer to it.
+
+**Batch 1 at 4, 6 and 15 forks on a lab host (2026-12-23).** hellmini under `lab-remote -c lab-mac-m`, three
+runs per count, interleaved, `surefire:test -pl simulation -Pci-batch-1`, 2015 tests per run. macOS does not
+enforce the grant, so the runs saw 15 CPUs, and other work on the host put the one-minute load at 5 to 16.
+These figures therefore say nothing about over-commit on 4 vCPUs. Peak RSS is the sum over the Maven process
+tree, sampled each second.
+
+| Forks | Wall time (s) | Summed class time (s) | Peak RSS (GiB) | Failed runs |
+|-------|---------------|-----------------------|----------------|-------------|
+| 4 | 57.3, 55.2, 55.2 | 183, 177, 179 | 3.0 to 3.2 | 0 of 3 |
+| 6 | 49.1, 47.0, 48.1 | 206, 200, 203 | 4.0 to 4.1 | 1 of 3 |
+| 15 | 48.2, 48.3, 48.3 | 425, 426, 424 | 5.8 to 6.2 | 1 of 3 |
+
+The two failures were test defects, fixed with this measurement: `RenderingServerBindTest` counted the
+warnings of a start attempt that lost its port (the failed run at 6 forks), and
+`SingleBubbleWithEntitiesTest.testMultipleBubbleIndependence` asserted a tick-rate ratio in the untagged suite
+(1.44 where it wanted 1.5 to 2.5, the failed run at 15 forks).
+
+`simulation.forkCount` sets the forks of the simulation module alone. It follows `test.forks`, so CI runs 4
+and a local build 15, as before. To try another count on the runner, change its value in `simulation/pom.xml`
+in a pull request and read the four batch job times; no workflow edit is needed. Do not merge the value: a
+literal there overrides `-Dtest.forks` for simulation, the weekly performance run's 4 included.
 
 Failing runs, all main and pull request runs of the workflow that completed (success or failure; cancelled
 runs are not counted). Two windows, because PR 339 (2026-12-18 22:30 UTC, bead 8znoq.88) removed the

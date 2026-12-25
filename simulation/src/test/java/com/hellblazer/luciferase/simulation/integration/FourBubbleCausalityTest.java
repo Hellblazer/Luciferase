@@ -214,6 +214,22 @@ class FourBubbleCausalityTest {
     }
 
     @Test
+    void testEveryTickAdvancesTheClockByOne() {
+        var bubble0 = bubbles.get(0);
+        var before = bubble0.clockGen.getLamportClock();
+
+        for (int i = 0; i < 100; i++) {
+            bubble0.clockGen.tick();
+        }
+
+        assertEquals(before + 100, bubble0.clockGen.getLamportClock(), "100 ticks advance the clock by 100");
+    }
+
+    /**
+     * Wall-clock half of {@link #testEveryTickAdvancesTheClockByOne()}.
+     */
+    @Test
+    @Tag("performance")
     void testPerformanceBasic() {
         var bubble0 = bubbles.get(0);
 

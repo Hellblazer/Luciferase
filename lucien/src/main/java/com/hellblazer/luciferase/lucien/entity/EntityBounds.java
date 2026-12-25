@@ -21,6 +21,11 @@ import javax.vecmath.Point3f;
 /**
  * Represents the bounding box of an entity for spanning calculations. Entities with bounds can span multiple octree
  * nodes.
+ * <p>
+ * A subclass must not change what the getters of its corners answer after it is constructed, and its
+ * {@link #intersectsCube} must not hold a point outside those corners, nor write to the {@link EntityManager} the box
+ * is given to: the manager files some boxes by their corners, and may call {@code intersectsCube} holding a lock of its
+ * own.
  *
  * @author hal.hildebrand
  */

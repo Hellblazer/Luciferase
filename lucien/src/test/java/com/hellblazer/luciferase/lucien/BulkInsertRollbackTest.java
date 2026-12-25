@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien;
 
+import org.junit.jupiter.api.Test;
+import com.hellblazer.luciferase.lucien.tetree.Tetree;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -33,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class BulkInsertRollbackTest {
 
     /** The strategy {@code insertBatch} stores a batch by. */
-    enum Path { DIRECT, GROUPED, STACK, STACK_UNTRACKED }
+    enum Path { DIRECT, DEFERRED, STACK, STACK_UNTRACKED }
 
     /** How the batch is handed in: regions on the pool, the small-batch path, or {@code insertBatch} itself. */
     enum Call { PARALLEL, SMALL, SEQUENTIAL }
@@ -70,7 +72,7 @@ class BulkInsertRollbackTest {
         switch (path) {
             case DIRECT -> {
             }
-            case GROUPED -> bulk.withBatchSize(5);
+            case DEFERRED -> bulk.withDeferredSubdivision(true);
             case STACK, STACK_UNTRACKED -> {
                 bulk = BulkOperationConfig.highPerformance().withStackBasedBuilder(true).withStackBuilderThreshold(1);
                 bulk.getStackBuilderConfig().withTrackInsertedIds(path == Path.STACK);
@@ -129,6 +131,44 @@ class BulkInsertRollbackTest {
         }
 
         assertHolds(index, contents);
+    }
+
+    /**
+     * A held entity that a failed load wrote again is passed down from its node, which the load had split: the split
+     * stays, for the held entity the load did not write is in a child of it, and the entity is left as it would have
+     * left it.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aHeldEntityIsPassedDownFromANodeTheFailedLoadSplit() {
+        var fail = new AtomicBoolean();
+        var index = (Tetree<LongEntityID, String>) IndexKind.TETREE.create(this::nextId, () -> {
+            if (fail.get()) {
+                throw new IllegalStateException("forced");
+            }
+        });
+        // four points of one tetrahedron of a cell at LEVEL, one more than a node holds before it splits
+        var at = IntStream.range(0, 4).mapToObj(i -> new Point3f(1000 + 100 * i, 500 + 50 * i, 100 + 20 * i)).toList();
+        var held = index.insert(at.get(0), LEVEL, "held");
+        // not in the load: undoing the load empties no child that holds it, so the node stays split
+        var other = index.insert(at.get(3), LEVEL, "other");
+        var load = IntStream.range(0, 3)
+                            .mapToObj(i -> new Tetree.EntityData<>(i == 0 ? held : nextId(), at.get(i), LEVEL, "held"))
+                            .toList();
+        fail.set(true);
+
+        assertThrows(IllegalStateException.class, () -> index.insertBatchWithPrecomputation(load));
+
+        assertTrue(index.spatialIndex.keySet().stream().anyMatch(index::hasChildren), "the load split the node");
+        assertEquals(2, index.entityCount());
+        assertEquals(List.of(), index.getEntityManager()
+                                     .getEntityLocations(held)
+                                     .stream()
+                                     .filter(index::hasChildren)
+                                     .toList(), "listed in a node that is split");
+        IndexKind.assertFiled(index);
+        assertTrue(index.lookup(at.get(0), LEVEL).contains(held));
+        assertTrue(index.lookup(at.get(3), LEVEL).contains(other));
     }
 
     /** The ghost update runs after the batch is stored; one that throws takes the batch out again. */

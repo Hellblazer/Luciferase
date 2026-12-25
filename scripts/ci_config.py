@@ -22,6 +22,8 @@ ROOT_DEFAULT_GROUPS = {"performance"}
 # surefire's default exclusion of nested and inner class files; a configured <excludes>
 # replaces it, so every effective list must restate it.
 NESTED_EXCLUDE = "**/*$*"
+# surefire's default <includes>, used when no configuration states its own.
+DEFAULT_INCLUDES = ["**/Test*.java", "**/*Test.java", "**/*Tests.java", "**/*TestCase.java"]
 
 
 def local(tag):
@@ -59,6 +61,24 @@ def glob_to_regex(glob):
         else:
             out.append(re.escape(glob[i])); i += 1
     return re.compile("^" + "".join(out) + "$")
+
+
+def selection_regex(pattern):
+    """surefire's reading of ONE include or exclude pattern, as a regex over a class's path without
+    its extension, or None for a form these guards do not model (%regex[], %ant[], a #method filter,
+    a !negation, a package written with dots, a leading or trailing slash). As surefire does
+    (TestListResolver, 3.7.0): `.java`, `.class` or no extension mean the same, and every pattern
+    matches in any directory, so it is read as if it began with `**/`."""
+    p = re.sub(r"\.(?:java|class)$", "", pattern.strip())
+    if not p or any(c in p for c in "%#![\\.,{}") or p.startswith("/") or p.endswith("/"):
+        return None
+    return glob_to_regex(p if p.startswith("**/") else "**/" + p)
+
+
+def matches(regexes, rel):
+    """Does any selection_regex match the source file at `rel`?"""
+    stem = re.sub(r"\.java$", "", rel)
+    return any(r.match(stem) for r in regexes if r is not None)
 
 
 def parse_xml(path):
@@ -228,24 +248,63 @@ def workflow_properties(workflow_path):
         raw = Path(workflow_path).read_text()
     except OSError:
         return {}
+    # --define x and --define=x are -Dx
+    raw = re.sub(r"(?<![\w-])--define(?:\s*=\s*|\s+)([\"']?)", r"\1-D", raw)
     props = {}
     for m in re.finditer(r'"-D([\w.]+)=([^"]*)"|(?<![\w"])-D([\w.]+)=([^\s"]*)', raw):
         props[m.group(1) or m.group(3)] = m.group(2) if m.group(1) else m.group(4)
     return props
 
 
-def effective_surefire(src_root, mod, workflow_props=None):
-    """-> {"excludes": [globs], "groups": {tags}, "excludes_source": "module"|"root",
-    "excludes_configured": bool} for the
-    default test run of module `mod` (no profile). ${property} values come from the
-    workflow's -D arguments, then the module's properties, then the root's."""
+def profile_id(profile):
+    return next((text(i) for i in children(profile, "id")), "")
+
+
+def active_in_ci(profile):
+    """Is the profile activated by the CI variable every CI job has? (`env.CI`, any value or "true";
+    `!env.CI` is the opposite.)"""
+    for prop in descend(profile, "activation", "property"):
+        name = next((text(n) for n in children(prop, "name")), "")
+        value = next((text(v) for v in children(prop, "value")), None)
+        if name == "env.CI" and value in (None, "true"):
+            return True
+    return False
+
+
+def profiles_of(pom_root):
+    return descend(pom_root, "profiles", "profile") if pom_root is not None else []
+
+
+def effective_surefire(src_root, mod, workflow_props=None, profile=None):
+    """-> {"excludes": [patterns], "includes": [patterns], "groups": {tags}, "only_groups": {tags},
+    "property_excludes": {patterns}, "excludes_source": "module"|"root",
+    "excludes_configured": bool} for the test run of module `mod` in CI: with no -P, or, when
+    `profile` names one or a set of them, with those profiles of the root and module poms. A profile the CI variable
+    activates applies its properties. ${property} values come from the workflow's -D arguments, then
+    active profiles, then the module's properties, then the root's. property_excludes are the
+    excludes that came from a ${property}. A comma-separated pattern is split."""
     workflow_props = workflow_props or {}
     root_path = Path(src_root) / "pom.xml"
     root_el = parse_xml(root_path) if root_path.is_file() else None
     mod_path = Path(src_root) / mod / "pom.xml"
     mod_el = parse_xml(mod_path) if mod != "." and mod_path.is_file() else None
-    root_props = pom_properties(root_el) if root_el is not None else {}
-    mod_props = pom_properties(mod_el) if mod_el is not None else {}
+
+    wanted = {profile} if isinstance(profile, str) else set(profile or ())
+
+    def chosen(pom_root):
+        return [pr for pr in profiles_of(pom_root) if profile_id(pr) in wanted]
+
+    def properties(pom_root):
+        props = pom_properties(pom_root) if pom_root is not None else {}
+        for pr in profiles_of(pom_root):
+            if active_in_ci(pr) or pr in chosen(pom_root):
+                props.update(pom_properties(pr))
+        return props
+
+    root_props, mod_props = properties(root_el), properties(mod_el)
+
+    def resolve(value):
+        return _resolve(value, workflow_props, mod_props, root_props)
 
     def pick(el_list, name):
         """The last <name> child among the configurations, or None."""
@@ -258,22 +317,36 @@ def effective_surefire(src_root, mod, workflow_props=None):
 
     managed = managed_surefire_config(root_el) if root_el is not None else []
     base = surefire_config(root_el) if root_el is not None else []
+    base += [c for pr in chosen(root_el) for c in surefire_config(pr)]
     own = surefire_config(mod_el) if mod_el is not None else []
-    layers = managed + base + own            # later layers win, element by element
+    own_profile = [c for pr in chosen(mod_el) for c in surefire_config(pr)]
+    layers = managed + base + own + own_profile  # later layers win, element by element
 
-    exc = pick(layers, "excludes")
+    def patterns(name, item):
+        element = pick(layers, name)
+        if element is None:
+            return None, []
+        raw = [text(e) for e in children(element, item)]
+        return element, [(part.strip(), "${" in value) for value in raw
+                         for part in resolve(value).split(",") if part.strip()]
+
+    exc, excluded = patterns("excludes", "exclude")
     if exc is None:
-        excludes = list(ROOT_DEFAULT_EXCLUDES) if root_el is None else []
+        excluded = [(e, False) for e in ROOT_DEFAULT_EXCLUDES] if root_el is None else []
         source = "root"
     else:
-        excludes = [text(e) for e in children(exc, "exclude")]
-        source = "module" if pick(own, "excludes") is not None else "root"
-    excludes = [e for e in (_resolve(x, workflow_props, mod_props, root_props).strip() for x in excludes) if e]
+        source = "module" if pick(own + own_profile, "excludes") is not None else "root"
+    _, included = patterns("includes", "include")
 
-    grp = pick(layers, "excludedGroups")
-    if grp is None:
-        groups = set(ROOT_DEFAULT_GROUPS) if root_el is None else set()
-    else:
-        groups = group_tags(_resolve(text(grp), workflow_props, mod_props, root_props))
-    return {"excludes": excludes, "groups": groups, "excludes_source": source,
-            "excludes_configured": exc is not None}
+    def tags(name, default):
+        element = pick(layers, name)
+        return set(default) if element is None else group_tags(resolve(text(element)))
+
+    return {"excludes": [e for e, _ in excluded],
+            "includes": [i for i, _ in included] or list(DEFAULT_INCLUDES),
+            "property_excludes": {e for e, from_property in excluded if from_property},
+            "groups": tags("excludedGroups", ROOT_DEFAULT_GROUPS if root_el is None else set()),
+            "only_groups": tags("groups", set()),
+            "groups_expression": "" if pick(layers, "excludedGroups") is None
+            else resolve(text(pick(layers, "excludedGroups"))),
+            "excludes_source": source, "excludes_configured": exc is not None}

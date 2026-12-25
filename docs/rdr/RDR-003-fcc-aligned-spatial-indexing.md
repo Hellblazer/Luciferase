@@ -486,6 +486,10 @@ Document is right-sized for a multi-phase architectural change spanning three mo
 
 ## Revision History
 
+### 2026-12-23: The Tetree mirror is gone; the k-NN cache figures are not re-measured
+
+The Tetree mirror in `SpatialNeighborIndex` was removed (`Luciferase-ilong`); the index is a `ConcurrentHashMap` only. The k-NN cache figures below predate the exact-k-NN change (commit 80474a30) and have not been re-measured.
+
 ### 2026-05-23: Phase 0 Step 5 — findKNearest reverts to linear scan after cold-cache measurement
 
 Follow-up to the dual-store dispatcher decision below. The Phase 0 Step 3 outcome left the cold-cache findKNearest cost as an explicit unmeasured risk: "the cache-hit numbers are real for steady-state VoN ticks; cold-cache cost is unmeasured and may be the genuine bottleneck for high-velocity or high-fanout query patterns". This entry records the measurement and the resulting dispatcher revision.

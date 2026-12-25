@@ -19,7 +19,9 @@ import javax.vecmath.Vector3f;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
@@ -31,9 +33,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A write of one entity that throws, for a change listener or for a box the index rejects, leaves the index as it was
- * or with the write made, never in between: every entity is found where it is, and removing everything leaves no node
- * listing anything (Luciferase-yzrg0).
+ * A write of one entity that throws, for a change listener or for a failure of the index itself, such as a box it
+ * rejects, leaves the index as it was or with the write made, never in between: every entity is found where it is, and
+ * removing everything leaves no node listing anything (Luciferase-yzrg0). What a listener throws leaves the write made
+ * ({@code EntityListenerFailureTest}); an insert that the index itself fails is undone.
  *
  * @author hal.hildebrand
  */
@@ -66,12 +69,22 @@ class SingleWriteFaultTest {
         private final List<LongEntityID>                            held = new ArrayList<>();
         private       int                                           countdown;
         private       boolean                                       fired;
+        // the index's own fault: at which of its looks for a split node it fails, and what to see when it does
+        private       int                                           indexCountdown;
+        private       boolean                                       indexFired;
+        private       Runnable                                      atIndexFault = () -> {
+        };
 
         @SuppressWarnings("unchecked")
         private Fixture(IndexKind kind) {
-            index = (AbstractSpatialIndex<K, LongEntityID, String>) kind.create(new SequentialLongIDGenerator(),
-                                                                                () -> {
-                                                                                });
+            index = (AbstractSpatialIndex<K, LongEntityID, String>) kind.create(new SequentialLongIDGenerator(), () -> {
+            }, () -> {
+                if (indexCountdown > 0 && --indexCountdown == 0) {
+                    indexFired = true;
+                    atIndexFault.run();
+                    throw new IllegalStateException("index fault");
+                }
+            });
             HELD.forEach(p -> held.add(index.insert(p, LEVEL, "held")));
             index.getEntityManager().addChangeListener(id -> {
                 if (countdown > 0 && --countdown == 0) {
@@ -112,6 +125,19 @@ class SingleWriteFaultTest {
                 index.updateEntity(id, i % 2 == 0 ? new Point3f(10 + i, 1_600, 10) : HELD.get(2), LEVEL);
             }
             return dynamics;
+        }
+
+        private BoxRecords boxRecords(LongEntityID id, Point3f far) {
+            var manager = index.getEntityManager();
+            var spanning = new TreeSet<String>();
+            for (var key : manager.getEntityLocations(id)) {
+                if (index.spatialIndex.get(key).isSpanning(id)) {
+                    spanning.add(key.toString());
+                }
+            }
+            return new BoxRecords(manager.getEntityPosition(id), manager.getEntityBounds(id), manager.getSpanLevel(id),
+                                  manager.entitiesAwayFromNodes().contains(id), spanning,
+                                  index.lookup(far, LEVEL).contains(id));
         }
 
         private Map<LongEntityID, State> state() {
@@ -189,25 +215,25 @@ class SingleWriteFaultTest {
         completed.write(write);
         assertNotEquals(unwritten, Motion.of(sampled), "a completed write is a sample");
 
-        var faults = 0;
+        var sampledAtAFault = new boolean[1];
         for (var at = 1; at <= 60; at++) {
             var fixture = new Fixture<>(kind);
             clock = new TestClock(1_000);
             var dynamics = fixture.moveToAndFro(clock);
             var before = Motion.of(dynamics);
             clock.advance(500);
-            fixture.countdown = at;
+            fixture.atIndexFault = () -> sampledAtAFault[0] |= !before.equals(Motion.of(dynamics));
+            fixture.indexCountdown = at;
             try {
                 fixture.write(write);
             } catch (IllegalStateException forced) {
-                assertEquals("forced", forced.getMessage());
+                assertEquals("index fault", forced.getMessage());
             }
-            if (!fixture.fired) {
+            if (!fixture.indexFired) {
                 break;
             }
-            faults++;
-            fixture.countdown = 0;
-            assertEquals(before, Motion.of(dynamics), "listener failing at its call " + at);
+            fixture.indexCountdown = 0;
+            assertEquals(before, Motion.of(dynamics), "the index failing at its look " + at);
 
             // and the next sample follows on from the last one before the write
             clock.advance(500);
@@ -218,7 +244,7 @@ class SingleWriteFaultTest {
             expected.scale(1.0f / seconds);
             assertEquals(expected, dynamics.getVelocity());
         }
-        assertTrue(faults > 0, "the write tells the listeners something");
+        assertTrue(sampledAtAFault[0], "a fault came after the sample was taken");
     }
 
     /** A batch that fails after it has written a held id takes back that write's sample too. */
@@ -274,13 +300,28 @@ class SingleWriteFaultTest {
             assertTrue(held.startsWith("pending=1 over=" + over) && held.endsWith("needsUpdate=" + over), held);
             var countdown = new int[] { at };
             var fired = new boolean[1];
-            index.getEntityManager().addChangeListener(changed -> {
-                // the batch fails at its second entry, once the held id is written
-                if (countdown[0] > 0 && (!batched || FRESH.equals(changed)) && --countdown[0] == 0) {
-                    fired[0] = true;
-                    throw new IllegalStateException("forced");
-                }
-            });
+            if (batched) {
+                index.getEntityManager().addChangeListener(changed -> {
+                    // the batch fails at its second entry, once the held id is written
+                    if (countdown[0] > 0 && FRESH.equals(changed) && --countdown[0] == 0) {
+                        fired[0] = true;
+                        throw new IllegalStateException("forced");
+                    }
+                });
+            } else {
+                // read for the sample of the write, once the deferred move is dropped and the position written
+                index.getEntityManager().setClock(new TestClock(1_000) {
+                    @Override
+                    public long currentTimeMillis() {
+                        if (countdown[0] > 0 && --countdown[0] == 0) {
+                            fired[0] = true;
+                            assertEquals(0, scene.pendingMoves(), "the write has dropped the move");
+                            throw new IllegalStateException("forced");
+                        }
+                        return super.currentTimeMillis();
+                    }
+                });
+            }
 
             try {
                 if (batched) {
@@ -341,16 +382,85 @@ class SingleWriteFaultTest {
         return IntStream.range(0, DeferredMoveScene.KINDS);
     }
 
-    /** A new id whose insert fails is not stored: there is nothing half written for a caller to clean up. */
+    /** What the index and its manager hold of an entity for its box, and whether its box still finds it. */
+    private record BoxRecords(Point3f position, EntityBounds bounds, byte spanLevel, boolean away,
+                              Set<String> spanning, boolean foundFarFromItsPosition) {
+    }
+
+    /**
+     * A held entity that the index spanned, or looks up by its box, is all of that again after a write of it is undone:
+     * the level it was spanned at, the nodes that hold it for its box, and a point of the box far from its position that
+     * finds it. A prism does not span: it files a box at its position alone, and no other cell finds it.
+     */
+    @ParameterizedTest
+    @EnumSource(IndexKind.class)
+    void anUndoneInsertOfAHeldIdGivesBackWhatItsBoxDid(IndexKind kind) {
+        var spanned = new EntityBounds(new Point3f(3_000, 3_000, 9_000), 2_500f);
+        // over MAX_SPANNING_CELLS: filed in one node, and looked up by its box
+        var overTheCap = new EntityBounds(new Point3f(300_000, 300_000, 600_000), 150_000f);
+        for (var box : List.of(spanned, overTheCap)) {
+            var centre = box.getCenter();
+            var far = new Point3f(centre.x + 200, centre.y - 100, box.getMaxZ() - 10);
+            for (var write : List.of(Write.INSERT_HELD_SAME, Write.INSERT_HELD_MOVED, Write.INSERT_HELD_SPANNING)) {
+                var faults = 0;
+                for (var at = 1; at <= 60; at++) {
+                    var fixture = new Fixture<>(kind);
+                    var id = fixture.held.get(2);
+                    fixture.index.insert(id, centre, LEVEL, "held", box);
+                    var before = fixture.boxRecords(id, far);
+                    assertEquals(kind != IndexKind.PRISM, before.foundFarFromItsPosition(), "the box finds it: " + box);
+                    fixture.indexCountdown = at;
+                    try {
+                        fixture.write(write);
+                    } catch (IllegalStateException forced) {
+                        assertEquals("index fault", forced.getMessage());
+                    }
+                    if (!fixture.indexFired) {
+                        break;
+                    }
+                    faults++;
+                    fixture.indexCountdown = 0;
+                    var message = write + " of " + box + ", the index failing at its look " + at;
+                    var after = fixture.boxRecords(id, far);
+                    assertTrue(after.spanning().containsAll(before.spanning()),
+                               message + ": held for its box in " + after.spanning() + ", was " + before.spanning());
+                    assertEquals(new BoxRecords(before.position(), before.bounds(), before.spanLevel(), before.away(),
+                                                after.spanning(), before.foundFarFromItsPosition()), after,
+                                 message);
+                    fixture.assertSound(message);
+                    IndexKind.assertRemovable(fixture.index);
+                }
+                assertTrue(faults > 0, write + " looks for a split node");
+            }
+        }
+    }
+
+    /** A new id whose insert the index fails is not stored: there is nothing half written for a caller to clean up. */
     @ParameterizedTest
     @EnumSource(IndexKind.class)
     void anInsertOfANewIdThatThrowsStoresNothing(IndexKind kind) {
         for (var write : List.of(Write.INSERT_NEW, Write.INSERT_SPANNING)) {
-            var fixture = new Fixture<>(kind);
-            var before = fixture.state();
-            fixture.countdown = 1;
-            assertThrows(IllegalStateException.class, () -> fixture.write(write));
-            assertEquals(before, fixture.state(), write.name());
+            var faults = 0;
+            for (var at = 1; at <= 60; at++) {
+                var fixture = new Fixture<>(kind);
+                var before = fixture.state();
+                fixture.indexCountdown = at;
+                try {
+                    fixture.write(write);
+                } catch (IllegalStateException forced) {
+                    assertEquals("index fault", forced.getMessage());
+                }
+                if (!fixture.indexFired) {
+                    break;
+                }
+                faults++;
+                fixture.indexCountdown = 0;
+                var message = write + ", the index failing at its look " + at;
+                assertEquals(before, fixture.state(), message);
+                fixture.assertSound(message);
+                IndexKind.assertRemovable(fixture.index);
+            }
+            assertTrue(faults > 0, write + " looks for a split node");
         }
     }
 

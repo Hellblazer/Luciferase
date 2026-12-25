@@ -227,7 +227,8 @@ The classes below are in `simulation/src/test/java/com/hellblazer/luciferase/sim
 - Integration: `RenderingServerIntegrationTest`, `RenderingServerStreamingTest`, `BuildIntegrationTest`, `StreamingE2ETest`
 - Security and input: `RenderingServerAuthTest`, `RegionStreamerJsonInjectionTest`, `RegionStreamerValidationTest`
 - Concurrency: `RegionStreamerConcurrencyTest`
-- Benchmarks: `RegionStreamerBatchingBenchmark`, `RegionStreamerPoolingBenchmark`, `OctreeBuilderBenchmark`. These have no recorded results in the repository.
+- Batching and pooling: `RegionStreamerBatchingTest`, `RegionStreamerPoolingTest`
+- Benchmarks: `OctreeBuilderBenchmark` (tagged `performance`). It has no recorded results in the repository.
 
 ## Deployment
 

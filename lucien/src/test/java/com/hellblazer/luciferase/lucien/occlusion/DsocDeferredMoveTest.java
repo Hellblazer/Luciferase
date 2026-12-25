@@ -16,7 +16,10 @@
  */
 package com.hellblazer.luciferase.lucien.occlusion;
 
+import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.forest.Forest;
+import com.hellblazer.luciferase.lucien.forest.ForestConfig;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -180,6 +183,86 @@ class DsocDeferredMoveTest {
         index.nextFrame();
         assertTrue(ids(controller.frustumCullVisibleWithDSOC(scene.frustum, scene.eye)).contains(e),
                    kind + ": and it stays in the result");
+    }
+
+    // ---- an index whose tree has left its forest is read and not written ----------------------------------------
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("kinds")
+    void aPendingMoveStaysPendingOnceTheIndexHasLeftItsForest(DsocOcclusionScene.Kind kind) throws Exception {
+        var setup = new Setup(kind, true);
+        setup.hideWithTbv();
+        setup.defer(setup.hiddenSpot2);
+        removeFromAForest(setup.index);
+
+        setup.controller.applyAllDeferred(); // what a cull does before it reads
+
+        assertEquals(1, setup.controller.deferredMoveCount());
+    }
+
+    /** The three places that apply a deferred move, each of which may wait for the index's write lock. */
+    enum Waiter {
+        /** What a cull does before it reads with DSOC off. */
+        APPLY_ALL,
+        /** A temporal bounding volume that has run out. */
+        NEXT_FRAME,
+        /** A cull that finds the entity visible where the deferred move takes it. */
+        CULL
+    }
+
+    static Stream<org.junit.jupiter.params.provider.Arguments> kindsAndWaiters() {
+        return Stream.of(DsocOcclusionScene.KINDS).flatMap(
+        k -> Stream.of(Waiter.values()).map(w -> org.junit.jupiter.params.provider.Arguments.of(k, w)));
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("kindsAndWaiters")
+    @org.junit.jupiter.api.Timeout(value = 60, threadMode = org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD)
+    void aQueryThatWaitedWhileItsTreeWasRemovedReturnsAndAppliesNothing(DsocOcclusionScene.Kind kind, Waiter waiter)
+    throws Exception {
+        var setup = new Setup(kind, true);
+        setup.hideWithTbv();
+        setup.defer(waiter == Waiter.CULL ? setup.visibleSpot : setup.hiddenSpot2);
+        Runnable query = switch (waiter) {
+            case APPLY_ALL -> setup.index::applyDeferredMoves;
+            case NEXT_FRAME -> setup.index::nextFrame;
+            case CULL -> () -> setup.index.frustumCullVisible(setup.scene.frustum, setup.scene.eye);
+        };
+        if (waiter == Waiter.CULL) {
+            setup.index.nextFrame();
+        }
+
+        removeWhileWaitedFor(setup.index, query);
+
+        assertEquals(1, setup.controller.deferredMoveCount(), "nothing was applied");
+    }
+
+    private static <K extends SpatialKey<K>> void removeWhileWaitedFor(AbstractSpatialIndex<K, LongEntityID, String> index,
+                                                                       Runnable query) throws Exception {
+        var forest = new Forest<K, LongEntityID, String>(ForestConfig.defaultConfig());
+        var id = forest.addTree(index);
+        var task = new java.util.concurrent.FutureTask<Void>(query, null);
+        var gate = gate(index).writeLock();
+        gate.lock();
+        try {
+            var thread = new Thread(task);
+            thread.setDaemon(true);
+            thread.start();
+            var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+            while (!gate(index).hasQueuedThreads()) {
+                assertTrue(System.nanoTime() < deadline, "the query never came to apply its move");
+                Thread.onSpinWait();
+            }
+            assertTrue(forest.removeTree(id));
+        } finally {
+            gate.unlock();
+        }
+        task.get(10, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private static <K extends SpatialKey<K>> void removeFromAForest(AbstractSpatialIndex<K, LongEntityID, String> index) {
+        var forest = new Forest<K, LongEntityID, String>(ForestConfig.defaultConfig());
+        assertTrue(forest.removeTree(forest.addTree(index)));
     }
 
     // ---- B1: a pending move belongs to the entity as it was -----------------------------------------------------
@@ -372,5 +455,11 @@ class DsocDeferredMoveTest {
         assertEquals(expected.x, v.x, 1e-3f * kind.scale(), kind + ": velocity x");
         assertEquals(expected.y, v.y, 1e-3f * kind.scale(), kind + ": velocity y");
         assertEquals(expected.z, v.z, 1e-3f * kind.scale(), kind + ": velocity z");
+    }
+
+    /** The write gate of an index, which only the library can reach. */
+    private static java.util.concurrent.locks.ReentrantReadWriteLock gate(AbstractSpatialIndex<?, ?, ?> index) {
+        return com.hellblazer.luciferase.lucien.internal.GateAccess.forLibrary(java.lang.invoke.MethodHandles.lookup())
+                                                                   .gate(index);
     }
 }

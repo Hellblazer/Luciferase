@@ -139,9 +139,9 @@ class MigrationCoordinatorProtocolTest {
         assertEquals(0, coordinator.getTotalPrepares(), "Failed prepare must not count as a successful prepare");
         assertEquals(1, coordinator.getTotalPrepareFailures());
 
-        // Source FSM must be reclaimed to ROLLBACK_OWNED rather than stranded in MIGRATING_OUT.
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId),
-            "Prepare failure must roll the source back to ROLLBACK_OWNED");
+        // Source FSM must be reclaimed (through ROLLBACK_OWNED) rather than stranded in MIGRATING_OUT.
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId),
+            "Prepare failure must roll the source back to OWNED");
         // No abort should be sent — the prepare never reached the target.
         assertTrue(protocol.aborts.isEmpty(),
             "No AbortRequest should be sent for a prepare that never reached the target");
@@ -170,8 +170,8 @@ class MigrationCoordinatorProtocolTest {
         // The source FSM was driven to DEPARTED by the failing commit; compensation must reclaim
         // local ownership so the entity is not lost from the network. The target aborts (never
         // received the entity), so the source must re-own it via ROLLBACK_OWNED.
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, fsm.getState(entityId),
-            "Commit failure must restore source ownership (ROLLBACK_OWNED), not leave it DEPARTED");
+        assertEquals(EntityMigrationState.OWNED, fsm.getState(entityId),
+            "Commit failure must restore source ownership, not leave it DEPARTED");
     }
 
     @Test

@@ -40,5 +40,21 @@ check "step cancelled" 1 "$tmp/pass" cancelled
 check "step failed with clean reports" 1 "$tmp/pass" failure
 mkdir -p "$tmp/bad"; echo '<testsuite' > "$tmp/bad/TEST-x.T.xml"; check "unparseable report" 1 "$tmp/bad" success
 
+# EXACT_EXECUTED_TESTS: the executed count must equal it, above the floor or below.
+exact() {  # exact <name> <expected exit> <dir> <exact count>
+    env -u GITHUB_STEP_SUMMARY REPORT_GLOB="$3/TEST-*.xml" MIN_EXECUTED_TESTS=1 MIN_REPORT_FILES=1 \
+        EXACT_EXECUTED_TESTS="$4" STEP_OUTCOME=success FAIL_ON_TEST_FAILURE=true \
+        python3 "$here/weekly_report_summary.py" > "$tmp/out.txt" 2>&1
+    local got=$?
+    if [ "$got" -ne "$2" ]; then
+        echo "FAIL: $1: exit $got, expected $2"; cat "$tmp/out.txt"; fails=$((fails + 1))
+    else
+        echo "ok: $1"
+    fi
+}
+exact "exact count met" 0 "$tmp/pass" 8
+exact "one more than the exact count" 1 "$tmp/nine" 8
+exact "one fewer than the exact count" 1 "$tmp/seven" 8
+
 if [ "$fails" -ne 0 ]; then echo "$fails case(s) failed"; exit 1; fi
 echo "all cases passed"

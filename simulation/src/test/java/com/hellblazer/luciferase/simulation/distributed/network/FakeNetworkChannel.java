@@ -73,6 +73,20 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
 
     @Override
     public boolean sendEntityDeparture(UUID targetNodeId, EntityDepartureEvent event) {
+        return dispatchDeparture(targetNodeId, event, new CompletableFuture<>());
+    }
+
+    @Override
+    public CompletableFuture<Boolean> sendEntityDepartureConfirmed(UUID targetNodeId, EntityDepartureEvent event) {
+        var delivered = new CompletableFuture<Boolean>();
+        if (!dispatchDeparture(targetNodeId, event, delivered)) {
+            delivered.complete(false);
+        }
+        return delivered;
+    }
+
+    private boolean dispatchDeparture(UUID targetNodeId, EntityDepartureEvent event,
+                                      CompletableFuture<Boolean> delivered) {
         if (!isNodeReachable(targetNodeId)) {
             log.warn("Target node {} unreachable", targetNodeId);
             return false;
@@ -87,9 +101,17 @@ public class FakeNetworkChannel implements BubbleNetworkChannel {
             targetNodeId,
             () -> {
                 var channel = NETWORK.get(targetNodeId);
+                var taken = false;
                 if (channel != null && channel.departureListener != null) {
-                    channel.departureListener.onEntityDeparture(nodeId, event);
+                    try {
+                        channel.departureListener.onEntityDeparture(nodeId, event);
+                        taken = true;
+                    } catch (RuntimeException e) {
+                        // As over gRPC: a listener that refuses does not throw into the sender
+                        log.debug("Departure of {} refused by {}: {}", event.getEntityId(), targetNodeId, e.getMessage());
+                    }
                 }
+                delivered.complete(taken);
             },
             clock.currentTimeMillis() + networkLatencyMs
         );

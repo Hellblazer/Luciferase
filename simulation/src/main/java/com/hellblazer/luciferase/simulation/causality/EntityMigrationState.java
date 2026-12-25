@@ -57,7 +57,8 @@ package com.hellblazer.luciferase.simulation.causality;
  * - DEPARTED: Entity has left this bubble, no longer tracked locally
  * - GHOST: Remote entity, local copy exists for rendering/tracking purposes
  * - MIGRATING_IN: Entity is arriving from another bubble, pending local acceptance
- * - ROLLBACK_OWNED: Failed migration attempt, restored to OWNED state (temporary)
+ * - ROLLBACK_OWNED: Failed migration attempt, restored to OWNED state (temporary; the state machine takes the
+ *   step to OWNED itself once its listeners have been told)
  *
  * CRITICAL INVARIANT: Exactly one bubble globally can have OWNED or MIGRATING_IN state
  * for any entity at any given time. All other bubbles have GHOST or DEPARTED.
@@ -105,7 +106,8 @@ public enum EntityMigrationState {
     /**
      * Migration failed, entity restored to OWNED.
      * Temporary state during rollback recovery.
-     * Transitions automatically to OWNED after processing
+     * {@link EntityMigrationStateMachine} moves the entity on to OWNED itself, once its listeners have been told of
+     * the rollback.
      */
     ROLLBACK_OWNED("Rollback");
 

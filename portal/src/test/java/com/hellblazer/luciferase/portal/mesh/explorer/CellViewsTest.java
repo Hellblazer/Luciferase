@@ -19,7 +19,6 @@ package com.hellblazer.luciferase.portal.mesh.explorer;
 import com.hellblazer.luciferase.portal.mesh.spatial.CellViews;
 import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.tetree.Tet;
-import javafx.application.Platform;
 import javafx.scene.Group;
 import javafx.scene.paint.Color;
 import javafx.scene.paint.PhongMaterial;
@@ -27,7 +26,6 @@ import javafx.scene.shape.Cylinder;
 import javafx.scene.shape.MeshView;
 import javafx.scene.shape.TriangleMesh;
 import javafx.scene.transform.Affine;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3i;
@@ -42,21 +40,10 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * @author hal.hildebrand
  */
-@RequiresJavaFX
 public class CellViewsTest {
     
     private static final Random RANDOM = new Random(42); // Fixed seed for reproducibility
     private static final int SAMPLES_PER_LEVEL = 10;
-    
-    @BeforeAll
-    public static void initJavaFX() {
-        // Initialize JavaFX platform for tests
-        try {
-            Platform.startup(() -> {});
-        } catch (IllegalStateException e) {
-            // Platform already initialized
-        }
-    }
     
     @Test
     public void testTransformViewsCreation() {

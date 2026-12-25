@@ -19,7 +19,9 @@ package com.hellblazer.luciferase.esvt.traversal;
 import com.hellblazer.luciferase.esvt.core.ESVTNodeUnified;
 import com.hellblazer.luciferase.lucien.Constants;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Point3i;
@@ -332,6 +334,7 @@ class ESVTTraversalTest {
     }
 
     @Test
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD) // hang guard; the speed bound is testTraversal_InBoundsChainIsQuick
     void testTraversal_IterationLimit_InBoundsTree() {
         // Genuine termination test: a deep chain of interior nodes, all in-bounds, no leaves.
         //
@@ -352,17 +355,7 @@ class ESVTTraversalTest {
         // the stack unwinds. Termination is by geometry miss + stack exhaust, NOT the MAX_DEPTH
         // scale floor — measured iterations ≈ 7 (3-4 descents plus pop cycles).
         int chainLength = 22; // matches MAX_DEPTH
-        var nodes = new ESVTNodeUnified[chainLength];
-        for (int i = 0; i < chainLength; i++) {
-            nodes[i] = new ESVTNodeUnified((byte) 0);
-            nodes[i].setValid(true);
-            if (i < chainLength - 1) {
-                nodes[i].setChildMask(0x01);  // Only Morton slot 0 (Bey-0) present
-                nodes[i].setLeafMask(0x00);   // Interior — not a leaf
-                nodes[i].setChildPtr(1);      // childPtr=1 → resolves to i+1 (linear, not doubling)
-            }
-            // Last node (i=21): childMask=0, no children, chain terminates here
-        }
+        var nodes = inBoundsChain(chainLength);
 
         // Ray hits Morton slot 0 (Bey-0) at root level (tEntry≈1.1, confirmed by geometry).
         // Bey-0 shrinks by 0.5x per level toward v0=(0,0,0). The ray tracks the chain as long
@@ -371,12 +364,7 @@ class ESVTTraversalTest {
         // no children — childMask=0 — so the scale guard exhausts the stack).
         var ray = new ESVTRay(-1.0f, 0.1f, 0.1f, 1.0f, 0.0f, 0.0f);
 
-        long start = System.nanoTime();
         var result = traversal.castRay(ray, nodes, 0);
-        long elapsed = System.nanoTime() - start;
-
-        // Must complete quickly — no hanging; no exception from OOB guard
-        assertTrue(elapsed < 1_000_000_000L, "Traversal took too long: " + elapsed + " ns");
 
         // No leaf nodes were marked → no hit
         assertFalse(result.hit, "No leaves present — result must be no-hit");
@@ -388,5 +376,34 @@ class ESVTTraversalTest {
         assertTrue(result.iterations > 3,
             "Termination must be genuine (at least some descent+pop cycles), not a vacuous miss. "
             + "iterations=" + result.iterations + " — if ≤3, the ray likely missed the root tet.");
+    }
+
+    /** Speed of the walk in {@link #testTraversal_IterationLimit_InBoundsTree}: about seven iterations. */
+    @Test
+    @Tag("performance")
+    void testTraversal_InBoundsChainIsQuick() {
+        var nodes = inBoundsChain(22);
+        var ray = new ESVTRay(-1.0f, 0.1f, 0.1f, 1.0f, 0.0f, 0.0f);
+
+        long start = System.nanoTime();
+        traversal.castRay(ray, nodes, 0);
+        long elapsed = System.nanoTime() - start;
+
+        assertTrue(elapsed < 1_000_000_000L, "Traversal took too long: " + elapsed + " ns");
+    }
+
+    /** A chain of interior type-0 nodes, each with one child in Morton slot 0; the last has none. */
+    private static ESVTNodeUnified[] inBoundsChain(int chainLength) {
+        var nodes = new ESVTNodeUnified[chainLength];
+        for (int i = 0; i < chainLength; i++) {
+            nodes[i] = new ESVTNodeUnified((byte) 0);
+            nodes[i].setValid(true);
+            if (i < chainLength - 1) {
+                nodes[i].setChildMask(0x01);  // Only Morton slot 0 (Bey-0) present
+                nodes[i].setLeafMask(0x00);   // Interior — not a leaf
+                nodes[i].setChildPtr(1);      // childPtr=1 → resolves to i+1 (linear, not doubling)
+            }
+        }
+        return nodes;
     }
 }

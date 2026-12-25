@@ -37,6 +37,7 @@ import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
 
@@ -184,14 +185,20 @@ class RenderingServerBindTest {
     private static final String NO_KEY = "no API key";
     private static final String NO_TLS = "without TLS";
 
-    /** Start with a log capture on RenderingServer and return the WARN messages it logged while starting. */
+    /**
+     * Start with a log capture on RenderingServer and return the WARN messages the successful start logged. An attempt
+     * that fails at the bind has already logged its warnings, so the capture is emptied before each attempt.
+     */
     private List<String> warningsWhileStarting(IntFunction<RenderingServerConfig> config) {
         var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(RenderingServer.class);
         var appender = new ListAppender<ILoggingEvent>();
         appender.start();
         logger.addAppender(appender);
         try {
-            server = startOnAFreePort(config);
+            server = startOnAFreePort(port -> {
+                appender.list.clear();
+                return config.apply(port);
+            });
         } finally {
             logger.detachAppender(appender);
             appender.stop();
@@ -203,9 +210,17 @@ class RenderingServerBindTest {
     }
 
     @Test
-    void wildcardBind_withNoKeyAndNoTls_warnsOfEachOnItsOwn() {
-        var warnings = warningsWhileStarting(port -> withPort(
-            RenderingServerConfig.testing().withBindHost(RenderingServerConfig.WILDCARD_BIND_HOST), port));
+    void wildcardBind_withNoKeyAndNoTls_warnsOfEachOnItsOwn() throws Exception {
+        List<String> warnings;
+        // The first start attempt gets a port this test holds, so it fails at the bind and is retried, as it does
+        // when another process takes a probed port. A failed attempt has already logged its warnings.
+        try (var held = new ServerSocket(0, 1, InetAddress.getByName(RenderingServerConfig.WILDCARD_BIND_HOST))) {
+            var attempts = new AtomicInteger();
+            warnings = warningsWhileStarting(port -> withPort(
+                RenderingServerConfig.testing().withBindHost(RenderingServerConfig.WILDCARD_BIND_HOST),
+                attempts.getAndIncrement() == 0 ? held.getLocalPort() : port));
+            assertTrue(attempts.get() > 1, "the held port must have failed the first attempt");
+        }
 
         assertEquals(1, warnings.stream().filter(w -> w.contains(NO_KEY)).count(), "one warning names the missing key: " + warnings);
         assertEquals(1, warnings.stream().filter(w -> w.contains(NO_TLS)).count(), "one warning names the missing TLS: " + warnings);

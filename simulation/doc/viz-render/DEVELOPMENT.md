@@ -66,11 +66,11 @@ mvn test -pl simulation -Dtest=RegionStreamerTest -Dsurefire.rerunFailingTestsCo
 # Whole module
 mvn test -pl simulation
 
-# A benchmark-style class (untagged; -Dtest alone selects it)
-mvn test -pl simulation -Dtest=RegionStreamerBatchingBenchmark
+# A benchmark class (tagged performance; naming it with -Dtest runs it)
+mvn test -pl simulation -Dtest=OctreeBuilderBenchmark
 ```
 
-The benchmark classes record no results in the repository.
+The benchmark class records no results in the repository.
 
 ## Predator/prey grid demo
 

@@ -241,4 +241,17 @@ class RenderServiceTest {
         assertTrue(service.hasRender(SESSION));
         assertNotNull(service.getESVTData(SESSION), "ESVT data must be available for GPU rendering");
     }
+
+    // ===== Position to voxel (moved from simulation's OctreeBuilderBenchmark, which could only copy it) =====
+
+    @Test
+    void testPortalRenderServicePositionToVoxelPattern() {
+        assertEquals(new Point3i(6, 12, 19), RenderService.toVoxel(new Point3f(0.1f, 0.2f, 0.3f), 64));
+        assertEquals(new Point3i(32, 32, 32), RenderService.toVoxel(new Point3f(0.5f, 0.5f, 0.5f), 64));
+        assertEquals(new Point3i(63, 63, 63), RenderService.toVoxel(new Point3f(0.99f, 0.99f, 0.99f), 64));
+        // outside [0, 1] goes to the edge voxel
+        assertEquals(new Point3i(0, 63, 44), RenderService.toVoxel(new Point3f(-0.1f, 1.5f, 0.7f), 64));
+        // the far face itself belongs to the last voxel
+        assertEquals(new Point3i(63, 0, 0), RenderService.toVoxel(new Point3f(1f, 0f, 0f), 64));
+    }
 }

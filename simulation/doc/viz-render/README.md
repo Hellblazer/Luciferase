@@ -179,7 +179,8 @@ Notable classes:
 - `RenderingServerIntegrationTest`, `RenderingServerStreamingTest`, `BuildIntegrationTest`: lifecycle, streaming and build wiring
 - `RenderingServerAuthTest`, `RegionStreamerJsonInjectionTest`, `RegionStreamerValidationTest`: authentication and input handling
 - `RegionStreamerConcurrencyTest`: concurrent session handling
-- `RegionStreamerBatchingBenchmark`, `RegionStreamerPoolingBenchmark`, `OctreeBuilderBenchmark`: benchmark-style classes. No benchmark results are recorded in these docs.
+- `RegionStreamerBatchingTest`, `RegionStreamerPoolingTest`: frame batching and buffer pool accounting
+- `OctreeBuilderBenchmark`: a timing class tagged `performance`, run by `-Pperformance`. No benchmark results are recorded in these docs.
 
 Testability: `RegionStreamer.WsContextWrapper` is a nested interface, so tests use small fakes instead of Mockito. Time comes from `com.hellblazer.luciferase.common.time.Clock`. Tests inject `TestClock` from `com.hellblazer.luciferase.common.time`.
 

@@ -124,9 +124,9 @@ class ViewChangeHandlingTest {
         long rollbackCountAfter = bubble0.stateMachine.getTotalRollbacks();
         assertEquals(1, rollbackCountAfter - rollbackCountBefore, "Should have 1 rollback");
 
-        // Entity should be in ROLLBACK_OWNED state
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, bubble0.stateMachine.getState(entityId),
-                    "Entity should be rolled back to ROLLBACK_OWNED");
+        // Entity should be owned again
+        assertEquals(EntityMigrationState.OWNED, bubble0.stateMachine.getState(entityId),
+                    "Entity should be rolled back to OWNED");
     }
 
     @Test
@@ -151,10 +151,6 @@ class ViewChangeHandlingTest {
         for (var bubble : bubbles) {
             bubble.stateMachine.onViewChange();
         }
-        assertEquals(EntityMigrationState.ROLLBACK_OWNED, bubble0.stateMachine.getState(entityId));
-
-        // Recover from rollback
-        bubble0.stateMachine.transition(entityId, EntityMigrationState.OWNED);
         assertEquals(EntityMigrationState.OWNED, bubble0.stateMachine.getState(entityId));
 
         // View becomes stable again (re-add member)

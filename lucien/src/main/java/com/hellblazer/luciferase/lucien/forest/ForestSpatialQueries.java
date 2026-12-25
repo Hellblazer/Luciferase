@@ -283,7 +283,7 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
             }
         }
         
-        return nearestFirst(visibleWithDistance, Integer.MAX_VALUE);
+        return nearest(visibleWithDistance, Integer.MAX_VALUE);
     }
     
     /**
@@ -333,20 +333,10 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
                 }
             }
         }
-        
-        return nearestFirst(candidates, k);
+
+        return nearest(candidates, k);
     }
-    
-    /** The ids of {@code candidates}, nearest first, each once ({@link Forest}: an id names one entity). */
-    private static <ID> List<ID> nearestFirst(List<EntityDistance<ID>> candidates, int limit) {
-        return candidates.stream()
-                         .sorted(Comparator.comparingDouble(EntityDistance<ID>::distance))
-                         .map(EntityDistance<ID>::entityId)
-                         .distinct()
-                         .limit(limit)
-                         .collect(Collectors.toList());
-    }
-    
+
     private List<ID> findKNearestNeighborsParallel(Point3f queryPoint, int k, float maxDistance) {
         var trees = forest.getAllTrees();
         var futures = new ArrayList<CompletableFuture<List<EntityDistance<ID>>>>();
@@ -376,14 +366,27 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         
         // Collect all candidates
         var allCandidates = new ArrayList<EntityDistance<ID>>();
-        
+
         for (var future : futures) {
             allCandidates.addAll(joined(future));
         }
-        
-        return nearestFirst(allCandidates, k);
+
+        return nearest(allCandidates, k);
     }
-    
+
+    /**
+     * The k nearest of what the trees answered, each entity once: a split or a merge holds an entity in two trees while
+     * it moves it.
+     */
+    private List<ID> nearest(List<EntityDistance<ID>> candidates, int k) {
+        candidates.sort(Comparator.comparingDouble(EntityDistance<ID>::distance));
+        return candidates.stream()
+                         .map(EntityDistance<ID>::entityId)
+                         .distinct()
+                         .limit(k)
+                         .collect(Collectors.toList());
+    }
+
     private List<ID> findEntitiesWithinDistanceSequential(Point3f center, float radius, 
                                                           List<TreeNode<Key, ID, Content>> trees) {
         var results = new HashSet<ID>();

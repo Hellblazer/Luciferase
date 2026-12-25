@@ -25,6 +25,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -210,31 +213,55 @@ class DynamicKernelSelectionTest {
     }
 
     /**
-     * Re-upload then dispose must not double-free the node/childPointers buffers (Luciferase-qe8p0).
-     * uploadDataBuffers releases the previous tracked buffers on a re-upload; it must also untrack them, or
-     * dispose()'s defensive release loop frees the stale handle again — a native OpenCL abort (exit 133).
+     * Each buffer an upload makes is freed exactly once: by the re-upload after it, or by dispose(). A buffer never
+     * freed is a leak, and one freed twice aborts the native driver (exit 133, Luciferase-qe8p0).
      */
     @Test
-    @DisplayName("Re-upload then dispose does not double-free (qe8p0)")
+    @DisplayName("Re-upload then dispose frees every buffer exactly once (qe8p0)")
     void testReuploadThenDisposeDoesNotDoubleFree() {
-        renderer.initialize();
-        renderer.uploadData(testDAG);
-        // node + dummy-childPointers buffers tracked.
-        assertEquals(2, renderer.trackedRawHandleCountForTest(),
-                     "upload tracks the node + dummy-childPointers buffers");
+        try (var recording = new ReleaseRecordingRenderer()) {
+            recording.initialize();
+            recording.uploadData(testDAG);
+            var first = sorted(recording.held());
+            // Three tables go to the device: nodes, child pointers and page bases.
+            assertEquals(3, first.size(), "upload tracks the node, child-pointer and page-base buffers");
 
-        assertDoesNotThrow(() -> renderer.uploadData(testDAG), "re-upload must release+untrack the old buffers");
-        // Structural invariant: re-upload must untrack the OLD pair (count stays 2, not 4) — otherwise the
-        // stale freed handles remain tracked for dispose() to double-free.
-        assertEquals(2, renderer.trackedRawHandleCountForTest(),
-                     "re-upload must untrack old buffers (count stays 2, not 4) — else dispose double-frees");
+            recording.uploadData(testDAG);
+            var second = sorted(recording.held());
+            assertEquals(3, second.size(), "the re-upload holds its own three buffers only");
+            assertEquals(first, sorted(recording.released),
+                         "the re-upload frees each buffer of the upload before it, once");
 
-        assertDoesNotThrow(() -> renderer.dispose(),
-                          "dispose after re-upload must not double-free tracked buffers");
-        // dispose must leave NO tracked handles (each released exactly once).
-        assertEquals(0, renderer.trackedRawHandleCountForTest(),
-                     "dispose must untrack every released buffer (no handle left for a second free)");
-        assertFalse(renderer.isInitialized(), "renderer must be disposed");
+            recording.dispose();
+            var made = new ArrayList<>(first);
+            made.addAll(second);
+            assertEquals(sorted(made), sorted(recording.released),
+                         "after dispose every buffer made has been freed exactly once");
+            assertFalse(recording.isInitialized(), "renderer must be disposed");
+        }
+    }
+
+    private static List<Long> sorted(List<Long> handles) {
+        return handles.stream().sorted().toList();
+    }
+
+    /** A DAG renderer that notes each buffer it frees. */
+    private static final class ReleaseRecordingRenderer extends DAGOpenCLRenderer {
+        final List<Long> released = new ArrayList<>();
+
+        ReleaseRecordingRenderer() {
+            super(512, 512, "test_cache_dir");
+        }
+
+        List<Long> held() {
+            return rawHandles();
+        }
+
+        @Override
+        protected void releaseMemObject(long clMem) {
+            released.add(clMem);
+            super.releaseMemObject(clMem);
+        }
     }
 
     /**

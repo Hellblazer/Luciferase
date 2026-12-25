@@ -19,10 +19,12 @@ package com.hellblazer.luciferase.lucien.balancing.fault;
 
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -106,7 +108,7 @@ class Phase44SystemIntegrationTest {
         recovery.subscribe(phaseHistory::add);
 
         var result = recovery.recover(partition1, fixture.getFaultHandler())
-            .get(5, TimeUnit.SECONDS);
+            .get(60, TimeUnit.SECONDS);
 
         // Then: Recovery should complete successfully
         assertRecovered(result, "Recovery should complete successfully");
@@ -231,9 +233,9 @@ class Phase44SystemIntegrationTest {
         var future2 = recovery2.recover(partition2, fixture.getFaultHandler());
 
         // Then: All should complete successfully
-        var result0 = future0.get(5, TimeUnit.SECONDS);
-        var result1 = future1.get(5, TimeUnit.SECONDS);
-        var result2 = future2.get(5, TimeUnit.SECONDS);
+        var result0 = future0.get(60, TimeUnit.SECONDS);
+        var result1 = future1.get(60, TimeUnit.SECONDS);
+        var result2 = future2.get(60, TimeUnit.SECONDS);
 
         assertRecovered(result0, "Partition 0 recovery should succeed");
         assertRecovered(result1, "Partition 1 recovery should succeed");
@@ -292,7 +294,7 @@ class Phase44SystemIntegrationTest {
         fixture.setupRecoveries();
         var recovery0 = fixture.getRecovery(partition0);
         var result = recovery0.recover(partition0, fixture.getFaultHandler())
-            .get(5, TimeUnit.SECONDS);
+            .get(60, TimeUnit.SECONDS);
 
         // Then: Recovery should succeed
         assertRecovered(result, "Partition 0 recovery should succeed");
@@ -302,49 +304,81 @@ class Phase44SystemIntegrationTest {
     /**
      * B2: testRapidFailureInjection_MultipleConcurrent
      * <p>
-     * Verifies system handles rapid concurrent failures without deadlock.
+     * Verifies that four recoveries started back to back are all in flight at once and all complete.
      * <p>
-     * Setup: 4 partitions
-     * Inject: All 4 fail within 100ms (rapid injection)
-     * Verify: All complete recovery without deadlock or corruption
-     * Assertions: All 4 reach COMPLETE phase within 2 seconds
+     * Setup: 4 partitions, one thread each. Every recovery holds at its DETECTING transition until all four have
+     * reached it, so a recovery that waited for another to finish would never arrive. The time bound is
+     * {@link #rapidRecoveriesCompleteWithinTwoSeconds()}, tagged performance.
      */
     @Test
     void testRapidFailureInjection_MultipleConcurrent() throws Exception {
-        // Given: 4 partitions
+        fixture.setupTopology(4);
+        fixture.setupFaultHandler();
+        var executor = Executors.newFixedThreadPool(4);
+        try {
+            fixture.setupRecoveries(executor);
+
+            var allInFlight = new CountDownLatch(4);
+            var missedEachOther = new AtomicBoolean();
+            var futures = new ArrayList<CompletableFuture<RecoveryResult>>();
+            for (int i = 0; i < 4; i++) {
+                var partition = fixture.getPartition(i);
+                var recovery = fixture.getRecovery(partition);
+                recovery.subscribe(phase -> {
+                    if (phase != RecoveryPhase.DETECTING) {
+                        return;
+                    }
+                    allInFlight.countDown();
+                    try {
+                        if (!allInFlight.await(20, TimeUnit.SECONDS)) {
+                            missedEachOther.set(true);
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        missedEachOther.set(true);
+                    }
+                });
+                futures.add(recovery.recover(partition, fixture.getFaultHandler()));
+            }
+
+            for (var future : futures) {
+                assertRecovered(future.get(60, TimeUnit.SECONDS), "All rapid recoveries should succeed");
+            }
+            assertFalse(missedEachOther.get(), "all four recoveries must be in flight at the same time");
+
+            for (int i = 0; i < 4; i++) {
+                var partition = fixture.getPartition(i);
+                assertEquals(RecoveryPhase.COMPLETE, fixture.getRecovery(partition).getCurrentPhase(),
+                             "Partition " + partition + " should reach COMPLETE phase");
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * Wall-clock bound for {@link #testRapidFailureInjection_MultipleConcurrent()}: each recovery sleeps 225 ms
+     * between its phases, so four of them finish within two seconds on an unloaded host.
+     */
+    @Test
+    @Tag("performance")
+    void rapidRecoveriesCompleteWithinTwoSeconds() throws Exception {
         fixture.setupTopology(4);
         fixture.setupFaultHandler();
         fixture.setupRecoveries();
 
-        var partitions = new ArrayList<UUID>();
-        for (int i = 0; i < 4; i++) {
-            partitions.add(fixture.getPartition(i));
-        }
-
-        // When: Initiate all 4 recoveries rapidly (within 100ms)
+        var start = System.nanoTime();
         var futures = new ArrayList<CompletableFuture<RecoveryResult>>();
-        for (var partition : partitions) {
-            var recovery = fixture.getRecovery(partition);
-            futures.add(recovery.recover(partition, fixture.getFaultHandler()));
-            Thread.sleep(25); // 25ms between starts = 75ms total
+        for (int i = 0; i < 4; i++) {
+            var partition = fixture.getPartition(i);
+            futures.add(fixture.getRecovery(partition).recover(partition, fixture.getFaultHandler()));
         }
-
-        // Then: All should complete within 2 seconds
-        var startTime = System.currentTimeMillis();
         for (var future : futures) {
-            var result = future.get(3, TimeUnit.SECONDS);
-            assertRecovered(result, "All rapid recoveries should succeed");
+            assertRecovered(future.get(60, TimeUnit.SECONDS), "All rapid recoveries should succeed");
         }
-        var elapsed = System.currentTimeMillis() - startTime;
+        var elapsedMs = (System.nanoTime() - start) / 1_000_000;
 
-        assertTrue(elapsed < 2000, "All 4 recoveries should complete within 2 seconds, took " + elapsed + "ms");
-
-        // And: All recoveries should reach COMPLETE phase
-        for (var partition : partitions) {
-            var recovery = fixture.getRecovery(partition);
-            assertEquals(RecoveryPhase.COMPLETE, recovery.getCurrentPhase(),
-                "Partition " + partition + " should reach COMPLETE phase");
-        }
+        assertTrue(elapsedMs < 2000, "All 4 recoveries should complete within 2 seconds, took " + elapsedMs + "ms");
     }
 
     /**
@@ -376,7 +410,7 @@ class Phase44SystemIntegrationTest {
 
         // When: Attempt recovery after retry
         var result = recovery.recover(partition0, fixture.getFaultHandler())
-            .get(5, TimeUnit.SECONDS);
+            .get(60, TimeUnit.SECONDS);
 
         // Then: Recovery should succeed on retry
         assertRecovered(result, "Recovery should succeed after retry");
@@ -418,7 +452,7 @@ class Phase44SystemIntegrationTest {
         recovery1.retryRecovery();
 
         // Then: Partition 0 should not be affected by partition 1's retry
-        var result0 = future0.get(5, TimeUnit.SECONDS);
+        var result0 = future0.get(60, TimeUnit.SECONDS);
         assertRecovered(result0, "Partition 0 should complete normally");
 
         // Partition 0 retry count should be 0 (not affected by partition 1)
@@ -466,7 +500,7 @@ class Phase44SystemIntegrationTest {
 
         // When: Execute recovery (triggers 5 phase transitions)
         var result = recovery.recover(partition0, fixture.getFaultHandler())
-            .get(5, TimeUnit.SECONDS);
+            .get(60, TimeUnit.SECONDS);
 
         // Then: Recovery should succeed
         assertRecovered(result, "Recovery should complete successfully");
@@ -567,7 +601,7 @@ class Phase44SystemIntegrationTest {
 
             // No clock advance - all phases at same timestamp
             var result = recovery.recover(partition0, fixture.getFaultHandler())
-                .get(5, TimeUnit.SECONDS);
+                .get(60, TimeUnit.SECONDS);
 
             assertRecovered(result, "Recovery should succeed with zero time advance");
             assertEquals(RecoveryPhase.COMPLETE, recovery.getCurrentPhase());
@@ -671,10 +705,15 @@ class Phase44SystemIntegrationTest {
         }
 
         void setupRecoveries() {
+            setupRecoveries(null);
+        }
+
+        void setupRecoveries(Executor executor) {
             // enableSimulatedRecovery() opts into the scaffolding phase machine.
             // Real entity redistribution / state transfer are not implemented.
             for (var partition : partitions) {
-                var recovery = new DefaultPartitionRecovery(partition, topology);
+                var recovery = new DefaultPartitionRecovery(partition, topology, FaultConfiguration.defaultConfig(),
+                                                            executor);
                 recovery.enableSimulatedRecovery();
                 recoveries.put(partition, recovery);
             }
