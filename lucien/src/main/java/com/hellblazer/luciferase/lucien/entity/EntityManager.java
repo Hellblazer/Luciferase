@@ -113,9 +113,20 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      */
     private volatile boolean anyBounds;
 
+    // Every entity given bounds or a collision shape, until it is removed. One whose shape was taken away stays.
+    private final Set<ID> givenBounds = ConcurrentHashMap.newKeySet();
+
     /** Whether any entity may have bounds: false only when none ever was given bounds or a collision shape. */
     public boolean mayHaveBoundedEntities() {
         return anyBounds;
+    }
+
+    /**
+     * Every entity that has bounds, and possibly some that no longer do; a live, unmodifiable view. A caller that
+     * looks for boxes looks at these and need not look at the rest.
+     */
+    public Set<ID> entitiesGivenBounds() {
+        return Collections.unmodifiableSet(givenBounds);
     }
 
     /**
@@ -125,6 +136,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         synchronized (awayFromNodes) {
             entities.clear();
             awayFromNodes.clear();
+            givenBounds.clear();
         }
         entityDynamics.clear();
         changed(null);
@@ -242,6 +254,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
                                              boolean filed) {
         if (bounds != null) {
             anyBounds = true;
+            givenBounds.add(entityId);
         }
         var listener = entityResetListener;
         if (listener != null) {
@@ -455,6 +468,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         synchronized (awayFromNodes) {
             removed = entities.remove(entityId);
             awayFromNodes.remove(entityId);
+            givenBounds.remove(entityId);
         }
         changed(entityId);
         return removed;
@@ -482,6 +496,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         }
         var entity = entities.get(entityId);
         if (entity != null) {
+            if (bounds != null) {
+                givenBounds.add(entityId);
+            }
             entity.setBounds(bounds);
             boundsChanged(entityId);
             changed(entityId);
@@ -497,6 +514,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         }
         var entity = entities.get(entityId);
         if (entity != null) {
+            if (shape != null) {
+                givenBounds.add(entityId);
+            }
             entity.setCollisionShape(shape);
             boundsChanged(entityId);
             changed(entityId);

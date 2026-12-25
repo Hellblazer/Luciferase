@@ -1,6 +1,6 @@
 # Ray Intersection API Documentation
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-25
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -114,8 +114,18 @@ back to the ray's origin, and against the ray's direction for a hit at the origi
 - A node keeps the union of its entities' bounds until its entities or their bounds change. An index that has never held
   a bounded entity does not compute it.
 - An Octree that has never held a bounded entity does not look at every node. It follows the ray down from the root
-  cell and leaves out a cell the ray misses together with all the cells in it. The other indices, and an Octree with a
-  box in it, test every node.
+  cell and leaves out a cell the ray misses together with all the cells in it. A Tetree descends too (below). The other
+  indices, and an Octree with a box in it, test every node.
+- A Tetree starts at the 48 level 1 cells of its six root trees and follows the eight children of each tetrahedron,
+  which lie inside it. It leaves a cell, with everything in it, when the ray does not come near the cell or the index has
+  no key below it; on each level the keys below a cell are one range of the key order, so that is one lookup per level
+  with a node. The level 0 node is tested on its own. The nodes and their order are those of a test of every node.
+  With boxes in the index, the nodes holding one are also tested on the union of their entities' bounds, wherever the
+  descent went; finding them costs time linear in the entities with bounds and the cells they are filed in. Once those
+  (each counted once for each cell) pass one for every 32 nodes, the query tests every node instead, as before the
+  descent. A small tree of deep nodes is the other case where the descent loses: one node at level 21 takes about 208
+  cell tests, 6 µs a ray against 0.3 µs for the test of the one node (laptop), and the two break even between 100 and
+  1,000 nodes.
 
 Measured on the lab host hellmini (`lab-mac-m`) on 2026-12-23, `main` at `14acc1b8` and the tree that made this change
 run in turn three times in one job. Each figure is the median of the three passes, and a pass is the median of 9 timed
@@ -129,6 +139,12 @@ of half-width 1 to 1001. Each ray starts at a random point moved to z = 0 and po
 | 100,000 points | 241 | 57 | 4582 | 2013 | 1736 | 925 |
 | 10,000, one in ten boxed | 115 | 103 | 656 | 265 | 173 | 185 |
 | 100,000, one in ten boxed | 342 | 443 | 4607 | 2233 | 2217 | 1336 |
+
+The `Tetree` columns were measured before `Tetree` descended, and no ray figure above has been taken again since. On a
+laptop on 2026-12-25, with 100,000 points in a cube of side 1000 filed at level 15 (23,704 nodes) and 1000 random rays,
+`rayIntersectAll` took 1.28 to 1.54 ms a ray testing every node and 0.17 to 0.19 ms descending (two passes of one run).
+A ray that meets nothing costs about 1 µs and 3 KB of allocation at 200,000 nodes, against 16 ms and 45 MB testing
+every node.
 
 With boxes, `main` returns fewer of them: 4.36 hits per ray on `Octree` and 2.84 on `Tetree` at 100,000 entities, against
 5.67 for all three indices here. The passes of one row differ by up to 2 times. No benchmark of ray queries is in the
