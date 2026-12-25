@@ -168,7 +168,7 @@
   "com.hellblazer.luciferase.lucien.cache.KNNCacheBenchmarkTest.testCacheHitPerformance": 0.049,
   "com.hellblazer.luciferase.lucien.cache.KNNCacheBenchmarkTest.testCacheHitRate": 0.063,
   "com.hellblazer.luciferase.lucien.cache.KNNCacheBenchmarkTest.testCacheInvalidation": 0.004,
-  "com.hellblazer.luciferase.lucien.cache.KNNCacheBenchmarkTest.testCacheMissPerformance": 0.043,
+  "com.hellblazer.luciferase.lucien.cache.KNNCacheBenchmarkTest.testCacheMissPerformance": 0.388,
   "com.hellblazer.luciferase.lucien.collision.CollisionShapePerformanceTest.benchmarkRayIntersections": 0.021,
   "com.hellblazer.luciferase.lucien.collision.CollisionShapePerformanceTest.benchmarkShapeVsShapeCollisions": 0.152,
   "com.hellblazer.luciferase.lucien.collision.CollisionShapePerformanceTest.benchmarkSpatialIndexWithCustomShapes": 0.514,

@@ -19,9 +19,9 @@ package com.hellblazer.luciferase.lucien.forest.ghost.grpc;
 
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
-import com.hellblazer.luciferase.lucien.forest.ghost.GhostChannel;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostType;
+import com.hellblazer.luciferase.lucien.forest.ghost.PublishingGhostChannel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -32,36 +32,17 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * gRPC-based ghost channel adapter for distributed ghost communication.
+ * gRPC-based ghost channel: a {@link PublishingGhostChannel} over {@link GhostCommunicationManager}.
  *
- * <p>This class wraps {@link GhostCommunicationManager} to provide a simplified
- * batched transmission interface for ghost elements across distributed processes.
- * It queues and batches ghost elements, and sends each batch to its process as an
- * asynchronous gRPC ghost request.
+ * <p><strong>Publish and fetch.</strong> Ghost content moves by {@link #publish} and {@link #fetch}, which is how
+ * {@code DistributedGhostManager} uses this channel. A publication is held by this rank's communication manager and is
+ * the reply to another rank's request for the tree that names no boundary keys; a fetch sends that request. The tree
+ * identifier names one distributed tree, so every rank uses the same one for it, and one channel publishes each tree of
+ * a communication manager.
  *
- * <p><strong>What is transmitted.</strong> A batch is sent as a ghost request that carries the keys of its ghosts, the
- * sender's own elements, and the reply is dropped: no ghost content moves in either direction. A successful flush says
- * that the rank answered those requests. The rank answers only from a ghost layer registered with
- * {@link GhostCommunicationManager#addGhostLayer}, which nothing in this library does.
- *
- * <p><strong>Key Features:</strong>
- * <ul>
- *   <li>Batched transmission to reduce network overhead</li>
- *   <li>Asynchronous communication with CompletableFuture support</li>
- *   <li>Automatic rank-based routing through service discovery</li>
- *   <li>Per-target batching and queue management</li>
- * </ul>
- *
- * <p><strong>Usage Pattern:</strong>
- * <pre>
- * var channel = new GrpcGhostChannel&lt;&gt;(communicationManager, currentRank, treeId);
- *
- * // Queue ghosts for transmission
- * channel.queueGhost(targetRank, ghostElement);
- *
- * // Flush at appropriate intervals
- * channel.flush();
- * </pre>
+ * <p><strong>Queue and flush.</strong> {@link #queueGhost} and the flushes remain for callers that use them. A batch is
+ * sent as a ghost request that carries the keys of its ghosts, the sender's own elements, and the reply is dropped: a
+ * flush moves no ghost content in either direction, and a successful one says only that the rank answered.
  *
  * @param <Key> the type of spatial key
  * @param <ID> the type of entity identifier
@@ -70,7 +51,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * @author Hal Hildebrand
  */
 public class GrpcGhostChannel<Key extends SpatialKey<Key>, ID extends EntityID, Content>
-    implements GhostChannel<Key, ID, Content> {
+    implements PublishingGhostChannel<Key, ID, Content> {
 
     private static final Logger log = LoggerFactory.getLogger(GrpcGhostChannel.class);
 
@@ -131,6 +112,26 @@ public class GrpcGhostChannel<Key extends SpatialKey<Key>, ID extends EntityID, 
 
         log.debug("Created GrpcGhostChannel for rank {} tree {} with batch size {}",
                  currentRank, treeId, batchSize);
+    }
+
+    @Override
+    public void publish(List<GhostElement<Key, ID, Content>> boundary) {
+        communicationManager.publishGhosts(treeId, this, ghostType, boundary);
+    }
+
+    @Override
+    public CompletableFuture<Publication<Key, ID, Content>> fetch(int targetRank) {
+        return communicationManager.fetchPublicationAsync(targetRank, treeId, ghostType);
+    }
+
+    @Override
+    public void withdraw() {
+        communicationManager.withdrawGhosts(treeId, this);
+    }
+
+    @Override
+    public void forget(int rank) {
+        communicationManager.forgetRank(rank);
     }
 
     /**

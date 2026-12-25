@@ -24,9 +24,11 @@ import com.hellblazer.luciferase.lucien.distributed.RankBounds;
 import com.hellblazer.luciferase.lucien.distributed.TlsTransport;
 import com.hellblazer.luciferase.lucien.distributed.TransportSecurity;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.forest.ghost.ContentSerializer;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
+import com.hellblazer.luciferase.lucien.forest.ghost.PublishingGhostChannel;
 import com.hellblazer.luciferase.lucien.forest.ghost.ServiceDiscovery;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.*;
 import io.grpc.ChannelCredentials;
@@ -82,6 +84,15 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
     // Ghost layer management
     private final Map<Long, GhostLayer<Key, ID, Content>> ghostLayers;
     private final AtomicBoolean running;
+
+    // What this rank has published, by tree: what a request for a tree is answered from, ahead of ghostLayers
+    private final Map<Long, PublishedGhostLayer<Key, ID, Content>> publications = new ConcurrentHashMap<>();
+    // Which channel publishes each tree; guarded by publicationMonitor
+    private final Map<Long, Object> publishers = new HashMap<>();
+    // Guards publishers and lastPublicationVersion, so that a later publication has a higher version
+    private final Object publicationMonitor = new Object();
+    private long lastPublicationVersion = Long.MIN_VALUE;
+    private volatile Clock clock = Clock.system();
 
     // How long the multi-rank operations wait for all of their calls together
     private volatile Duration syncWait = GhostServiceClient.DEFAULT_REQUEST_TIMEOUT;
@@ -161,6 +172,29 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
                                    ChannelCredentials channelCredentials,
                                    int maxInboundMessageBytes,
                                    int maxRank) {
+        this(currentRank, bindAddress, port, contentSerializer, entityIdClass, serviceDiscovery, serverAuth,
+             channelCredentials, maxInboundMessageBytes, maxRank,
+             GrpcServerHardening.DEFAULT_MAX_INBOUND_MESSAGE_BYTES);
+    }
+
+    /**
+     * As the constructor above, with the largest reply the embedded client takes. A fetch of a publication whose reply
+     * is larger fails, and takes none of it.
+     *
+     * @param maxReplyBytes the largest reply this rank's requests accept, positive; the other constructors use
+     *        {@link GrpcServerHardening#DEFAULT_MAX_INBOUND_MESSAGE_BYTES}
+     */
+    public GhostCommunicationManager(int currentRank,
+                                   String bindAddress,
+                                   int port,
+                                   ContentSerializer<Content> contentSerializer,
+                                   Class<ID> entityIdClass,
+                                   ServiceDiscovery serviceDiscovery,
+                                   GrpcCredentialFactory.ServerAuth serverAuth,
+                                   ChannelCredentials channelCredentials,
+                                   int maxInboundMessageBytes,
+                                   int maxRank,
+                                   int maxReplyBytes) {
         TransportSecurity.requireServerAuth("GhostCommunicationManager rank " + currentRank, serverAuth);
         this.currentRank = currentRank;
         this.bindAddress = bindAddress;
@@ -196,7 +230,8 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
 
         // Create client with the outbound channel credentials (checked, and warned about if plaintext, by the client)
         this.client = new GhostServiceClient<>(
-            currentRank, contentSerializer, entityIdClass, serviceDiscovery, channelCredentials, maxRank);
+            currentRank, contentSerializer, entityIdClass, serviceDiscovery, channelCredentials, maxRank,
+            maxReplyBytes);
 
         log.info("GhostCommunicationManager created for rank {} on {}:{}",
                 currentRank, bindAddress, port);
@@ -228,16 +263,58 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
     }
     
     /**
-     * Sets the clock of the embedded service and client: the service stamps its responses with it, and the outbound
-     * channels' re-verification of a server runs on it, on channels already built too.
+     * Sets the clock of the embedded service and client: the service stamps its responses with it, a publication's
+     * version is taken from it, and the outbound channels' re-verification of a server runs on it, on channels already
+     * built too.
      *
      * @param clock the time source
      * @throws IllegalArgumentException if the clock has no {@code nanoTime()}; nothing changes
      */
-    public void setClock(com.hellblazer.luciferase.common.time.Clock clock) {
+    public void setClock(Clock clock) {
         com.hellblazer.luciferase.lucien.internal.TimingClocks.requireTiming(clock);
         serviceImpl.setClock(clock);
         client.setClock(clock);
+        this.clock = clock;
+    }
+
+    /**
+     * Publish a tree's boundary in place of what was published of it before. Its version is the clock's time in
+     * milliseconds, or one more than the last version published by this manager where the clock has not passed it.
+     *
+     * @throws IllegalStateException if another publisher publishes this tree and has not withdrawn it
+     */
+    void publishGhosts(long treeId, Object publisher, com.hellblazer.luciferase.lucien.forest.ghost.GhostType ghostType,
+                       List<GhostElement<Key, ID, Content>> boundary) {
+        synchronized (publicationMonitor) {
+            var holder = publishers.putIfAbsent(treeId, publisher);
+            if (holder != null && holder != publisher) {
+                throw new IllegalStateException(
+                "tree " + treeId + " is already published by another channel of this communication manager: one channel "
+                + "publishes each tree, so shut its ghost manager down first");
+            }
+            lastPublicationVersion = Math.max(clock.currentTimeMillis(), lastPublicationVersion + 1);
+            publications.put(treeId, new PublishedGhostLayer<>(ghostType, lastPublicationVersion, boundary));
+        }
+    }
+
+    /** Stop answering for a tree from a publication, if it is {@code publisher} that publishes it. */
+    void withdrawGhosts(long treeId, Object publisher) {
+        synchronized (publicationMonitor) {
+            if (publishers.remove(treeId, publisher)) {
+                publications.remove(treeId);
+            }
+        }
+    }
+
+    /** {@link GhostServiceClient#forgetRank} on the embedded client. */
+    void forgetRank(int rank) {
+        client.forgetRank(rank);
+    }
+
+    /** {@link GhostServiceClient#fetchPublicationAsync} on the embedded client. */
+    CompletableFuture<PublishingGhostChannel.Publication<Key, ID, Content>> fetchPublicationAsync(
+    int targetRank, long treeId, com.hellblazer.luciferase.lucien.forest.ghost.GhostType ghostType) {
+        return client.fetchPublicationAsync(targetRank, treeId, ghostType);
     }
 
     /**
@@ -295,8 +372,9 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
     }
     
     /**
-     * Adds a ghost layer for a specific tree.
-     * 
+     * Adds a ghost layer for a specific tree. Requests for the tree are answered from it unless this rank has published
+     * that tree through a {@link GrpcGhostChannel}, whose publication then answers them.
+     *
      * @param treeId the tree identifier
      * @param ghostLayer the ghost layer
      */
@@ -528,9 +606,10 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
         
         @Override
         public GhostLayer<Key, ID, Content> getGhostLayer(long treeId) {
-            return ghostLayers.get(treeId);
+            var published = publications.get(treeId);
+            return published != null ? published : ghostLayers.get(treeId);
         }
-        
+
         @Override
         public int getCurrentRank() {
             return currentRank;

@@ -12,7 +12,6 @@ import com.hellblazer.luciferase.lucien.forest.ghost.ContentSerializer;
 import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostAlgorithm;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostBoundaryDetector;
-import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostType;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostBatch;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.GhostExchangeGrpc;
@@ -33,7 +32,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-import javax.vecmath.Point3f;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -240,8 +238,6 @@ class GhostCallDeadlineTest {
                                                    GhostAlgorithm.MINIMAL);
         var ghosts = new DistributedGhostManager<>(octree, channel, detector);
         ghosts.addKnownProcess(1);
-        channel.queueGhost(1, new GhostElement<>(new MortonKey(1L, (byte) 5), new LongEntityID(1), "g",
-                                                 new Point3f(1, 2, 3), 0, 0L));
         return ghosts;
     }
 

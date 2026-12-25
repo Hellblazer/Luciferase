@@ -71,6 +71,14 @@ import java.util.stream.Stream;
  * by rank in {@link BalanceMetrics#resyncsUnanswered()} and run again in the next round. A round that sent a request or
  * ran a re-synchronization is not locally balanced, so a silent neighbour never yields a convergence claim.
  *
+ * <p>Where this partition has another's ghosts only as of its last fetch from it, {@link #setGhostRefetch} is set, and
+ * every round after the first fetches before it looks for violations: a partition that subdivided in a round published
+ * before the barrier that ended it, so the next round's fetch sees it, and no agreement between partitions is needed.
+ * Such a fetch is not a re-synchronization in the sense above, so a round that only fetched can be locally balanced; one
+ * whose fetch was not complete cannot. Nor can the first round, whose ghosts no barrier orders after the other
+ * partitions' publications, so a balance takes at least two rounds. The fetch has up to a quarter of the round, which
+ * comes out of the wait for the responses.
+ *
  * <p>A round ends with the registry's barrier and all-reduce, which wait for every other partition. They are waited for
  * no longer than {@link BalanceConfiguration#endOfRoundFactor()} times {@link BalanceConfiguration#timeoutPerRound()};
  * if they have not returned by then the call is interrupted and the balance is a failure. The number given to the
@@ -109,6 +117,8 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     // before the next balance-check. Default is a no-op (single-partition / tests that re-sync externally);
     // cross-partition wiring sets the ghost manager's refresh. What that refresh delivers is its channel's.
     private volatile GhostResync ghostResync = remaining -> DistributedGhostManager.SyncOutcome.COMPLETE;
+    // The fetch run at the start of each round after the first; null where ghosts are delivered without being asked for
+    private volatile GhostResync ghostRefetch;
 
     // How many balances this instance has been asked to run, for the numbers given to the barrier
     private final AtomicInteger balances = new AtomicInteger();
@@ -163,14 +173,29 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
      * and again in each later round until it reports itself complete, so that the ranks' ghosts can be brought up to
      * date before the next balance-check. Defaults to a no-op.
      *
-     * <p>A complete outcome says only what the hook's transport says. Over {@code GrpcGhostChannel} today a flush sends
-     * the keys of the queued ghosts as a ghost request and drops the reply, so no ghost content moves in either
-     * direction: no ghost layer is refreshed, and a stale ghost can still hide a violation.
+     * <p>A complete outcome says only what the hook's transport says. Over a
+     * {@link com.hellblazer.luciferase.lucien.forest.ghost.PublishingGhostChannel}, {@code GrpcGhostChannel} among
+     * them, this partition's ghosts of each rank are what that rank had published when it was asked. A partition that
+     * subdivides publishes in this hook, and the others see that only when they fetch again: set
+     * {@link #setGhostRefetch} as well, or a partition that subdivides nothing keeps the ghosts it started with.
      *
      * @param ghostResync the re-sync action (must not be null)
      */
     public void setGhostResync(GhostResync ghostResync) {
         this.ghostResync = Objects.requireNonNull(ghostResync, "ghostResync cannot be null");
+    }
+
+    /**
+     * Set the fetch that every round after the first starts with, for a transport that hands this partition another
+     * rank's ghosts only when it asks, as a
+     * {@link com.hellblazer.luciferase.lucien.forest.ghost.PublishingGhostChannel} does. Setting it also means that the
+     * first round claims no balance, and that a response's ghosts are not added beside ghosts already held. Unset by
+     * default. {@link DefaultParallelBalancer} sets it over a publishing channel.
+     *
+     * @param ghostRefetch brings this partition's ghosts of the other ranks up to date
+     */
+    public void setGhostRefetch(GhostResync ghostRefetch) {
+        this.ghostRefetch = Objects.requireNonNull(ghostRefetch, "ghostRefetch cannot be null");
     }
 
     /**
@@ -383,6 +408,25 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
                                                  DistributedGhostManager.SyncOutcome.COMPLETE, resyncOwed, null);
             }
 
+            // Over a transport that only hands over what is asked for, ask: every other rank published what it did in
+            // the rounds before this one ahead of the barrier that ended the last of them
+            var fetch = ghostRefetch;
+            var fetched = DistributedGhostManager.SyncOutcome.COMPLETE;
+            var fetchTook = Duration.ZERO;
+            var owedAtStart = resyncOwed;
+            if (fetch != null && roundNumber > 1) {
+                var from = clock.nanoTime();
+                fetched = resync(fetch, roundNumber, resyncReserve(), metrics);
+                fetchTook = Duration.ofNanos(clock.nanoTime() - from);
+                if (fetched.interrupted()) {
+                    var elapsedMs = Math.max(1L, (clock.nanoTime() - startTime) / 1_000_000L);
+                    return new RefinementRoundResult(0, false, false, elapsedMs, List.of(), List.of(), false, fetched,
+                                                     resyncOwed, null);
+                }
+                // It publishes as well as fetches, so a complete one pays what was owed
+                owedAtStart = resyncOwed && !fetched.complete();
+            }
+
             // Phase 1: detect 2:1 violations. "Locally balanced" iff none remain (the Allreduce-LAND input). Every
             // violation is either local-coarser (-> local queue) or ghost-coarser (-> remote request), so
             // violations.isEmpty() is exactly the design's "produced no remote requests AND queued no local
@@ -429,7 +473,8 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             }
             // The wait starts now that the requests are out: finding the violations does not use up the neighbours' time
             var sentAt = pending.isEmpty() ? 0L : clock.nanoTime();
-            var answers = awaitResponses(roundNumber, pending, pending.isEmpty() ? Duration.ZERO : requestWait());
+            var answers = awaitResponses(roundNumber, pending,
+                                         pending.isEmpty() ? Duration.ZERO : requestWait(fetchTook));
             var waited = pending.isEmpty() ? Duration.ZERO : Duration.ofNanos(clock.nanoTime() - sentAt);
             answers.unanswered().forEach(rank -> metrics.recordRequestUnanswered());
             answers.failed().forEach(rank -> metrics.recordRequestUnanswered());
@@ -449,16 +494,18 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             var localSubdivides = applied.get();
 
             // Re-synchronize the ghosts after a local adapt or while one is owed
-            var resync = DistributedGhostManager.SyncOutcome.COMPLETE;
-            var due = localSubdivides > 0 || resyncOwed;
+            var resync = fetched;
+            var due = localSubdivides > 0 || owedAtStart;
             var resynced = !answers.interrupted() && due;
             if (resynced) {
-                resync = resync(roundNumber, resyncWait(waited), metrics);
+                resync = resync(ghostResync, roundNumber, resyncWait(fetchTook.plus(waited)), metrics);
             }
             // An interrupted round does not run it and still owes it
             var owed = resynced ? !resync.complete() : due;
-            // The neighbours may still be judging by the ghosts this round replaced, so it claims nothing
-            var locallyBalanced = violations.isEmpty() && !resynced;
+            // The neighbours may still be judging by the ghosts this round replaced, or had not yet been given them when
+            // it started, so it claims nothing
+            var judgedCurrent = fetch == null || (roundNumber > 1 && fetched.complete());
+            var locallyBalanced = violations.isEmpty() && !resynced && !resyncOwed && judgedCurrent;
 
             log.debug("Refinement round {}: {} violations, {} remote requests, {} responses, {} local subdivides, "
                      + "locallyBalanced={}",
@@ -545,18 +592,25 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
         return config.timeoutPerRound().minus(resyncReserve());
     }
 
-    /** How long the re-synchronization has, after a wait of {@code waited} for the responses. */
+    /** {@link #requestWait()}, less the time the fetch at the start of the round took of its quarter. */
+    private Duration requestWait(Duration fetchTook) {
+        var reserve = resyncReserve();
+        return requestWait().minus(fetchTook.compareTo(reserve) < 0 ? fetchTook : reserve);
+    }
+
+    /** How long the re-synchronization has, after {@code waited} on the fetch and the responses. */
     private Duration resyncWait(Duration waited) {
         var left = config.timeoutPerRound().minus(waited);
         var reserve = resyncReserve();
         return left.compareTo(reserve) < 0 ? reserve : left;
     }
 
-    /** Run the ghost re-synchronization hook, counting the ranks it did not reach. */
-    private DistributedGhostManager.SyncOutcome resync(int roundNumber, Duration wait, BalanceMetrics metrics) {
+    /** Run a re-synchronization hook, counting the ranks it did not reach. */
+    private DistributedGhostManager.SyncOutcome resync(GhostResync hook, int roundNumber, Duration wait,
+                                                       BalanceMetrics metrics) {
         DistributedGhostManager.SyncOutcome outcome;
         try {
-            outcome = Objects.requireNonNull(ghostResync.resync(wait), "the ghost resync reported no outcome");
+            outcome = Objects.requireNonNull(hook.resync(wait), "the ghost resync reported no outcome");
         } catch (RuntimeException e) {
             log.warn("Round {}: ghost resync failed", roundNumber, e);
             return notRun(e);
@@ -594,6 +648,9 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
         }
         if (reasons.isEmpty()) {
             reasons.add(last.violations() ? "2:1 violations remain" : "the partitions did not all report balanced");
+        }
+        if (ghostRefetch != null && config.maxRounds() < 2) {
+            reasons.add("over a publishing channel the first round claims no balance, so maxRounds must be at least 2");
         }
         return String.join("; ", reasons);
     }
@@ -821,7 +878,9 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
         // Process each domain ghost element with per-element guard
         for (var ghost : ghosts) {
             try {
-                ghostLayer.addGhostElement(ghost);
+                if (!addResponseGhost(ghost)) {
+                    continue;
+                }
                 addedCount++;
 
                 log.trace("Added ghost element: key={}, entityId={}, ownerRank={}",
@@ -860,7 +919,9 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
             // Apply each already-deserialized domain ghost element with per-element guard
             for (var ghost : response.ghostElements()) {
                 try {
-                    ghostLayer.addGhostElement(ghost);
+                    if (!addResponseGhost(ghost)) {
+                        continue;
+                    }
                     appliedCount++;
                     log.trace("Applied ghost element from response");
                 } catch (Exception e) {
@@ -870,6 +931,21 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
         }
 
         log.debug("Applied {} ghost elements from {} responses", appliedCount, responses.size());
+    }
+
+    /**
+     * Add a ghost that a response brought. Where ghosts are fetched ({@link #setGhostRefetch}), one of an entity its
+     * rank already has a ghost of in that cell is left out: the fetch has given it.
+     */
+    private boolean addResponseGhost(GhostElement<Key, ID, Content> ghost) {
+        if (ghostRefetch != null && ghostLayer.getGhostElements(ghost.getSpatialKey())
+                                              .stream()
+                                              .anyMatch(held -> held.getOwnerRank() == ghost.getOwnerRank()
+                                                                && held.getEntityId().equals(ghost.getEntityId()))) {
+            return false;
+        }
+        ghostLayer.addGhostElement(ghost);
+        return true;
     }
 
     /**

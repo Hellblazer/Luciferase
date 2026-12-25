@@ -247,6 +247,10 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
                 // the next balance-check (review SIG-3 — previously the hook was the no-op default in this production
                 // path). What the refresh delivers is the ghost channel's.
                 phase.setGhostResync(ghostManager::updateDistributedGhostLayer);
+                // A publishing channel delivers nothing unasked: each later round fetches before it judges
+                if (ghostManager.isPublishing()) {
+                    phase.setGhostRefetch(ghostManager::updateDistributedGhostLayer);
+                }
 
                 log.debug("Phase 3: Executing cross-partition refinement");
 

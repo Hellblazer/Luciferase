@@ -495,12 +495,16 @@ public class GhostExchangeServiceImpl<Key extends SpatialKey<Key>, ID extends En
             return batchBuilder.build();
         } else {
             // Request for all ghosts
-            return ProtobufConverters.ghostLayerToProtobufBatch(
+            var batch = ProtobufConverters.ghostLayerToProtobufBatch(
                 ghostLayer,
                 ghostLayerProvider.getCurrentRank(),
                 request.getRequesterTreeId(),
                 contentSerializer,
                 now);
+            // All of a publication says so, and which one; this instance is not changed once published, so the batch
+            // is it whole even when a newer one has taken its place since the request came in
+            return ghostLayer instanceof PublishedGhostLayer<Key, ID, Content> published
+                   ? batch.toBuilder().setTimestamp(published.stamp()).build() : batch;
         }
     }
     

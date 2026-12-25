@@ -1971,6 +1971,16 @@ implements SpatialIndex<Key, ID, Content>,
     protected abstract Key calculateSpatialIndex(Point3f position, byte level);
 
     /**
+     * The key of the whole space at level 0. Every key this index holds can be compared with it, and a key of another
+     * kind of index cannot.
+     *
+     * @return the level-0 key at the origin
+     */
+    public Key rootKey() {
+        return calculateSpatialIndex(new Point3f(0, 0, 0), (byte) 0);
+    }
+
+    /**
      * Check and perform automatic balancing if needed.
      *
      * <p>Thread-safe: uses a CAS on {@code lastBalancingTime} so that at most one concurrent caller per interval
@@ -2443,6 +2453,11 @@ implements SpatialIndex<Key, ID, Content>,
         @Override
         public void triggerGhostUpdateAfterAdaptation() {
             AbstractSpatialIndex.this.triggerGhostUpdateAfterAdaptation();
+        }
+
+        @Override
+        public void republishGhosts() {
+            AbstractSpatialIndex.this.ghost.republishDistributedGhosts();
         }
 
         @Override
@@ -4159,6 +4174,15 @@ implements SpatialIndex<Key, ID, Content>,
      */
     public void synchronizeDistributedGhosts() {
         ghost.synchronizeDistributedGhosts();
+    }
+
+    /**
+     * Publish this rank's boundary for the other ranks to fetch, without fetching theirs: what a deployment does on
+     * every rank before the first synchronization. Does nothing unless distributed ghosts are set up over a channel
+     * that publishes; see {@link com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager#publish}.
+     */
+    public void publishDistributedGhosts() {
+        ghost.publishDistributedGhosts();
     }
     
     /**

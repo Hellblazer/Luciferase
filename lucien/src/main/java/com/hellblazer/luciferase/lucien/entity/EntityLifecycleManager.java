@@ -548,7 +548,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     /**
      * Run {@code store} under the write lock, then the ghost updates it answers with. When either throws, {@code undo}
      * takes out what was stored: a throw from {@code store} under the same hold of the lock, so that no reader of the
-     * lock sees a part of the batch.
+     * lock sees a part of the batch. A synchronization may have published the batch before it failed, so after either
+     * undo the distributed ghosts are published again, without it.
      * <p>
      * A batch that is a region of a parallel insert is kept only once its ghost updates are done, so that the caller of
      * the insert can give it up while either waits for a lock that the caller holds.
@@ -563,6 +564,13 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * gives suppressed in it.
      */
     private void storeAllOrNothing(Supplier<Ghosts> store, Runnable undo, Supplier<StandingBatch> standing) {
+        Runnable takeBack = () -> {
+            try {
+                undo.run();
+            } finally {
+                republishAfterUndo();
+            }
+        };
         AtomicBoolean region = null;
         var ghosts = Ghosts.TOLD;
         core.lock().writeLock().lock();
@@ -575,7 +583,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 done = true;
             } finally {
                 if (!done) {
-                    undo.run();
+                    takeBack.run();
                 }
             }
         } finally {
@@ -596,7 +604,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 throw givenUp();
             }
         } catch (Throwable thrown) {
-            if (!undoWhileWritable(undo)) {
+            if (!undoWhileWritable(takeBack)) {
                 if (thrown instanceof WriteRefusedException refused && refused.isFrom(core.lock())) {
                     log.warn("The tree of this index left its forest or was split after a batch was stored in it, so the "
                              + "batch stands, without its ghost update", thrown);
@@ -605,6 +613,16 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 thrown.addSuppressed(standing.get());
             }
             throw thrown;
+        }
+    }
+
+    /** Its failure is logged, so that it does not take the place of what failed the batch. */
+    private void republishAfterUndo() {
+        try {
+            host.republishGhosts();
+        } catch (Throwable e) {
+            log.warn("The boundary could not be published again after a failed batch was taken out: other ranks see the "
+                     + "batch until the next publication", e);
         }
     }
 

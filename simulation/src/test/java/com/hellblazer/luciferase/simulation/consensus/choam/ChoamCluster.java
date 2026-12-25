@@ -841,7 +841,8 @@ final class ChoamCluster implements AutoCloseable {
         var alive = new AtomicReference<>(ClusterThreads.delosStartedSince(threadsBefore));
         var remaining = (int) Math.max(0, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
         if (!alive.get().isEmpty()) {
-            Utils.waitForCondition(remaining, 20, () -> {
+            // each look is a thread dump, which has once crashed the JVM (see ClusterThreads): not too often
+            Utils.waitForCondition(remaining, 200, () -> {
                 alive.set(ClusterThreads.delosStartedSince(threadsBefore));
                 return alive.get().isEmpty();
             });
