@@ -10,6 +10,7 @@ import com.hellblazer.luciferase.lucien.prism.Prism;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -106,6 +107,30 @@ class RegionBoxOracleTest {
             check(index, extents, kind.level, random, (spanning ? "spanning " : "default ") + ": ", missed);
         }
         assertEquals(Set.of(), missed);
+    }
+
+    /** The SFC range query walks the cells of one level, and returns what is filed at any other too. */
+    @Test
+    void entitiesInRegionSFCReturnsWhateverLevelAnEntityIsFiledAt() {
+        var index = new SFCArrayIndex<LongEntityID, String>(new SequentialLongIDGenerator(), 100, (byte) 21,
+                                                            EntitySpanningPolicy.withSpanning());
+        // apart along y, each in cells of its own, so that no point is returned for sharing a node with a box
+        var coarsePoint = new LongEntityID(1);
+        index.insert(coarsePoint, new Point3f(100_000, 300_000, 1000), (byte) 5, "p");
+        var finePoint = new LongEntityID(2);
+        index.insert(finePoint, new Point3f(100_000, 400_000, 1000), (byte) 15, "p");
+        var coarseBox = new LongEntityID(3);
+        index.insert(coarseBox, new Point3f(100_000, 1000, 1000), (byte) 5, "b",
+                     new EntityBounds(new Point3f(99_990, 990, 990), new Point3f(100_010, 1010, 1010)));
+        // some 3,000 cells at level 10, so filed coarser
+        var coarsened = new LongEntityID(4);
+        index.insert(coarsened, new Point3f(150_000, 550_000, 1000), (byte) 10, "b",
+                     new EntityBounds(new Point3f(99_000, 500_000, 900), new Point3f(160_000, 600_000, 3000)));
+        assertTrue(index.nodes().noneMatch(node -> node.sfcIndex().getLevel() == 10), "fixture: nothing at level 10");
+
+        var found = index.entitiesInRegionSFC(new VolumeBounds(99_995, 995, 995, 100_020, 560_000, 1020), (byte) 10);
+
+        assertEquals(Set.of(coarsePoint, finePoint, coarseBox, coarsened), Set.copyOf(found));
     }
 
     /** An index that has never held a box answers as before: the node union pass adds nothing. */
@@ -293,10 +318,13 @@ class RegionBoxOracleTest {
             checkBoundedBy(index, extents, random, mode, missed);
             if ((Object) index instanceof SFCArrayIndex<?, ?> any) {
                 var sfc = (SFCArrayIndex<LongEntityID, String>) any;
-                var found = sfc.entitiesInRegionSFC(new VolumeBounds(low[0], low[1], low[2], high[0], high[1], high[2]),
-                                                    arrayLevel);
-                if (!Set.copyOf(found).equals(expected)) {
-                    missed.add(mode + "entitiesInRegionSFC");
+                // at the level the entities are filed at, and three levels coarser
+                for (var level : new byte[] { arrayLevel, (byte) Math.max(0, arrayLevel - 3) }) {
+                    var found = sfc.entitiesInRegionSFC(
+                    new VolumeBounds(low[0], low[1], low[2], high[0], high[1], high[2]), level);
+                    if (!Set.copyOf(found).equals(expected)) {
+                        missed.add(mode + "entitiesInRegionSFC at " + level);
+                    }
                 }
             }
             if ((Object) index instanceof Tetree<?, ?> any) {

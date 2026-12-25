@@ -27,6 +27,7 @@ import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import javax.vecmath.Point3f;
 import javax.vecmath.Tuple3i;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 /**
@@ -253,44 +254,58 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
 
     /**
      * Find all entities in a region using the cells(Q) algorithm.
-     * This is the primary range query method for SFCArrayIndex.
+     * This is the primary range query method for SFCArrayIndex. The intervals are cells of {@code level}; an entity
+     * filed at another level, coarser or finer, is returned too.
+     *
+     * @param level the level whose cells the region is walked in
      */
     public List<ID> entitiesInRegionSFC(VolumeBounds bounds, byte level) {
         var intervals = cellsQ(bounds, level);
         var result = new ArrayList<ID>();
         var seen = new HashSet<ID>();
-
-        // An entity a direct write moved is not in the nodes around its position: test it on its own
-        for (var entityId : entityManager.entitiesAwayFromNodes()) {
-            if (seen.add(entityId) && reachesInto(entityId, bounds)) {
-                result.add(entityId);
-            }
-        }
-        // and a box may reach the region from a node outside the intervals
-        forEachNodeReaching(box -> box.getMinX() <= bounds.maxX() && box.getMaxX() >= bounds.minX()
-        && box.getMinY() <= bounds.maxY() && box.getMaxY() >= bounds.minY() && box.getMinZ() <= bounds.maxZ()
-        && box.getMaxZ() >= bounds.minZ(), (key, node) -> {
+        // Filter false positives: entity must actually intersect bounds
+        Consumer<SpatialNodeImpl<ID>> collect = node -> {
             for (var entityId : node.getEntityIds()) {
                 if (seen.add(entityId) && reachesInto(entityId, bounds)) {
                     result.add(entityId);
                 }
             }
-        });
+        };
 
-        for (var interval : intervals) {
-            // Use the sorted spatial index for efficient range query
-            var subMap = spatialIndex.subMap(storedKey(interval.start()), true, storedKey(interval.end()), true);
-            for (var entry : subMap.entrySet()) {
-                var node = entry.getValue();
-                if (node != null) {
-                    for (var entityId : node.getEntityIds()) {
-                        // Filter false positives: entity must actually intersect bounds
-                        if (seen.add(entityId) && reachesInto(entityId, bounds)) {
-                            result.add(entityId);
-                        }
+        lock.readLock().lock();
+        try {
+            // An entity a direct write moved is not in the nodes around its position: test it on its own
+            for (var entityId : entityManager.entitiesAwayFromNodes()) {
+                if (seen.add(entityId) && reachesInto(entityId, bounds)) {
+                    result.add(entityId);
+                }
+            }
+            // and a box may reach the region from a node outside the intervals
+            forEachNodeReaching(box -> box.getMinX() <= bounds.maxX() && box.getMaxX() >= bounds.minX()
+            && box.getMinY() <= bounds.maxY() && box.getMaxY() >= bounds.minY() && box.getMinZ() <= bounds.maxZ()
+            && box.getMaxZ() >= bounds.minZ(), (key, node) -> collect.accept(node));
+
+            for (var interval : intervals) {
+                // Use the sorted spatial index for efficient range query
+                var subMap = spatialIndex.subMap(storedKey(interval.start()), true, storedKey(interval.end()), true);
+                for (var node : subMap.values()) {
+                    collect.accept(node);
+                }
+            }
+
+            // Keys order by level first, and the intervals reach the nodes of one level: the cells of the others are
+            // looked up as the collision queries look them up
+            if (!spatialIndex.isEmpty()
+            && (spatialIndex.firstKey().getLevel() != level || spatialIndex.lastKey().getLevel() != level)) {
+                for (var key : nodesMeeting(bounds)) {
+                    var node = spatialIndex.get(key);
+                    if (node != null && key.getLevel() != level) {
+                        collect.accept(node);
                     }
                 }
             }
+        } finally {
+            lock.readLock().unlock();
         }
 
         return result;
