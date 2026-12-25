@@ -87,7 +87,9 @@ class E3MembershipLossTest {
             try (var fireflies = new LogWatch("com.hellblazer.delos.fireflies")) {
                 var returned = cluster.restart(victim.index(), member, false);
 
-                assertTrue(asked(fireflies, member), "no join was asked for by " + member.getId());
+                // the view is started on another thread, so the request can come after restart returns
+                assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20, () -> asked(fireflies, member)),
+                           "no join was asked for by " + member.getId());
                 assertTrue(cluster.awaitViews(WAIT), "not admitted: " + cluster.states());
                 assertTrue(admits(cluster.node(0), member), "not in the view: " + cluster.states());
                 var txn = cluster.firstDecided(cluster.node(0), WAIT);

@@ -120,7 +120,10 @@ class E5RejoinSignatureTest {
                                                                                      .anyMatch(m -> m.contains(on))),
                        "it was not left behind: " + node.choam().logState());
             log.info("The restarted member: {}", ethereal.containing(LEFT_OUT));
-            assertTrue(producer.containing("Resumed view:").stream().anyMatch(m -> m.contains(on)),
+            // the producer says so after it has started consensus, which can be after that consensus has halted
+            assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20, () -> producer.containing("Resumed view:")
+                                                                                     .stream()
+                                                                                     .anyMatch(m -> m.contains(on))),
                        "it did not resume the view: " + node.choam().logState());
             assertTrue(node.choam().logState().contains("committee: Associate"), node.choam().logState());
             assertEquals(List.of(), creator.containing(UNVERIFIED), "a unit did not verify");
