@@ -101,11 +101,6 @@ final class ChoamCluster implements AutoCloseable {
     static final int    BIAS  = 3;
     static final double P_BYZ = 0.1;
     /**
-     * The most members a cluster may have, the most a test here starts (E1 and E2). The JVM has to run more virtual
-     * thread carriers than that, see {@code SchedulerParallelismTest}.
-     */
-    static final int    LARGEST_CLUSTER = 7;
-    /**
      * How long a new chain may take to become active: a hang guard, not a performance bound. It is under the tests' 60 s
      * guards, so that a first start that hangs fails with the state of every node and not with the guard's interrupt.
      */
@@ -418,10 +413,6 @@ final class ChoamCluster implements AutoCloseable {
 
         /** Build the cluster, starting nothing. */
         ChoamCluster build() {
-            var size = Math.max(members, disks.size());
-            if (size > LARGEST_CLUSTER) {
-                throw new IllegalArgumentException("A cluster of " + size + " members, the most is " + LARGEST_CLUSTER);
-            }
             var entropy = entropy(6);
             var kerl = new MemKERL(DigestAlgorithm.DEFAULT);
             var stereotomy = new StereotomyImpl(new MemKeyStore(), kerl, entropy);
