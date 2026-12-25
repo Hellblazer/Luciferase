@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.esvt.gpu;
 
+import com.hellblazer.luciferase.geometry.Point3i;
+import com.hellblazer.luciferase.esvt.traversal.BruteForceOracle;
 import com.hellblazer.luciferase.esvt.core.ESVTData;
 import com.hellblazer.luciferase.esvt.builder.ContourFixtures;
 import com.hellblazer.luciferase.esvt.builder.ESVTBuilder;
@@ -32,11 +34,13 @@ import org.lwjgl.glfw.GLFWErrorCallback;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.system.Platform;
 
+import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.glfw.GLFW.*;
@@ -325,6 +329,9 @@ class ESVTGPUIntegrationTest {
      * sphere, where every ray starts inside a leaf tetrahedron. The test fails
      * when fewer than 300 pixels are hit, so that a blank picture cannot agree with a blank mask.
      *
+     * <p>It goes on to leaves of depth 16 and to rays with a zero component
+     * ({@link #compareDeepLeavesAndRaysWithZeroComponents}).
+     *
      * <p>Needs a GL 4.3 context: the mesa-software-test job (llvmpipe, GL 4.5) runs it in its best-effort step; macOS
      * (GL 4.1) skips it.
      */
@@ -424,6 +431,7 @@ class ESVTGPUIntegrationTest {
             }
             System.out.printf("SHADER_PARITY maxima over %d cameras: CPU hits the shader misses %d, shader-only %d%n",
                               cameras.length, maxMissed, maxShaderOnly);
+            compareDeepLeavesAndRaysWithZeroComponents(failures);
             assertTrue(failures.isEmpty(), String.join("; ", failures));
         } finally {
             if (renderer != null) {
@@ -2480,6 +2488,102 @@ class ESVTGPUIntegrationTest {
             lit[i] = Math.abs(r - 26) > 3 || Math.abs(g - 26) > 3 || Math.abs(b - 38) > 3;
         }
         return lit;
+    }
+
+    /**
+     * The shader on two things the cube-root cameras do not set up: leaves of depth 16, which it tests from an origin
+     * beside them (a determinant threshold of 1e-7 drew none of them), and rays with a direction component of exactly
+     * zero, from a camera looking along an axis through a frame of odd size. A pixel is compared where the CPU reader
+     * answers the same for it and its eight neighbours, so that a silhouette pixel decided by float rounding does not
+     * count. Needs the caller's GL context.
+     */
+    private void compareDeepLeavesAndRaysWithZeroComponents(List<String> failures) {
+        final int size = 129;
+        var renderer = new ESVTComputeRenderer(size, size);
+        var memories = new ArrayList<ESVTGPUMemory>();
+        try {
+            renderer.initialize();
+
+            // a block of 8 x 8 x 8 voxels at depth 16, off every symmetry plane of the cube, filling the frame
+            var voxels = new ArrayList<Point3i>();
+            for (int x = 0; x < 8; x++) {
+                for (int y = 0; y < 8; y++) {
+                    for (int z = 0; z < 8; z++) {
+                        voxels.add(new Point3i(20000 + x, 31000 + y, 41000 + z));
+                    }
+                }
+            }
+            var deep = new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(voxels, 16, 65536);
+            // the tree's own leaves say where to look
+            var leaves = BruteForceOracle.of(deep);
+            var low = new Vector3f(1, 1, 1);
+            var high = new Vector3f();
+            for (int i = 0; i < leaves.leafCount(); i++) {
+                for (int corner = 0; corner < 4; corner++) {
+                    var at = new Point3f(leaves.vertex(i, corner));
+                    low.set(Math.min(low.x, at.x), Math.min(low.y, at.y), Math.min(low.z, at.z));
+                    high.set(Math.max(high.x, at.x), Math.max(high.y, at.y), Math.max(high.z, at.z));
+                }
+            }
+            var centre = new Vector3f((low.x + high.x) / 2, (low.y + high.y) / 2, (low.z + high.z) / 2);
+            var eye = new Vector3f(centre.x + 0.30f, centre.y + 0.25f, centre.z + 0.31f);
+            var sphere = new ESVTBuilder(ESVTBuilder.NO_CONTOURS).buildFromVoxels(ContourFixtures.sphere(32, 32, 32, 14f),
+                                                                                   5, 64);
+            // straight down -z through grid planes of the sphere's tree: the middle column of rays has x = 0, the middle
+            // row y = 0
+            var along = new Vector3f(0.21875f, 0.28125f, 2.0f);
+            var ahead = new Vector3f(along.x, along.y, 0.5f);
+
+            var cases = List.of(new ShaderView("depth 16 leaves", deep, eye, centre, 0.035f),
+                                new ShaderView("along an axis", sphere, along, ahead, 30f));
+            var cpu = new ESVTTraversal();
+            for (var view : cases) {
+                var data = view.data();
+                var memory = new ESVTGPUMemory(data);
+                memories.add(memory);
+                memory.uploadToGPU();
+                renderer.renderFrame(memory, view.eye(), view.target(), view.fov());
+                var lit = readLitPixels(renderer.getOutputTexture(), size);
+                var rays = lookAtRays(view.eye(), view.target(), view.fov(), size);
+                var hit = new boolean[size * size];
+                for (int i = 0; i < size * size; i++) {
+                    hit[i] = cpu.castRay(rays[i], data.nodes(), data.contours(), data.farPointers(), 0).hit;
+                }
+                int hits = 0, misses = 0, differ = 0;
+                for (int y = 1; y < size - 1; y++) {
+                    for (int x = 1; x < size - 1; x++) {
+                        int i = y * size + x;
+                        boolean uniform = true;
+                        for (int dy = -1; dy <= 1; dy++) {
+                            for (int dx = -1; dx <= 1; dx++) {
+                                uniform &= hit[i + dy * size + dx] == hit[i];
+                            }
+                        }
+                        if (uniform) {
+                            hits += hit[i] ? 1 : 0;
+                            misses += hit[i] ? 0 : 1;
+                            differ += lit[i] == hit[i] ? 0 : 1;
+                        }
+                    }
+                }
+                System.out.printf("SHADER_PARITY %s: inner hits %d, inner misses %d, differing %d%n", view.name(), hits,
+                                  misses, differ);
+                if (hits < 1000 || misses < 100 || differ != 0) {
+                    failures.add(view.name() + ": inner hits " + hits + ", inner misses " + misses + ", differing " + differ);
+                }
+            }
+            var middle = lookAtRays(along, ahead, 30f, size);
+            for (int k = 0; k < size; k++) {
+                assertEquals(0f, middle[k * size + size / 2].directionX, "the middle column is in a plane x = const");
+                assertEquals(0f, middle[(size / 2) * size + k].directionY, "the middle row is in a plane y = const");
+            }
+        } finally {
+            renderer.dispose();
+            memories.forEach(ESVTGPUMemory::dispose);
+        }
+    }
+
+    private record ShaderView(String name, ESVTData data, Vector3f eye, Vector3f target, float fov) {
     }
 
     /** The RGBA8 bytes of the output texture, row 0 first. */

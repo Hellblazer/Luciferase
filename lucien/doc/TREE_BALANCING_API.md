@@ -51,6 +51,12 @@ methods `imbalanceFactor()`, `underpopulatedPercentage()` and `overpopulatedPerc
 `entitiesRelocated`, `timeTaken` (nanoseconds, on the clock of the index) and `successful`. It also has
 `hasChanges()` and `totalModifications()`.
 
+On Octree and Tetree a node that has split stays in the tree as long as it has children, whether or not it holds
+entities. `checkNodeBalance` returns `NONE` for it, `splitNode` returns an empty list for it and for a node whose
+entities all span cells, `mergeNodes` returns false when one of the nodes to merge has split, and `emptyNodes` does not
+count it. A split node whose last descendant goes, by removal, a move or a merge, is removed if it holds nothing and is
+a leaf again if it holds a spanning entity; `trimEmptyNodes` leaves split nodes in place.
+
 `NoOpTreeBalancer` implements the interface with no effect.
 
 ## Index methods

@@ -6,8 +6,9 @@
 
 Bulk operations insert many entities in one call. They are available on every `AbstractSpatialIndex` subclass (`Octree`,
 `Tetree`, `SFCArrayIndex`, `Prism`, `PyramidIndex`). This document lists the methods, the configuration object, and the
-presets as they are in the code at HEAD. It does not give timings. Measured numbers are in
-[PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md).
+presets as they are in the code at HEAD. It does not give timings: the performance tests that print them are
+`SpatialIndexCreationPerformanceTest` (bulk against incremental insertion) and `SplitNodeQueryCostBenchmark` (insert and
+query times on one index), under `mvn test -pl lucien -Pperformance`.
 
 ## Methods
 
@@ -42,8 +43,8 @@ if (result.hasErrors()) {
 }
 ```
 
-An `insertBatch` that throws stores nothing: it takes out what it had stored, and so does each region of a parallel
-insert. `insertBatchWithSpanning` and `insertAll` do not. `getFailedInputs()` lists the positions in the input of the entities that were not inserted, whether or not the
+An `insertBatch` or `insertBatchWithSpanning` that throws stores nothing: it takes out what it had stored, and so does
+each region of a parallel insert. `insertAll` does not. `getFailedInputs()` lists the positions in the input of the entities that were not inserted, whether or not the
 index tracks ids. None of them is in the index, so they can be inserted again.
 
 A parallel insert of fewer than `threadCount * taskThreshold` inputs is one `insertBatch` call on the calling thread,
@@ -84,11 +85,21 @@ The `with*` methods return the config for chaining. The setters that exist are: 
 
 | Preset | Deferred subdivision | Morton pre-sort | Parallel | Batch size | Other |
 | ------ | -------------------- | --------------- | -------- | ---------- | ----- |
-| `highPerformance()` | yes | yes | yes | 5000 | stack-based builder above a threshold of 10000, dynamic level selection, adaptive subdivision |
+| `highPerformance()` | yes | yes | from 50,000 entities | 5000 | stack builder settings filled in, the builder itself off |
 | `memoryEfficient()` | yes | yes | no | 500 | |
 | `lowLatency()` | no | no | no | 100 | |
 
 The code has no `balanced()` preset.
+
+`insertBatch` and `insertAll` build the index that inserting the same entities one by one builds, with a new
+`BulkOperationConfig` and with each preset. A deferred node is split after the load, as far as a split separates its
+entities. Dynamic level selection and the stack-based builder build a different index; no preset turns either on.
+
+`withAdaptiveSubdivision` makes the split threshold grow with depth: down to level 10 it is the index's maximum of
+entities per node, and each level deeper than 10 doubles it, up to 1000 (an index whose maximum is higher keeps its
+own).
+It holds for every split the index decides while the configuration is set, in ordinary and bulk inserts alike, and it
+turns on the stack builder's setting of the same name. A balancer splits by its own strategy.
 
 ### Bulk loading mode
 
@@ -100,7 +111,8 @@ for (DataChunk chunk : dataChunks) {
 index.finalizeBulkLoading();
 ```
 
-`finalizeBulkLoading()` runs any subdivision that was deferred.
+`finalizeBulkLoading()` runs any subdivision that was deferred. When the set of deferred nodes reaches its limit during
+a load, it is processed then; no node is dropped from it.
 
 ## Level and node pre-allocation
 
@@ -132,13 +144,16 @@ while (file.hasMorePoints()) {
 index.finalizeBulkLoading();
 ```
 
+This example turns on the stack-based builder and dynamic level selection, so the index differs from the one that
+inserting one by one builds. With the stack builder's `trackInsertedIds` off, `insertBatch` returns an empty list.
+
 ### Bounded entities
 
-Use `insertBatchWithSpanning` for entities with extents. The example below turns deferred subdivision off for this
-load. This document does not verify whether that setting is required for spanning.
+Use `insertBatchWithSpanning` for entities with extents. Deferred subdivision does not change the index such a load
+builds (`BulkIncrementalEquivalenceTest`).
 
 ```java
-index.configureBulkOperations(BulkOperationConfig.highPerformance().withDeferredSubdivision(false));
+index.configureBulkOperations(BulkOperationConfig.highPerformance());
 List<LongEntityID> ids = index.insertBatchWithSpanning(boundsList, contents, (byte) 8);
 ```
 
@@ -151,4 +166,5 @@ document does not give a recommended size, because no measurement backs one.
 
 - [CORE_SPATIAL_INDEX_API.md](CORE_SPATIAL_INDEX_API.md): single-entity insert, update and remove
 - [ENTITY_MANAGEMENT_API.md](ENTITY_MANAGEMENT_API.md): entity lifecycle
-- [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md): measured performance
+- [PERFORMANCE_METRICS_MASTER.md](PERFORMANCE_METRICS_MASTER.md): measured performance of the indexes (it has no bulk
+  loading figures)

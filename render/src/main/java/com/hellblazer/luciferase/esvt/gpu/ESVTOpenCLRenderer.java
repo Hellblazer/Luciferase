@@ -111,6 +111,26 @@ public final class ESVTOpenCLRenderer extends AbstractOpenCLRenderer<ESVTNodeUni
         return cpuNormalBuffer;
     }
 
+    /** A copy of the last results: x, y, z and distance for each ray. */
+    public float[] hitResults() {
+        return copy(cpuResultBuffer);
+    }
+
+    /** A copy of the last normals: nx, ny, nz and the hit flag (1 for a hit) for each ray. */
+    public float[] hitNormals() {
+        return copy(cpuNormalBuffer);
+    }
+
+    private float[] copy(FloatBuffer buffer) {
+        // the buffers are native memory: absent before initialize() and freed by close()
+        if (!isInitialized()) {
+            throw new IllegalStateException("the renderer holds no results: not initialized, or closed");
+        }
+        var values = new float[rayCount * 4];
+        buffer.duplicate().rewind().get(values);
+        return values;
+    }
+
     @Override
     protected String getRendererName() {
         return "ESVTOpenCLRenderer";
@@ -155,10 +175,9 @@ public final class ESVTOpenCLRenderer extends AbstractOpenCLRenderer<ESVTNodeUni
 
     @Override
     protected void uploadDataBuffers(ESVTData data) {
-        // Release old node buffer if exists (G4: include untrackRawHandle to prevent double-free on dispose)
+        // Release old node buffer if any
         if (clNodeBuffer != 0) {
-            clReleaseMemObject(clNodeBuffer);
-            untrackRawHandle(clNodeBuffer);
+            releaseRawBuffer(clNodeBuffer);
             clNodeBuffer = 0;
         }
 
@@ -168,8 +187,7 @@ public final class ESVTOpenCLRenderer extends AbstractOpenCLRenderer<ESVTNodeUni
 
         // Upload far-pointer table (arg slot always bound; may be a 4-byte stub when empty)
         if (clFarPointerBuffer != 0) {
-            clReleaseMemObject(clFarPointerBuffer);
-            untrackRawHandle(clFarPointerBuffer);
+            releaseRawBuffer(clFarPointerBuffer);
             clFarPointerBuffer = 0;
         }
         var farPointers = data.farPointers();
@@ -191,10 +209,9 @@ public final class ESVTOpenCLRenderer extends AbstractOpenCLRenderer<ESVTNodeUni
             clFarPointerBuffer = createEmptyRawBuffer(Integer.BYTES, CL_MEM_READ_ONLY);
         }
 
-        // Upload contour data if present (G4: include untrackRawHandle to prevent double-free on dispose)
+        // Upload contour data if present
         if (clContourBuffer != 0) {
-            clReleaseMemObject(clContourBuffer);
-            untrackRawHandle(clContourBuffer);
+            releaseRawBuffer(clContourBuffer);
             clContourBuffer = 0;
         }
 
@@ -236,6 +253,9 @@ public final class ESVTOpenCLRenderer extends AbstractOpenCLRenderer<ESVTNodeUni
 
         // arg 7: the number of ints in the contour buffer; the kernel treats a larger index as no contour
         kernel.setIntArg(7, contourCount);
+
+        // arg 8: the rays, so that a work item past the last one returns at once
+        kernel.setIntArg(8, rayCount);
 
         // Note: sceneMin/sceneMax removed from kernel - not used, was causing type mismatch
     }
@@ -289,18 +309,15 @@ public final class ESVTOpenCLRenderer extends AbstractOpenCLRenderer<ESVTNodeUni
     protected void disposeTypeSpecificBuffers() {
         // Release raw OpenCL buffers
         if (clNodeBuffer != 0) {
-            clReleaseMemObject(clNodeBuffer);
-            untrackRawHandle(clNodeBuffer);
+            releaseRawBuffer(clNodeBuffer);
             clNodeBuffer = 0;
         }
         if (clFarPointerBuffer != 0) {
-            clReleaseMemObject(clFarPointerBuffer);
-            untrackRawHandle(clFarPointerBuffer);
+            releaseRawBuffer(clFarPointerBuffer);
             clFarPointerBuffer = 0;
         }
         if (clContourBuffer != 0) {
-            clReleaseMemObject(clContourBuffer);
-            untrackRawHandle(clContourBuffer);
+            releaseRawBuffer(clContourBuffer);
             clContourBuffer = 0;
         }
 

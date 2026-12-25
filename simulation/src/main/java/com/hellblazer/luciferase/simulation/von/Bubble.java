@@ -672,8 +672,8 @@ public class Bubble extends EnhancedBubble implements Node {
     /**
      * Send JOIN response with exponential backoff retry.
      * <p>
-     * Retry intervals: 50ms, 100ms, 200ms, 400ms, 800ms
-     * After max retries (5), performs compensation (removes neighbor).
+     * Five attempts, with 50ms, 100ms, 200ms and 400ms between them.
+     * After the fifth fails, performs compensation (removes neighbor).
      *
      * @param joinerId      UUID of the joining node
      * @param response      JoinResponse message

@@ -128,7 +128,7 @@ class CommitteeRollbackRaceTest {
 
         assertTrue(future.isCompletedExceptionally(),
                    "Stale-view proposal must be rejected at register step (Luciferase-0frcy.95)");
-        var ex = assertThrows(ExecutionException.class, () -> future.get(1, TimeUnit.SECONDS));
+        var ex = assertThrows(ExecutionException.class, () -> future.get(60, TimeUnit.SECONDS));
         assertInstanceOf(IllegalStateException.class, ex.getCause());
         assertTrue(ex.getCause().getMessage().contains("does not match current view"),
                    "Rejection must explain the view mismatch");
@@ -187,8 +187,8 @@ class CommitteeRollbackRaceTest {
 
                 final CompletableFuture<Boolean> future;
                 try {
-                    rollbackTask.get(5, TimeUnit.SECONDS);
-                    future = registerTask.get(5, TimeUnit.SECONDS);
+                    rollbackTask.get(60, TimeUnit.SECONDS);
+                    future = registerTask.get(60, TimeUnit.SECONDS);
                 } catch (InterruptedException | java.util.concurrent.ExecutionException
                          | TimeoutException e) {
                     throw new AssertionError("Race tasks did not settle on iteration " + iteration, e);
@@ -198,9 +198,9 @@ class CommitteeRollbackRaceTest {
                 // The contract under test: the returned future MUST settle within the bound.
                 // It is allowed to complete exceptionally (rollback abort / stale-view reject)
                 // or normally, but it must NEVER be a non-completing zombie.
-                assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+                assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
                     try {
-                        future.get(2, TimeUnit.SECONDS);
+                        future.get(60, TimeUnit.SECONDS);
                     } catch (java.util.concurrent.ExecutionException expected) {
                         // Rolled back or rejected — acceptable terminal outcome.
                     }

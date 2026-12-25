@@ -79,6 +79,8 @@ class RemoveTreeEmissionTest {
         var adaptationConfig = AdaptiveForest.AdaptationConfig.builder()
             .maxEntitiesPerTree(10)
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT)
+            .enableAutoSubdivision(false)
+            .enableAutoMerging(false)
             .build();
         var gen = new SequentialLongIDGenerator();
         var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(
@@ -103,14 +105,9 @@ class RemoveTreeEmissionTest {
                 tree.insert(id, pos, (byte) 0, "e" + i);
                 forest.trackEntityInsertion(treeId, id, pos);
             }
-            forest.checkAndAdapt();
+            ForestTestUtil.adapt(forest);
 
-            // Subdivision adaptation is async; poll until it lands (bounded), then assert the invariant.
-            for (int i = 0; i < 40 && subdivided.isEmpty() && forest.getSubdivisionCount() == 0; i++) {
-                Thread.sleep(50);
-            }
-            assertFalse(subdivided.isEmpty() && forest.getSubdivisionCount() == 0,
-                        "subdivision must have been triggered for a non-vacuous invariant check");
+            assertEquals(1, subdivided.size(), "subdivision must have run for a non-vacuous invariant check");
             assertTrue(removed.isEmpty(),
                        "subdivision must NOT emit TreeRemoved for the parent (single-announcement), got "
                        + removed.size());

@@ -12,6 +12,7 @@ import com.hellblazer.luciferase.simulation.distributed.network.BubbleNetworkCha
 import com.hellblazer.luciferase.simulation.distributed.network.GrpcBubbleNetworkChannel;
 import com.hellblazer.luciferase.simulation.entity.EntityType;
 import com.hellblazer.luciferase.simulation.events.EntityDepartureEvent;
+import com.hellblazer.luciferase.simulation.tick.EventChain;
 import com.hellblazer.primeMover.annotations.Entity;
 import com.hellblazer.primeMover.annotations.NonEvent;
 import com.hellblazer.primeMover.api.Kronos;
@@ -23,6 +24,7 @@ import org.slf4j.LoggerFactory;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.time.Duration;
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.Random;
@@ -72,6 +74,7 @@ public class TwoNodeExample {
     private static final long TICK_INTERVAL_NS = 50_000_000; // 50ms = 20 TPS
     private static final Clock CLOCK = Clock.system();
     private static final int ENTITY_COUNT = 50;
+    private static final Duration TICK_WAIT = Duration.ofSeconds(2); // shutdown, for the tick in flight
     private static final Random RANDOM = new Random(42);
     private static final CountDownLatch shutdownLatch = new CountDownLatch(1);
 
@@ -187,7 +190,8 @@ public class TwoNodeExample {
 
             Kairos.setController(controller);
             controller.start();
-            entity.simulationTick();
+            var ticks = new EventChain(controller::getTotalEvents, CLOCK);
+            entity.simulationTick(ticks);
 
             log.info("[{}] Simulation running at 20 TPS", nodeName);
 
@@ -196,16 +200,8 @@ public class TwoNodeExample {
             // hook has not finished within the grace period (see runShutdown).
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 log.info("[{}] Shutdown signal received", nodeName);
-                runShutdown(nodeName, () -> {
-                    controller.stop();
-                    try {
-                        if (networkChannel instanceof AutoCloseable) {
-                            ((AutoCloseable) networkChannel).close();
-                        }
-                    } catch (Exception e) {
-                        log.error("[{}] Error during shutdown", nodeName, e);
-                    }
-                }, SHUTDOWN_GRACE_MS, () -> Runtime.getRuntime().halt(1));
+                runShutdown(nodeName, () -> shutDownNode(nodeName, ticks, controller, networkChannel),
+                            SHUTDOWN_GRACE_MS, () -> Runtime.getRuntime().halt(1));
                 shutdownLatch.countDown();
             }));
 
@@ -253,6 +249,25 @@ public class TwoNodeExample {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted while waiting for PEER <port>", e);
+        }
+    }
+
+    /**
+     * Stop the node's ticks, then the controller and the network channel. The controller is stopped only once no tick is
+     * queued on it or being evaluated, since Prime-Mover, stopped while it evaluates an event, throws on that event's
+     * thread ({@link EventChain}). A tick still running after two seconds leaves it running: the JVM is on its way out.
+     */
+    static void shutDownNode(String nodeName, EventChain ticks, RealTimeController controller, Object networkChannel) {
+        ticks.stop();
+        if (ticks.awaitEnd(TICK_WAIT)) {
+            controller.stop();
+        }
+        try {
+            if (networkChannel instanceof AutoCloseable closeable) {
+                closeable.close();
+            }
+        } catch (Exception e) {
+            log.error("[{}] Error during shutdown", nodeName, e);
         }
     }
 
@@ -459,13 +474,37 @@ public class TwoNodeExample {
         }
 
         /**
-         * Execute one simulation tick.
+         * Execute one simulation tick and schedule the next.
+         *
+         * @param ticks the chain the tick belongs to; a stopped one ends
          */
-        public void simulationTick() {
-            if (frozen) {
-                System.out.println("[" + nodeName + "] FROZEN");
+        public void simulationTick(EventChain ticks) {
+            if (!ticks.enter()) {
                 return;
             }
+            if (frozen) {
+                System.out.println("[" + nodeName + "] FROZEN");
+                ticks.end();
+                return;
+            }
+            try {
+                tick();
+            } catch (RuntimeException | Error e) {
+                ticks.fail();
+                throw e;
+            }
+            if (ticks.isStopped()) {
+                ticks.end();
+                return;
+            }
+
+            // Schedule next tick
+            Kronos.sleep(TICK_INTERVAL_NS);
+            this.simulationTick(ticks);
+        }
+
+        @NonEvent
+        private void tick() {
 
             // Update all entities
             behavior.swapVelocityBuffers();
@@ -497,7 +536,7 @@ public class TwoNodeExample {
                 if (shouldMigrate(position, newPosition)) {
                     migrateEntity(entityId, newPosition);
                 } else {
-                    bubble.updateEntityPosition(entityId, newPosition);
+                    bubble.updateEntityPosition(entityId, newPosition, newVelocity);
                     velocities.put(entityId, newVelocity);
                 }
             }
@@ -509,10 +548,6 @@ public class TwoNodeExample {
             }
 
             currentTick++;
-
-            // Schedule next tick
-            Kronos.sleep(TICK_INTERVAL_NS);
-            this.simulationTick();
         }
 
         /**

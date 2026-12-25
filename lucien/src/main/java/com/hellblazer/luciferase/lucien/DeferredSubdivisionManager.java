@@ -80,20 +80,17 @@ public class DeferredSubdivisionManager<Key extends SpatialKey<Key>, ID extends 
     }
 
     /**
-     * Mark a node for deferred subdivision
+     * Mark a node for deferred subdivision. No candidate is ever dropped: once {@link #isFull}, the owner is expected
+     * to process the candidates, which empties the set.
      */
     public void deferSubdivision(Key nodeIndex, SpatialNodeImpl<ID> node, int entityCount, byte level) {
-        if (candidates.size() >= maxDeferredNodes) {
-            // If we've hit the limit, process immediately or drop based on priority
-            if (priorityBasedProcessing) {
-                processLowestPriorityIfNeeded(entityCount);
-            }
-        }
-
-        var candidate = new SubdivisionCandidate<>(nodeIndex, node, entityCount, level, clock.nanoTime());
-
-        candidates.put(nodeIndex, candidate);
+        candidates.put(nodeIndex, new SubdivisionCandidate<>(nodeIndex, node, entityCount, level, clock.nanoTime()));
         totalDeferred.incrementAndGet();
+    }
+
+    /** Whether the candidate set has reached the size at which it should be processed. */
+    public boolean isFull() {
+        return candidates.size() >= maxDeferredNodes;
     }
 
     /**
@@ -231,20 +228,6 @@ public class DeferredSubdivisionManager<Key extends SpatialKey<Key>, ID extends 
         }
 
         return toProcess;
-    }
-
-    private void processLowestPriorityIfNeeded(int newPriority) {
-        // Find and process lowest priority candidate if new one has higher priority
-        SubdivisionCandidate<Key, SpatialNodeImpl<ID>> lowest = null;
-        for (var candidate : candidates.values()) {
-            if (lowest == null || candidate.getPriority() < lowest.getPriority()) {
-                lowest = candidate;
-            }
-        }
-
-        if (lowest != null && lowest.getPriority() < newPriority) {
-            candidates.remove(lowest.nodeIndex);
-        }
     }
 
     // Private helper methods

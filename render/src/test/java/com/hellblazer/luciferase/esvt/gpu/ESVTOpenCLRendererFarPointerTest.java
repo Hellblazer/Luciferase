@@ -333,13 +333,14 @@ class ESVTOpenCLRendererFarPointerTest {
                     hitCount++;
                 }
             }
-            // Exact pin (Luciferase-ypbk9): 24 leaf-hit rays observed on hardware for this fixed
-            // 64x64 camera/tree, unchanged across the exhaustive-scan -> front-to-back rewrite
-            // (result invariance). A drift in either direction means traversal results changed:
-            // 0 = far resolution or leaf detection broke; other values = hit-set divergence.
-            assertEquals(24, hitCount,
-                    "Exactly 24 rays must report a real leaf hit through the far pointer "
-                    + "(hitNormals.w > 0.5) — measured on hardware pre- and post-front-to-back; "
+            // Exact pin (Luciferase-ypbk9) for this fixed 64x64 camera and tree, on an Apple M4 Max. A one-off brute
+            // force over the leaf, not asserted here, found 24 rays crossing it, and pixel (25,46) only touching an edge
+            // of it, which the second test of a cell whose faces round to one distance now reports; it found 6 more
+            // touches, none reported. An exact touch may go either way on another device. A drift means traversal results
+            // changed: 0 = far resolution or leaf detection broke; other values = hit-set divergence.
+            assertEquals(25, hitCount,
+                    "Exactly 25 rays must report a real leaf hit through the far pointer "
+                    + "(hitNormals.w > 0.5) — measured on hardware; "
                     + "any drift means the traversal hit-set changed");
 
             System.out.println("GPU far-pointer render test: completed, " + hitCount + " leaf-hit rays ("

@@ -122,10 +122,25 @@ public class LocalBalancePhase<Key extends SpatialKey<Key>, ID extends EntityID,
             // Only proceed if there are trees to balance
             if (!trees.isEmpty()) {
                 for (var treeNode : trees) {
+                    // A split tree's entities are in its children, and its index takes no writes
+                    if (treeNode.isSubdivided()) {
+                        continue;
+                    }
                     var spatialIndex = treeNode.getSpatialIndex();
 
                     // Rebalance the tree directly (AbstractSpatialIndex provides this method)
-                    var rebalanceResult = spatialIndex.rebalanceTree();
+                    TreeBalancer.RebalancingResult rebalanceResult;
+                    try {
+                        rebalanceResult = spatialIndex.rebalanceTree();
+                    } catch (IllegalStateException e) {
+                        // A tree removed, merged away or split since the listing has an index that takes no writes
+                        if (forest.getTree(treeNode.getTreeId()) == treeNode && !treeNode.isSubdivided()) {
+                            throw e;
+                        }
+                        log.warn("Tree {} is not balanced: it has been removed or split since the trees were listed",
+                                 treeNode.getTreeId(), e);
+                        continue;
+                    }
 
                     // Track refinements
                     if (rebalanceResult.successful()) {

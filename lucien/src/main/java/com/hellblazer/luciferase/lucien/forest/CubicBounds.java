@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.geometry.MortonCurve;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 
 /**
@@ -48,5 +49,36 @@ public record CubicBounds(EntityBounds bounds) implements TreeBounds {
         return (bounds.getMaxX() - bounds.getMinX()) *
                (bounds.getMaxY() - bounds.getMinY()) *
                (bounds.getMaxZ() - bounds.getMinZ());
+    }
+
+    /**
+     * Why this box is not a Tetree grid cell below the root, or null if it is one. Such a cell is a cube whose edge is
+     * a power of two, 1 to 2^20, anchored at non-negative multiples of the edge inside the domain [0, 2^21]^3. It is
+     * what six tetrahedra of types 0 to 5 at one level tile exactly; the root cell holds type 0 only.
+     */
+    String whyNotGridCell() {
+        var min = bounds.getMin();
+        var max = bounds.getMax();
+        float edge = max.x - min.x;
+        float domain = 1 << MortonCurve.MAX_REFINEMENT_LEVEL;
+        if (max.y - min.y != edge || max.z - min.z != edge) {
+            return "are not a cube";
+        }
+        if (min.x < 0 || min.y < 0 || min.z < 0) {
+            return "have a negative anchor coordinate";
+        }
+        if (max.x > domain || max.y > domain || max.z > domain) {
+            return "reach outside the domain [0, 2^21]";
+        }
+        if (edge == domain) {
+            return "are the whole domain, the level 0 cell, which has a tetrahedron of type 0 only";
+        }
+        if (edge < 1 || edge != (int) edge || Integer.bitCount((int) edge) != 1) {
+            return "have an edge of " + edge + ", which is not a power of two from 1 to 2^20";
+        }
+        if (min.x % edge != 0 || min.y % edge != 0 || min.z % edge != 0) {
+            return "have an anchor that is not a multiple of their edge " + (int) edge;
+        }
+        return null;
     }
 }

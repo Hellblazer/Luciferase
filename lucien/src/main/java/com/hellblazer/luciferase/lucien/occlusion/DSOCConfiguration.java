@@ -29,7 +29,7 @@ package com.hellblazer.luciferase.lucien.occlusion;
  *
  * @author hal.hildebrand
  */
-public class DSOCConfiguration {
+public class DSOCConfiguration implements Cloneable {
     
     // TBV Strategy Configuration
     private TBVStrategy tbvStrategy = AdaptiveTBVStrategy.defaultStrategy();
@@ -84,6 +84,17 @@ public class DSOCConfiguration {
     private boolean renderEntitiesAsOccluders = true; // Use entities as occluders
     private float minOccluderVolume = 100.0f; // Minimum volume to be an occluder
     
+    /**
+     * A configuration with these settings, changed independently of this one. The TBV strategy object is shared.
+     */
+    public DSOCConfiguration copy() {
+        try {
+            return (DSOCConfiguration) clone();
+        } catch (CloneNotSupportedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     /**
      * Create a default configuration optimized for general use.
      */
