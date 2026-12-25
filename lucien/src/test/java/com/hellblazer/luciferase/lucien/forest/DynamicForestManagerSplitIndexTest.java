@@ -18,6 +18,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -97,6 +98,92 @@ class DynamicForestManagerSplitIndexTest {
         assertRefused("more than once");
     }
 
+    @Test
+    void aSupplierThatThrowsIsReportedOnce() {
+        var attempts = new AtomicInteger();
+        manage(new OwnOctree(idGenerator, CAPACITY), () -> {
+            throw new IllegalStateException("attempt " + attempts.incrementAndGet());
+        });
+
+        assertRefused("making it threw java.lang.IllegalStateException");
+        assertEquals(2, attempts.get(), "a caller's own split is tried each time");
+    }
+
+    @Test
+    void anErrorFromTheSupplierIsReportedOnce() {
+        manage(new OwnOctree(idGenerator, CAPACITY), () -> {
+            throw new AssertionError("no index today");
+        });
+
+        assertRefused("making it threw java.lang.AssertionError");
+    }
+
+    @Test
+    void aDifferingSettingThatThrowsIsReportedOnce() {
+        manage(new TouchyOctree(idGenerator), () -> new TouchyOctree(idGenerator));
+
+        assertRefused("making it threw java.lang.UnsupportedOperationException");
+    }
+
+    @Test
+    void anOutOfMemoryErrorFromTheSupplierReachesTheCaller() {
+        var oom = new OutOfMemoryError("thrown by the test");
+        manage(new OwnOctree(idGenerator, CAPACITY), () -> {
+            throw oom;
+        });
+
+        assertSame(oom, assertThrows(OutOfMemoryError.class, () -> manager.splitTree(forest.getTree(treeId))));
+    }
+
+    /** What the manager recorded of a tree goes with the tree, however it leaves the forest. */
+    @Test
+    void theRefusalOfATreeTheForestRemovesIsForgotten() {
+        manage(new OwnOctree(idGenerator, CAPACITY), () -> new Octree<>(idGenerator, CAPACITY, DEPTH, SPANNING));
+        assertFalse(manager.splitTree(forest.getTree(treeId)));
+        assertEquals(1, manager.refusedSplitCount());
+
+        assertTrue(forest.removeTree(treeId));
+
+        assertEquals(0, manager.refusedSplitCount());
+    }
+
+    @Test
+    void theRefusalOfATreeThatIsMergedAwayIsForgotten() {
+        manage(new OwnOctree(idGenerator, CAPACITY), () -> new Octree<>(idGenerator, CAPACITY, DEPTH, SPANNING));
+        var target = forest.addTree(new OwnOctree(idGenerator, CAPACITY));
+        assertFalse(manager.splitTree(forest.getTree(treeId)));
+        assertEquals(1, manager.refusedSplitCount());
+
+        assertTrue(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, treeId), target)));
+
+        assertEquals(0, manager.refusedSplitCount());
+    }
+
+    /** As the automatic management does: a pass for a tree already refused, and unchanged, does nothing. */
+    @Test
+    void aPassBuildsNothingForARefusedTreeUntilItChanges() {
+        var asked = new AtomicInteger();
+        var source = new OwnOctree(idGenerator, CAPACITY);
+        manage(source, () -> {
+            asked.incrementAndGet();
+            return new Octree<>(idGenerator, CAPACITY, DEPTH, SPANNING);
+        });
+        manager.setSplitStrategy(new DynamicForestManager.EntityCountSplitStrategy<>(5));
+        forest.getTree(treeId).refreshStatistics();
+
+        assertEquals(0, manager.checkAndSplitTrees());
+        assertEquals(0, manager.checkAndSplitTrees());
+        assertEquals(0, manager.checkAndSplitTrees());
+
+        assertEquals(1, asked.get());
+        source.insert(idGenerator.generateID(), new Point3f(5, 5, 5), (byte) 10, "entity");
+        assertEquals(0, manager.checkAndSplitTrees());
+        assertEquals(2, asked.get(), "the tree has changed");
+        assertEquals(1, warnings().size(), warnings().toString());
+        assertTrue(logged.list.stream().noneMatch(event -> event.getFormattedMessage().startsWith("Splitting tree")),
+                   "no tree was split");
+    }
+
     private void manage(AbstractSpatialIndex<MortonKey, LongEntityID, String> source,
                         Supplier<AbstractSpatialIndex<MortonKey, LongEntityID, String>> supplier) {
         manager = new DynamicForestManager<>(forest, new ForestEntityManager<>(forest, idGenerator), supplier);
@@ -120,12 +207,28 @@ class DynamicForestManagerSplitIndexTest {
 
         assertEquals(1, forest.getTreeCount());
         assertEquals(10, forest.getTree(treeId).getSpatialIndex().entityCount());
-        List<String> warnings = logged.list.stream()
-                                           .filter(event -> event.getLevel().isGreaterOrEqual(Level.WARN))
-                                           .map(ILoggingEvent::getFormattedMessage)
-                                           .toList();
+        var warnings = warnings();
         assertEquals(1, warnings.size(), warnings.toString());
         assertTrue(warnings.get(0).contains(reason), warnings.get(0));
+    }
+
+    private List<String> warnings() {
+        return logged.list.stream()
+                          .filter(event -> event.getLevel().isGreaterOrEqual(Level.WARN))
+                          .map(ILoggingEvent::getFormattedMessage)
+                          .toList();
+    }
+
+    /** Cannot compare itself with anything. */
+    private static final class TouchyOctree extends Octree<LongEntityID, String> {
+        TouchyOctree(SequentialLongIDGenerator ids) {
+            super(ids, CAPACITY, DEPTH, SPANNING);
+        }
+
+        @Override
+        public String differingSetting(AbstractSpatialIndex<?, LongEntityID, String> other) {
+            throw new UnsupportedOperationException("cannot compare");
+        }
     }
 
     private static final class OwnOctree extends Octree<LongEntityID, String> {

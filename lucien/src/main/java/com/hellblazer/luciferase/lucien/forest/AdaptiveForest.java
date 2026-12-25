@@ -248,6 +248,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     private final ForestIndexFactory<ID, Content> indexFactory;
     /** The split refusal last logged for each tree, so that one is logged when it appears or changes. */
     private final Map<String, String>  reportedSplitRefusals = new ConcurrentHashMap<>();
+    // The reasons whose throwable a merge refusal asked for from outside has been logged with
+    private final Set<String>          reportedMergeThrows   = ConcurrentHashMap.newKeySet();
     /** The pairs of trees whose refused merge has been logged. */
     private final Set<Set<String>>     reportedMergeRefusals = ConcurrentHashMap.newKeySet();
 
@@ -735,7 +737,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      *
      * @return for each of the others, by tree ID, why it cannot be; empty if all can
      */
-    private Map<String, String> checkAdaptationTriggers() {
+    private Map<String, Refusal> checkAdaptationTriggers() {
         beginAdaptation();
         try {
             // Choose the trees before queueing any of them. A subdivision adds regions for its children while this
@@ -748,7 +750,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                                     .map(region -> region.treeId)
                                     .filter(treeId -> !isSplit(treeId))
                                     .toList();
-            var refused = new LinkedHashMap<String, String>();
+            var refused = new LinkedHashMap<String, Refusal>();
             for (var treeId : due) {
                 var tree = getTree(treeId);
                 if (tree == null) {
@@ -767,26 +769,29 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         }
     }
 
-    private void reportSplitRefusal(String treeId, String refusal) {
-        reportSplitRefusal(treeId, refusal, null);
+    /**
+     * Why a tree is not split or merged, and what was thrown to make it so, if anything was. The reason names the class
+     * of what was thrown and not its message, so that it reads the same at every attempt and is logged once.
+     */
+    private record Refusal(String reason, Throwable thrown) {
     }
 
     /** Log why a tree is not split, once until it is split or its reason changes. */
-    private void reportSplitRefusal(String treeId, String refusal, Throwable cause) {
-        if (!refusal.equals(reportedSplitRefusals.put(treeId, refusal))) {
-            log.error(refusal, cause);
+    private void reportSplitRefusal(String treeId, Refusal refusal) {
+        if (!refusal.reason().equals(reportedSplitRefusals.put(treeId, refusal.reason()))) {
+            log.error(refusal.reason(), refusal.thrown());
         }
     }
 
     /** Why the tree cannot be split by this forest's strategy, or null if it can. */
-    private String splitRefusal(TreeNode<Key, ID, Content> tree) {
+    private Refusal splitRefusal(TreeNode<Key, ID, Content> tree) {
         var prefix = "Tree " + tree.getTreeId() + " cannot be split: ";
-        var index = tree.getSpatialIndex();
-        var unsupported = supportRefusal("the forest cannot make child trees", index);
+        var unsupported = supportRefusal("the forest cannot make child trees", tree.getSpatialIndex());
         if (unsupported != null) {
-            return prefix + unsupported;
+            return new Refusal(prefix + unsupported.reason(), unsupported.thrown());
         }
-        return tetSplitRefusal(tree.getTreeId(), tree.getTreeBounds());
+        var tetrahedra = tetSplitRefusal(tree.getTreeId(), tree.getTreeBounds());
+        return tetrahedra == null ? null : new Refusal(tetrahedra, null);
     }
 
     private boolean isSplit(String treeId) {
@@ -939,7 +944,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                                                         children.stream().map(TreeNode::getTreeId).toList(),
                                                         split.strategy(), determineChildShape(children));
         } catch (IndexFailure e) {
-            reportSplitRefusal(treeId, "Tree " + treeId + " is not split: " + e.getMessage(), e.getCause());
+            reportSplitRefusal(treeId, new Refusal("Tree " + treeId + " is not split: " + e.getMessage(),
+                                                   e.getCause()));
             return;
         } finally {
             if (subdivided == null) {
@@ -1726,7 +1732,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                     var refusal = indexRefusal(pair);
                     if (refusal != null) {
                         if (reportedMergeRefusals.add(Set.of(tree1Id, tree2Id))) {
-                            log.error("Trees {} and {} are not merged: {}", tree1Id, tree2Id, refusal);
+                            log.error("Trees {} and {} are not merged: {}", tree1Id, tree2Id, refusal.reason(),
+                                      refusal.thrown());
                         }
                         continue;
                     }
@@ -1882,7 +1889,12 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         if (!areConnected(trees)) {
             return "their regions neither overlap nor touch";
         }
-        var refusal = indexRefusal(trees);
+        var index = indexRefusal(trees);
+        if (index != null && index.thrown() != null && reportedMergeThrows.add(index.reason())) {
+            // The caller gets the reason alone, so what was thrown is logged here
+            log.warn(index.reason(), index.thrown());
+        }
+        var refusal = index == null ? null : index.reason();
         if (refusal == null) {
             refusal = sizeRefusal(trees);
         }
@@ -1905,7 +1917,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * them, so they have to agree: there is no ground for preferring any. No two may hold the same entity. Whether
      * their space can be merged is {@link #spaceRefusal}'s to say.
      */
-    private String indexRefusal(List<TreeNode<Key, ID, Content>> trees) {
+    private Refusal indexRefusal(List<TreeNode<Key, ID, Content>> trees) {
         var first = trees.get(0).getSpatialIndex();
         for (var tree : trees.subList(1, trees.size())) {
             var refusal = mergeSettingsRefusal(first, tree.getSpatialIndex());
@@ -1918,7 +1930,8 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             var ids = tree.getSpatialIndex().getEntitiesWithPositions().keySet();
             var shared = ids.stream().filter(held::contains).findFirst();
             if (shared.isPresent()) {
-                return (trees.size() == 2 ? "both hold entity " : "more than one of them holds entity ") + shared.get();
+                var both = trees.size() == 2 ? "both hold entity " : "more than one of them holds entity ";
+                return new Refusal(both + shared.get(), null);
             }
             held.addAll(ids);
         }
@@ -1926,7 +1939,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     }
 
     /** As {@link #settingsRefusal}, and a merge builds a new index, which the factory has to support. */
-    private String mergeSettingsRefusal(AbstractSpatialIndex<Key, ID, Content> first,
+    private Refusal mergeSettingsRefusal(AbstractSpatialIndex<Key, ID, Content> first,
                                         AbstractSpatialIndex<Key, ID, Content> second) {
         if (first.getClass() == second.getClass()) {
             var unsupported = supportRefusal("a merged tree cannot be built", first);
@@ -1934,20 +1947,24 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                 return unsupported;
             }
         }
-        return settingsRefusal(first, second);
+        var settings = settingsRefusal(first, second);
+        return settings == null ? null : new Refusal(settings, null);
     }
 
     /**
      * Why the factory is not to be asked for an index like this one, or null if it says it supports it. Callers that
      * insert reach this, so a throw from {@code supports} stays here.
      */
-    private String supportRefusal(String cannot, AbstractSpatialIndex<Key, ID, Content> index) {
+    private Refusal supportRefusal(String cannot, AbstractSpatialIndex<Key, ID, Content> index) {
         var refused = cannot + " with an index of kind " + index.getClass().getName() + ": ";
         try {
-            return indexFactory.supports(index) ? null
-            : refused + "give the AdaptiveForest a ForestIndexFactory that supports it";
+            return indexFactory.supports(index) ? null : new Refusal(
+            refused + "give the AdaptiveForest a ForestIndexFactory that supports it", null);
+        } catch (VirtualMachineError e) {
+            throw e;
         } catch (Throwable e) {
-            return refused + "the ForestIndexFactory failed when asked whether it supports it, " + e;
+            return new Refusal(refused + "the ForestIndexFactory failed when asked whether it supports it, it threw "
+                               + e.getClass().getName(), e);
         }
     }
 
@@ -2038,8 +2055,10 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         try {
             index = (AbstractSpatialIndex<Key, ID, Content>) indexFactory.create(source, kind);
             fault = prepare(this, source, index, kind, made);
+        } catch (VirtualMachineError e) {
+            throw e;
         } catch (Throwable e) {
-            throw new IndexFailure(refused + "making it threw " + e, e);
+            throw new IndexFailure(refused + "making it threw " + e.getClass().getName(), e);
         }
         if (fault != null) {
             throw new IndexFailure(refused + fault, null);
@@ -2427,7 +2446,9 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     public void checkAndAdapt() {
         var refused = checkAdaptationTriggers();
         if (!refused.isEmpty()) {
-            throw new IllegalStateException(String.join("\n", refused.values()));
+            var thrown = refused.values().stream().map(Refusal::thrown).filter(Objects::nonNull).findFirst();
+            throw new IllegalStateException(
+            refused.values().stream().map(Refusal::reason).collect(Collectors.joining("\n")), thrown.orElse(null));
         }
     }
     

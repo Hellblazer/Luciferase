@@ -158,7 +158,8 @@ var forest = new AdaptiveForest<MortonKey, LongEntityID, String>(
   what the factory set, and compares the two. An index with DSOC enabled for a source without it is refused.
 - A class with settings of its own sets them in the factory and overrides `differingSetting`, so that trees which differ
   in them are not merged. Without the override, two such trees are merged and the second tree's value is lost. The
-  override returns `super.differingSetting(other)` when its own settings agree, and `other` can be of another class:
+  override returns `super.differingSetting(other)` when its own settings agree. Check the type of `other` before reading
+  your settings from it:
 
 ```java
 @Override
@@ -174,8 +175,10 @@ public String differingSetting(AbstractSpatialIndex<?, LongEntityID, String> oth
   `differingBaseSetting`, the settings every index has.
 - Every index of a split is made and checked before the first child is added. An index that fails these checks, or a
   `create` that throws, leaves the tree unsplit, or the two trees unmerged, with no listener event, and the reason is
-  logged once for each tree or pair. The split is tried again at each later check.
-- A `supports` that throws counts as a no, and is logged the same way.
+  logged: for a split once for each tree and reason, for a merge once for each pair. The split is tried again at each
+  later check. The indexes `create` returned for a split before the one that failed are discarded.
+- A `supports` that throws counts as a no, and is logged the same way, with what it threw. A `VirtualMachineError` from
+  either method is not caught.
 - The set merge (below) creates no index: the parent comes back with the one it had.
 - Both methods have to be thread safe. `supports` runs on the caller's thread in `checkAndAdapt`,
   `trackEntityInsertion` and `DynamicForestManager`, and both run on the forest's adaptation thread.
@@ -310,9 +313,10 @@ A split takes the index of each new tree from the `Supplier` the manager was bui
 `ForestIndexFactory` is held to: new, empty, in no forest, of the class of the index being split, with its node
 capacity, maximum depth, spanning policy and, for `Prism`, world size. The new index is then given the other settings of
 the one being split (`adoptSettings`) and compared with it (`differingSetting`), so DSOC, balancing, ghost and bulk
-settings carry over. When one does not meet this, `splitTree` returns false, adds no tree and logs the reason once. One
-manager therefore splits only trees whose class and construction settings are those of its supplier's indexes. `addTree`
-uses the supplier's index as it comes.
+settings carry over. When one does not meet this, or the supplier throws, `splitTree` returns false, adds no tree and
+logs the reason once. `checkAndSplitTrees()`, and so auto-management, leaves a tree so refused alone until it holds
+another number of entities; a call of `splitTree` tries it again. One manager therefore splits only trees whose class
+and construction settings are those of its supplier's indexes. `addTree` uses the supplier's index as it comes.
 
 On a forest that splits trees in place (`AdaptiveForest`), the manager leaves what a split made to the forest:
 

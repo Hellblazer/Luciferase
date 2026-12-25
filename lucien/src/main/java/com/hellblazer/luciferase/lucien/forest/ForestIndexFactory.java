@@ -41,10 +41,12 @@ import java.util.Objects;
  * {@link AbstractSpatialIndex#differingSetting} for an index of the source's class,
  * {@link AbstractSpatialIndex#differingBaseSetting} for the {@code Tetree} of a cube's tetrahedron. An index that does
  * not meet this, or a {@code create} that throws, leaves the tree unsplit or the two trees unmerged, and the reason is
- * logged once. Every index of a split is made and checked before the first child is added.
+ * logged once. Every index of a split is made and checked before the first child is added, so when a later one fails,
+ * the indexes {@code create} has already returned for that split are discarded: it may be called for indexes the forest
+ * never uses.
  * <p>
  * A class with settings of its own sets them here, and overrides {@code differingSetting} so that trees which differ in
- * them are not merged. The other index can be of another class:
+ * them are not merged. Check the type of the other index before reading your settings from it:
  *
  * <pre>{@code
  * public String differingSetting(AbstractSpatialIndex<?, LongEntityID, String> other) {

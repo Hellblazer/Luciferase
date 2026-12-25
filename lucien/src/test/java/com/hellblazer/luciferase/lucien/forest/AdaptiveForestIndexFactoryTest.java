@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.forest;
 
+import ch.qos.logback.classic.Level;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
@@ -25,6 +26,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
@@ -48,6 +50,9 @@ class AdaptiveForestIndexFactoryTest {
 
     private final SequentialLongIDGenerator                     idGenerator = new SequentialLongIDGenerator();
     private final List<AdaptiveForest<?, LongEntityID, String>> forests     = new ArrayList<>();
+
+    /** Whether the periodic analysis of the forests made from here on splits trees. */
+    private boolean autoSubdivision;
 
     @AfterEach
     void shutdown() {
@@ -353,20 +358,151 @@ class AdaptiveForestIndexFactoryTest {
         assertHeld(inserted, forest, List.of(rootId));
     }
 
-    /** Every insertion here makes a check, and every check tries the split. */
+    /** Each check tries the split again, and each is waited for, so that each could report it. */
     @Test
     void aSplitThatKeepsFailingIsReportedOncePerTree() {
-        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, 1,
-                                                                        faulty(Fault.NOTHING));
+        var attempts = new AtomicInteger();
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, factory(
+        (source, kind) -> {
+            throw new IllegalStateException("attempt " + attempts.incrementAndGet());
+        }, source -> true));
         var rootId = add(forest, markedOctree("alpha"), 0, 1024);
+        fill(forest, rootId, 24, 1, 1000);
 
         try (var errors = new LoggedErrors()) {
-            fill(forest, rootId, 30, 1, 1000);
-            awaitAdaptation(forest);
+            for (int i = 0; i < 5; i++) {
+                adapt(forest);
+            }
+
+            assertEquals(5, attempts.get(), "tried at each check");
+            assertEquals(1, errors.messages().size(), errors.messages().toString());
+            assertTrue(errors.messagesWithCauses().get(0).endsWith("attempt 1"), errors.messagesWithCauses().get(0));
+        }
+    }
+
+    @Test
+    void thePeriodicAnalysisSplitsWithTheFactory() {
+        autoSubdivision = true;
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, marked());
+        var source = markedOctree("alpha");
+        var rootId = add(forest, source, 0, 1024);
+        var inserted = fill(forest, rootId, 24, 1, 1000);
+
+        forest.performDensityAnalysis();
+
+        var children = forest.getTree(rootId).getChildTreeIds();
+        assertEquals(8, children.size());
+        children.forEach(id -> assertMarked(MarkedOctree.class, "alpha", source, forest.getTree(id).getSpatialIndex()));
+        assertHeld(inserted, forest, children);
+    }
+
+    @Test
+    void aSplitThatThePeriodicAnalysisKeepsFailingIsReportedOnce() {
+        autoSubdivision = true;
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0,
+                                                                        faulty(Fault.NOTHING));
+        var rootId = add(forest, markedOctree("alpha"), 0, 1024);
+        fill(forest, rootId, 24, 1, 1000);
+
+        try (var errors = new LoggedErrors()) {
+            for (int i = 0; i < 5; i++) {
+                forest.performDensityAnalysis();
+            }
+
+            assertEquals(1, errors.messages().size(), errors.messages().toString());
+        }
+    }
+
+    /**
+     * Entities the forest counts and the index does not hold keep the tree crowded through its split, so nothing but
+     * the split itself drops what was reported of it.
+     */
+    @Test
+    void aTreeThatWasSplitAndIsRefusedAgainIsReportedAgain() {
+        var broken = new AtomicBoolean(true);
+        var marked = marked();
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, factory(
+        (source, kind) -> broken.get() ? null : marked.create(source, kind), source -> true));
+        var rootId = add(forest, markedOctree("alpha"), 0, 1024);
+        fill(forest, rootId, 12, 1, 1000);
+        for (int i = 0; i < 10; i++) {
+            forest.trackEntityInsertion(rootId, idGenerator.generateID(), new Point3f(5, 5, 5));
+        }
+
+        try (var errors = new LoggedErrors()) {
+            adapt(forest);
+            broken.set(false);
+            adapt(forest);
+            var children = List.copyOf(forest.getTree(rootId).getChildTreeIds());
+            assertEquals(8, children.size(), "fixture: split once the factory works");
+            children.forEach(id -> assertTrue(forest.removeTree(id), id));
+            assertFalse(forest.getTree(rootId).isSubdivided(), "fixture: a leaf again");
+            broken.set(true);
+            adapt(forest);
+
+            assertEquals(2, errors.messages().size(), errors.messages().toString());
+        }
+    }
+
+    /** A {@code VirtualMachineError} is not the factory's refusal: it is passed on. */
+    @Test
+    void anOutOfMemoryErrorFromSupportsReachesTheCaller() {
+        var oom = new OutOfMemoryError("thrown by the test");
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, factory(
+        marked()::create, source -> {
+            throw oom;
+        }));
+        var rootId = add(forest, markedOctree("alpha"), 0, 1024);
+        var other = add(forest, markedOctree("alpha"), 1024, 2048);
+        fill(forest, rootId, 24, 1, 1000);
+
+        assertSame(oom, assertThrows(OutOfMemoryError.class, forest::checkAndAdapt));
+        assertSame(oom, assertThrows(OutOfMemoryError.class, () -> forest.mergeRefusal(List.of(rootId, other))));
+    }
+
+    /** What catches it is the adaptation thread's own report of an error, at each attempt. */
+    @Test
+    void anOutOfMemoryErrorFromCreateIsNotTakenForARefusal() {
+        autoSubdivision = true;
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, factory(
+        (source, kind) -> {
+            throw new OutOfMemoryError("thrown by the test");
+        }, source -> true));
+        var rootId = add(forest, markedOctree("alpha"), 0, 1024);
+        fill(forest, rootId, 24, 1, 1000);
+
+        try (var errors = new LoggedErrors()) {
             forest.performDensityAnalysis();
             forest.performDensityAnalysis();
 
-            assertEquals(1, errors.messages().size(), errors.messages().toString());
+            assertEquals(2, errors.messages().size(), errors.messages().toString());
+            errors.messagesWithCauses()
+                  .forEach(message -> assertTrue(message.startsWith("Adaptation failed") && message.endsWith(
+                  "thrown by the test"), message));
+        }
+        assertEquals(1, forest.getTreeCount());
+        assertFalse(forest.getTree(rootId).isSubdivided());
+    }
+
+    /** The manager's merges ask the forest the same, again and again. */
+    @Test
+    void aSupportsThatThrowsIsLoggedWithItsStackOnce() {
+        var attempts = new AtomicInteger();
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, factory(
+        marked()::create, source -> {
+            throw new IllegalStateException("attempt " + attempts.incrementAndGet());
+        }));
+        var left = add(forest, markedOctree("alpha"), 0, 512);
+        var right = add(forest, markedOctree("alpha"), 512, 1024);
+
+        try (var warnings = new LoggedErrors(Level.WARN)) {
+            var first = forest.mergeRefusal(List.of(left, right));
+            var second = forest.mergeRefusal(List.of(left, right));
+
+            assertEquals(first, second, "the reason reads the same at every attempt");
+            assertEquals(1, warnings.messages().size(), warnings.messages().toString());
+            assertTrue(warnings.messagesWithCauses().get(0).endsWith("attempt 1"),
+                       warnings.messagesWithCauses().get(0));
         }
     }
 
@@ -434,7 +570,7 @@ class AdaptiveForestIndexFactoryTest {
             forest.performDensityAnalysis();
 
             assertEquals(1, errors.messages().size(), errors.messages().toString());
-            assertTrue(errors.messages().get(0).contains("cannot say"), errors.messages().get(0));
+            assertTrue(errors.messagesWithCauses().get(0).endsWith("cannot say"), errors.messagesWithCauses().get(0));
             assertHeld(inserted, forest, List.of(rootId));
         }
     }
@@ -451,7 +587,8 @@ class AdaptiveForestIndexFactoryTest {
         var refusal = assertThrows(IllegalStateException.class, forest::checkAndAdapt);
         awaitAdaptation(forest);
 
-        assertTrue(refusal.getMessage().contains("cannot say"), refusal.getMessage());
+        assertTrue(refusal.getMessage().contains("failed when asked"), refusal.getMessage());
+        assertEquals("cannot say", refusal.getCause().getMessage());
         assertFalse(forest.getTree(bad).isSubdivided());
         assertTrue(forest.getTree(good).isSubdivided(), "the other tree is split");
     }
@@ -469,7 +606,7 @@ class AdaptiveForestIndexFactoryTest {
             forest.performDensityAnalysis();
 
             assertEquals(1, errors.messages().size(), errors.messages().toString());
-            assertTrue(errors.messages().get(0).contains("cannot say"), errors.messages().get(0));
+            assertTrue(errors.messagesWithCauses().get(0).endsWith("cannot say"), errors.messagesWithCauses().get(0));
         }
         assertEquals(3, forest.getTreeCount(), "the other two merged");
         bad.forEach(id -> assertNotNull(forest.getTree(id), id));
@@ -547,7 +684,7 @@ class AdaptiveForestIndexFactoryTest {
             forest.performDensityAnalysis();
 
             assertEquals(1, errors.messages().size(), errors.messages().toString());
-            assertTrue(errors.messages().get(0).contains(reason), errors.messages().get(0));
+            assertTrue(errors.messagesWithCauses().get(0).contains(reason), errors.messagesWithCauses().get(0));
         }
         assertEquals(List.of(), events);
         assertEquals(1, forest.getTreeCount());
@@ -569,7 +706,7 @@ class AdaptiveForestIndexFactoryTest {
             forest.performDensityAnalysis();
 
             assertEquals(1, errors.messages().size(), errors.messages().toString());
-            assertTrue(errors.messages().get(0).contains(reason), errors.messages().get(0));
+            assertTrue(errors.messagesWithCauses().get(0).contains(reason), errors.messagesWithCauses().get(0));
         }
         assertEquals(2, forest.getTreeCount());
         assertHeld(left, forest, List.of(leftId));
@@ -681,7 +818,7 @@ class AdaptiveForestIndexFactoryTest {
                                                     .maxEntitiesPerTree(maxEntities)
                                                     .minEntitiesPerTree(minEntities)
                                                     .densityCheckInterval(checkInterval)
-                                                    .enableAutoSubdivision(false)
+                                                    .enableAutoSubdivision(autoSubdivision)
                                                     .enableAutoMerging(minEntities > 0)
                                                     .build();
         AdaptiveForest<Key, LongEntityID, String> forest = factory == null
