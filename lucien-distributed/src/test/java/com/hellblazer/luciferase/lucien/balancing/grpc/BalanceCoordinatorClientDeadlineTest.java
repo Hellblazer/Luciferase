@@ -27,9 +27,11 @@ import org.junit.jupiter.api.Timeout;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -38,15 +40,18 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Every call of the coordinator client has a deadline: against a process that never answers, each ends and the server
- * sees it cancelled.
+ * Every call of the coordinator client has a deadline: against a process that never answers, each ends. Whether a
+ * request reached the server before a short deadline depends on the host, so that is not asserted; a cancel is, once the
+ * server has the request, under a deadline it will not reach.
  *
  * @author hal.hildebrand
  */
 @Timeout(value = 60, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class BalanceCoordinatorClientDeadlineTest {
 
-    private final Semaphore cancelled = new Semaphore(0);
+    private final Semaphore     received  = new Semaphore(0);
+    private final Semaphore     cancelled = new Semaphore(0);
+    private final AtomicInteger requests  = new AtomicInteger();
 
     private Server                   server;
     private BalanceCoordinatorClient client;
@@ -89,51 +94,78 @@ class BalanceCoordinatorClientDeadlineTest {
     }
 
     @Test
-    void aRefinementRequestEndsAtItsDeadline() throws Exception {
+    void aRefinementRequestEndsAtItsDeadline() {
         assertNull(client.requestRefinement(0, 0L, 1, 3, List.of()));
 
-        assertServerSawCancel();
+        assertEquals(1L, client.getClientStats().get("failureCount"));
     }
 
     @Test
-    void aViolationExchangeEndsAtItsDeadline() throws Exception {
+    void aViolationExchangeEndsAtItsDeadline() {
         var thrown = assertThrows(StatusRuntimeException.class, () -> client.exchangeViolations(
         ViolationBatch.newBuilder().setRequesterRank(1).setResponderRank(0).build()));
 
         assertEquals(Status.Code.DEADLINE_EXCEEDED, thrown.getStatus().getCode());
-        assertServerSawCancel();
     }
 
     @Test
-    void aCoordinationEndsAtItsDeadline() throws Exception {
+    void aCoordinationEndsAtItsDeadline() {
         assertNull(client.coordinateBalance(0, 0L, 2, 3, 0.2f));
-
-        assertServerSawCancel();
     }
 
     @Test
-    void aStatisticsRequestEndsAtItsDeadline() throws Exception {
+    void aStatisticsRequestEndsAtItsDeadline() {
         assertNull(client.getRemoteStatistics(0));
-
-        assertServerSawCancel();
     }
 
     @Test
-    void aBatchedRequestEndsAtItsDeadline() throws Exception {
+    void aBatchedRequestEndsAtItsDeadline() {
         var response = client.requestRefinementBatched(0, 0L, 1, 3, List.of());
 
+        assertDeadlineExceeded(response);
+    }
+
+    /** The first request of a batch uses up the deadline they share, so the others are not made. */
+    @Test
+    void aBatchHasOneDeadline() throws Exception {
+        var batching = new BalanceCoordinatorClient(1, discovery(server.getPort()), 3, 60_000L,
+                                                    GrpcCredentialFactory.insecureChannel());
+        try {
+            batching.setCallTimeout(Duration.ofMillis(500));
+
+            var responses = List.of(batching.requestRefinementBatched(0, 0L, 1, 3, List.of()),
+                                    batching.requestRefinementBatched(0, 1L, 1, 3, List.of()),
+                                    batching.requestRefinementBatched(0, 2L, 1, 3, List.of()));
+
+            responses.forEach(this::assertDeadlineExceeded);
+            assertTrue(requests.get() <= 1, "requests made: " + requests.get());
+        } finally {
+            batching.shutdown();
+        }
+    }
+
+    @Test
+    void cancellingABatchedRequestCancelsItsCall() throws Exception {
+        client.setCallTimeout(Duration.ofDays(1));
+        var response = client.requestRefinementBatched(0, 0L, 1, 3, List.of());
+        assertTrue(received.tryAcquire(30, TimeUnit.SECONDS), "the request reached the server");
+
+        response.cancel(true);
+
+        assertTrue(cancelled.tryAcquire(30, TimeUnit.SECONDS), "the server sees the call cancelled");
+    }
+
+    private void assertDeadlineExceeded(CompletableFuture<RefinementResponse> response) {
         var thrown = assertThrows(ExecutionException.class, () -> response.get(30, TimeUnit.SECONDS));
 
-        assertInstanceOf(StatusRuntimeException.class, thrown.getCause());
-        assertServerSawCancel();
+        var cause = assertInstanceOf(StatusRuntimeException.class, thrown.getCause());
+        assertEquals(Status.Code.DEADLINE_EXCEEDED, cause.getStatus().getCode());
     }
 
     private <T> void silence(StreamObserver<T> observer) {
         ((ServerCallStreamObserver<T>) observer).setOnCancelHandler(cancelled::release);
-    }
-
-    private void assertServerSawCancel() throws InterruptedException {
-        assertTrue(cancelled.tryAcquire(30, TimeUnit.SECONDS), "the server sees the call cancelled");
+        requests.incrementAndGet();
+        received.release();
     }
 
     private static BalanceCoordinatorClient.ServiceDiscovery discovery(int port) {

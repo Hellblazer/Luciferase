@@ -30,7 +30,7 @@ import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
  *       within each partition independently</li>
  *   <li><b>Phase 2: Ghost Exchange</b> - Exchanges ghost layer information with level
  *       data to identify cross-partition imbalances</li>
- *   <li><b>Phase 3: Cross-Partition Balance</b> - Performs O(log P) rounds of refinement
+ *   <li><b>Phase 3: Cross-Partition Balance</b> - Performs rounds of refinement
  *       to achieve global 2:1 balance invariant</li>
  * </ol>
  *
@@ -74,7 +74,7 @@ public interface ParallelBalancer<Key extends SpatialKey<Key>, ID extends Entity
     DistributedGhostManager.SyncOutcome exchangeGhosts(DistributedGhostManager<Key, ID, Content> ghostManager);
 
     /**
-     * Perform Phase 3: Cross-partition balance in O(log P) rounds.
+     * Perform Phase 3: Cross-partition balance in rounds.
      *
      * <p>This phase performs iterative refinement across partition boundaries,
      * coordinating through the partition registry to achieve global 2:1 balance.
@@ -84,6 +84,7 @@ public interface ParallelBalancer<Key extends SpatialKey<Key>, ID extends Entity
      *   <li>Maximum rounds reached (configured via {@link BalanceConfiguration})</li>
      *   <li>Timeout per round exceeded</li>
      * </ul>
+     * An implementation that cannot compare the partitions, when there is more than one, reports failure.
      *
      * @param registry the partition registry for distributed coordination
      * @return the result of the cross-partition balance operation
@@ -192,9 +193,15 @@ public interface ParallelBalancer<Key extends SpatialKey<Key>, ID extends Entity
          * ensuring that all partitions proceed through rounds in lockstep.
          *
          * <p>{@link CrossPartitionBalancePhase} calls this and {@link #allReduceConverged} on a thread of their own,
-         * and interrupts it when the other partitions take too long. An implementation returns on an interrupt.
+         * and interrupts it when the other partitions take too long. An implementation returns on an interrupt. A thread
+         * that is interrupted when this returns casts no vote.
          *
-         * @param round the round number for this barrier
+         * <p>The number given counts on from one balance to the next, so that a late arrival at a round of an abandoned
+         * balance does not meet a round of the next. Each partition counts the balances it has been asked to run, so an
+         * implementation that matches arrivals by number needs every partition to have been asked for the same number
+         * of them: one that restarts has to be brought to the count of the others.
+         *
+         * @param round the number for this barrier
          * @throws InterruptedException if interrupted while waiting
          */
         void barrier(int round) throws InterruptedException;

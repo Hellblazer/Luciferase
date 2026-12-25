@@ -13,12 +13,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -33,6 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CrossPartitionRoundEndTest {
 
     private static final Duration SHORT = Duration.ofMillis(100);
+    /** For the tests whose subject is not the timeout: no scheduling stall on a loaded host reaches it. */
+    private static final Duration LONG  = Duration.ofSeconds(30);
 
     /** Counted down when the registry's waiting call is interrupted. */
     private final CountDownLatch released = new CountDownLatch(1);
@@ -78,7 +85,7 @@ class CrossPartitionRoundEndTest {
             public void barrier(int round) throws InterruptedException {
                 throw new InterruptedException("barrier broken");
             }
-        });
+        }, LONG);
 
         var result = phase.execute(forest(), 0, 2);
 
@@ -96,7 +103,7 @@ class CrossPartitionRoundEndTest {
                 caller.interrupt();
                 waitForEver();
             }
-        }, Duration.ofSeconds(30));
+        }, LONG);
 
         var result = phase.execute(forest(), 0, 2);
 
@@ -112,7 +119,7 @@ class CrossPartitionRoundEndTest {
             public void barrier(int round) {
                 throw new IllegalStateException("no such group");
             }
-        });
+        }, LONG);
 
         var result = phase.execute(forest(), 0, 2);
 
@@ -124,6 +131,116 @@ class CrossPartitionRoundEndTest {
     @Test
     void theEndOfARoundIsWaitedForLongerThanARoundTakes() {
         assertEquals(SHORT.multipliedBy(3), phase(new Registry()).roundEndWait());
+    }
+
+    @Test
+    void theEndOfRoundFactorIsConfiguredAndDoesNotOverflow() {
+        var config = BalanceConfiguration.defaultConfig();
+        assertEquals(3, config.endOfRoundFactor());
+        assertEquals(SHORT.multipliedBy(5), phase(new Registry(),
+                                                  config.withTimeoutPerRound(SHORT).withEndOfRoundFactor(5))
+        .roundEndWait());
+
+        var forEver = phase(new Registry(), config.withTimeoutPerRound(Duration.ofSeconds(Long.MAX_VALUE / 2)));
+
+        assertEquals(Duration.ofNanos(Long.MAX_VALUE), forEver.roundEndWait());
+        var result = forEver.execute(forest(), 0, 2);
+        assertTrue(result.successful(), result.message());
+    }
+
+    @Test
+    void aThreadNobodyWaitsForCastsNoVote() throws Exception {
+        var abandoned = new AtomicReference<Thread>();
+        var votes = new AtomicInteger();
+        var phase = phase(new Registry() {
+            @Override
+            public void barrier(int round) {
+                abandoned.set(Thread.currentThread());
+                try {
+                    new CountDownLatch(1).await();
+                } catch (InterruptedException e) {
+                    // as a registry that returns on an interrupt, with the thread's status kept
+                    Thread.currentThread().interrupt();
+                }
+            }
+
+            @Override
+            public boolean allReduceConverged(boolean locallyConverged) {
+                votes.incrementAndGet();
+                return locallyConverged;
+            }
+        });
+
+        var result = phase.execute(forest(), 0, 2);
+
+        assertFalse(result.successful(), result.message());
+        assertTrue(abandoned.get().join(Duration.ofSeconds(30)), "the abandoned thread ends");
+        assertEquals(0, votes.get());
+    }
+
+    @Test
+    void theNumberGivenToTheBarrierCountsOnFromOneBalanceToTheNext() {
+        var numbers = new ArrayList<Integer>();
+        var converges = new AtomicInteger();
+        var phase = phase(new Registry() {
+            @Override
+            public void barrier(int round) {
+                numbers.add(round);
+            }
+
+            @Override
+            public boolean allReduceConverged(boolean locallyConverged) {
+                return converges.incrementAndGet() % 2 == 0;
+            }
+        }, LONG);
+
+        assertTrue(phase.execute(forest(), 0, 2).successful());
+        assertTrue(phase.execute(forest(), 0, 2).successful());
+
+        // two rounds a balance, two the most a balance may have
+        assertEquals(List.of(1, 2, 3, 4), numbers);
+    }
+
+    @Test
+    void aCoordinatorsBarrierThatIsNeverReachedIsNotWaitedForEver() throws Exception {
+        var coordinator = coordinator();
+
+        var thrown = assertThrows(IllegalStateException.class,
+                                  () -> coordinator.coordinateRefinement(2, 3, 0, new Registry() {
+                                      @Override
+                                      public void barrier(int round) throws InterruptedException {
+                                          waitForEver();
+                                      }
+                                  }));
+
+        assertTrue(thrown.getMessage().contains("did not end round 1"), thrown.getMessage());
+        assertTrue(released.await(10, TimeUnit.SECONDS), "the waiting call is interrupted");
+    }
+
+    @Test
+    void aCoordinatorsAllReduceThatNeverReturnsIsNotWaitedForEver() throws Exception {
+        var coordinator = coordinator();
+
+        var thrown = assertThrows(IllegalStateException.class,
+                                  () -> coordinator.coordinateRefinement(2, 3, 0, new Registry() {
+                                      @Override
+                                      public boolean allReduceConverged(boolean locallyConverged)
+                                      throws InterruptedException {
+                                          waitForEver();
+                                          return true;
+                                      }
+                                  }));
+
+        assertTrue(thrown.getMessage().contains("did not end round 1"), thrown.getMessage());
+        assertTrue(released.await(10, TimeUnit.SECONDS), "the waiting call is interrupted");
+    }
+
+    private static RefinementCoordinator<MortonKey, LongEntityID, String> coordinator() {
+        var coordinator = new RefinementCoordinator<MortonKey, LongEntityID, String>(
+        (rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(RefinementResponse.empty()),
+        new RefinementRequestManager(), 0, 2);
+        coordinator.setRoundEndWait(SHORT);
+        return coordinator;
     }
 
     private void waitForEver() throws InterruptedException {
@@ -145,9 +262,14 @@ class CrossPartitionRoundEndTest {
 
     private static CrossPartitionBalancePhase<MortonKey, LongEntityID, String> phase(Registry registry,
                                                                                      Duration timeout) {
+        return phase(registry, BalanceConfiguration.defaultConfig().withTimeoutPerRound(timeout));
+    }
+
+    private static CrossPartitionBalancePhase<MortonKey, LongEntityID, String> phase(Registry registry,
+                                                                                     BalanceConfiguration config) {
         return new CrossPartitionBalancePhase<>(
         (rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(RefinementResponse.empty()), registry,
-        BalanceConfiguration.defaultConfig().withTimeoutPerRound(timeout).withMaxRounds(2));
+        config.withMaxRounds(2));
     }
 
     private static class Registry implements ParallelBalancer.PartitionRegistry {

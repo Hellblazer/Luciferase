@@ -50,6 +50,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CrossPartitionResyncTest {
 
     private static final Duration SHORT = Duration.ofMillis(100);
+    /** For the tests whose subject is not the timeout. */
+    private static final Duration LONG  = Duration.ofSeconds(30);
     private static final byte     LEVEL = 10;
 
     private final Forest<MortonKey, LongEntityID, String>     forest = new Forest<>(ForestConfig.defaultConfig());
@@ -92,7 +94,7 @@ class CrossPartitionResyncTest {
     @Test
     void aResyncThatIsOwedIsRetriedBeforeTheBalanceConverges() {
         var calls = new AtomicInteger();
-        var phase = phase(SHORT, 5);
+        var phase = phase(LONG, 5);
         phase.setGhostResync(remaining -> calls.incrementAndGet() == 1 ? new SyncOutcome(List.of(1), List.of(), false,
                                                                                          null) : SyncOutcome.COMPLETE);
 
@@ -106,7 +108,7 @@ class CrossPartitionResyncTest {
 
     @Test
     void aFailedResyncIsNamedAndCounted() {
-        var phase = phase(SHORT, 1);
+        var phase = phase(LONG, 1);
         phase.setGhostResync(remaining -> new SyncOutcome(List.of(), List.of(3), false, null));
 
         var result = phase.execute(forest, 0, 4);
@@ -118,7 +120,7 @@ class CrossPartitionResyncTest {
 
     @Test
     void aResyncThatThrowsIsNamed() {
-        var phase = phase(SHORT, 2);
+        var phase = phase(LONG, 2);
         phase.setGhostResync(remaining -> {
             throw new IllegalStateException("no boundary");
         });
@@ -132,7 +134,7 @@ class CrossPartitionResyncTest {
     @Test
     void anInterruptedResyncEndsTheBalance() {
         var calls = new AtomicInteger();
-        var phase = phase(SHORT, 3);
+        var phase = phase(LONG, 3);
         phase.setGhostResync(remaining -> {
             calls.incrementAndGet();
             Thread.currentThread().interrupt();
@@ -149,21 +151,33 @@ class CrossPartitionResyncTest {
 
     @Test
     void theResyncGetsWhatTheRequestsLeftOfTheRound() {
-        assertEquals(List.of(Duration.ofSeconds(7)), remainingAfterRequestsTaking(3_000));
+        assertEquals(List.of(Duration.ofSeconds(37)), remainingAfterResponsesTaking(3_000));
     }
 
     @Test
-    void aResyncAfterTheDeadlineGetsNoTimeRatherThanNegativeTime() {
-        assertEquals(List.of(Duration.ZERO), remainingAfterRequestsTaking(30_000));
+    void aResyncAfterAWaitPastTheRoundStillGetsItsShare() {
+        assertEquals(List.of(Duration.ofSeconds(10)), remainingAfterResponsesTaking(90_000));
     }
 
-    private List<Duration> remainingAfterRequestsTaking(long millis) {
+    /**
+     * What the resync of a round of 40 s gets when the response of its one request comes {@code millis}, on the
+     * injected clock, after the wait for it began.
+     */
+    private List<Duration> remainingAfterResponsesTaking(long millis) {
         var clock = new TestClock(1_000);
         var seen = new ArrayList<Duration>();
         var phase = phase((rank, treeId, round, level, keys) -> {
-            clock.advance(millis);
-            return CompletableFuture.completedFuture(RefinementResponse.empty());
-        }, Duration.ofSeconds(10), 1, true);
+            var response = new CompletableFuture<RefinementResponse<MortonKey, LongEntityID, String>>();
+            // answered once the round is waiting for it
+            Thread.ofPlatform().daemon().start(() -> {
+                while (!response.isDone() && response.getNumberOfDependents() == 0) {
+                    Thread.onSpinWait();
+                }
+                clock.advance(millis);
+                response.complete(RefinementResponse.empty());
+            });
+            return response;
+        }, Duration.ofSeconds(40), 1, true);
         phase.setClock(clock);
         phase.setGhostResync(remaining -> {
             seen.add(remaining);
@@ -171,6 +185,73 @@ class CrossPartitionResyncTest {
         });
         phase.execute(forest, 0, 2);
         return seen;
+    }
+
+    /** Finding the violations may take longer than a round: it uses up nobody's time. */
+    @Test
+    void localWorkBeforeTheRequestsTakesNoneOfTheirTime() {
+        var clock = new TestClock(1_000);
+        var seen = new ArrayList<Duration>();
+        var phase = phase((rank, treeId, round, level, keys) -> {
+            var response = new CompletableFuture<RefinementResponse<MortonKey, LongEntityID, String>>();
+            CompletableFuture.delayedExecutor(200, TimeUnit.MILLISECONDS)
+                             .execute(() -> response.complete(RefinementResponse.empty()));
+            return response;
+        }, Duration.ofSeconds(40), 1, true, () -> clock.advance(120_000));
+        phase.setClock(clock);
+        phase.setGhostResync(remaining -> {
+            seen.add(remaining);
+            return SyncOutcome.COMPLETE;
+        });
+
+        var result = phase.execute(forest, 0, 2);
+
+        assertEquals(0, result.finalMetrics().requestsUnanswered(), result.message());
+        assertEquals(List.of(Duration.ofSeconds(40)), seen);
+    }
+
+    @Test
+    void aSilentNeighbourLeavesTheResyncItsShareOfTheRound() {
+        var round = Duration.ofMillis(400);
+        var seen = new ArrayList<Duration>();
+        var phase = phase((rank, treeId, r, level, keys) -> new CompletableFuture<>(), round, 1, true);
+        phase.setGhostResync(remaining -> {
+            seen.add(remaining);
+            return SyncOutcome.COMPLETE;
+        });
+
+        var result = phase.execute(forest, 0, 2);
+
+        assertEquals(1, result.finalMetrics().requestsUnanswered(), result.message());
+        assertTrue(seen.size() == 1 && seen.getFirst().compareTo(round.dividedBy(4)) >= 0,
+                   "the resync has at least a quarter of the round: " + seen);
+    }
+
+    @Test
+    void anInterruptedRoundStillOwesTheResync() {
+        var calls = new AtomicInteger();
+        var phase = phase((rank, treeId, round, level, keys) -> {
+            Thread.currentThread().interrupt();
+            return new CompletableFuture<>();
+        }, LONG, 3, true);
+        phase.setGhostResync(remaining -> {
+            calls.incrementAndGet();
+            return SyncOutcome.COMPLETE;
+        });
+
+        var interrupted = phase.execute(forest, 0, 2);
+
+        assertTrue(Thread.interrupted(), "the interrupt is kept for the caller");
+        assertFalse(interrupted.successful(), interrupted.message());
+        assertEquals(1, interrupted.refinementsApplied(), "the round subdivided");
+        assertEquals(0, calls.get());
+        assertTrue(phase.resyncOwed());
+
+        var next = phase.execute(forest, 0, 2);
+
+        assertTrue(next.successful(), next.message());
+        assertEquals(1, calls.get(), "the owed resync runs although nothing is left to subdivide");
+        assertFalse(phase.resyncOwed());
     }
 
     private CrossPartitionBalancePhase<MortonKey, LongEntityID, String> phase(Duration timeout, int maxRounds) {
@@ -184,7 +265,18 @@ class CrossPartitionResyncTest {
      */
     private CrossPartitionBalancePhase<MortonKey, LongEntityID, String> phase(
     RefinementExchange<MortonKey, LongEntityID, String> exchange, Duration timeout, int maxRounds, boolean remoteToo) {
-        var config = BalanceConfiguration.defaultConfig().withTimeoutPerRound(timeout).withMaxRounds(maxRounds);
+        return phase(exchange, timeout, maxRounds, remoteToo, () -> {
+        });
+    }
+
+    private CrossPartitionBalancePhase<MortonKey, LongEntityID, String> phase(
+    RefinementExchange<MortonKey, LongEntityID, String> exchange, Duration timeout, int maxRounds, boolean remoteToo,
+    Runnable finding) {
+        // The barrier's wait is not what these tests are about: it is long however short a round is
+        var config = BalanceConfiguration.defaultConfig()
+                                         .withTimeoutPerRound(timeout)
+                                         .withMaxRounds(maxRounds)
+                                         .withEndOfRoundFactor(10_000);
         var phase = new CrossPartitionBalancePhase<>(exchange, new Registry(), config);
         phase.setForestContext(forest, ghosts);
         phase.setBalanceChecker(new TwoOneBalanceChecker<MortonKey, LongEntityID, String>() {
@@ -197,6 +289,7 @@ class CrossPartitionResyncTest {
                     return List.of();
                 }
                 reported = true;
+                finding.run();
                 var finer = new MortonKey(coarse.getMortonCode(), (byte) (LEVEL + 2));
                 var violations = new ArrayList<BalanceViolation<MortonKey>>();
                 violations.add(new BalanceViolation<>(coarse, finer, LEVEL, LEVEL + 2, 2, 1));

@@ -200,6 +200,8 @@ class DistributedViolationAggregatorTest {
         var result = bounded.aggregateDistributed(local);
 
         assertEquals(Set.copyOf(local), result, "the local violations survive the silent partner");
+        assertTrue(result.partial(), "the result says it is partial");
+        assertEquals(List.of(1), result.missingPartners());
         assertEquals(1, calls.get(), "a timeout is not retried");
         assertEquals(1L, bounded.getMetrics().get("timeouts"));
         assertEquals(1L, bounded.getMetrics().get("failedExchanges"));
@@ -223,6 +225,22 @@ class DistributedViolationAggregatorTest {
         bounded.aggregateDistributed(List.of());
 
         assertTrue(Thread.interrupted(), "the interrupt is kept for the caller");
+    }
+
+    @Test
+    void aResultSaysItIsPartialOnlyWhenAPartnerWasNotHeardFrom() {
+        ViolationExchange<MortonKey> answering = batch -> new ViolationBatch<>(batch.responderRank(),
+                                                                               batch.requesterRank(),
+                                                                               batch.roundNumber(), List.of(), 0L);
+        ViolationExchange<MortonKey> unconnected = batch -> null;
+
+        var whole = new DistributedViolationAggregator<>(0, 2, answering).aggregateDistributed(List.of());
+        var partial = new DistributedViolationAggregator<>(0, 4, unconnected).aggregateDistributed(List.of());
+
+        assertFalse(whole.partial());
+        assertEquals(List.of(), whole.missingPartners());
+        assertTrue(partial.partial());
+        assertEquals(List.of(1, 2), partial.missingPartners());
     }
 
     /**

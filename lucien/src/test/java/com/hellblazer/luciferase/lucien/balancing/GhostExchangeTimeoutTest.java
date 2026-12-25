@@ -5,6 +5,7 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.lucien.Constants;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.Forest;
@@ -20,6 +21,7 @@ import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import javax.vecmath.Point3f;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -44,7 +46,9 @@ class GhostExchangeTimeoutTest {
 
     private static final BalanceConfiguration CONFIG = BalanceConfiguration.defaultConfig()
                                                                            .withTimeoutPerRound(Duration.ofMillis(100))
-                                                                           .withMaxRounds(3);
+                                                                           .withMaxRounds(3)
+                                                                           // the barrier's wait is not the subject
+                                                                           .withEndOfRoundFactor(10_000);
 
     private final List<CompletableFuture<Void>> flushes = new ArrayList<>();
 
@@ -56,6 +60,8 @@ class GhostExchangeTimeoutTest {
 
         assertFalse(result.successful(), result.message());
         assertTrue(result.message().contains("ghost exchange") && result.message().contains("[1]"), result.message());
+        // both reasons: two partitions and no refinement exchange is a failure of its own
+        assertTrue(result.message().contains("no refinement exchange is configured"), result.message());
         assertEquals(1, result.finalMetrics().resyncsUnanswered());
         assertEquals(1, flushes.size());
         assertTrue(flushes.getFirst().isCancelled(), "the unanswered flush is cancelled");
@@ -105,12 +111,108 @@ class GhostExchangeTimeoutTest {
         assertEquals(3, result.finalMetrics().resyncsUnanswered(), "one in each refinement round");
     }
 
+    @Test
+    void anInterruptedGhostExchangeEndsTheBalanceBeforeTheRefinement() {
+        var balancer = refining();
+        var manager = manager(flush -> {
+            Thread.currentThread().interrupt();
+            return false;
+        });
+
+        var result = balancer.balance(distributed(manager));
+
+        assertTrue(Thread.interrupted(), "the interrupt is kept for the caller");
+        assertFalse(result.successful(), result.message());
+        assertEquals("Interrupted during ghost exchange", result.message());
+        assertEquals(1, flushes.size(), "no refinement round ran the exchange again");
+        assertTrue(manager.isSyncOwed());
+    }
+
+    /** A balance run while another is between its ghost exchange and its refinement. */
+    @Test
+    void aBalanceRunningBesideAnotherKeepsWhatItsOwnExchangeOwes() {
+        var other = distributed(manager(new ArrayList<>(), flush -> true));
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG) {
+            private boolean running;
+
+            @Override
+            RefinementExchange<MortonKey, LongEntityID, String> createRefinementExchange(PartitionRegistry registry) {
+                if (!running) {
+                    running = true;
+                    var beside = CompletableFuture.supplyAsync(() -> balance(other));
+                    assertTrue(beside.join().successful());
+                }
+                return answering();
+            }
+        };
+
+        var result = balancer.balance(distributed(manager(flush -> flush > 1)));
+
+        assertTrue(result.successful(), result.message());
+        assertEquals(2, flushes.size(), "the exchange and the refinement's retry of it");
+    }
+
+    @Test
+    void theBalancersMetricsCarryWhatTheRefinementCounted() {
+        var balancer = refining();
+
+        var result = balancer.balance(distributed(manager(flush -> false)));
+
+        var metrics = balancer.getMetrics();
+        assertEquals(result.finalMetrics().roundCount(), metrics.roundCount());
+        assertEquals(4, metrics.resyncsUnanswered(), "one in the ghost exchange and one in each refinement round");
+    }
+
+    /** The balancer's own checker: a fine local element beside a ghost two levels coarser, which its owner refines. */
+    @Test
+    void theBalancersMetricsCarryTheRequestsNobodyAnswered() {
+        var config = CONFIG.withTimeoutPerRound(Duration.ofMillis(200)).withMaxRounds(1);
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(config) {
+            @Override
+            RefinementExchange<MortonKey, LongEntityID, String> createRefinementExchange(PartitionRegistry registry) {
+                return (rank, treeId, round, level, keys) -> new CompletableFuture<>();
+            }
+        };
+        var manager = manager(flush -> true);
+        manager.getGhostLayer()
+               .addGhostElement(new GhostElement<>(new MortonKey(0L, (byte) 4), new LongEntityID(7), "coarse",
+                                                   new Point3f(1, 1, 1), 1, 0L));
+        var distributed = distributed(manager);
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        float beside = Constants.lengthAtLevel((byte) 4) + 50;
+        octree.insert(new Point3f(beside, 50, 50), (byte) 6, "fine");
+        distributed.getLocalForest().addTree(octree);
+
+        var result = balancer.balance(distributed);
+
+        assertEquals(1, result.finalMetrics().requestsUnanswered(), result.message());
+        assertEquals(1, balancer.getMetrics().requestsUnanswered());
+    }
+
+    @Test
+    void theNumbersGivenToTheBarrierDifferBetweenTheBalancesOfOneBalancer() {
+        var balancer = refining();
+        var numbers = new ArrayList<Integer>();
+        var forest = distributed(manager(flush -> true), numbers);
+
+        assertTrue(balancer.balance(forest).successful());
+        balancer.pauseCrossPartitionBalance();
+        balancer.balance(forest); // counted, although it does nothing
+        balancer.resumeCrossPartitionBalance();
+        assertTrue(balancer.balance(forest).successful());
+
+        assertEquals(List.of(1, 2 * CONFIG.maxRounds() + 1), numbers);
+    }
+
+    private static RefinementExchange<MortonKey, LongEntityID, String> answering() {
+        return (rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(RefinementResponse.empty());
+    }
+
     private DefaultParallelBalancer<MortonKey, LongEntityID, String> refining() {
         return new DefaultParallelBalancer<>(CONFIG) {
             @Override
             RefinementExchange<MortonKey, LongEntityID, String> createRefinementExchange(PartitionRegistry registry) {
-                return (rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(
-                RefinementResponse.empty());
+                return answering();
             }
         };
     }
@@ -121,6 +223,12 @@ class GhostExchangeTimeoutTest {
      * @param answered whether the flush of that number, from 1, completes
      */
     private DistributedGhostManager<MortonKey, LongEntityID, String> manager(IntPredicate answered) {
+        return manager(flushes, answered);
+    }
+
+    /** As {@link #manager(IntPredicate)}, with the flushes recorded in {@code record}. */
+    private static DistributedGhostManager<MortonKey, LongEntityID, String> manager(
+    List<CompletableFuture<Void>> record, IntPredicate answered) {
         var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
         var detector = new GhostBoundaryDetector<>(octree, octree.getNeighborDetector(), GhostType.FACES,
                                                    GhostAlgorithm.MINIMAL);
@@ -131,9 +239,9 @@ class GhostExchangeTimeoutTest {
 
             @Override
             public CompletableFuture<Void> flushToTarget(int targetRank) {
-                var flush = answered.test(flushes.size() + 1) ? CompletableFuture.<Void>completedFuture(null)
-                                                              : new CompletableFuture<Void>();
-                flushes.add(flush);
+                var flush = answered.test(record.size() + 1) ? CompletableFuture.<Void>completedFuture(null)
+                                                             : new CompletableFuture<Void>();
+                record.add(flush);
                 return flush;
             }
 
@@ -167,6 +275,12 @@ class GhostExchangeTimeoutTest {
 
     private static ParallelBalancer.DistributedForest<MortonKey, LongEntityID, String> distributed(
     DistributedGhostManager<MortonKey, LongEntityID, String> manager) {
+        return distributed(manager, new ArrayList<>());
+    }
+
+    /** As {@link #distributed(DistributedGhostManager)}, with the barrier's numbers recorded in {@code numbers}. */
+    private static ParallelBalancer.DistributedForest<MortonKey, LongEntityID, String> distributed(
+    DistributedGhostManager<MortonKey, LongEntityID, String> manager, List<Integer> numbers) {
         var forest = new Forest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig());
         var registry = new ParallelBalancer.PartitionRegistry() {
             @Override
@@ -181,6 +295,7 @@ class GhostExchangeTimeoutTest {
 
             @Override
             public void barrier(int round) {
+                numbers.add(round);
             }
 
             @Override

@@ -28,6 +28,7 @@ import com.hellblazer.luciferase.lucien.balancing.proto.*;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.SpatialKey;
 import io.grpc.ChannelCredentials;
 import io.grpc.Context;
+import io.grpc.Deadline;
 import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -167,8 +168,9 @@ public class BalanceCoordinatorClient {
     }
 
     /**
-     * Sets the deadline of each call to a remote process, the streaming one apart. A balance that sets
-     * {@link BalanceConfiguration#timeoutPerRound()} passes it here; the default is that configuration's default.
+     * Sets the deadline of each call to a remote process, the streaming one apart. A balance passes its
+     * {@link BalanceConfiguration#timeoutPerRound()} here, through {@link GrpcBalanceExchange#setRequestTimeout}; the
+     * default is that configuration's default.
      *
      * @param timeout the deadline, positive
      */
@@ -183,7 +185,7 @@ public class BalanceCoordinatorClient {
     /** The stub of a single call, with its deadline. */
     private BalanceCoordinatorGrpc.BalanceCoordinatorBlockingStub bounded(
             BalanceCoordinatorGrpc.BalanceCoordinatorBlockingStub stub) {
-        return stub.withDeadlineAfter(callTimeout.toNanos(), TimeUnit.NANOSECONDS);
+        return stub.withDeadlineAfter(TimeUnit.NANOSECONDS.convert(callTimeout), TimeUnit.NANOSECONDS);
     }
 
     /**
@@ -317,6 +319,10 @@ public class BalanceCoordinatorClient {
     /**
      * Batches multiple refinement requests and sends them together.
      * This method adds the request to a batch queue and returns a future.
+     *
+     * <p>A batch has one deadline of {@link #setCallTimeout}, from when it is sent: its requests are made one after
+     * another, and those the deadline overtakes fail. Cancelling a returned future cancels its call, or keeps it from
+     * being made.
      *
      * @param targetRank the rank of the target process
      * @param treeId the tree ID to request refinement for
@@ -678,10 +684,14 @@ public class BalanceCoordinatorClient {
     private static class BatchedRequest {
         final RefinementRequest request;
         final CompletableFuture<RefinementResponse> future;
+        // The context its call is made in, which a cancel of the future cancels
+        final Context.CancellableContext call = Context.current().withCancellation();
 
         BatchedRequest(RefinementRequest request, CompletableFuture<RefinementResponse> future) {
             this.request = request;
             this.future = future;
+            // Also releases the context of a call that completed
+            future.whenComplete((r, t) -> call.cancel(null));
         }
     }
 
@@ -733,8 +743,13 @@ public class BalanceCoordinatorClient {
             log.debug("Flushing batch of {} refinement requests to rank {}", batch.size(), targetRank);
 
             // Process each request individually (could be optimized with batch RPC in future)
+            var deadline = Deadline.after(TimeUnit.NANOSECONDS.convert(callTimeout), TimeUnit.NANOSECONDS);
             virtualExecutor.submit(() -> {
                 for (var batchedReq : batch) {
+                    if (batchedReq.future.isDone()) {
+                        continue; // cancelled before its turn
+                    }
+                    var previous = batchedReq.call.attach();
                     try {
                         var stub = getBlockingStub(targetRank);
                         if (stub == null) {
@@ -743,7 +758,7 @@ public class BalanceCoordinatorClient {
                             continue;
                         }
 
-                        var response = bounded(stub).requestRefinement(batchedReq.request);
+                        var response = stub.withDeadline(deadline).requestRefinement(batchedReq.request);
                         var bad = RankBounds.badRank(response, maxRank);
                         if (bad != null) {
                             log.error("Rejecting refinement response from rank {}: {} is not in [0, {}]", targetRank,
@@ -756,6 +771,8 @@ public class BalanceCoordinatorClient {
                         batchedReq.future.complete(response);
                     } catch (Exception e) {
                         batchedReq.future.completeExceptionally(e);
+                    } finally {
+                        batchedReq.call.detach(previous);
                     }
                 }
             });

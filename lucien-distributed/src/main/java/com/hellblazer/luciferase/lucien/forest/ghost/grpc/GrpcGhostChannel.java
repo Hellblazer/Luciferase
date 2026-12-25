@@ -29,6 +29,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * gRPC-based ghost channel adapter for distributed ghost communication.
@@ -37,6 +38,11 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * batched transmission interface for ghost elements across distributed processes.
  * It handles queuing, batching, and asynchronous transmission of ghost elements
  * to remote processes using gRPC.
+ *
+ * <p><strong>What is transmitted.</strong> A batch is sent as a ghost request that carries the keys of its ghosts, the
+ * sender's own elements, and the reply is dropped: no ghost content moves in either direction. A successful flush says
+ * that the rank answered those requests. The rank answers only from a ghost layer registered with
+ * {@link GhostCommunicationManager#addGhostLayer}, which nothing in this library does.
  *
  * <p><strong>Key Features:</strong>
  * <ul>
@@ -78,9 +84,13 @@ public class GrpcGhostChannel<Key extends SpatialKey<Key>, ID extends EntityID, 
     // flushToTarget drains via poll() (never removing the map entry), so a queueGhost racing a
     // concurrent flush of the same target can never NPE or lose an element (Luciferase-3ko).
     private final Map<Integer, Queue<GhostElement<Key, ID, Content>>> queuedGhosts;
-    // Batches sent because their queue filled, which the next flushToTarget of that rank answers for. A successful one
-    // is forgotten as it completes.
+    // Batches sent because their queue filled that are still out, which the next flushToTarget of that rank answers for.
+    // One is forgotten as it completes; a failure is kept in earlyFailures, one for each rank, until that flush.
     private final Map<Integer, Set<CompletableFuture<Void>>> earlyBatches = new ConcurrentHashMap<>();
+    private final Map<Integer, Throwable> earlyFailures = new ConcurrentHashMap<>();
+    // Held, for one rank, while its queue is drained into a batch and the batch registered, and while a flush collects
+    // the batches registered: a flush cannot run between the drain and the registration and miss the batch
+    private final Map<Integer, ReentrantLock> rankLocks = new ConcurrentHashMap<>();
     private final int batchSize;
 
     /**
@@ -145,15 +155,41 @@ public class GrpcGhostChannel<Key extends SpatialKey<Key>, ID extends EntityID, 
         // not atomic with add(), so the queue may transiently exceed batchSize under concurrent producers
         // -- acceptable for a batched best-effort ghost channel (batchSize is small, ~100 by default).
         if (queue.size() >= batchSize) {
+            sendEarly(targetRank);
+        }
+    }
+
+    private void sendEarly(int targetRank) {
+        var lock = lockOf(targetRank);
+        lock.lock();
+        try {
             var sent = drainAndSend(targetRank);
             var early = earlyBatches.computeIfAbsent(targetRank, k -> ConcurrentHashMap.newKeySet());
             early.add(sent);
             sent.whenComplete((r, t) -> {
-                if (t == null) {
-                    early.remove(sent);
+                lock.lock();
+                try {
+                    // A batch a flush has claimed is that flush's to report
+                    if (early.remove(sent) && t != null) {
+                        earlyFailures.put(targetRank, t);
+                    }
+                } finally {
+                    lock.unlock();
                 }
             });
+        } finally {
+            lock.unlock();
         }
+    }
+
+    private ReentrantLock lockOf(int targetRank) {
+        return rankLocks.computeIfAbsent(targetRank, k -> new ReentrantLock());
+    }
+
+    /** The batches sent early to a rank that no flush has claimed and that are still out (test seam). */
+    int earlyBatchCount(int targetRank) {
+        var early = earlyBatches.get(targetRank);
+        return early == null ? 0 : early.size();
     }
 
     /**
@@ -228,15 +264,25 @@ public class GrpcGhostChannel<Key extends SpatialKey<Key>, ID extends EntityID, 
     @Override
     public CompletableFuture<Void> flushToTarget(int targetRank) {
         var batches = new ArrayList<CompletableFuture<Void>>();
-        var early = earlyBatches.get(targetRank);
-        if (early != null) {
-            for (var sent : early) {
-                if (early.remove(sent)) {
-                    batches.add(sent);
+        var lock = lockOf(targetRank);
+        lock.lock();
+        try {
+            var failure = earlyFailures.remove(targetRank);
+            if (failure != null) {
+                batches.add(CompletableFuture.failedFuture(failure));
+            }
+            var early = earlyBatches.get(targetRank);
+            if (early != null) {
+                for (var sent : early) {
+                    if (early.remove(sent)) {
+                        batches.add(sent);
+                    }
                 }
             }
+            batches.add(drainAndSend(targetRank));
+        } finally {
+            lock.unlock();
         }
-        batches.add(drainAndSend(targetRank));
 
         var flush = CompletableFuture.allOf(batches.toArray(CompletableFuture<?>[]::new));
         flush.whenComplete((r, e) -> {
@@ -306,6 +352,7 @@ public class GrpcGhostChannel<Key extends SpatialKey<Key>, ID extends EntityID, 
     public void clear() {
         queuedGhosts.clear();
         earlyBatches.clear();
+        earlyFailures.clear();
         log.debug("Cleared all queued ghosts");
     }
 

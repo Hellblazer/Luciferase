@@ -131,6 +131,65 @@ class CrossPartitionTreeChangeTest {
         assertEquals(3, result.finalMetrics().roundCount(), "the round that resyncs is not the one that converges");
     }
 
+    /** The split comes between the round's look at the tree and its call to subdivide. */
+    @Test
+    void aTreeSplitBetweenTheCheckAndTheCallIsPassedOver() {
+        var first = plant(new Counted());
+        var second = plant(new Counted());
+        var order = forest.order(first, second);
+        var listed = forest.getAllTrees().getFirst();
+        order.getFirst().beforeSubdivide = () -> {
+            assertTrue(listed.tryMarkSubdivided());
+            throw new IllegalStateException("split");
+        };
+
+        var result = phase(2).execute(forest, 0, 2);
+
+        assertTrue(result.successful(), result.message());
+        assertEquals(1, result.refinementsApplied(), "the other tree that holds the key is refined");
+        assertEquals(1, order.getLast().refined.get());
+    }
+
+    @Test
+    void aRoundThatFailsPartWayReportsWhatItSubdivided() {
+        var calls = new AtomicInteger();
+        var tree = plant(new Counted());
+        var one = coarse;
+        int cell = Constants.lengthAtLevel(LEVEL);
+        int split = Constants.lengthAtLevel((byte) (LEVEL + 1));
+        tree.insert(new Point3f(5 * cell + 100, cell + 100, cell + 100), LEVEL, "c");
+        tree.insert(new Point3f(5 * cell + split + 100, cell + 100, cell + 100), LEVEL, "d");
+        var two = tree.getSpatialKeys().stream().filter(k -> k.getLevel() == LEVEL && !k.equals(one)).findFirst()
+                      .orElseThrow();
+        tree.beforeSubdivide = () -> {
+            if (calls.incrementAndGet() == 2) {
+                throw new IllegalStateException("broken");
+            }
+        };
+
+        var result = phase(1, new Registry(), one, two).execute(forest, 0, 2);
+
+        assertFalse(result.successful(), result.message());
+        assertTrue(result.message().contains("the round failed: broken"), result.message());
+        assertEquals(1, result.refinementsApplied());
+    }
+
+    @Test
+    void aBalanceThatFailsAfterItSubdividedReportsWhatItSubdivided() {
+        plant(new Counted());
+
+        var result = phase(2, new Registry() {
+            @Override
+            public void barrier(int round) {
+                throw new IllegalStateException("no such group");
+            }
+        }, coarse).execute(forest, 0, 2);
+
+        assertFalse(result.successful(), result.message());
+        assertEquals("no such group", result.message());
+        assertEquals(1, result.refinementsApplied());
+    }
+
     /** Add a tree that holds a coarse cell at {@link #coarse}. */
     private Counted plant(Counted octree) {
         int cell = Constants.lengthAtLevel(LEVEL);
@@ -144,12 +203,18 @@ class CrossPartitionTreeChangeTest {
 
     /** A phase whose checker reports, in the first round only, one violation this partition resolves by subdividing. */
     private CrossPartitionBalancePhase<MortonKey, LongEntityID, String> phase(int maxRounds) {
+        return phase(maxRounds, new Registry(), coarse);
+    }
+
+    /** As {@link #phase(int)}, with one violation for each of {@code cells}. */
+    private CrossPartitionBalancePhase<MortonKey, LongEntityID, String> phase(int maxRounds, Registry registry,
+                                                                              MortonKey... cells) {
         var config = BalanceConfiguration.defaultConfig()
                                          .withTimeoutPerRound(Duration.ofSeconds(30))
                                          .withMaxRounds(maxRounds);
         var phase = new CrossPartitionBalancePhase<MortonKey, LongEntityID, String>(
-        (rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(RefinementResponse.empty()),
-        new Registry(), config);
+        (rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(RefinementResponse.empty()), registry,
+        config);
         phase.setForestContext(forest, new GhostLayer<>(GhostType.FACES));
         phase.setBalanceChecker(new TwoOneBalanceChecker<MortonKey, LongEntityID, String>() {
             private boolean reported;
@@ -161,8 +226,12 @@ class CrossPartitionTreeChangeTest {
                     return List.of();
                 }
                 reported = true;
-                var finer = new MortonKey(coarse.getMortonCode(), (byte) (LEVEL + 2));
-                return new ArrayList<>(List.of(new BalanceViolation<>(coarse, finer, LEVEL, LEVEL + 2, 2, 1)));
+                var violations = new ArrayList<BalanceViolation<MortonKey>>();
+                for (var cell : cells) {
+                    var finer = new MortonKey(cell.getMortonCode(), (byte) (LEVEL + 2));
+                    violations.add(new BalanceViolation<>(cell, finer, LEVEL, LEVEL + 2, 2, 1));
+                }
+                return violations;
             }
         });
         return phase;
@@ -172,6 +241,9 @@ class CrossPartitionTreeChangeTest {
         final AtomicInteger asked   = new AtomicInteger();
         final AtomicInteger refined = new AtomicInteger();
 
+        Runnable beforeSubdivide = () -> {
+        };
+
         Counted() {
             super(new SequentialLongIDGenerator());
         }
@@ -179,6 +251,7 @@ class CrossPartitionTreeChangeTest {
         @Override
         public boolean subdivide(MortonKey key) {
             asked.incrementAndGet();
+            beforeSubdivide.run();
             var done = super.subdivide(key);
             if (done) {
                 refined.incrementAndGet();

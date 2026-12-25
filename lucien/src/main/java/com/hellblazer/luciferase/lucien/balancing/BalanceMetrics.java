@@ -88,7 +88,7 @@ public final class BalanceMetrics {
     }
 
     /**
-     * Record a refinement request that no response came to in the time its round allows.
+     * Record a refinement request that no response came to: it failed, or none came in the time its round allows.
      */
     public void recordRequestUnanswered() {
         requestsUnanswered.incrementAndGet();
@@ -202,6 +202,20 @@ public final class BalanceMetrics {
             return 0.0;
         }
         return (double) refinementsApplied.get() / requested;
+    }
+
+    /** Add what {@code run} counted: a balancer's metrics carry those of each refinement phase it runs. */
+    void add(Snapshot run) {
+        if (run.roundCount() > 0) {
+            minRoundTimeNanos.updateAndGet(current -> Math.min(current, run.minRoundTime().toNanos()));
+            maxRoundTimeNanos.updateAndGet(current -> Math.max(current, run.maxRoundTime().toNanos()));
+        }
+        roundCount.addAndGet(run.roundCount());
+        totalTimeNanos.add(run.totalTime().toNanos());
+        refinementsRequested.addAndGet(run.refinementsRequested());
+        refinementsApplied.addAndGet(run.refinementsApplied());
+        requestsUnanswered.addAndGet(run.requestsUnanswered());
+        resyncsUnanswered.addAndGet(run.resyncsUnanswered());
     }
 
     /**

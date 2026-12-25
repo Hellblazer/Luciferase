@@ -14,16 +14,24 @@ import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.IntFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -178,6 +186,102 @@ class DistributedGhostManagerTimeoutTest {
         }
     }
 
+    @Test
+    void theCallsThatReturnNothingThrowWhatAFailedFlushFailedWith() {
+        var calls = new ArrayList<Consumer<DistributedGhostManager<MortonKey, LongEntityID, String>>>();
+        calls.add(manager -> manager.initialize(discovery()));
+        calls.add(DistributedGhostManager::createDistributedGhostLayer);
+        calls.add(DistributedGhostManager::updateDistributedGhostLayer);
+        calls.add(DistributedGhostManager::synchronizeIfDue);
+        calls.add(DistributedGhostManager::synchronizeOrThrow);
+        for (var call : calls) {
+            var manager = manager(rank -> CompletableFuture.failedFuture(new IllegalStateException("boom")), 1);
+            manager.setClock(new TestClock(100_000));
+
+            var thrown = assertThrows(CompletionException.class, () -> call.accept(manager));
+
+            assertEquals("boom", thrown.getCause().getMessage());
+        }
+    }
+
+    @Test
+    void theCallsThatReturnNothingThrowWhenARankDoesNotAnswer() {
+        var manager = manager(rank -> silence(), 1);
+        manager.setSyncTimeout(SHORT);
+
+        var thrown = assertThrows(CompletionException.class, manager::createDistributedGhostLayer);
+
+        assertInstanceOf(TimeoutException.class, thrown.getCause());
+    }
+
+    @Test
+    void theIndexsSynchronizeThrowsWhenTheSyncIsIncomplete() {
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        octree.setGhostType(GhostType.FACES);
+        octree.setupDistributedGhosts(channel(rank -> CompletableFuture.failedFuture(new IllegalStateException("boom"))),
+                                      new ContentSerializer<String>() {
+                                          @Override
+                                          public byte[] serialize(String content) {
+                                              return content.getBytes(StandardCharsets.UTF_8);
+                                          }
+
+                                          @Override
+                                          public String deserialize(byte[] bytes) {
+                                              return new String(bytes, StandardCharsets.UTF_8);
+                                          }
+
+                                          @Override
+                                          public String getContentType() {
+                                              return "string";
+                                          }
+                                      }, LongEntityID.class, 0, 0L);
+        octree.addDistributedProcess(1);
+
+        assertThrows(CompletionException.class, octree::synchronizeDistributedGhosts);
+    }
+
+    @Test
+    void aFailureAfterARecentCompleteSyncIsRunAgainWhenNextAsked() {
+        var fail = new AtomicBoolean();
+        var manager = manager(rank -> fail.get() ? failed() : answer(), 1);
+        manager.setClock(new TestClock(100_000));
+        manager.synchronizeWithAllProcesses();
+        fail.set(true);
+        assertFalse(manager.updateDistributedGhostLayer(SHORT).complete());
+        fail.set(false);
+        assertTrue(manager.isSyncOwed());
+
+        manager.synchronizeIfDue();
+        manager.synchronizeIfDue();
+
+        assertEquals(3, flushes.size(), "the complete one, the failed one, and one more for what was owed");
+        assertFalse(manager.isSyncOwed());
+    }
+
+    private CompletableFuture<Void> failed() {
+        var flush = CompletableFuture.<Void>failedFuture(new IllegalStateException("boom"));
+        flushes.add(flush);
+        return flush;
+    }
+
+    private static ServiceDiscovery discovery() {
+        return new ServiceDiscovery() {
+            @Override
+            public String getEndpoint(int rank) {
+                return "localhost:1";
+            }
+
+            @Override
+            public void registerEndpoint(int rank, String endpoint) {
+            }
+
+            @Override
+            public Map<Integer, String> getAllEndpoints() {
+                return Map.of(1, "localhost:1");
+            }
+        };
+    }
+
     private CompletableFuture<Void> silence() {
         var flush = new CompletableFuture<Void>();
         flushes.add(flush);
@@ -195,7 +299,15 @@ class DistributedGhostManagerTimeoutTest {
         var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
         var detector = new GhostBoundaryDetector<>(octree, octree.getNeighborDetector(), GhostType.FACES,
                                                    GhostAlgorithm.MINIMAL);
-        var manager = new DistributedGhostManager<>(octree, new GhostChannel<MortonKey, LongEntityID, String>() {
+        var manager = new DistributedGhostManager<>(octree, channel(flush), detector);
+        for (var peer : peers) {
+            manager.addKnownProcess(peer);
+        }
+        return manager;
+    }
+
+    private static GhostChannel<MortonKey, LongEntityID, String> channel(IntFunction<CompletableFuture<Void>> flush) {
+        return new GhostChannel<MortonKey, LongEntityID, String>() {
             @Override
             public void queueGhost(int targetRank, GhostElement<MortonKey, LongEntityID, String> element) {
             }
@@ -228,10 +340,6 @@ class DistributedGhostManagerTimeoutTest {
             public GhostType getGhostType() {
                 return GhostType.FACES;
             }
-        }, detector);
-        for (var peer : peers) {
-            manager.addKnownProcess(peer);
-        }
-        return manager;
+        };
     }
 }

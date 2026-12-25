@@ -34,6 +34,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
@@ -48,7 +49,9 @@ import java.util.stream.Collectors;
  * {@link GhostChannel}, reducing LOC from 430 to ~320.
  *
  * <p>A synchronization waits no longer than the time it is given, or {@link #DEFAULT_SYNC_TIMEOUT}. A flush still out
- * then is cancelled; what became of each rank is reported in the returned {@link SyncOutcome}, not thrown.
+ * then is cancelled. A method that returns a {@link SyncOutcome} reports in it what became of each rank and throws
+ * nothing for that; a method that returns nothing throws a {@link CompletionException} when the synchronization was not
+ * complete. An incomplete one is owed: the next {@link #synchronizeIfDue} runs, whatever the sync interval.
  *
  * @param <Key> the type of spatial key used by the spatial index
  * @param <ID> the type of entity identifier
@@ -73,7 +76,11 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
      */
     public record SyncOutcome(List<Integer> timedOut, List<Integer> failed, boolean interrupted, String error) {
 
-        /** Every rank got the ghosts, or there was none to send to. */
+        /**
+         * The flush to every rank succeeded, or there was no rank to send to. What a successful flush has delivered is
+         * the channel's: over {@code GrpcGhostChannel} today it is a ghost request carrying the keys of the queued
+         * ghosts, whose reply is dropped, so no ghost content moves in either direction.
+         */
         public static final SyncOutcome COMPLETE = new SyncOutcome(List.of(), List.of(), false, null);
 
         public SyncOutcome {
@@ -116,6 +123,10 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
 
     // Fault detection callback for sync operations
     private volatile GhostSyncCallback syncCallback = null;
+
+    // How many times a synchronization has come to be owed, and how many of those a complete one has since answered
+    private final AtomicLong owedMarks = new AtomicLong();
+    private final AtomicLong settledMarks = new AtomicLong();
     
     /**
      * Create a distributed ghost manager.
@@ -174,6 +185,7 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
      * and performing initial synchronization.
      *
      * @param serviceDiscovery the service discovery to find other processes
+     * @throws CompletionException if the initial synchronization was not complete
      */
     public void initialize(ServiceDiscovery serviceDiscovery) {
         log.info("Initializing distributed ghost layer for rank {}", currentRank);
@@ -188,7 +200,7 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
 
         // Perform initial synchronization
         if (!knownRanks.isEmpty()) {
-            synchronizeWithAllProcesses();
+            synchronizeOrThrow();
         }
 
         log.info("Distributed ghost layer initialized with {} known processes", knownRanks.size());
@@ -197,6 +209,8 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
     /**
      * Create or update the distributed ghost layer.
      * This coordinates with other processes to exchange ghost elements.
+     *
+     * @throws CompletionException if the synchronization was not complete
      */
     public void createDistributedGhostLayer() {
         log.info("Creating distributed ghost layer for rank {}", currentRank);
@@ -206,7 +220,7 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
 
         // Synchronize with all known processes
         if (!knownRanks.isEmpty()) {
-            synchronizeWithAllProcesses();
+            synchronizeOrThrow();
         }
 
         log.info("Distributed ghost layer creation complete");
@@ -214,6 +228,8 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
     
     /**
      * Update the distributed ghost layer after spatial index modifications.
+     *
+     * @throws CompletionException if a synchronization was due and was not complete
      */
     public void updateDistributedGhostLayer() {
         log.info("Updating distributed ghost layer for rank {}", currentRank);
@@ -223,7 +239,7 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
 
         // Synchronize with other processes if auto-sync is enabled
         if (autoSyncEnabled && shouldPerformSync()) {
-            synchronizeWithAllProcesses();
+            synchronizeOrThrow();
         }
 
         log.info("Distributed ghost layer update complete");
@@ -254,12 +270,44 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
 
     /**
      * Run the auto-sync flush if enabled and due — intended to be called WITHOUT the index lock held
-     * (Luciferase-cfg4o), since it blocks on network round-trips.
+     * (Luciferase-cfg4o), since it blocks on network round-trips. It is due when the sync interval has passed or a
+     * synchronization is owed.
+     *
+     * @throws CompletionException if it was due and was not complete
      */
     public void synchronizeIfDue() {
         if (autoSyncEnabled && shouldPerformSync()) {
-            synchronizeWithAllProcesses();
+            synchronizeOrThrow();
         }
+    }
+
+    /**
+     * Note that the other ranks have not been sent this rank's ghosts as they are now: the next
+     * {@link #synchronizeIfDue} runs, whatever the sync interval. A complete {@link #synchronizeWithAllProcesses()}
+     * that starts after this answers it.
+     */
+    public void markSyncOwed() {
+        owedMarks.incrementAndGet();
+    }
+
+    /** Whether a synchronization is owed: one was marked, or was not complete, and no complete one has followed. */
+    public boolean isSyncOwed() {
+        return owedMarks.get() > settledMarks.get();
+    }
+
+    /** As {@link #synchronizeWithAllProcesses()}, for a caller that returns nothing: what is incomplete is thrown. */
+    void synchronizeOrThrow() {
+        var causes = new ArrayList<Throwable>();
+        var outcome = synchronizeAll(syncTimeout, causes);
+        if (outcome.complete()) {
+            return;
+        }
+        var cause = !causes.isEmpty() ? causes.getFirst()
+                                      : outcome.interrupted() ? new InterruptedException()
+                                                              : new TimeoutException(
+                                                              "rank(s) " + outcome.timedOut() + " did not complete in "
+                                                              + syncTimeout);
+        throw new CompletionException("Ghost synchronization was not complete: " + outcome, cause);
     }
     
     /**
@@ -285,7 +333,11 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
         if (targetRank == currentRank) {
             return SyncOutcome.COMPLETE; // No need to sync with ourselves
         }
-        return await(List.of(queueAndFlush(targetRank)), timeout);
+        var outcome = await(List.of(queueAndFlush(targetRank)), timeout, new ArrayList<>());
+        if (!outcome.complete()) {
+            markSyncOwed();
+        }
+        return outcome;
     }
 
     /**
@@ -351,8 +403,15 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
      */
     public SyncOutcome synchronizeWithAllProcesses(Duration timeout) {
         Objects.requireNonNull(timeout, "timeout must not be null");
+        return synchronizeAll(timeout, new ArrayList<>());
+    }
+
+    private SyncOutcome synchronizeAll(Duration timeout, List<Throwable> causes) {
+        // What is owed when this starts is what a complete run of it answers
+        var owedAtStart = owedMarks.get();
         if (knownRanks.isEmpty()) {
             log.debug("No known processes to synchronize with");
+            settledMarks.accumulateAndGet(owedAtStart, Math::max);
             return SyncOutcome.COMPLETE;
         }
 
@@ -366,18 +425,24 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
                 flushes.add(queueAndFlush(rank));
             }
         }
-        var outcome = await(flushes, timeout);
+        var outcome = await(flushes, timeout, causes);
 
-        // An incomplete synchronization is not the last one: the next synchronizeIfDue runs again
+        // An incomplete synchronization is owed, however recent the last complete one
         if (outcome.complete()) {
             lastSyncTime = clock.currentTimeMillis();
+            settledMarks.accumulateAndGet(owedAtStart, Math::max);
             log.info("Synchronization complete for {} processes", flushes.size());
+        } else {
+            markSyncOwed();
         }
         return outcome;
     }
 
-    /** Wait for the flushes, no longer than {@code timeout} in all, and cancel those not completed by then. */
-    private SyncOutcome await(List<PendingFlush> flushes, Duration timeout) {
+    /**
+     * Wait for the flushes, no longer than {@code timeout} in all, and cancel those not completed by then. What made a
+     * flush fail is added to {@code causes}.
+     */
+    private SyncOutcome await(List<PendingFlush> flushes, Duration timeout, List<Throwable> causes) {
         var interrupted = false;
         try {
             CompletableFuture.allOf(flushes.stream().map(PendingFlush::done).toArray(CompletableFuture<?>[]::new))
@@ -406,6 +471,7 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
                 (pending.done().isDone() ? pending.done() : pending.flush()).join();
             } catch (CompletionException | CancellationException e) {
                 failed.add(pending.rank());
+                causes.add(e.getCause() != null ? e.getCause() : e);
                 log.warn("Ghost sync: flush to rank {} failed: {}", pending.rank(), e.getMessage());
             }
         }
@@ -610,6 +676,6 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
 
     private boolean shouldPerformSync() {
         return autoSyncEnabled &&
-               (clock.currentTimeMillis() - lastSyncTime) > syncIntervalMs;
+               (isSyncOwed() || (clock.currentTimeMillis() - lastSyncTime) > syncIntervalMs);
     }
 }

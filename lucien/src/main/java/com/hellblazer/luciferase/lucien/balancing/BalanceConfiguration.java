@@ -43,10 +43,14 @@ public final class BalanceConfiguration {
     /** Default refinement threshold (20% imbalance tolerance) */
     public static final double DEFAULT_REFINEMENT_THRESHOLD = 0.2;
 
+    /** Default number of round timeouts the end of a round is waited for */
+    public static final int DEFAULT_END_OF_ROUND_FACTOR = 3;
+
     private final int maxRounds;
     private final Duration timeoutPerRound;
     private final int batchSize;
     private final double refinementThreshold;
+    private final int endOfRoundFactor;
 
     /**
      * Create a new balance configuration with specified parameters.
@@ -58,6 +62,18 @@ public final class BalanceConfiguration {
      * @throws IllegalArgumentException if parameters are invalid
      */
     public BalanceConfiguration(int maxRounds, Duration timeoutPerRound, int batchSize, double refinementThreshold) {
+        this(maxRounds, timeoutPerRound, batchSize, refinementThreshold, DEFAULT_END_OF_ROUND_FACTOR);
+    }
+
+    /**
+     * As {@link #BalanceConfiguration(int, Duration, int, double)}, with the number of round timeouts the end of a
+     * round is waited for.
+     *
+     * @param endOfRoundFactor see {@link #endOfRoundFactor()}, positive
+     * @throws IllegalArgumentException if parameters are invalid
+     */
+    public BalanceConfiguration(int maxRounds, Duration timeoutPerRound, int batchSize, double refinementThreshold,
+                                int endOfRoundFactor) {
         // Check for null first before accessing methods
         Objects.requireNonNull(timeoutPerRound, "timeoutPerRound cannot be null");
 
@@ -73,11 +89,15 @@ public final class BalanceConfiguration {
         if (refinementThreshold < 0.0 || refinementThreshold > 1.0) {
             throw new IllegalArgumentException("refinementThreshold must be between 0.0 and 1.0: " + refinementThreshold);
         }
+        if (endOfRoundFactor <= 0) {
+            throw new IllegalArgumentException("endOfRoundFactor must be positive: " + endOfRoundFactor);
+        }
 
         this.maxRounds = maxRounds;
         this.timeoutPerRound = timeoutPerRound;
         this.batchSize = batchSize;
         this.refinementThreshold = refinementThreshold;
+        this.endOfRoundFactor = endOfRoundFactor;
     }
 
     /**
@@ -104,15 +124,26 @@ public final class BalanceConfiguration {
     }
 
     /**
-     * Get the timeout per round: the longest a refinement round waits for the other partitions, for the responses of
-     * its neighbours and the ghost re-synchronization that follows together. The ghost exchange that precedes the
-     * rounds waits no longer than this either. The barrier and all-reduce that end a round are waited for no longer
-     * than three times this.
+     * Get the timeout per round: the longest a refinement round waits for its neighbours, for their responses and the
+     * ghost re-synchronization that follows together. Three quarters of it, from when the requests are sent, are for
+     * the responses; the re-synchronization has the rest and whatever the responses left of theirs. The round's own
+     * local work does not count. The ghost exchange that precedes the rounds waits no longer than this either, and the
+     * barrier and all-reduce that end a round no longer than {@link #endOfRoundFactor()} times this.
      *
      * @return the timeout duration
      */
     public Duration timeoutPerRound() {
         return timeoutPerRound;
+    }
+
+    /**
+     * Get the number of round timeouts that the barrier and all-reduce at the end of a round are waited for. Another
+     * partition may still be in its ghost exchange, its round or its local work when this one arrives.
+     *
+     * @return the factor, 3 unless set
+     */
+    public int endOfRoundFactor() {
+        return endOfRoundFactor;
     }
 
     /**
@@ -140,7 +171,7 @@ public final class BalanceConfiguration {
      * @return a new configuration with the updated value
      */
     public BalanceConfiguration withMaxRounds(int newMaxRounds) {
-        return new BalanceConfiguration(newMaxRounds, timeoutPerRound, batchSize, refinementThreshold);
+        return new BalanceConfiguration(newMaxRounds, timeoutPerRound, batchSize, refinementThreshold, endOfRoundFactor);
     }
 
     /**
@@ -150,7 +181,7 @@ public final class BalanceConfiguration {
      * @return a new configuration with the updated value
      */
     public BalanceConfiguration withTimeoutPerRound(Duration newTimeout) {
-        return new BalanceConfiguration(maxRounds, newTimeout, batchSize, refinementThreshold);
+        return new BalanceConfiguration(maxRounds, newTimeout, batchSize, refinementThreshold, endOfRoundFactor);
     }
 
     /**
@@ -160,7 +191,7 @@ public final class BalanceConfiguration {
      * @return a new configuration with the updated value
      */
     public BalanceConfiguration withBatchSize(int newBatchSize) {
-        return new BalanceConfiguration(maxRounds, timeoutPerRound, newBatchSize, refinementThreshold);
+        return new BalanceConfiguration(maxRounds, timeoutPerRound, newBatchSize, refinementThreshold, endOfRoundFactor);
     }
 
     /**
@@ -170,13 +201,24 @@ public final class BalanceConfiguration {
      * @return a new configuration with the updated value
      */
     public BalanceConfiguration withRefinementThreshold(double newThreshold) {
-        return new BalanceConfiguration(maxRounds, timeoutPerRound, batchSize, newThreshold);
+        return new BalanceConfiguration(maxRounds, timeoutPerRound, batchSize, newThreshold, endOfRoundFactor);
+    }
+
+    /**
+     * Create a new configuration with a different end-of-round factor.
+     *
+     * @param newFactor see {@link #endOfRoundFactor()}, positive
+     * @return a new configuration with the updated value
+     */
+    public BalanceConfiguration withEndOfRoundFactor(int newFactor) {
+        return new BalanceConfiguration(maxRounds, timeoutPerRound, batchSize, refinementThreshold, newFactor);
     }
 
     @Override
     public String toString() {
-        return String.format("BalanceConfiguration[maxRounds=%d, timeoutPerRound=%s, batchSize=%d, refinementThreshold=%.2f]",
-                           maxRounds, timeoutPerRound, batchSize, refinementThreshold);
+        return String.format("BalanceConfiguration[maxRounds=%d, timeoutPerRound=%s, batchSize=%d, "
+                             + "refinementThreshold=%.2f, endOfRoundFactor=%d]",
+                             maxRounds, timeoutPerRound, batchSize, refinementThreshold, endOfRoundFactor);
     }
 
     @Override
@@ -187,12 +229,13 @@ public final class BalanceConfiguration {
         var other = (BalanceConfiguration) obj;
         return maxRounds == other.maxRounds &&
                batchSize == other.batchSize &&
+               endOfRoundFactor == other.endOfRoundFactor &&
                Double.compare(refinementThreshold, other.refinementThreshold) == 0 &&
                timeoutPerRound.equals(other.timeoutPerRound);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(maxRounds, timeoutPerRound, batchSize, refinementThreshold);
+        return Objects.hash(maxRounds, timeoutPerRound, batchSize, refinementThreshold, endOfRoundFactor);
     }
 }

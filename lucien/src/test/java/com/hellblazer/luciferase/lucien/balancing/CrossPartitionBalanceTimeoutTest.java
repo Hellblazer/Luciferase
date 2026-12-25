@@ -71,7 +71,7 @@ class CrossPartitionBalanceTimeoutTest {
             first.complete(answer(1, round));
             return CompletableFuture.completedFuture(answer(2, round));
         };
-        var phase = phase(exchange, SHORT, 2, round -> round == 1, 1, 2);
+        var phase = phase(exchange, LONG, 2, round -> round == 1, 1, 2);
 
         var result = phase.execute(forest(), 0, 4);
 
@@ -107,31 +107,32 @@ class CrossPartitionBalanceTimeoutTest {
     @Test
     void aBalanceWhoseRequestsAllFailIsNotReportedAsBalanced() {
         var phase = phase((rank, treeId, round, level, keys) -> CompletableFuture.failedFuture(
-        new IllegalStateException("unreachable")), SHORT, 2, round -> true, 1);
+        new IllegalStateException("unreachable")), LONG, 2, round -> true, 1);
 
         var result = phase.execute(forest(), 0, 2);
 
         assertFalse(result.successful(), result.message());
         assertTrue(result.message().contains("[1] failed"), "the failed rank is named: " + result.message());
-        assertEquals(0, result.finalMetrics().requestsUnanswered(), "a failed request is not an unanswered one");
+        assertEquals(2, result.finalMetrics().requestsUnanswered(), "a failed request got no response");
     }
 
     @Test
     void aRequestThatCannotBeSentIsAFailedOne() {
         var phase = phase((rank, treeId, round, level, keys) -> {
             throw new IllegalStateException("no route");
-        }, SHORT, 1, round -> true, 3);
+        }, LONG, 1, round -> true, 3);
 
         var result = phase.execute(forest(), 0, 4);
 
         assertFalse(result.successful(), result.message());
         assertTrue(result.message().contains("[3] failed"), "the failed rank is named: " + result.message());
+        assertEquals(1, result.finalMetrics().requestsUnanswered(), "a request not sent got no response");
     }
 
     @Test
     void violationsLeftAfterTheLastRoundAreNotReportedAsBalanced() {
         var phase = phase((rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(answer(rank, round)),
-                          SHORT, 3, round -> true, 1);
+                          LONG, 3, round -> true, 1);
 
         var result = phase.execute(forest(), 0, 2);
 
@@ -172,6 +173,27 @@ class CrossPartitionBalanceTimeoutTest {
         assertTrue(silent.getFirst().isCancelled());
     }
 
+    @Test
+    void theExchangeIsToldHowLongARoundWaits() {
+        var told = new ArrayList<Duration>();
+        var exchange = new RefinementExchange<MortonKey, LongEntityID, String>() {
+            @Override
+            public CompletableFuture<RefinementResponse<MortonKey, LongEntityID, String>> requestRefinementAsync(
+            int rank, long treeId, int round, int level, List<MortonKey> keys) {
+                return CompletableFuture.completedFuture(answer(rank, round));
+            }
+
+            @Override
+            public void setRequestTimeout(Duration timeout) {
+                told.add(timeout);
+            }
+        };
+
+        phase(exchange, LONG, 1, round -> true, 1).execute(forest(), 0, 2);
+
+        assertEquals(List.of(LONG), told);
+    }
+
     private CompletableFuture<RefinementResponse<MortonKey, LongEntityID, String>> silence() {
         var future = new CompletableFuture<RefinementResponse<MortonKey, LongEntityID, String>>();
         silent.add(future);
@@ -196,7 +218,11 @@ class CrossPartitionBalanceTimeoutTest {
     private CrossPartitionBalancePhase<MortonKey, LongEntityID, String> phase(
     RefinementExchange<MortonKey, LongEntityID, String> exchange, Duration timeout, int maxRounds,
     IntPredicate violated, Integer... ranks) {
-        var config = BalanceConfiguration.defaultConfig().withTimeoutPerRound(timeout).withMaxRounds(maxRounds);
+        // The barrier's wait is not what these tests are about: it is long however short a round is
+        var config = BalanceConfiguration.defaultConfig()
+                                         .withTimeoutPerRound(timeout)
+                                         .withMaxRounds(maxRounds)
+                                         .withEndOfRoundFactor(10_000);
         var phase = new CrossPartitionBalancePhase<>(exchange, new Registry(), config);
         phase.setForestContext(forest(), ghosts);
         phase.setBalanceChecker(new TwoOneBalanceChecker<MortonKey, LongEntityID, String>() {
