@@ -16,6 +16,8 @@
  */
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.common.concurrent.FailureLog;
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
@@ -24,6 +26,7 @@ import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -799,7 +802,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                     mergeCount++;
                 }
             } catch (Exception e) {
-                log.error("Failed to merge trees into {}", group.getTargetTreeId(), e);
+                operationFailures.incrementAndGet();
+                mergeFailures.failed(e, " into tree " + group.getTargetTreeId());
             }
         }
         return mergeCount;
@@ -988,7 +992,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             return true;
             
         } catch (Exception e) {
-            log.error("Failed to split tree {}", treeId, e);
+            operationFailures.incrementAndGet();
+            splitFailures.failed(e, " for tree " + treeId);
             return false;
         }
     }
@@ -1163,7 +1168,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             }
 
         } catch (Exception e) {
-            log.error("Failed to merge trees into {}", targetId, e);
+            operationFailures.incrementAndGet();
+            mergeFailures.failed(e, " into tree " + targetId);
             return false;
         }
     }
@@ -1235,7 +1241,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         this.checkIntervalMs = intervalMs;
         this.autoManagementEnabled = true;
         
-        scheduler.scheduleAtFixedRate(this::performAutoManagement, 
+        scheduler.scheduleAtFixedRate(
+            new PeriodicTask("Auto-management", log, () -> clock.currentTimeMillis(), this::performAutoManagement),
             intervalMs, intervalMs, TimeUnit.MILLISECONDS);
         
         log.info("Enabled auto-management with {}ms interval", intervalMs);
@@ -1454,10 +1461,24 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         }
     }
     
+    /** What an auto-management pass that fails puts in the log. */
+    private final FailureLog autoManagementFailures = FailureLog.oncePerInterval("Auto-management", log,
+                                                                                 this::nowMillis);
+
+    private long nowMillis() {
+        return clock.currentTimeMillis();
+    }
+
+    /** What a split or a merge that fails puts in the log, and how many have failed. */
+    private final FailureLog splitFailures     = FailureLog.oncePerInterval("Split", log, this::nowMillis);
+    private final FailureLog mergeFailures     = FailureLog.oncePerInterval("Merge", log, this::nowMillis);
+    private final AtomicLong operationFailures = new AtomicLong();
+
     private void performAutoManagement() {
         if (!autoManagementEnabled) {
             return;
         }
+        var failuresBefore = operationFailures.get();
         
         try {
             log.debug("Performing automatic forest management check");
@@ -1476,9 +1497,13 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             if (mergeCount > 0) {
                 log.info("Auto-management merged {} tree groups", mergeCount);
             }
-            
+            if (operationFailures.get() == failuresBefore) {
+                splitFailures.succeeded();
+                mergeFailures.succeeded();
+            }
+            autoManagementFailures.succeeded();
         } catch (Exception e) {
-            log.error("Error during auto-management", e);
+            autoManagementFailures.failed(e);
         }
     }
 }

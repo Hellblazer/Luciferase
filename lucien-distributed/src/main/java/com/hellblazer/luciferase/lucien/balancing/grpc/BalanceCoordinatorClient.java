@@ -696,7 +696,7 @@ public class BalanceCoordinatorClient {
             log.debug("Flushing batch of {} refinement requests to rank {}", batch.size(), targetRank);
 
             // Process each request individually (could be optimized with batch RPC in future)
-            virtualExecutor.submit(() -> {
+            submitOrFail(batch, () -> {
                 for (var batchedReq : batch) {
                     try {
                         var stub = getBlockingStub(targetRank);
@@ -722,6 +722,33 @@ public class BalanceCoordinatorClient {
                     }
                 }
             });
+        }
+
+        /**
+         * Send a batch on the virtual executor. A batch that cannot be submitted, or whose sending ends in a throw,
+         * has its unanswered requests failed: nothing else will complete them, and nobody reads the task's future.
+         */
+        private void submitOrFail(List<BatchedRequest> batch, Runnable send) {
+            try {
+                virtualExecutor.submit(() -> {
+                    try {
+                        send.run();
+                    } catch (RuntimeException | Error e) {
+                        fail(batch, e);
+                        throw e;
+                    }
+                });
+            } catch (RuntimeException | Error e) {
+                fail(batch, e);
+                if (e instanceof Error error) {
+                    throw error;
+                }
+            }
+        }
+
+        private void fail(List<BatchedRequest> batch, Throwable e) {
+            log.error("Could not send a batch of {} refinement requests to rank {}", batch.size(), targetRank, e);
+            batch.forEach(batchedReq -> batchedReq.future.completeExceptionally(e));
         }
 
         void shutdown() {

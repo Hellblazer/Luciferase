@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.esvo.dag.cache;
 
+import com.hellblazer.luciferase.common.concurrent.LoggedTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.esvo.core.ESVOOctreeData;
 import com.hellblazer.luciferase.esvo.dag.DAGOctreeData;
@@ -154,19 +155,14 @@ public class LazyDAGCompressor {
             throw new RejectedExecutionException("Compressor is shutdown");
         }
 
-        var future = executor.schedule(() -> {
+        var future = executor.schedule(new LoggedTask("Scheduled compression", log, () -> {
+            var result = (DAGOctreeData) adapter.compress(source);
             try {
-                var result = (DAGOctreeData) adapter.compress(source);
-                try {
-                    callback.accept(result);
-                } catch (Exception e) {
-                    log.error("Callback exception during scheduled compression", e);
-                }
+                callback.accept(result);
             } catch (Exception e) {
-                log.error("Scheduled compression failed for source", e);
-                throw e;
+                log.error("Callback exception during scheduled compression", e);
             }
-        }, delayMs, TimeUnit.MILLISECONDS);
+        }), delayMs, TimeUnit.MILLISECONDS);
 
         pendingTasks.add(future);
     }

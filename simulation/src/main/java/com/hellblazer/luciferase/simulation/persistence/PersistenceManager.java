@@ -17,6 +17,8 @@
 
 package com.hellblazer.luciferase.simulation.persistence;
 
+import com.hellblazer.luciferase.common.concurrent.FailureLog;
+import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.common.time.Clock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -60,7 +62,6 @@ public class PersistenceManager implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(PersistenceManager.class);
     private static final long BATCH_FLUSH_INTERVAL_MS = 100;
-    private static final long FLUSH_FAILURE_REPORT_INTERVAL_MS = 60_000;
     /** Default retained-log size that triggers automatic compaction (RDR-019 Phase 2). 16 MB. */
     private static final long DEFAULT_COMPACTION_THRESHOLD_BYTES = 16L * 1024 * 1024;
 
@@ -72,11 +73,9 @@ public class PersistenceManager implements AutoCloseable {
     private final AtomicBoolean schedulersStarted = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private volatile Clock clock = Clock.system();
-    // The batch flush's failure that is repeating, null after a success; when it was last reported, and how often it has
-    // happened since. Only batchFlush() touches these, on the scheduler's one thread.
-    private String flushFailure;
-    private long flushFailureReportedMs;
-    private long flushFailuresSinceReport;
+    private final PeriodicTask batchFlushTask;
+    private final FailureLog   compactionFailures;
+    private long               compactionRetryAtMs = Long.MIN_VALUE;      // scheduler thread only
     private volatile long compactionThresholdBytes = DEFAULT_COMPACTION_THRESHOLD_BYTES;
     // Churn guard for the size trigger: once a compaction prunes nothing, suppress further auto-compaction
     // until retainedLogBytes() exceeds this mark (set to the log size at the no-op). 0 = not suppressed.
@@ -121,6 +120,13 @@ public class PersistenceManager implements AutoCloseable {
         this.nodeId = Objects.requireNonNull(nodeId, "nodeId must not be null");
         this.recoverySink = Objects.requireNonNull(recoverySink, "recoverySink must not be null");
         this.writeAheadLog = new WriteAheadLog(nodeId, logDirectory);
+        this.batchFlushTask = PeriodicTask.reportingEachChange("Batch flush for node " + nodeId, log,
+                                                               () -> clock.currentTimeMillis(), () -> {
+                                                                   writeAheadLog.flush();
+                                                                   maybeCompact();
+                                                               }, writeAheadLog::inDoubt, writeAheadLog::isClosed);
+        this.compactionFailures = FailureLog.oncePerInterval("Auto-compaction for node " + nodeId, log,
+                                                             () -> clock.currentTimeMillis());
         this.executor = Executors.newScheduledThreadPool(1, r -> {
             var thread = new Thread(r, "PersistenceManager-" + nodeId);
             thread.setDaemon(true);
@@ -588,42 +594,15 @@ public class PersistenceManager implements AutoCloseable {
     }
 
     /**
-     * One tick of the batch-flush scheduler. A failure is logged when it starts, then, while it repeats, counted and
-     * reported at most once a minute, so that it does not bury the ERROR naming the entities of a commit in doubt.
+     * One tick of the batch-flush scheduler. An exception does not end the schedule, and is reported by
+     * {@link PeriodicTask}: once, then counted, so that it does not bury the ERROR naming the entities of a commit in
+     * doubt. A changed {@code IOException}, or another commit left in the log, is reported at once. An
+     * {@link Error} is logged and does end the schedule. A tick that meets the closed log of a closed manager is not
+     * reported. {@link #close()} flushes and throws what fails, except when the log holds a failed record that cannot
+     * be cut out: it then does not flush, and {@link WriteAheadLog#close()} logs the ERROR.
      */
     void batchFlush() {
-        try {
-            writeAheadLog.flush();
-            maybeCompact();
-        } catch (IOException e) {
-            flushFailed(e);
-            return;
-        }
-        if (flushFailure != null) {
-            log.info("Batch flush succeeds again for node {}", nodeId);
-            flushFailure = null;
-        }
-    }
-
-    private void flushFailed(IOException e) {
-        var inDoubt = writeAheadLog.inDoubt();
-        // Another error, or another commit left in the log, is another failure.
-        var failure = e + inDoubt;
-        var now = clock.currentTimeMillis();
-        if (!failure.equals(flushFailure)) {
-            flushFailure = failure;
-            flushFailureReportedMs = now;
-            flushFailuresSinceReport = 0;
-            log.error("Batch flush failed for node {}{}", nodeId, inDoubt, e);
-            return;
-        }
-        flushFailuresSinceReport++;
-        if (now - flushFailureReportedMs >= FLUSH_FAILURE_REPORT_INTERVAL_MS) {
-            log.warn("Batch flush still failing for node {}: {} more failures since the last report: {}", nodeId,
-                     flushFailuresSinceReport, e.toString());
-            flushFailureReportedMs = now;
-            flushFailuresSinceReport = 0;
-        }
+        batchFlushTask.run();
     }
 
     /**
@@ -650,8 +629,13 @@ public class PersistenceManager implements AutoCloseable {
         if (suppressCompactionUntilBytes > 0 && retained <= suppressCompactionUntilBytes) {
             return;
         }
+        // A failed attempt has already sealed a segment, so the next one waits a minute
+        if (clock.currentTimeMillis() < compactionRetryAtMs) {
+            return;
+        }
         try {
             var stats = writeAheadLog.compactCompletedMigrations();
+            compactionFailures.succeeded();
             if (stats.prunedEvents() > 0) {
                 suppressCompactionUntilBytes = 0;
                 log.info("Auto-compaction (size trigger) for node {}: pruned {} events, retained {}",
@@ -660,8 +644,9 @@ public class PersistenceManager implements AutoCloseable {
                 // Nothing prunable now; suppress until the log grows beyond its current size.
                 suppressCompactionUntilBytes = writeAheadLog.retainedLogBytes();
             }
-        } catch (IOException e) {
-            log.error("Auto-compaction failed for node {}", nodeId, e);
+        } catch (IOException | RuntimeException e) {
+            compactionRetryAtMs = clock.currentTimeMillis() + FailureLog.REPORT_INTERVAL_MS;
+            compactionFailures.failed(e);
         }
     }
 
