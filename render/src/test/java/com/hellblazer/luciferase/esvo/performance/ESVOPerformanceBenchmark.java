@@ -23,12 +23,15 @@ public class ESVOPerformanceBenchmark {
     private static final int   CPU_RAY_BUDGET = 200_000;
     private static final int   SAMPLE         = 1_000;
 
-    private ESVOKernelHarness harness; // null on a host with no OpenCL GPU device
+    private ESVOKernelHarness harness; // null with the GPU disabled or no OpenCL GPU device
     private long              sink;
 
     @BeforeAll
     void setup() {
-        if (ESVOKernelHarness.deviceAvailable()) {
+        var disabled = ESVOKernelHarness.disabledReason();
+        if (disabled != null) {
+            log.warn("{}: CPU times only", disabled);
+        } else if (ESVOKernelHarness.deviceAvailable()) {
             harness = new ESVOKernelHarness(); // a device that does not work fails the benchmark
         } else {
             log.warn("No OpenCL GPU device: CPU times only");

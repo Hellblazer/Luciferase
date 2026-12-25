@@ -7,6 +7,7 @@ import org.openjdk.jmh.runner.Runner;
 import org.openjdk.jmh.runner.RunnerException;
 import org.openjdk.jmh.runner.options.Options;
 import org.openjdk.jmh.runner.options.OptionsBuilder;
+import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.TimeUnit;
 
@@ -85,8 +86,15 @@ public class ESVOJMHBenchmark {
     }
 
     public static void main(String[] args) throws RunnerException {
+        var included = ESVOJMHBenchmark.class.getSimpleName();
+        var disabled = ESVOKernelHarness.disabledReason();
+        if (disabled != null) {
+            LoggerFactory.getLogger(ESVOJMHBenchmark.class).warn("{}: CPU benchmark only", disabled);
+            included += ".benchmarkCPUTraversal";
+        }
+
         Options opt = new OptionsBuilder()
-            .include(ESVOJMHBenchmark.class.getSimpleName())
+            .include(included)
             .forks(2)
             .shouldFailOnError(true)
             .build();

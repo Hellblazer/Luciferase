@@ -50,6 +50,8 @@ public class ESVOvsESVTGPUBenchmark {
     @Test
     @DisplayName("ESVO vs ESVT GPU Performance Comparison")
     void benchmarkESVOvsESVT() {
+        var disabled = ESVOKernelHarness.disabledReason();
+        Assumptions.assumeTrue(disabled == null, disabled);
         Assumptions.assumeTrue(ESVOKernelHarness.deviceAvailable(), "no OpenCL GPU device");
         try (var harness = new ESVOKernelHarness()) {
             for (int depth : TREE_DEPTHS) {

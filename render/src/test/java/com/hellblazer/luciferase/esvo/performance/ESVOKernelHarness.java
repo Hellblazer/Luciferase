@@ -92,8 +92,24 @@ final class ESVOKernelHarness implements AutoCloseable {
     private long normalBuffer;
     private int  rayCount;
 
+    /**
+     * Why the GPU is to be left alone, or null when nothing says so. These are the properties gpu-support reads; the
+     * harness calls OpenCL itself, so it has to read them itself.
+     */
+    static String disabledReason() {
+        for (var property : new String[] { "gpu.disable", "luciferase.gpu.disable", "art.gpu.disable" }) {
+            if (Boolean.getBoolean(property)) {
+                return "GPU use is disabled by -D" + property + "=true";
+            }
+        }
+        return null;
+    }
+
     /** Whether this host has an OpenCL GPU device. A device that is there and does not work is a failure, not a no. */
     static boolean deviceAvailable() {
+        if (disabledReason() != null) {
+            return false;
+        }
         try (var stack = MemoryStack.stackPush()) {
             var count = stack.mallocInt(1);
             if (clGetPlatformIDs(null, count) != CL_SUCCESS || count.get(0) == 0) {
@@ -108,6 +124,10 @@ final class ESVOKernelHarness implements AutoCloseable {
     }
 
     ESVOKernelHarness() {
+        var disabled = disabledReason();
+        if (disabled != null) {
+            throw new IllegalStateException(disabled);
+        }
         try (var stack = MemoryStack.stackPush()) {
             var errcode = stack.mallocInt(1);
             var platforms = stack.mallocPointer(1);
