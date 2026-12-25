@@ -632,6 +632,28 @@ class SpanningCapTest {
         assertFound(index, kind, ID);
     }
 
+    /** Node splits pass a box down into their children only while its cells stay within the policy's limit. */
+    @ParameterizedTest
+    @EnumSource(names = { "OCTREE", "TETREE" })
+    void nodeSplitsDoNotTakeABoxPastTheSpanLimit(Kind kind) {
+        // above the children of one cell (8 cubes, of 6 tetrahedra each for a Tetree), and far below the hundreds of
+        // cells the box takes without the limit
+        passDownUnder(kind, kind == Kind.TETREE ? 64 : 16);
+    }
+
+    private static <K extends SpatialKey<K>> void passDownUnder(Kind kind, int limit) {
+        AbstractSpatialIndex<K, LongEntityID, String> index = kind.index(spanningAtMost(limit));
+        index.insertFromRoot(ID, AT, LEVEL, "a", kind.box());
+        assertEquals(List.of(0), levels(index, ID), "fixture: one root cell in an unsplit tree");
+
+        splitAround(index, AT);
+
+        assertTrue(levels(index, ID).stream().allMatch(level -> level > 0), "passed down: " + levels(index, ID));
+        assertTrue(index.getEntitySpanCount(ID) <= limit,
+                   "limit " + limit + ", cells " + index.getEntitySpanCount(ID));
+        assertFound(index, kind, ID);
+    }
+
     @ParameterizedTest
     @EnumSource(names = { "OCTREE", "TETREE" })
     void anUnreachedCopyIsFiledAtTheLevelItIsHeld(Kind kind) {
