@@ -289,34 +289,32 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * roots, answer at the levels a box in cells does: a level whose key at the point is the key of the level it was
      * filed at, and, where nodes have parents, finer levels and a coarser one from which the lookup goes down to it.
      * Where the location of the point stopped short of the level asked for, at a cell that no box is filed under, every
-     * spanned box is looked at so. The caller holds the lock.
+     * spanned box is looked at so. Only the boxes near the point are read ({@link BoxGrid}). The caller holds the lock.
      */
     private List<ID> boxesAt(Key key, Point3f position, byte level) {
-        var recorded = core.entityManager().hasBoxesFoundByBounds();
-        var stoppedShort = callback.stoppedShort(key, position, level) && core.entityManager().hasSpanned();
-        if (!recorded && !stoppedShort) {
+        var manager = core.entityManager();
+        List<BoxGrid.Box<ID>> recorded = manager.hasBoxesFoundByBounds() ? manager.foundByBoundsHolding(position)
+                                                                         : List.of();
+        List<BoxGrid.Box<ID>> spanned = callback.stoppedShort(key, position, level) && manager.hasSpanned()
+                                        ? manager.spannedHolding(position) : List.of();
+        if (recorded.isEmpty() && spanned.isEmpty()) {
             return List.of();
         }
         var found = new ArrayList<ID>();
-        if (recorded) {
+        if (!recorded.isEmpty()) {
             var hierarchy = callback.hasNodeHierarchy();
             var reached = hierarchy ? reachedLevel(key, position, level) : level;
-            core.entityManager().forEachFoundByBounds((entityId, filed) -> {
-                var bounds = core.entityManager().getEntityBounds(entityId);
-                if (bounds != null && bounds.intersectsCube(position.x, position.y, position.z, 0) && (hierarchy ?
-                reached >= filed : key.equals(callback.calculateSpatialIndex(position, filed)))) {
-                    found.add(entityId);
+            for (var box : recorded) {
+                if (hierarchy ? reached >= box.level() : key.equals(
+                callback.calculateSpatialIndex(position, box.level()))) {
+                    found.add(box.id());
                 }
-            });
+            }
         }
-        if (stoppedShort) {
-            core.entityManager().forEachSpanned((entityId, spanned) -> {
-                var bounds = core.entityManager().getEntityBounds(entityId);
-                if (bounds != null && bounds.intersectsCube(position.x, position.y, position.z, 0) && key.equals(
-                callback.calculateSpatialIndex(position, spanned))) {
-                    found.add(entityId);
-                }
-            });
+        for (var box : spanned) {
+            if (key.equals(callback.calculateSpatialIndex(position, box.level()))) {
+                found.add(box.id());
+            }
         }
         return found;
     }
