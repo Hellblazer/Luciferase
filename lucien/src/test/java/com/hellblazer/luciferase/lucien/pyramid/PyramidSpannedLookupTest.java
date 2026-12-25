@@ -226,12 +226,16 @@ class PyramidSpannedLookupTest {
     /**
      * Seeded: boxes of a few cells, a third of them above the part of the cube between the roots, a third below it and a
      * third anywhere, each looked up at points inside it and on its faces.
+     * <p>
+     * Where location stops short the queries that go by cells are asked as well. Each of them walks every node, so they
+     * are asked at every such point inside a root, where the lookup takes its own path, and at one in 64 of the many
+     * between the roots.
      */
     @Test
     void everyPointOfASpannedBoxFindsIt() {
         var random = new Random(20_261_224L);
         var index = index(EntitySpanningPolicy.withSpanning());
-        int points = 0, shortInside = 0;
+        int points = 0, shortInside = 0, shortBetween = 0;
         var missed = new ArrayList<String>();
         for (int b = 0; b < 300; b++) {
             var level = (byte) (10 + random.nextInt(6));
@@ -252,11 +256,13 @@ class PyramidSpannedLookupTest {
                                         within(random, z, size[2]));
                 var key = index.calculateSpatialIndex(point, level);
                 if (key.getLevel() < level && key.getTypeAtLevel(key.getLevel()) >= Pyramid.TYPE_6) {
+                    // the queries that go by cells do not locate the point; they find the box there as before
                     if (point.z <= Math.min(point.x, point.y) || point.z >= Math.max(point.x, point.y)) {
                         shortInside++;
+                        assertQueriesFind(index, point, id);
+                    } else if (shortBetween++ % 64 == 0) {
+                        assertQueriesFind(index, point, id);
                     }
-                    // the queries that go by cells do not locate the point; they find the box there as before
-                    assertQueriesFind(index, point, id);
                 }
                 points++;
                 if (!index.lookup(point, level).contains(id)) {
@@ -266,6 +272,7 @@ class PyramidSpannedLookupTest {
         }
         assertEquals(84_000, points);
         assertTrue(shortInside > 0, "fixture: location stops short at some points inside a root");
+        assertTrue(shortBetween > 10_000, "fixture: location stops short at many points between the roots");
         assertEquals(0, missed.size(),
                      () -> missed.size() + " missed, the first: " + missed.subList(0, Math.min(3, missed.size())));
     }
