@@ -82,42 +82,6 @@ class PyramidSpannedLookupTest {
     }
 
     /**
-     * Where location stops short the lookup tests the spanned boxes near the point, and no other: the boxes here count
-     * how often they are asked whether they hold something.
-     */
-    @Test
-    void aLookupThatStopsShortTestsOnlyTheSpannedBoxesNearItsPoint() {
-        var index = index(EntitySpanningPolicy.withSpanning());
-        var tested = new AtomicInteger();
-        for (int i = 0; i < 200; i++) {
-            var at = new Point3f(100_000 + 3_000 * i, 200_000, 1_900_000);
-            index.insert(new LongEntityID(10 + i), at, LEVEL, "far", countedBounds(at, 300, tested));
-        }
-        var key = index.calculateSpatialIndex(SHORT, LEVEL);
-        assertTrue(index.stoppedShort(key, SHORT, LEVEL), "fixture: location stops short, " + key);
-
-        tested.set(0);
-        assertTrue(index.lookup(SHORT, LEVEL).isEmpty());
-        assertEquals(0, tested.get(), "boxes tested far from every box");
-
-        var id = new LongEntityID(1);
-        index.insert(id, AROUND.getCenter(), LEVEL, "a", AROUND);
-        tested.set(0);
-        assertEquals(List.of(id), index.lookup(SHORT, LEVEL));
-        assertEquals(0, tested.get(), "no far box is tested beside a near one");
-    }
-
-    private static EntityBounds countedBounds(Point3f center, float radius, AtomicInteger tested) {
-        return new EntityBounds(center, radius) {
-            @Override
-            public boolean intersectsCube(float x, float y, float z, float size) {
-                tested.incrementAndGet();
-                return super.intersectsCube(x, y, z, size);
-            }
-        };
-    }
-
-    /**
      * Between the roots location stops short at most points, and the boxes that reach there are recorded to be looked at
      * by their bounds, so a lookup there does not look through every entity.
      */

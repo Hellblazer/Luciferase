@@ -3216,8 +3216,8 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * Whether {@link #calculateSpatialIndex} gave, for {@code position} and {@code level}, the key of a cell above the
-     * level that a spanned box is not filed under; a lookup then looks at the spanned boxes near the point by their
-     * bounds. Overridden by {@code PyramidIndex}.
+     * level that a spanned box is not filed under; a lookup then looks at every spanned box by its bounds. Overridden
+     * by {@code PyramidIndex}.
      */
     protected boolean stoppedShort(Key spatialIndex, Point3f position, byte level) {
         return false;

@@ -21,9 +21,13 @@ import java.util.function.Consumer;
  * <p>
  * The boxes are kept on a hierarchy of uniform grids, the cells of grid g having side 2^g. A box goes on the grid with
  * the smallest cell no shorter than its longest side, into every cell of that grid it meets: two a side, or three where
- * the length of a side rounds down to the cell's. A point is in one cell of each grid, so a query reads one cell for each
- * grid that has a box. A box no grid takes (a coordinate that is not finite or is past 2^30 cells, a side past 2^30) is
+ * the length of a side rounds down to the cell's. A point is in one cell of each grid, so a query reads one cell for
+ * each grid that has a box. A cell holds a lone box as it is, up to {@value #FEW} in an array that each write replaces, and
+ * more in a map. A box no grid takes (a coordinate that is not finite or is past 2^30 cells, a side past 2^30) is
  * looked at by every query, and a point with a coordinate that is not finite looks at every box.
+ * <p>
+ * The corners of a box given here must not change, and its {@link EntityBounds#intersectsCube} must not hold a point
+ * outside them.
  * <p>
  * Thread safe. A query that runs beside a write sees the record as it was before or after it, never between.
  *
@@ -39,6 +43,8 @@ final class BoxGrid<ID> {
     private static final int GRIDS = 31;
     // Cell indices are kept short of the ends of an int, so that a walk over them cannot wrap
     private static final int FAR   = 1 << 30;
+    // The boxes a cell holds in an array, past which it takes a map
+    private static final int FEW   = 8;
 
     private record Cell(int grid, int x, int y, int z) {
         @Override
@@ -61,12 +67,13 @@ final class BoxGrid<ID> {
         }
     }
 
-    private final Map<ID, Box<ID>>              boxes    = new ConcurrentHashMap<>();
-    private final Map<Cell, Map<ID, Box<ID>>>   cells    = new ConcurrentHashMap<>();
-    private final Map<ID, Box<ID>>              anywhere = new ConcurrentHashMap<>(); // the boxes no grid takes
-    private final int[]                         onGrid   = new int[GRIDS];          // guarded by the write lock
-    private final StampedLock                   lock     = new StampedLock();
-    private volatile int                        occupied;                           // a bit for each grid with a box
+    private final Map<ID, Box<ID>>    boxes    = new ConcurrentHashMap<>();
+    // A Box, a Box[] or a Map<ID, Box>: most cells hold one or a few, and a map in each would cost several times as much
+    private final Map<Cell, Object>   cells    = new ConcurrentHashMap<>();
+    private final Map<ID, Box<ID>>    anywhere = new ConcurrentHashMap<>(); // the boxes no grid takes
+    private final int[]               onGrid   = new int[GRIDS];            // guarded by the write lock
+    private final StampedLock         lock     = new StampedLock();
+    private volatile int              occupied;                             // a bit for each grid with a box
 
     boolean isEmpty() {
         return boxes.isEmpty();
@@ -160,9 +167,15 @@ final class BoxGrid<ID> {
         }
         for (var grids = occupied; grids != 0; grids &= grids - 1) {
             var grid = Integer.numberOfTrailingZeros(grids);
-            var near = cells.get(new Cell(grid, cell(point.x, grid), cell(point.y, grid), cell(point.z, grid)));
-            if (near != null) {
-                test(near, point, found);
+            var held = cells.get(new Cell(grid, cell(point.x, grid), cell(point.y, grid), cell(point.z, grid)));
+            if (held instanceof Box<?> lone) {
+                test(cast(lone), point, found);
+            } else if (held instanceof Box<?>[] few) {
+                for (var box : few) {
+                    test(cast(box), point, found);
+                }
+            } else if (held != null) {
+                test(many(held), point, found);
             }
         }
         test(anywhere, point, found);
@@ -171,11 +184,72 @@ final class BoxGrid<ID> {
 
     private void test(Map<ID, Box<ID>> candidates, Point3f point, List<Box<ID>> found) {
         for (var box : candidates.values()) {
-            var bounds = box.bounds();
-            if (bounds != null && bounds.intersectsCube(point.x, point.y, point.z, 0)) {
-                found.add(box);
-            }
+            test(box, point, found);
         }
+    }
+
+    private void test(Box<ID> box, Point3f point, List<Box<ID>> found) {
+        var bounds = box.bounds();
+        if (bounds != null && bounds.intersectsCube(point.x, point.y, point.z, 0)) {
+            found.add(box);
+        }
+    }
+
+    /** What a cell holds once {@code box}, which it does not hold, is added to {@code held}. */
+    private Object with(Object held, Box<ID> box) {
+        if (held instanceof Box<?> lone) {
+            return new Box<?>[] { lone, box };
+        }
+        if (held instanceof Box<?>[] few) {
+            if (few.length < FEW) {
+                var more = Arrays.copyOf(few, few.length + 1);
+                more[few.length] = box;
+                return more;
+            }
+            var many = new ConcurrentHashMap<ID, Box<ID>>();
+            for (var other : few) {
+                many.put(cast(other).id(), cast(other));
+            }
+            many.put(box.id(), box);
+            return many;
+        }
+        many(held).put(box.id(), box);
+        return held;
+    }
+
+    /** What a cell holds once the box of {@code id} is taken from {@code held}; null when that leaves it empty. */
+    private Object without(Object held, ID id) {
+        if (held instanceof Box<?> lone) {
+            return lone.id().equals(id) ? null : lone;
+        }
+        if (held instanceof Box<?>[] few) {
+            for (int i = 0; i < few.length; i++) {
+                if (few[i].id().equals(id)) {
+                    if (few.length == 2) {
+                        return few[1 - i];
+                    }
+                    var fewer = Arrays.copyOf(few, few.length - 1);
+                    if (i < fewer.length) {
+                        fewer[i] = few[fewer.length];
+                    }
+                    return fewer;
+                }
+            }
+            return few;
+        }
+        var many = many(held);
+        many.remove(id);
+        return many.isEmpty() ? null : many;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Box<ID> cast(Box<?> box) {
+        return (Box<ID>) box;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<ID, Box<ID>> many(Object held) {
+        return (Map<ID, Box<ID>>) held;
     }
 
     /** The index on the grid of the cell of {@code coordinate}; it never decreases as the coordinate grows. */
@@ -218,7 +292,7 @@ final class BoxGrid<ID> {
             anywhere.put(box.id(), box);
             return;
         }
-        span.forEach(cell -> cells.computeIfAbsent(cell, c -> new ConcurrentHashMap<>(2)).put(box.id(), box));
+        span.forEach(cell -> cells.merge(cell, box, (held, added) -> with(held, box)));
         if (onGrid[span.grid()]++ == 0) {
             occupied |= 1 << span.grid();
         }
@@ -233,10 +307,7 @@ final class BoxGrid<ID> {
             anywhere.remove(box.id());
             return;
         }
-        span.forEach(cell -> cells.computeIfPresent(cell, (c, near) -> {
-            near.remove(box.id());
-            return near.isEmpty() ? null : near;
-        }));
+        span.forEach(cell -> cells.computeIfPresent(cell, (c, held) -> without(held, box.id())));
         if (--onGrid[span.grid()] == 0) {
             occupied &= ~(1 << span.grid());
         }

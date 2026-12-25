@@ -8,10 +8,12 @@ package com.hellblazer.luciferase.lucien.entity;
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.collision.SphereShape;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
 import com.hellblazer.luciferase.lucien.tetree.Tetree;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -24,15 +26,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * The boxes an index has recorded, against a walk of all of them, over random inserts, updates, moves, direct writes and
- * removals. A large box here is over the cap of cells at level 21, so it is recorded; a small one is spanned over its
- * cells and, on a PyramidIndex, is wholly inside a root, so it is not. Every box an index files or moves here is centred
- * in the domain, so that none of the large ones drops under the cap by leaving it.
+ * removals. A large box here is over the cap of cells at level 20 and at level 21, so it is recorded; a small one is
+ * spanned over its cells and, on a PyramidIndex, is wholly inside a root, so it is not. Every box an index files or moves
+ * here is centred in the domain, so that none of the large ones drops under the cap by leaving it.
  *
  * @author hal.hildebrand
  */
@@ -58,8 +62,13 @@ class BoxRecordOracleTest {
         }
     }
 
-    /** A live entity: whether its box is a large one, and where. */
-    private record Live(boolean large, Point3f at) {
+    /** A live entity: whether its box is a large one, where, and the level it was last filed at. */
+    private record Live(boolean large, Point3f at, byte level) {
+    }
+
+    /** The level an index files at here: a large box goes to either of two, so that the records differ. */
+    private byte filing(boolean large) {
+        return large && random.nextBoolean() ? (byte) (LEVEL - 1) : LEVEL;
     }
 
     private final Random random = new Random(8073);
@@ -90,10 +99,10 @@ class BoxRecordOracleTest {
         if (random.nextInt(6) == 0) {
             // Flat: one cell thick, and over the cap for its other two sides
             var z = (float) Math.floor(at.z) + 0.5f;
-            return new EntityBounds(new Point3f(at.x - 1_200, at.y - 1_200, z),
-                                    new Point3f(at.x + 1_200, at.y + 1_200, z));
+            return new EntityBounds(new Point3f(at.x - 2_200, at.y - 2_200, z),
+                                    new Point3f(at.x + 2_200, at.y + 2_200, z));
         }
-        var half = random.nextInt(8) == 0 ? within(10_000, 400_000) : within(150, 3_000);
+        var half = random.nextInt(8) == 0 ? within(10_000, 400_000) : within(300, 3_000);
         return new EntityBounds(at, half);
     }
 
@@ -124,7 +133,7 @@ class BoxRecordOracleTest {
         var manager = index.getEntityManager();
         var model = new LinkedHashMap<LongEntityID, Live>();
         long next = 1_000_000;
-        int recordedHits = 0, spannedHits = 0;
+        int recordedHits = 0;
         for (int step = 0; step < 600; step++) {
             var ids = new ArrayList<>(model.keySet());
             var id = ids.isEmpty() ? null : ids.get(random.nextInt(ids.size()));
@@ -134,14 +143,16 @@ class BoxRecordOracleTest {
                     var large = random.nextInt(3) > 0;
                     var at = position(large);
                     var added = new LongEntityID(next++);
-                    index.insert(added, at, LEVEL, "a", bounds(large, at));
-                    model.put(added, new Live(large, at));
+                    var level = filing(large);
+                    index.insert(added, at, level, "a", bounds(large, at));
+                    model.put(added, new Live(large, at, level));
                 }
                 case 2 -> {
                     var large = model.get(id).large();
                     var at = position(large);
-                    index.insert(id, at, LEVEL, "again", bounds(large, at));
-                    model.put(id, new Live(large, at));
+                    var level = filing(large);
+                    index.insert(id, at, level, "again", bounds(large, at));
+                    model.put(id, new Live(large, at, level));
                 }
                 case 3, 4 -> {
                     var large = model.get(id).large();
@@ -151,8 +162,9 @@ class BoxRecordOracleTest {
                     var shape = manager.getEntityCollisionShape(id);
                     manager.updateEntityPosition(id, inDomain(shape != null ? shape.getPosition()
                                                                             : manager.getEntityBounds(id).getCenter()));
-                    index.updateEntity(id, at, LEVEL);
-                    model.put(id, new Live(large, at));
+                    var level = filing(large);
+                    index.updateEntity(id, at, level);
+                    model.put(id, new Live(large, at, level));
                 }
                 // The direct writes: a large box goes anywhere, a small one stays about its position
                 case 5 -> {
@@ -172,7 +184,7 @@ class BoxRecordOracleTest {
                 }
                 case 8 -> {
                     if (model.get(id).large()) {
-                        index.setCollisionShape(id, new SphereShape(position(true), within(150, 3_000)));
+                        index.setCollisionShape(id, new SphereShape(position(true), within(300, 3_000)));
                     }
                 }
                 case 9, 10 -> {
@@ -183,11 +195,12 @@ class BoxRecordOracleTest {
                     var boxes = new ArrayList<EntityBounds>();
                     for (int i = 0; i < 3; i++) {
                         var at = position(true);
-                        boxes.add(new EntityBounds(at, within(150, 3_000)));
+                        boxes.add(new EntityBounds(at, within(300, 3_000)));
                     }
-                    var added = index.insertBatchWithSpanning(boxes, List.of("x", "y", "z"), LEVEL);
+                    var level = filing(true);
+                    var added = index.insertBatchWithSpanning(boxes, List.of("x", "y", "z"), level);
                     for (int i = 0; i < 3; i++) {
-                        model.put(added.get(i), new Live(true, boxes.get(i).getCenter()));
+                        model.put(added.get(i), new Live(true, boxes.get(i).getCenter(), level));
                     }
                 }
                 default -> {
@@ -204,8 +217,6 @@ class BoxRecordOracleTest {
                              .map(Map.Entry::getKey)
                              .collect(Collectors.toSet());
             assertEquals(large, new HashSet<>(manager.recordedFoundByBounds()), "the record at step " + step);
-            // The record of spanned boxes by place is first asked for half way, so that it is built from what is there
-            var spannedToo = step >= 300;
             var live = new ArrayList<>(model.keySet());
             for (int q = 0; q < 8 && !live.isEmpty(); q++) {
                 var box = manager.getEntityBounds(live.get(random.nextInt(live.size())));
@@ -213,24 +224,57 @@ class BoxRecordOracleTest {
                                : new Point3f(along(box.getMinX(), box.getMaxX()), along(box.getMinY(), box.getMaxY()),
                                              along(box.getMinZ(), box.getMaxZ()));
                 var holding = walk(manager, large, p);
-                assertEquals(holding, ids(manager.foundByBoundsHolding(p)), "recorded, step " + step + " at " + p);
-                recordedHits += holding.size();
-                if (!holding.isEmpty()) {
-                    assertTrue(index.lookup(p, LEVEL).containsAll(holding), "lookup, step " + step + " at " + p);
+                var found = manager.foundByBoundsHolding(p);
+                assertEquals(holding, ids(found), "recorded, step " + step + " at " + p);
+                for (var entry : found) {
+                    assertEquals(model.get(entry.id()).level(), entry.level(),
+                                 "level of " + entry.id() + ", step " + step);
                 }
-                if (spannedToo) {
-                    var spanned = model.keySet()
-                                       .stream()
-                                       .filter(e -> manager.getSpanLevel(e) >= 0)
-                                       .collect(Collectors.toSet());
-                    var under = walk(manager, spanned, p);
-                    assertEquals(under, ids(manager.spannedHolding(p)), "spanned, step " + step + " at " + p);
-                    spannedHits += under.size();
+                recordedHits += holding.size();
+                for (byte level = LEVEL - 1; level <= LEVEL; level++) {
+                    var at = level;
+                    var filed = holding.stream().filter(e -> model.get(e).level() == at).toList();
+                    if (!filed.isEmpty()) {
+                        assertTrue(index.lookup(p, level).containsAll(filed),
+                                   "lookup at " + level + ", step " + step + " at " + p);
+                    }
                 }
             }
         }
         assertTrue(recordedHits > 500, "points in recorded boxes: " + recordedHits);
-        assertTrue(spannedHits > 100, "points in spanned boxes: " + spannedHits);
+    }
+
+    /**
+     * A direct write that creates an entity can find that an insert of the same id got there first and recorded its
+     * box: the record then goes by the box of the entity that replaced that one.
+     */
+    @Test
+    void aBoxRecordedBeforeADirectWriteReplacesItsEntityGoesByTheNewBounds() {
+        var early = new EntityBounds(new Point3f(100, 100, 100), 10);
+        var late = new EntityBounds(new Point3f(9_000, 9_000, 9_000), 10);
+        var between = new AtomicReference<Runnable>();
+        var storage = new ConcurrentHashMap<LongEntityID, Entity<MortonKey, String>>() {
+            @Override
+            public Entity<MortonKey, String> put(LongEntityID id, Entity<MortonKey, String> entity) {
+                var insert = between.getAndSet(null);
+                if (insert != null) {
+                    insert.run();
+                }
+                return super.put(id, entity);
+            }
+        };
+        var manager = new EntityManager<MortonKey, LongEntityID, String>(new SequentialLongIDGenerator(), storage);
+        var id = new LongEntityID(1);
+        // Runs after the direct write has seen no entity and before it stores its own
+        between.set(() -> {
+            manager.createOrUpdateEntity(id, "first", early.getCenter(), early);
+            manager.markFoundByBounds(id, (byte) 5);
+        });
+
+        manager.createOrUpdateEntity(id, "second", late.getCenter(), late);
+
+        assertEquals(Set.of(), ids(manager.foundByBoundsHolding(early.getCenter())), "the bounds replaced");
+        assertEquals(Set.of(id), ids(manager.foundByBoundsHolding(late.getCenter())), "the bounds it has");
     }
 
     private static Set<LongEntityID> walk(EntityManager<?, LongEntityID, String> manager, Set<LongEntityID> among,

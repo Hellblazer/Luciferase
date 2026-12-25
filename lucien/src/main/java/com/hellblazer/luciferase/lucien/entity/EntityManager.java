@@ -26,6 +26,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -82,10 +83,6 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     private final BoxGrid<ID> foundByBounds = new BoxGrid<>();
     // The level each spanned entity was spanned at (getSpanLevel); goes with the entity's record
     private final Map<ID, Byte> spanLevels = new ConcurrentHashMap<>();
-    // The boxes of spanLevels by where they are, for a lookup that stops short (spannedHolding). Only an index whose
-    // point location can stop short ever asks, so it is built when first asked for and kept from then on
-    private final BoxGrid<ID>  spannedBoxes = new BoxGrid<>();
-    private volatile boolean   spannedGridded;
 
     /** Refuses a position that the index this manager belongs to cannot hold; none for a manager on its own. */
     private final Consumer<Point3f> positionValidator;
@@ -151,7 +148,6 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             awayFromNodes.clear();
             foundByBounds.clear();
             spanLevels.clear();
-            spannedBoxes.clear();
         }
         entityDynamics.clear();
         changed(null);
@@ -202,32 +198,17 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         return !spanLevels.isEmpty();
     }
 
-    /** The boxes the spanning policy took up that hold {@code point}, each with the level it was spanned at. */
-    List<BoxGrid.Box<ID>> spannedHolding(Point3f point) {
-        if (!spannedGridded) {
-            synchronized (awayFromNodes) {
-                if (!spannedGridded) {
-                    spanLevels.forEach(this::gridSpanned);
-                    spannedGridded = true;
-                }
-            }
-        }
-        return spannedBoxes.holding(point);
+    /** Each entity the spanning policy took up, with the level it was spanned at. */
+    void forEachSpanned(BiConsumer<? super ID, ? super Byte> action) {
+        spanLevels.forEach(action);
     }
 
-    /** To be called under the lock of awayFromNodes, for an entity that has a record. */
-    private void gridSpanned(ID entityId, byte level) {
-        spannedBoxes.put(entityId, level, entities.get(entityId).getBounds());
-    }
-
-    /** Bring the grids up to date with the entity's bounds, after they have been written. */
+    /** Bring the record of boxes up to date with the entity's bounds, after they have been written. */
     private void rebox(ID entityId) {
         synchronized (awayFromNodes) {
             var entity = entities.get(entityId);
             if (entity != null) {
-                var bounds = entity.getBounds();
-                foundByBounds.rebound(entityId, bounds);
-                spannedBoxes.rebound(entityId, bounds);
+                foundByBounds.rebound(entityId, entity.getBounds());
             }
         }
     }
@@ -410,6 +391,8 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             }
             entity = bounds != null ? new Entity<>(content, position, bounds) : new Entity<>(content, position);
             entities.put(entityId, entity);
+            // An insert of this id can have come between the look above and here, and recorded the box it gave
+            rebox(entityId);
         } else {
             // The record and the position change together, under the monitor every writer of a position takes: an
             // index move comes before both or after both. A rewrite that finds the position it gives already there
@@ -612,7 +595,6 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             awayFromNodes.remove(entityId);
             foundByBounds.remove(entityId);
             spanLevels.remove(entityId);
-            spannedBoxes.remove(entityId);
         }
         changed(entityId);
         return removed;
@@ -647,12 +629,8 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         synchronized (awayFromNodes) {
             if (level < 0) {
                 spanLevels.remove(entityId);
-                spannedBoxes.remove(entityId);
             } else if (entities.containsKey(entityId)) {
                 spanLevels.put(entityId, level);
-                if (spannedGridded) {
-                    gridSpanned(entityId, level);
-                }
             }
         }
     }

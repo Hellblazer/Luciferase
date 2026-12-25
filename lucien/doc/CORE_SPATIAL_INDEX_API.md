@@ -224,9 +224,11 @@ The queries that find a box over the limit far from the cells that hold it are `
 whose key at the point is the key of the level the box was filed at (that level itself, and on a `PyramidIndex` any
 level whose element there is the same), and on an `Octree` or a `Tetree` also finer levels, and a coarser one from which
 the lookup goes down that far through split nodes. The boxes filed this way are also kept by where they are, on grids
-whose cells have the size of the boxes, so `lookup` tests the ones near its point and no other; an index with none pays
-one emptiness check (a `PyramidIndex` has one more case, below). A box with a coordinate that is not finite, or too far
-out or too large for any grid, is tested by every `lookup`.
+whose cells have the size of the boxes, so `lookup` tests the ones whose cell holds its point and no other; an index
+with none pays one emptiness check (a `PyramidIndex` has one more case, below). Many boxes in one place, or boxes a large
+part of the domain wide, are still tested by every `lookup` near them, and a box with a coordinate that is not finite, or
+too far out or too large for any grid, is tested by every `lookup`. The grids take about 470 B of heap a box for boxes
+spread thinly, 290 B for crowded ones, where the map of ids they replace took about 50 B (measured on 100,000 boxes with sides of 512 to 3,584).
 
 `bounding(volume)` answers with nodes, and a box over the limit has only the one at its position (and its centre's):
 `bounding(volume)` returns only those nodes, and `getEntitySpanCount`, `getEntityLocations` and `nodeCount` report
@@ -236,10 +238,9 @@ the position, as they do for every entity.
 A `PyramidIndex` spans a box over the leaves of its two root pyramids, and its cells miss a point of the box in two
 ways. The roots leave out the points whose z lies between x and y; a box that reaches there is looked at by its bounds
 as a box over the limit is, so `lookup`, the plane queries and the others above find it there. `lookup` tests the ones
-near its point; the plane, ray, frustum and collision queries test such boxes one by one. Inside the roots, the location
-of a point can also stop at a pyramid above the level asked for, where no child takes the point; no box is filed under
-such a key, so `lookup` there tests the spanned boxes near the point by their bounds, and no other entity. The first
-`lookup` that does so puts every spanned box of the index on the grids, which later writes keep up to date.
+near its point; the region, plane, ray, frustum and collision queries and `kNearestNeighbors` test such boxes one by one.
+Inside the roots, the location of a point can also stop at a pyramid above the level asked for, where no child takes the
+point; no box is filed under such a key, so `lookup` there tests each spanned entity's box, and no other entity.
 
 A forest move between `PyramidIndex` trees files the box at level 0, and a lookup at its earlier level misses it.
 

@@ -16,10 +16,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -145,6 +147,46 @@ class BoxGridTest {
         assertTrue(hits > 20_000, "points in boxes: " + hits);
     }
 
+    /** A cell holds one box as it is, a few in an array and more in a map: all three, filled and emptied. */
+    @Test
+    void manyBoxesInOnePlaceAreKeptAndDroppedOneByOne() {
+        var random = new Random(8);
+        var grid = new BoxGrid<Integer>();
+        var model = new HashMap<Integer, EntityBounds>();
+        var at = new Point3f(5_000, 6_000, 7_000);
+        for (int round = 0; round < 3; round++) {
+            for (int step = 0; step < 600; step++) {
+                var id = random.nextInt(40);
+                // Mostly writes while the cell fills, mostly removals while it empties
+                if (random.nextInt(4) < (step < 300 ? 3 : 1)) {
+                    var bounds = new EntityBounds(at, 90 + random.nextInt(8));
+                    if (random.nextBoolean()) {
+                        grid.put(id, (byte) 9, bounds);
+                        model.put(id, bounds);
+                    } else {
+                        grid.rebound(id, bounds);
+                        model.computeIfPresent(id, (key, old) -> bounds);
+                    }
+                } else {
+                    grid.remove(id);
+                    model.remove(id);
+                }
+                var p = new Point3f(at.x + random.nextInt(200) - 100, at.y, at.z);
+                var found = grid.holding(p);
+                assertEquals(walk(model, p), found.stream().map(BoxGrid.Box::id).collect(Collectors.toSet()),
+                             "round " + round + " step " + step);
+                assertEquals(walk(model, p).size(), found.size(), "a box once");
+            }
+            for (var id : new ArrayList<>(model.keySet())) {
+                grid.remove(id);
+                model.remove(id);
+                assertEquals(model.keySet(),
+                             grid.holding(at).stream().map(BoxGrid.Box::id).collect(Collectors.toSet()));
+            }
+            assertTrue(grid.isEmpty());
+        }
+    }
+
     @Test
     void aQueryBesideAWriteNeverLosesABoxThatHoldsThePointThroughout() throws InterruptedException {
         var grid = new BoxGrid<Integer>();
@@ -154,18 +196,26 @@ class BoxGridTest {
         var started = new CountDownLatch(3);
         var done = new AtomicBoolean();
         var missed = new AtomicInteger();
+        var reads = new AtomicLongArray(3);
+        var thrown = new ConcurrentLinkedQueue<Throwable>();
         var readers = new HashSet<Thread>();
         for (int r = 0; r < 3; r++) {
-            readers.add(Thread.ofPlatform().start(() -> {
+            var reader = r;
+            readers.add(Thread.ofPlatform().uncaughtExceptionHandler((thread, e) -> {
+                thrown.add(e);
                 started.countDown();
+            }).start(() -> {
                 while (!done.get()) {
                     if (grid.holding(point).isEmpty()) {
                         missed.incrementAndGet();
                     }
+                    if (reads.getAndIncrement(reader) == 0) {
+                        started.countDown();
+                    }
                 }
             }));
         }
-        assertTrue(started.await(10, TimeUnit.SECONDS));
+        assertTrue(started.await(10, TimeUnit.SECONDS), "every reader reading before the first write");
         for (int i = 0; i < 20_000; i++) {
             grid.rebound(1, new EntityBounds(point, sizes.get(i % sizes.size())));
         }
@@ -173,6 +223,10 @@ class BoxGridTest {
         for (var reader : readers) {
             reader.join(10_000);
             assertFalse(reader.isAlive());
+        }
+        assertEquals(List.of(), List.copyOf(thrown), "thrown by a reader");
+        for (int r = 0; r < 3; r++) {
+            assertTrue(reads.get(r) > 0, "reader " + r + " read");
         }
         assertEquals(0, missed.get());
     }
