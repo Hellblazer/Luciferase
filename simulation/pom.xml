@@ -22,6 +22,14 @@
              merge such a value: a literal here overrides -Dtest.forks for this module
              (Luciferase-8znoq.90). -->
         <simulation.forkCount>${test.forks}</simulation.forkCount>
+        <!-- Delos-yuou (Delos 0.5.2): several CHOAM members in one JVM with few processors, all running
+             genesis at once, can deadlock in Liquibase, and the group never becomes active. The workaround
+             is more virtual thread carriers than members. The most a choam test starts is 7
+             (ChoamCluster.LARGEST_CLUSTER); 16 leaves room and is about what the developer and
+             performance hosts have by default. maxPoolSize defaults to max(parallelism, 256) and stays.
+             SchedulerParallelismTest fails without this. Remove both when Delos releases the fix.
+             ci-batch-1, 3 and 4 run no CHOAM cluster and clear it. -->
+        <test.argLine.extra>-Djdk.virtualThreadScheduler.parallelism=16</test.argLine.extra>
     </properties>
 
     <dependencies>
@@ -432,6 +440,10 @@
              History: Luciferase-nz5 (closed). -->
         <profile>
             <id>ci-batch-1</id>
+            <properties>
+                <!-- no CHOAM cluster here: no Delos-yuou workaround -->
+                <test.argLine.extra></test.argLine.extra>
+            </properties>
             <build><plugins><plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
@@ -485,6 +497,10 @@
         </profile>
         <profile>
             <id>ci-batch-3</id>
+            <properties>
+                <!-- no CHOAM cluster here: no Delos-yuou workaround -->
+                <test.argLine.extra></test.argLine.extra>
+            </properties>
             <build><plugins><plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
@@ -499,6 +515,10 @@
         </profile>
         <profile>
             <id>ci-batch-4</id>
+            <properties>
+                <!-- no CHOAM cluster here: no Delos-yuou workaround -->
+                <test.argLine.extra></test.argLine.extra>
+            </properties>
             <build><plugins><plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>

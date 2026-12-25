@@ -21,6 +21,10 @@
              surefire <excludedGroups> so the exclusion is not lost when a
              child module declares its own surefire <configuration>. -->
         <test.excluded.groups>performance</test.excluded.groups>
+        <!-- Arguments a module adds to the surefire fork's argLine without restating the root one; empty
+             unless a module sets it (simulation does). lucien and render replace the whole argLine, so
+             they do not see it. -->
+        <test.argLine.extra></test.argLine.extra>
         <logback.version>1.5.13</logback.version>
         <jackson.version>2.17.2</jackson.version>
         <jetty.version>11.0.23</jetty.version>
@@ -776,7 +780,7 @@
                     <configuration>
                         <forkCount>${test.forks}</forkCount>
                         <useModulePath>false</useModulePath>
-                        <argLine>-Djava.awt.headless=true --enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED</argLine>
+                        <argLine>-Djava.awt.headless=true --enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED ${test.argLine.extra}</argLine>
                         <environmentVariables>
                             <CI>${env.CI}</CI>
                         </environmentVariables>
