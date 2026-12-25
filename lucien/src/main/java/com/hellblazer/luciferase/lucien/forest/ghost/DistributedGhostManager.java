@@ -305,6 +305,14 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
     }
 
     /**
+     * Whether the channel is a {@link PublishingGhostChannel}: this rank then has another rank's ghosts only as of its
+     * last fetch from it.
+     */
+    public boolean isPublishing() {
+        return ghostChannel instanceof PublishingGhostChannel;
+    }
+
+    /**
      * Create or update the distributed ghost layer: the local layer is rebuilt, and it is synchronized with the other
      * ranks as {@link #synchronizeWithAllProcesses()} does it.
      *
