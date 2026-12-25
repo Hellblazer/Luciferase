@@ -128,7 +128,7 @@ final class ESVOKernelHarness implements AutoCloseable {
             check(errcode.get(0), "clCreateBuffer normals");
 
             // traverseOctree(rays, octree, farPointers, hitResults, maxDepth, sceneMin, sceneMax, normals, nodeCount,
-            // farCount). A cl_mem argument is set with clSetKernelArg1p: clSetKernelArg(kernel, i, long) is the
+            // farCount, rayCount). A cl_mem argument is set with clSetKernelArg1p: clSetKernelArg(kernel, i, long) is the
             // size-only form for a __local argument, and leaves the argument unset. A float3 is 16 bytes.
             check(clSetKernelArg1p(kernel, 0, rayBuffer), "arg 0 rays");
             check(clSetKernelArg1p(kernel, 1, nodeBuffer), "arg 1 octree");
@@ -140,6 +140,7 @@ final class ESVOKernelHarness implements AutoCloseable {
             check(clSetKernelArg1p(kernel, 7, normalBuffer), "arg 7 normals");
             check(clSetKernelArg1i(kernel, 8, tree.getNodeCount()), "arg 8 nodeCount");
             check(clSetKernelArg1i(kernel, 9, farPointers.length), "arg 9 farCount");
+            check(clSetKernelArg1i(kernel, 10, rayCount), "arg 10 rayCount");
         } finally {
             MemoryUtil.memFree(rayData);
             MemoryUtil.memFree(farData);

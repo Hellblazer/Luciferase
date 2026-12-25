@@ -359,6 +359,7 @@ public class ESVOvsESVTGPUBenchmark {
                 clSetKernelArg1p(kernel, 7, normalBuffer);
                 clSetKernelArg1i(kernel, 8, Math.max(1, esvoNodeCount));
                 clSetKernelArg1i(kernel, 9, 0);
+                clSetKernelArg1i(kernel, 10, rayCount);
             } else {
                 // traverseESVT(rays, nodes, farPointers, contours, hitResults, hitNormals, maxDepth, contourCount): the
                 // 4-byte buffer stands for an empty far-pointer table and for an empty contour table (count 0, so no
@@ -369,6 +370,7 @@ public class ESVOvsESVTGPUBenchmark {
                 clSetKernelArg1p(kernel, 5, normalBuffer);
                 clSetKernelArg1i(kernel, 6, depth);
                 clSetKernelArg1i(kernel, 7, 0);
+                clSetKernelArg1i(kernel, 8, rayCount);
             }
 
             var globalSize = stack.mallocPointer(1);

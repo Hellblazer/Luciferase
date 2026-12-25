@@ -254,6 +254,9 @@ public final class ESVTOpenCLRenderer extends AbstractOpenCLRenderer<ESVTNodeUni
         // arg 7: the number of ints in the contour buffer; the kernel treats a larger index as no contour
         kernel.setIntArg(7, contourCount);
 
+        // arg 8: the rays, so that a work item past the last one returns at once
+        kernel.setIntArg(8, rayCount);
+
         // Note: sceneMin/sceneMax removed from kernel - not used, was causing type mismatch
     }
 

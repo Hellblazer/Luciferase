@@ -16,24 +16,47 @@
  */
 package com.hellblazer.luciferase.sparse.gpu;
 
+import com.hellblazer.luciferase.esvo.gpu.ESVOKernels;
+import com.hellblazer.luciferase.esvt.gpu.ESVTKernels;
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The work sizes a frame is dispatched with. The ESVO and ESVT kernels read and write their ray buffers at the work
- * item's index without checking it, so a work item past the last ray is an access outside the buffers.
+ * The global size a frame is dispatched with, and the kernels' own guard against the work items that rounding adds.
+ * Both run without a device; {@link OpenCLRendererWorkItemCanaryTest} shows the guard at work on one.
  */
 class AbstractOpenCLRendererDispatchTest {
 
     @Test
-    void oneWorkItemPerRayWhateverTheFrameSize() {
-        for (int rayCount : new int[] { 1, 10, 63, 64, 65, 1000, 4096, 801 * 601, 1001 * 601 }) {
-            var size = AbstractOpenCLRenderer.workSize(rayCount);
+    void theGlobalSizeIsTheRaysRoundedUpToTheGroupSize() {
+        int group = AbstractOpenCLRenderer.LOCAL_WORK_SIZE;
+        for (int rayCount : new int[] { 1, 10, 63, 64, 65, 1000, 4096, 801 * 601, 1009 * 601 }) {
+            int global = AbstractOpenCLRenderer.globalWorkSize(rayCount);
 
-            assertEquals(rayCount, size.global(), "work items for " + rayCount + " rays");
-            assertEquals(rayCount % AbstractOpenCLRenderer.LOCAL_WORK_SIZE == 0 ? AbstractOpenCLRenderer.LOCAL_WORK_SIZE : 0,
-                         size.local(), "a group size that divides the rays, or the driver's choice, for " + rayCount);
+            assertEquals(0, global % group, "a multiple of the group size for " + rayCount + " rays");
+            assertTrue(global >= rayCount && global < rayCount + group, global + " work items for " + rayCount + " rays");
         }
+    }
+
+    /** The first thing each kernel does with its index, before any buffer is touched, is compare it with the rays. */
+    @Test
+    void theKernelsReturnFromAWorkItemPastTheLastRay() {
+        assertGuarded(ESVOKernels.getOpenCLKernel(), "traverseOctree");
+        assertGuarded(ESVTKernels.getOpenCLKernel(), "traverseESVT");
+    }
+
+    private static void assertGuarded(String source, String kernel) {
+        int start = source.indexOf("__kernel void " + kernel + "(");
+        assertTrue(start >= 0, "no kernel " + kernel);
+        var guard = Pattern.compile("int gid = get_global_id\\(0\\);\\s*(//[^\\n]*\\s*)*"
+                                    + "if \\(\\(uint\\) gid >= rayCount\\) \\{\\s*return;\\s*\\}");
+        var body = source.substring(source.indexOf('{', start));
+        var found = guard.matcher(body);
+
+        assertTrue(found.find(), kernel + " does not return from a work item past the last ray");
+        assertFalse(body.substring(0, found.start()).contains("gid"), kernel + " uses its index before the guard");
     }
 }
