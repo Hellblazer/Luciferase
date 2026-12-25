@@ -34,7 +34,7 @@ Constructors: `EntityManager(EntityIDGenerator<ID>)` and `EntityManager(EntityID
 | `EntityBounds getEntityBounds(ID)` / `setEntityBounds(ID, EntityBounds)` | bounds |
 | `CollisionShape getEntityCollisionShape(ID)` / `setEntityCollisionShape(ID, CollisionShape)` | collision shape |
 | `int getEntitySpanCount(ID)` | nodes the entity occupies |
-| `byte getSpanLevel(ID)` | level at which the spanning policy took up the box (also for a box over the cap, held in one node), -1 when it did not |
+| `byte getSpanLevel(ID)` | level at which the spanning policy took up the box (also when a box over a limit is filed coarser or held in one node), -1 when it did not |
 | `byte getFilingLevel(ID)` | level a move files the entity at: the spanned level, else the coarsest it is held at |
 | `void updateEntityPosition(ID, Point3f)` | move the entity record; refuses a position its index cannot hold |
 | `Entity<Key, Content> removeEntity(ID)` | remove and return the record |
