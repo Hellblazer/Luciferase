@@ -34,6 +34,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -66,6 +67,7 @@ final class LedgerExecutor implements TransactionExecutor {
     private final AtomicInteger               checkpointsWritten = new AtomicInteger();
     private final List<Long>                  checkpointHeights = Collections.synchronizedList(new ArrayList<>());
     private final List<Long>                  restoredHeights   = Collections.synchronizedList(new ArrayList<>());
+    private final List<Set<Long>>             restoredTransactions = Collections.synchronizedList(new ArrayList<>());
     private       long                        chain;
     private       long                        height            = -1;
 
@@ -146,6 +148,11 @@ final class LedgerExecutor implements TransactionExecutor {
         return List.copyOf(restoredHeights);
     }
 
+    /** The transactions each restored checkpoint held, in the order of {@link #restoredHeights()}. */
+    List<Set<Long>> restoredTransactions() {
+        return List.copyOf(restoredTransactions);
+    }
+
     /** The function CHOAM calls to write a checkpoint of the state at the given height. */
     Function<ULong, File> checkpointer() {
         return at -> {
@@ -194,6 +201,7 @@ final class LedgerExecutor implements TransactionExecutor {
                         }
                     }
                     height = block.height().longValue();
+                    restoredTransactions.add(Set.copyOf(applied.keySet()));
                 }
             } catch (IOException e) {
                 throw new UncheckedIOException(e);

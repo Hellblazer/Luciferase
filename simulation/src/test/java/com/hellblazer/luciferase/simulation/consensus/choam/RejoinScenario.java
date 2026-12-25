@@ -18,6 +18,7 @@ import org.slf4j.LoggerFactory;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
 
 /**
  * A five member cluster one of whose members, its identity in files, is away for a while and then starts CHOAM with an
@@ -144,8 +145,8 @@ final class RejoinScenario implements AutoCloseable {
         return checkpoint == null || checkpoint.height() == null ? 0 : checkpoint.height().longValue();
     }
 
-    /** Submit through the running nodes in turn and wait until all of them have applied everything. */
-    void load(int count) {
+    /** Submit through the running nodes in turn and wait until all of them have applied everything; the ids. */
+    List<Long> load(int count) {
         var running = cluster.running();
         var ids = new ArrayList<Long>();
         for (int i = 0; i < count; i++) {
@@ -154,6 +155,7 @@ final class RejoinScenario implements AutoCloseable {
         if (!cluster.submitUntilApplied(running, running, ids, WAIT)) {
             throw new AssertionError("The load was not applied: " + cluster.states());
         }
+        return ids;
     }
 
     /** Stop the member and wait until the others have been told it left. */
