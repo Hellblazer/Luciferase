@@ -118,30 +118,15 @@ This test method carries `@DisabledIfEnvironmentVariable(named = "CI", matches =
 
 **Location**: `simulation/src/test/java/com/hellblazer/luciferase/simulation/animation/VolumeAnimatorGhostTest.java`
 
-**Configuration** (`testNoPerformanceRegression`):
-```java
-@Test
-@Tag("performance")
-void testNoPerformanceRegression() {
-    ...
-    assertTrue(overhead < 1.5,  // 150% overhead tolerance
-        "Ghost animation overhead should be < 150%, was: " + (overhead * 100) + "%");
-```
+**Threshold**: `testNoPerformanceRegression` requires that a live ghost cost less than 400 ns a frame, on the median of 21 passes (owner's decision of 2026-12-25, Luciferase-8znoq.71). It replaces a ratio: 100 ghosts added less than 150% to the cost of an animated frame. The method is tagged `performance`, so the default build and CI exclude it; the other tests in the class run in both. Run it locally with `mvn test -pl simulation -Dtest=VolumeAnimatorGhostTest`.
 
-The bound is a wall-clock one, so it runs under `-Pperformance` only (Luciferase-8znoq.56). The other tests in the class run in the default build and in CI. An earlier `@DisabledIfEnvironmentVariable` on this method added nothing to the tag and was removed (Luciferase-8znoq.61, commit `172b5a80`).
+**What it protects**: this bounds `GhostStateManager` and `EnhancedVolumeAnimator`. The demo's ghosts go through `BubbleExchange` and `GhostStore`, which this test does not time.
 
-The test as it stands adds its ghosts at simulation time 0 and its warm-up ticks them past their 500 ms lifetime, so the "with 100 ghosts" loop holds no live ghost and the test does not measure ghost cost (Luciferase-8znoq.71; PR #479 carries the measurement with live ghosts).
+**What it times**: a frame receives every ghost again (`GhostStateManager.updateGhost`), calls `animator.tick` and `bubble.tickGhosts`, and reads `animator.getAnimatedEntities`. One bubble holds 100 owned entities and 250 ghosts, another the same 100 entities and no ghost. A pass is 500 frames; after 20 warm-up passes of each, 21 passes of each are timed in alternation, and a pass's cost of a ghost is the difference divided by 250. The test counts the live ghosts before timing and the animated entities in every pass. Those counts hold even if a resend or a tick does nothing, so after the timed passes the test also checks that every ghost holds the last frame's resend and that a tick past the ghosts' lifetime leaves none. The ghosts move where their velocity says, so no correction is pending. Of the 250, 104 lie inside the receiving bubble's bounds and are read where they are; the other 146 lie outside and are clamped. The log line and the failure message give the median, minimum and maximum.
 
-**Threshold Values**:
-- Current acceptance: 150% overhead (temporary, will be optimized)
-- Target for Phase 7B.5+: <100% overhead
-- Issue: 189% overhead when run under CI load (recorded value; not re-measured on 2026-12-16)
-- Success criterion (original): <5% for 100 ghosts (from earlier test comments)
+**Figures**: a probe of the same frames, which took the difference of the two medians of 21 passes, read on hellmini on 2026-12-25 a median of 189 ns at main `135f4466b` and 185 ns at `04fbad3c4`, this branch before PR 485 was merged in (20 JVM runs each, one fork). Most of that is receiving the ghost. What the three ghost-path cuts buy shows on a tick and read of a ghost that is not resent: about 38.1 to 32.7 ns per ghost per frame between the same two commits. `04fbad3c4` also carried the expiry-race fix. The test itself, run on hellmini at `1e0aad133` with the weekly job's command (`-Pperformance -Dtest.forks=4`), one run with a one-minute load of 8.8 at the start, read a median of 198.4 ns (minimum 184.4, maximum 246.1), passed and took 1.333 s.
 
-**When to Adjust**:
-- If optimizations implemented: Reduce threshold toward 100% target
-- If Phase 7B.5 caching complete: enforce <100%
-- Testing locally: Run with `mvn test -Dtest=VolumeAnimatorGhostTest`
+**Why the ratio went**: until this change (Luciferase-8znoq.71) it added its ghosts at simulation time 0 and a warm-up ticked them past their 500 ms lifetime, so it compared two loops with no ghost. With live ghosts it read about 160% to 190% on hellmini, and the ratio also moved with the cost of reading the owned entities.
 
 #### 3. MultiBubbleLoadTest (simulation module)
 
@@ -434,16 +419,7 @@ assertTrue(latch.await(45, TimeUnit.SECONDS), ...);
 
 ### Ghost Animation Overhead
 
-**Issue**: Processing 100 ghosts with animation adds overhead that varies with system load
-
-**Measurement**: 50% overhead locally and 189% in CI, as recorded in earlier revisions of this guide (not re-measured on 2026-12-16)
-
-**Threshold**: Currently 150% (temporary, will be optimized)
-
-**Solution Path**:
-1. Phase 7B.4 (recorded status): Document overhead, disable in CI to prevent false failures
-2. Phase 7B.5 (planned): Implement caching/batching to reduce to <100%
-3. Phase 7B.6 (planned): Re-enable with <100% threshold
+A live ghost cost about 190 ns a frame on hellmini on 2026-12-25 (received, ticked and read; 189 ns at main `135f4466b`, 185 ns at `04fbad3c4`, both before PR 485 was merged in), against a bound of 400 ns. See "2. VolumeAnimatorGhostTest" above.
 
 ### Network Simulation Timing
 
@@ -553,7 +529,7 @@ Changes made during the PrimeMover 1.0.6 upgrade and the test framework consolid
 - Changes: Timeout adjusted to 45 seconds
 
 **Commit: b1084c26** "Adjust ghost animation performance threshold to accommodate system load variance"
-- Disabled the performance test `testNoPerformanceRegression` in CI (at HEAD, the annotation is on that method only)
+- Disabled the performance test `testNoPerformanceRegression` in CI (that annotation is no longer in the source; the method is tagged `performance`)
 - Context: 189% overhead varies with CI runner
 - Changes: Performance threshold increased to 150% (temporary)
 
@@ -582,15 +558,11 @@ int operationsPerThread = 20;
 assertTrue(latch.await(60, TimeUnit.SECONDS), ...);
 ```
 
-### VolumeAnimatorGhostTest Performance Varies
+### VolumeAnimatorGhostTest Fails Under -Pperformance
 
-**Symptom**: Overhead measured as 50% locally, 189% in CI (recorded values)
+**Symptom**: `testNoPerformanceRegression` reports a median of 400 ns or more per ghost per frame
 
-**Cause**: System load affects animation loop performance
-
-**Status**: Temporary limitation, optimized in Phase 7B.5
-
-**Current**: `testNoPerformanceRegression` is tagged `performance`, so the default build and CI exclude it
+**Cause**: the path a ghost takes in a frame has become slower, or the host is loaded; see "2. VolumeAnimatorGhostTest" above
 
 **Run it**: `mvn test -pl simulation -Dtest=VolumeAnimatorGhostTest` (naming a class clears the tag exclusion)
 

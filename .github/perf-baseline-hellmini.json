@@ -379,7 +379,7 @@
   "com.hellblazer.luciferase.simulation.SingleBubbleAutonomyTest.testAutonomousTickingRate": 0.157,
   "com.hellblazer.luciferase.simulation.animation.VolumeAnimatorBenchmark.benchmarkMemoryUsage": 0.661,
   "com.hellblazer.luciferase.simulation.animation.VolumeAnimatorBenchmark.benchmarkTrackingPerformance": 0.14,
-  "com.hellblazer.luciferase.simulation.animation.VolumeAnimatorGhostTest.testNoPerformanceRegression": 0.016,
+  "com.hellblazer.luciferase.simulation.animation.VolumeAnimatorGhostTest.testNoPerformanceRegression": 1.333,
   "com.hellblazer.luciferase.simulation.animation.VolumeAnimatorIntegrationTest.testPerformanceBaseline": 0.003,
   "com.hellblazer.luciferase.simulation.bubble.EnhancedBubbleMigrationIntegrationTest.testPerformance100Migrations": 0.002,
   "com.hellblazer.luciferase.simulation.bubble.EntityDistributionTest.testPerformance_Distribute1000Entities_Under500ms": 0.007,
