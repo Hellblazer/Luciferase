@@ -398,9 +398,9 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * {@link #finalizeBulkLoading}, and then rebuilds the local boundary set after letting the lock go. A region of a
      * parallel insert holds the lock through all of it. A synchronization made under the lock waits for the other ranks
      * under it. If the tree of this index leaves its forest, or is split, while any part of the update runs without the
-     * lock, the batch cannot be taken out and <b>stands</b>: a refused update is then logged and the call returns, and any other failure is thrown with the
-     * batch still stored. A caller has no public way to detect a standing batch: what tells it apart is internal to the
-     * library.
+     * lock, the batch cannot be taken out and <b>stands</b>: a refused update is then logged and the call returns, and
+     * any other failure is thrown with the batch still stored. A caller has no public way to detect a standing batch:
+     * what tells it apart is internal to the library.
      *
      * <p>
      * With {@code deferSubdivision} the batch puts its splits off until it has stored: its own
