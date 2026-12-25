@@ -53,8 +53,9 @@ told of the entities as they are added and again as they are removed; a listener
 
 These batches and loaders update the ghost layer after they have stored, and an update that fails takes the batch out.
 The update runs once the batch has let the write lock go, with two exceptions. A batch that defers subdivision
-synchronizes under the lock, as `finalizeBulkLoading` does, and then rebuilds the local boundary set after letting the
-lock go. A region of a parallel insert runs all of it under the lock.
+synchronizes under the lock, as `finalizeBulkLoading` does. `insertBatch` then also rebuilds the local boundary set after
+letting the lock go; `insertBatchWithSpanning` has no step outside it. A region of a parallel insert runs all of it under
+the lock.
 One case differs. While any part of the update runs without the lock, the tree of the index can leave its forest, or be
 split.
 The index then takes no write to remove the batch with, and **the batch stands**: if the update
