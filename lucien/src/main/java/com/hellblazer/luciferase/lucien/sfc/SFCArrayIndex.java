@@ -495,7 +495,9 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
             return;
         }
 
-        var intersectingNodes = findIntersectingNodesForEntity(bounds, level);
+        // at a coarser level if the box would span too many cells
+        var cellLevel = spanningLevel(bounds, level, 1);
+        var intersectingNodes = findIntersectingNodesForEntity(bounds, cellLevel);
         if (intersectingNodes.isEmpty()) {
             // A box with no cell at all, one wholly below zero: the entity is filed where its position is
             super.insertWithSpanning(entityId, bounds, level);
@@ -506,6 +508,10 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
             var node = spatialIndex.computeIfAbsent(mortonCode, k -> nodePool.acquire());
             node.addEntity(entityId);
             entityManager.addEntityLocation(entityId, mortonCode);
+        }
+        if (cellLevel < level) {
+            // A lookup at the level asked for names no cell of these: it looks at the box instead
+            markFoundByBounds(entityId, level);
         }
     }
 

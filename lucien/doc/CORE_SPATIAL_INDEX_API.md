@@ -208,7 +208,8 @@ its box).
 `updateEntity` translates the bounds with the position and files the entity again under the spanning policy, at the
 level given, as `insert` would.
 
-An entity filed in the cells of its box is also stored in the cell of its position where those do not include it (a box
+An entity filed in the cells of its box is also stored in the cell of its position where none of those is that cell or
+one over it (a box
 that does not hold the position, the centre-only filing above, a box over the cap below), so `lookup` at its position
 finds it. On a `Tetree` face that two cells share, where the walk from the root and the key of the position name
 different cells, it is stored in both. Each extra cell counts in `getEntitySpanCount`. The queries that go by boxes
@@ -223,6 +224,9 @@ box and the level before it enumerates any, for a box inside the domain as for o
 path that spans: insert, update, batch insert, the forest's moves, the balancer's migration and a node split. `Tetree`
 counts six tetrahedra to a cube, the others one cube each. `PyramidIndex` has several elements to a cube: a box with
 1,000,000 cubes or fewer but more elements is refused only once about that many elements have been enumerated.
+
+Under this limit the spanning policy has its own: a box with more than `getMaxSpanNodes()` cells at the level asked for
+is filed in the cells of a coarser level (ENTITY_MANAGEMENT_API.md, "Spanning").
 
 A box with more than that at the level asked for is not spanned: the entity is filed at its position (and at its box's
 centre where the memory-efficient path filed it there), and a warning is logged. A node split does not move an entity

@@ -1850,8 +1850,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             return;
         }
 
-        // Find all tetrahedra at the given level that intersect with the bounds
-        Set<TetreeKey<? extends TetreeKey<?>>> intersectingTets = findIntersectingTetrahedra(bounds, level);
+        // Find all tetrahedra that intersect with the bounds, at a coarser level if the box would span too many
+        Set<TetreeKey<? extends TetreeKey<?>>> intersectingTets =
+        findIntersectingTetrahedra(bounds, spanningLevel(bounds, level, cellsPerCube()));
         if (intersectingTets.isEmpty()) {
             // A box with no cell at all, one wholly below zero: the entity is filed where its position is
             super.insertWithSpanning(entityId, bounds, level);

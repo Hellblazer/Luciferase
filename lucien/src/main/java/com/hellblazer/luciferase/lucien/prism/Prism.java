@@ -450,6 +450,10 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
                 }
             }
         }
+        if (cellLevel < level) {
+            // A lookup at the level asked for names no cell of these: it looks at the box instead
+            markFoundByBounds(entityId, level);
+        }
     }
 
     /** List the entity in the prism holding the point, given in cell widths from the origin. */

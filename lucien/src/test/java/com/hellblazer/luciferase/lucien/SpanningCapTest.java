@@ -40,6 +40,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * be used, inside the domain or past it. Over that it is held in one node, and the queries that go by boxes look at it
  * directly. The boxes here lie inside the domain and have some 10^16 cells at {@link #LEVEL}: a path that enumerated
  * them would run out of time or heap, and a path that completes is asserted by the number of nodes it files in.
+ * <p>
+ * Below that limit a box is spanned at the level asked for only where it has at most the spanning policy's
+ * {@link EntitySpanningPolicy#getMaxSpanNodes()} cells there; past it, it is filed in the cells of a coarser level.
  */
 @Timeout(60)
 class SpanningCapTest {
@@ -457,7 +460,8 @@ class SpanningCapTest {
         // Where z is the greatest of the three by far, so that no part of either box is between the pyramid roots
         var at = new Point3f(500_001, 600_003, 1_500_007);
         var point = new Point3f(at.x + 30_000, at.y + 10_000, at.z + 40_000);
-        var under = kind.<K>index();
+        // The box under the limit is spanned at the level asked for, more cells than the default policy gives one entity
+        var under = kind.<K>index(everyCell());
         under.insert(ID, at, heldAt, "a", new EntityBounds(at, 50_000));
         assertFalse(under.getEntityManager().entitiesAwayFromNodes().contains(ID), "fixture: in its cells");
         var over = kind.<K>index();
@@ -756,5 +760,66 @@ class SpanningCapTest {
         new ForestLoadBalancer<K, LongEntityID, String>().executeMigration(
         new ForestLoadBalancer.MigrationPlan<>(0, 1, Set.of(ID), 0.5), trees, (id, out) -> out.set(AT));
         assertTrue(target.containsEntity(ID), "fixture: moved");
+    }
+
+    /** Spanning that files a box in the cells of the level asked for wherever it is under the limit on those. */
+    private static EntitySpanningPolicy everyCell() {
+        return new EntitySpanningPolicy(EntitySpanningPolicy.SpanningStrategy.SPAN_TO_OVERLAPPING, true, 0.0f,
+                                        EntitySpanningPolicy.SpanningOptimization.BALANCED,
+                                        Constants.MAX_SPANNING_CELLS, false, 0.8f);
+    }
+
+    /** A box of {@code x} by {@code y} by {@code z} unit cells. */
+    private static EntityBounds cells(int x, int y, int z) {
+        var low = new Point3f(1_000.5f, 1_000.5f, 1_000.5f);
+        return new EntityBounds(low, new Point3f(low.x + x - 1, low.y + y - 1, low.z + z - 1));
+    }
+
+    private static <K extends SpatialKey<K>> AbstractSpatialIndex<K, LongEntityID, String> holding(Kind kind,
+                                                                                                  EntityBounds box) {
+        var index = kind.<K>index();
+        index.insert(ID, box.getCenter(), LEVEL, "a", box);
+        assertEquals(LEVEL, index.getEntityManager().getSpanLevel(ID), "the level asked for is recorded");
+        assertTrue(index.lookup(box.getMin(), LEVEL).contains(ID), "a lookup in a corner of the box");
+        assertTrue(index.lookup(box.getMax(), LEVEL).contains(ID), "a lookup in the far corner");
+        return index;
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Kind.class, names = { "OCTREE", "SFC" })
+    void aBoxOfAsManyCellsAsOneEntityMaySpanIsSpannedAtTheLevelAskedFor(Kind kind) {
+        var index = holding(kind, cells(10, 10, 10));
+
+        assertEquals(1_000, index.getEntitySpanCount(ID));
+        assertEquals(LEVEL, heldAt(index, ID));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Kind.class, names = { "OCTREE", "SFC" })
+    void aBoxOfOneCellMoreIsFiledInCoarserCells(Kind kind) {
+        var index = holding(kind, cells(7, 11, 13));
+
+        var nodes = index.getEntitySpanCount(ID);
+        assertTrue(nodes > 1 && nodes <= 1_000, () -> "cells: " + nodes);
+        assertTrue(levels(index, ID).stream().allMatch(level -> level < LEVEL), () -> "levels " + levels(index, ID));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Kind.class, names = { "OCTREE", "SFC" })
+    void aBoxOfAsManyCellsAsTheLimitIsFiledInCoarserCells(Kind kind) {
+        var index = holding(kind, cells(100, 100, 100));
+
+        var nodes = index.getEntitySpanCount(ID);
+        assertTrue(nodes > 1 && nodes <= 1_000, () -> "cells: " + nodes);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Kind.class, names = { "OCTREE", "SFC" })
+    void aBoxOfOneCellMoreThanTheLimitIsHeldInOneNode(Kind kind) {
+        var index = holding(kind, cells(101, 9_901, 1));
+
+        assertOneNode(index, ID);
+        assertEquals(LEVEL, heldAt(index, ID), "the node of its position, not coarser cells");
+        assertTrue(index.getEntityManager().entitiesAwayFromNodes().contains(ID), "found by its bounds");
     }
 }

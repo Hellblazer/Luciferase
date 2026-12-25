@@ -159,8 +159,8 @@ An entity with bounds is filed in every prism its box reaches (spanning is on), 
 at most 16 prisms (`Prism.MOST_PRISMS_PER_BOX`), fewer if the policy's `getMaxSpanNodes()` is lower: a box reaching more
 is filed at the finest coarser level at which it does not. Sixteen is two cells along each axis and two prisms to a
 square, so under the default policy the limit never files a box coarser than the finest level whose cells are as wide as
-it. `lookup` at a point inside the box reports it at any level. The other indices, with spanning on, take up to
-`getMaxSpanNodes()` cells, 1000 by default.
+it. `lookup` at a point inside the box reports it from the prisms it is filed in and, for a box filed coarser, at the
+level asked for. The other indices, with spanning on, take up to `getMaxSpanNodes()` cells, 1000 by default.
 
 The cost of this was measured on the lab host hellmini (`lab-mac-m`) on 2026-12-23, `main` at `14acc1b8`, which filed a
 box in one prism and so lost it to queries of the other prisms, and the tree that made this change, run in turn three

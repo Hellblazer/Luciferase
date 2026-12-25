@@ -3176,8 +3176,9 @@ implements SpatialIndex<Key, ID, Content>,
     /**
      * Move the spanning entities of a split node that were spanned at a deeper level into the children that hold them:
      * those their box meets, and the one that holds their position. A child that is split passes them on. One spanned at
-     * the node's own level or above stays, and so does one whose box is over the cap at the children's level. Called for
-     * a node that has been split, under the write lock.
+     * the node's own level or above stays, and so does one whose box is over the cap at the children's level, or one
+     * the children would take past the cells the spanning policy lets one entity span. Called for a node that has been
+     * split, under the write lock.
      */
     protected void spanIntoChildren(Key key, byte level, SpatialNodeImpl<ID> node) {
         if (level >= maxDepth) {
@@ -3204,7 +3205,9 @@ implements SpatialIndex<Key, ID, Content>,
             if (key.equals(here.parent())) {
                 cells.add(here);
             }
-            if (cells.isEmpty()) {
+            if (cells.isEmpty()
+            || entityManager.getEntitySpanCount(entityId) - 1 + cells.size() > spanningPolicy.getMaxSpanNodes()) {
+                // and one that would span more cells than the policy allows stays in the cell it has
                 continue;
             }
             for (var cell : cells) {

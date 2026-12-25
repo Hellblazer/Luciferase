@@ -870,6 +870,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                             callback.insertWithSpanning(entityId, entityBounds, level);
                             core.entityManager().setSpanLevel(entityId, level);
                             holdAtPosition(entityId, callback.calculateSpatialIndex(center, level), center);
+                            spanIntoSplitNodes(entityId);
                         } else {
                             insertAtPosition(entityId, center, level);
                         }
@@ -1132,10 +1133,23 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      */
     private void holdAtPosition(ID entityId, Key key, Point3f position) {
         var walked = callback.keyFromRoot(position, key.getLevel());
-        hold(entityId, key);
-        if (walked.getLevel() == key.getLevel() && !walked.equals(key)) {
+        if (!heldOver(entityId, key)) {
+            hold(entityId, key);
+        }
+        if (walked.getLevel() == key.getLevel() && !walked.equals(key) && !heldOver(entityId, walked)) {
             hold(entityId, walked);
         }
+    }
+
+    /** Whether the cell at {@code key}, or one over it, holds the entity: a box filed coarser is held there. */
+    private boolean heldOver(ID entityId, Key key) {
+        var locations = core.entityManager().getEntityLocations(entityId);
+        for (var cell = key; cell != null; cell = cell.parent()) {
+            if (locations.contains(cell)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

@@ -565,8 +565,8 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
             return;
         }
 
-        // Find all nodes that the entity's bounds intersect
-        var intersectingNodes = findIntersectingNodes(bounds, level);
+        // Find all nodes that the entity's bounds intersect, at a coarser level if the box would span too many
+        var intersectingNodes = findIntersectingNodes(bounds, spanningLevel(bounds, level, 1));
         if (intersectingNodes.isEmpty()) {
             // A box with no cell at all, one wholly below zero: the entity is filed where its position is
             super.insertWithSpanning(entityId, bounds, level);
