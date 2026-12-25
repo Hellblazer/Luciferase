@@ -31,6 +31,7 @@ public final class OwnershipMaps {
     private final OwnershipMap ownership;
     private final PlacementMap placement;
     private       long         height;
+    private       long         applications;
 
     public OwnershipMaps() {
         this(new OwnershipMap(), new PlacementMap());
@@ -57,10 +58,20 @@ public final class OwnershipMaps {
         return height;
     }
 
+    /**
+     * How many times {@link #apply} has taken a batch on these maps, a batch that had no effect included; 0 for a new
+     * or a restored object. It is compared with the reports an {@link Outbox} has had. Like the height it goes with a
+     * copy and is no part of what two maps are equal in, nor of the checkpoint's bytes.
+     */
+    public long applications() {
+        return applications;
+    }
+
     /** An independent copy: a tick reads one and no other. */
     public OwnershipMaps copy() {
         var copy = new OwnershipMaps(ownership.copy(), placement.copy());
         copy.height = height;
+        copy.applications = applications;
         return copy;
     }
 
@@ -74,6 +85,7 @@ public final class OwnershipMaps {
             throw new UnknownBatchFormatException(batch.format());
         }
         this.height = Math.max(this.height, height);
+        applications++;
         var id = batch.id();
 
         // Rule 1: a repeat, a closed run, or a run that is not current has no effect. Batch 0 opens its run.

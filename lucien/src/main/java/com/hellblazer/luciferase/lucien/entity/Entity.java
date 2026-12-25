@@ -194,7 +194,7 @@ public class Entity<Key extends SpatialKey<Key>, Content> {
      * position together with the record of whether the entity is in the nodes of it, and {@code DsocController} holds
      * it while it applies a deferred move, so that a write made during the apply waits for it and is not overwritten by
      * the older move. Lock order: an index's write lock, then this monitor, which is otherwise the innermost but for
-     * the manager's away record.
+     * the manager's away record and the lock of its record of boxes (BoxGrid), in that order.
      */
     public synchronized void setPosition(Point3f newPosition) {
         this.position = new Point3f(newPosition);

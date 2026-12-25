@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class BulkInsertRollbackTest {
 
     /** The strategy {@code insertBatch} stores a batch by. */
-    enum Path { DIRECT, GROUPED, STACK, STACK_UNTRACKED }
+    enum Path { DIRECT, DEFERRED, STACK, STACK_UNTRACKED }
 
     /** How the batch is handed in: regions on the pool, the small-batch path, or {@code insertBatch} itself. */
     enum Call { PARALLEL, SMALL, SEQUENTIAL }
@@ -72,7 +72,7 @@ class BulkInsertRollbackTest {
         switch (path) {
             case DIRECT -> {
             }
-            case GROUPED -> bulk.withBatchSize(5);
+            case DEFERRED -> bulk.withDeferredSubdivision(true);
             case STACK, STACK_UNTRACKED -> {
                 bulk = BulkOperationConfig.highPerformance().withStackBasedBuilder(true).withStackBuilderThreshold(1);
                 bulk.getStackBuilderConfig().withTrackInsertedIds(path == Path.STACK);

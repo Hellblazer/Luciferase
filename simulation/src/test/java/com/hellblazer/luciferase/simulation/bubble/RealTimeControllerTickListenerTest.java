@@ -4,7 +4,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -209,5 +211,52 @@ class RealTimeControllerTickListenerTest {
 
         assertTrue(controller.getSimulationTime() > 0,
                   "Controller should still tick without listeners");
+    }
+
+    /**
+     * stop() waits a second for the tick thread. A thread that outlives that wait, held in a listener, must not go on
+     * ticking beside the thread of the next start().
+     */
+    @Test
+    void aTickThreadThatOutlivesStopDoesNotTickBesideARestart() throws Exception {
+        assertAStaleThreadEnds(controller);
+    }
+
+    /** The bucket-synchronized controller has a tick loop of its own. */
+    @Test
+    void aStaleBucketSynchronizedThreadDoesNotTickBesideARestart() throws Exception {
+        controller = new BucketSynchronizedController(bubbleId, "test-bucket-controller", 100);
+        assertAStaleThreadEnds(controller);
+    }
+
+    private static void assertAStaleThreadEnds(RealTimeController controller) throws Exception {
+        var parked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var first = new AtomicReference<Thread>();
+        controller.addTickListener((simTime, lamportClock) -> {
+            if (first.compareAndSet(null, Thread.currentThread())) {
+                parked.countDown();
+                while (release.getCount() > 0) {
+                    try {
+                        release.await(); // through stop()'s interrupt, as a listener that swallows it would be
+                    } catch (InterruptedException ignored) {
+                        // not restored: the sleep after the listener would end the loop for another reason
+                    }
+                }
+            }
+        });
+        try {
+            controller.start();
+            assertTrue(parked.await(60, TimeUnit.SECONDS));
+            controller.stop(); // gives up on the held thread
+            controller.start();
+
+            release.countDown();
+
+            assertTrue(first.get().join(Duration.ofSeconds(60)), "the first run's thread is still ticking");
+            assertTrue(controller.isRunning());
+        } finally {
+            release.countDown();
+        }
     }
 }

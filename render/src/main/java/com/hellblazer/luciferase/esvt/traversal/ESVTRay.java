@@ -23,7 +23,7 @@ import javax.vecmath.Vector3f;
  * Ray representation for ESVT traversal.
  *
  * <p>Encapsulates ray origin and direction along with size parameters for
- * level-of-detail termination and epsilon handling for numerical stability.
+ * level-of-detail termination.
  *
  * <p>The coordinate space is [0,1] normalized (unit tetrahedra).
  *
@@ -84,8 +84,10 @@ public final class ESVTRay {
     }
 
     /**
-     * Prepare ray for traversal by handling small direction components.
-     * This prevents division by zero in intersection calculations.
+     * Give every direction component under 2^-21 the magnitude 2^-21, so that it can be divided by.
+     * <p>
+     * {@link ESVTTraversal} does not call this: the nudge moves a ray given in a grid plane out of it, and the reader
+     * treats a zero component exactly instead. A ray prepared with this and then cast is the nudged ray.
      */
     public void prepareForTraversal() {
         if (Math.abs(directionX) < EPSILON) {

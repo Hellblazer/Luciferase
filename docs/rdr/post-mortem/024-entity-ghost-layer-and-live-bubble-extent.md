@@ -1,6 +1,6 @@
 # Post-Mortem: RDR-024, Entity Ghost Layer and Live Bubble Extent for the Bubble Grid
 
-**Accepted:** 2026-12-19. **Close-out:** 2026-12-24. **Beads:** parent `Luciferase-rfxk9`. The gap for grids other than the demo's moved to `Luciferase-pq144`.
+**Accepted:** 2026-12-19. **Close-out:** 2026-12-24. **Beads:** parent `Luciferase-rfxk9`. The gap for grids other than the demo's is `Luciferase-pq144`, reopened and narrowed on 2026-12-24 on the owner's word: PR 390 made the non-demo adapter create ghosts, and no behaviour reads them.
 
 ## Outcome
 
@@ -47,4 +47,21 @@ The demo then grew past the RDR: page animation, body-length sensing radii, beha
 
 - Page clock: after a slow spell, a separate 300 ms gap and recovery, the playhead jumps once at 21 to 26 times normal speed; bursts of frames freeze it for 7% to 30% of renders. Both are from the PR 455 code review, with a probed fix for the first.
 - `PredatorPreyGridPageContainmentTest`'s javadoc says the full-demo test runs only when asked for by method or profile; selecting the class also runs it.
-- Grids other than the demo's: `Luciferase-pq144`.
+- Grids other than the demo's: `Luciferase-pq144` (open). In `MultiBubbleSimulation` ghosts are created and no behaviour reads them, so an entity there cannot sense across a bubble boundary; the adapter's margin of 10 is not tied to a sensing radius.
+- Predation is settled across bubbles outside `BubbleExchange`. `PredatorPreyGridSimulation.resolve` collects strikes from every bubble and `remove` takes the prey out of its owner's bubble, feeds a hunter that may be in another and clears targets everywhere, with no message type. The RDR says a bubble never reads another bubble's store and calls `BubbleExchange` the seam for a network implementation. In one process nothing breaks; a network `BubbleExchange` alone would not run this tick. Running between hosts needs a strike message and a grant message.
+- The defects the RDR named in the older ghost code (gap 3) are still in the tree, and the RDR keeps that code as the starting point for exchange between hosts: `GhostStateManager.getGhostPosition` clamps to bounds, `InMemoryGhostChannel.deliver` calls every handler, and `EnhancedBubble` builds that stack. No bead names them.
+
+## The nine gaps at close
+
+| Gap | At close |
+|---|---|
+| 1, 2 | Closed in the demo: advertise, send and receive feed the perception. `BubbleExchange` replaces `GhostChannel` |
+| 3 | Bypassed: the demo has a new store and exchange; the old code's defects remain (above) |
+| 4 | Closed: the entity box is used by the ghost rule and drawn |
+| 5 | Closed in the demo: the declared radius drives the rule. Open in the non-demo adapter (`Luciferase-pq144`) |
+| 6 | Closed: world edge 1024, with a clearance check |
+| 7 | Closed: candidates read per tick, ghosts cleared per snapshot |
+| 8 | Closed: snapshot tick |
+| 9 | Closed by PR 361 |
+
+Source: the close critique of 2026-12-24 (T2 `Luciferase/critique-beff6427d-Luciferase-rfxk9-2026-12-24-substantive-critic`), which read the code at beff6427 and ran nothing.

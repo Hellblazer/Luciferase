@@ -2,7 +2,8 @@
 title: "Entity Ghost Layer and Live Bubble Extent for the Bubble Grid"
 id: RDR-024
 type: Architecture
-status: accepted
+status: closed
+closed_date: 2026-12-24
 accepted_date: 2026-12-19
 priority: high
 author: self

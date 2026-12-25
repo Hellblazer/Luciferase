@@ -20,8 +20,92 @@ import java.util.stream.Collectors;
  * {@link Outbox}.
  * <p>
  * Two things are the caller's to do before it asks. It carries out what the blocks it has applied did to its stores, so
- * that {@link Inputs#cells} holds no entity that a block has taken away. And it has told its outbox, block by block,
- * which of its own batches took effect ({@link Outbox#applied}): of a closed run the map no longer says.
+ * that {@link Inputs#cells} holds no entity that a block has taken away. And it has reported to its outbox every batch
+ * applied to the maps it passes ({@link Outbox#report}), or the checkpoint that replaced them ({@link Outbox#restored}):
+ * of a closed run the map no longer says which batches took effect. {@link #decide} compares the number reported with
+ * the number the maps have applied, before it decides and again after, and throws {@link IllegalStateException} if they
+ * differ. The second comparison is for a caller that lets a block be applied to the maps it passed while the node
+ * decides; on a copy it cannot fail.
+ * <p>
+ * A checkpoint delivers no effects, so after one has replaced its maps the caller brings its stores to what the maps
+ * hold, before it decides again. It keeps an entity that they give to this node, and one that this node created and that
+ * they have no record of or record another creator for (a repeated identifier), and drops the rest. An entity that they
+ * give it is built from their snapshot unless the node already holds it and their entry is the one the maps held before
+ * the restore: the same creator, version, bubble and snapshot.
+ * <p>
+ * A move or removal is taken up for one entity as the map then has it, and the node gives it up once the map's entry
+ * for the entity has changed since: by the effects it is told of, and at a restore by the same comparison of entries
+ * ({@link Outbox}). That reaches only what the node has still to submit. A batch already submitted is applied by
+ * identifier, version and owner, and is submitted again until decided.
+ * <p>
+ * Identifier, version and owner name one state of one entity because an identifier is used once. A node of a cluster is
+ * to mint the identifier of every entity it creates ({@link CreatedEntities}): no caller, saved world or seed is to
+ * supply one, and a minted one is not given again, after a restart or a restore of a checkpoint included (RDR-025,
+ * "Entity identifiers"). {@link Inputs#created} takes only what {@link CreatedEntities} holds.
+ * <p>
+ * The log does not check who made an identifier, and a store takes any string. A node that breaks the rule, by storing
+ * and submitting an entity under an identifier that it did not mint, can use one again once its tombstone is dropped,
+ * and two things are then possible that the give-up above does not reach. A batch still undecided when the identifier's
+ * next entity reaches this node at the version it names can remove that entity, or move it with the earlier one's
+ * snapshot: it can be left behind by an operator's reassignment or, for a move and its withdrawal, by whichever of the
+ * two loses, and where the move's target has left the view the node makes no withdrawal for the later entity, so the
+ * batch takes it to the departed node. And two entities of one identifier that leave the same entry across a restore
+ * cannot be told apart.
+ * The same rule is what lets the removals passed to {@link #decide}, which are identifiers only, be asked of no other
+ * entity than the one meant.
+ * <p>
+ * This has to be done before the next decision: a creator that had not applied a removal still finds the tombstone in
+ * the checkpoint, because rule 5 waits for a batch of the creator filled after the removal. Once such a batch is applied
+ * the maps no longer tell the removed entity from one that never moved, and a store that still held it would run it
+ * again.
+ * <p>
+ * CHOAM's thread applies while the node's tick decides on a copy (RDR-025, "The node's tick" and "Applying"), so the
+ * outbox belongs to the thread that decides, and phase 3 has to hand the reports over to it under one lock with the
+ * maps. CHOAM's thread takes the lock at a block's first batch, holds it through them all, queuing each report, and
+ * releases it at {@code endBlock} if it took it: {@code CHOAM.execute} does not say which batch of a block is the last.
+ * If processing the block throws, the lock stays held, and the node has to exit, as RDR-025 ("Failures") has a node that
+ * cannot apply a batch do. The tick holds the lock to copy the maps and take what is queued, then passes that to the
+ * outbox, in order, and decides on the copy without the lock. The copy's count then matches, and its height, which a new
+ * batch states as {@code seen}, is that of a block that is wholly in it.
+ * <p>
+ * Each queued report carries the batch's identifier and its effects. A restore of a checkpoint goes into the same
+ * queue, in its place among the reports, with the maps as they were before it and a copy of the restored maps taken
+ * before any later batch is applied to them: CHOAM's thread goes on applying into the restored ones. A report queued
+ * before a restore and passed after {@link Outbox#restored} is counted against the new maps, which count only what they
+ * apply themselves, whether or not the checkpoint covers its batch, and {@link #decide} throws until another restore.
+ * <p>
+ * {@link Outbox#restored} assumes that the checkpoint is newer than the node's maps. In Delos v0.5.1
+ * {@code CheckpointManagerImpl.restoreFromCheckpoint} refuses a checkpoint that is not newer than the last checkpoint
+ * the node processed. But {@code CHOAM} (lines 908-911) calls {@code StateRestorer.restore()} after a checkpoint
+ * restore, which resets that record from the last stored block's header, so whether the same checkpoint can be accepted
+ * twice is not established. Phase 3 checks that before it relies on this.
+ * <p>
+ * The removals passed to {@link #decide} are asked about entities the node holds after the blocks' effects were carried
+ * out.
+ * <p>
+ * Phase 3 is to take the identifier of each new entity from {@link CreatedEntities} and from nowhere else. The node
+ * calls {@link CreatedEntities#forget} on the thread that decides, with its copy of the maps and its outbox: when it
+ * deletes an entity of its own that never moved; after it has passed a report to the outbox, for each removal effect of
+ * an entity that it created, whichever node held the entity; and after a restore, for each identifier it holds that has
+ * a tombstone in the restored maps. {@code forget} returns false for an identifier the node does not hold as created,
+ * one that it created before a restart included, so the node need not ask first. Without the last two calls the
+ * identifiers held grow without bound.
+ * <p>
+ * Phase 3 must not queue a report without its effects or a restore without both maps, or pass an old removal request to
+ * a later tick.
+ * <p>
+ * Two things in Delos v0.5.1 bear on this. {@code BlockDispatcher} does not call {@code beginBlock} and
+ * {@code endBlock} in pairs: the genesis block gets {@code endBlock} alone, and {@code processBlock} has no
+ * {@code try}/{@code finally}, so a block whose processing throws gets no {@code endBlock}. And {@code CHOAM.execute}
+ * catches whatever a transaction's execution throws and logs it without the cause, so a batch that cannot be applied has
+ * to be dealt with where it is applied.
+ * <p>
+ * A node whose run is not open, before its first opening is applied or after a late opening of an older run has closed
+ * it, runs nothing ({@link RunRule}) and takes up no removal: each one asked of it is refused and counted in
+ * {@link Refusals#mayNotRun}, and none is held. A refused removal is not remembered. The caller keeps the entity and
+ * asks again once {@link RunRule} lets it run. A removal that the node had taken up before its run closed, in a batch
+ * the log has not applied or held for a later one, is not refused: it goes into a batch of the new run, unless it is
+ * overtaken.
  */
 public final class SubmitRule {
 
@@ -44,7 +128,7 @@ public final class SubmitRule {
      * @param node                 the node, its maps, its outbox and the identifiers it has rejected. The new batch's
      *                             {@code seen} is the height the maps carry, so the two cannot come from different
      *                             moments
-     * @param created              entities this node created since it started
+     * @param created              entities this node created and has not forgotten ({@link CreatedEntities#snapshot})
      * @param cells                for each entity the node holds, the cell of the bubble that holds it
      * @param padding              whether this node is a padding member
      * @param seed                 the seed entries, on a node that forms the genesis; else empty
@@ -52,7 +136,10 @@ public final class SubmitRule {
      * @param viewId               the current view, for logs; may be null
      * @param tick                 the current tick, for logs
      * @param crossings            the entities that are outside their cells now, on every tick while they are
-     * @param removals             this tick's removals, each asked once; one of an entity that may not run is refused
+     * @param removals             this tick's removals, asked about entities the node holds after the blocks' effects
+     *                             were carried out; the rule takes identifiers only and cannot tell a request about an
+     *                             earlier entity of one. One of an entity that may not run is refused and not
+     *                             remembered
      * @param frozenForPlacement   entities held that are placed elsewhere
      * @param reassignmentEntries  the placement changes of a reassignment this node was told to make
      * @param reassignmentMoves    and its moves
@@ -62,7 +149,8 @@ public final class SubmitRule {
      * @param maxUndecided         at this many undecided batches no new batch is made
      * @param maxBatchBytes        a new batch is cut here; it always takes at least one item
      */
-    public record Inputs(RunRule.NodeView node, Set<String> created, Map<String, TetreeKey<?>> cells, boolean padding,
+    public record Inputs(RunRule.NodeView node, CreatedEntities.Snapshot created, Map<String, TetreeKey<?>> cells,
+                         boolean padding,
                          List<PlacementEntry> seed, long freshRun, Digest viewId, long tick, List<Crossing> crossings,
                          List<String> removals, List<Frozen> frozenForPlacement,
                          List<PlacementEntry> reassignmentEntries, List<Move> reassignmentMoves, Set<BatchId> ended,
@@ -83,16 +171,29 @@ public final class SubmitRule {
         }
     }
 
-    /** Moves and removals that were not proposed, counted by why. */
-    public record Refusals(int fewerThanFour, int targetAbsent, int targetPadding, int atLimit) {
-        public static final Refusals NONE = new Refusals(0, 0, 0, 0);
+    /**
+     * Moves and removals counted by why they were not proposed, or are not proposed again; an overtaken one may already
+     * have taken effect.
+     *
+     * @param mayNotRun removals asked of an entity that the node may not run: it is frozen, held by no bubble of the
+     *                  node, not the node's, or the node's run is not open
+     * @param overtaken moves and removals taken up earlier and given up since: the map's entry for the entity has
+     *                  changed, by the node's own batch having taken effect unseen included, or the entity is no longer
+     *                  the node's to move. A held one is counted at the next decision, one in a closed run's batch at
+     *                  the decision that retires the batch, and one whose batch is decided is not counted. The count is
+     *                  for the operator: it names no entity, it is not a failure count, and the caller has nothing to
+     *                  undo
+     */
+    public record Refusals(int fewerThanFour, int targetAbsent, int targetPadding, int atLimit, int mayNotRun,
+                           int overtaken) {
+        public static final Refusals NONE = new Refusals(0, 0, 0, 0, 0, 0);
     }
 
     /**
      * @param submit   what to submit now, in this order
      * @param outbox   what to remember
      * @param newBatch the new batch, if one was filled; it is also in {@code submit}
-     * @param refusals what was not proposed
+     * @param refusals what was not proposed, or is not proposed again
      */
     public record Decision(List<Batch> submit, Outbox outbox, Batch newBatch, Refusals refusals) {
     }
@@ -120,14 +221,17 @@ public final class SubmitRule {
         private final List<Move>    heldMoves    = new ArrayList<>();
         private final List<Removal> heldRemovals = new ArrayList<>();
 
-        private long    run;
-        private long    sequence;
-        private boolean started;
+        private final long applications;
+
+        private long run;
+        private long sequence;
 
         private int fewerThanFour;
         private int targetAbsent;
         private int targetPadding;
         private int atLimit;
+        private int mayNotRun;
+        private int overtaken;
 
         Turn(Inputs in) {
             this.in = in;
@@ -135,12 +239,18 @@ public final class SubmitRule {
             this.maps = in.node().maps();
             this.ownership = maps.ownership();
             var outbox = in.node().outbox();
+            applications = maps.applications();
+            if (outbox.reports() != applications) {
+                throw new IllegalStateException(
+                "the maps have applied " + applications + " batches and the outbox has had " + outbox.reports()
+                + " reports: every applied batch is reported before the node decides");
+            }
             run = outbox.run();
             sequence = outbox.nextSequence();
-            started = outbox.firstBatchApplied(self, maps);
             outbox.undecided().stream().filter(b -> !ownership.isApplied(b.id())).forEach(undecided::add);
             heldMoves.addAll(outbox.heldMoves());
             heldRemovals.addAll(outbox.heldRemovals());
+            overtaken = outbox.givenUp();
         }
 
         Decision decide() {
@@ -156,12 +266,16 @@ public final class SubmitRule {
                 withdraw();
                 newBatch = fill();
             } else {
-                // Nothing new before the run is open: the log ignores it. A removal is asked for once, so it waits.
-                in.removals().forEach(id -> removal(id).ifPresent(heldRemovals::add));
+                // Nothing new before the run is open: the log ignores it, and a node that runs nothing removes nothing.
+                mayNotRun += in.removals().size();
             }
-            return new Decision(List.copyOf(submit),
-                                new Outbox(run, sequence, started, undecided, heldMoves, heldRemovals), newBatch,
-                                new Refusals(fewerThanFour, targetAbsent, targetPadding, atLimit));
+            if (maps.applications() != applications) {
+                throw new IllegalStateException("a batch was applied while the node was deciding");
+            }
+            var next = in.node().outbox().decided(run, sequence, applications, undecided, heldMoves, heldRemovals);
+            return new Decision(List.copyOf(submit), next, newBatch,
+                                new Refusals(fewerThanFour, targetAbsent, targetPadding, atLimit, mayNotRun,
+                                             overtaken));
         }
 
         /** The same batch, with the same identifier, until the map records it as applied or its run as closed. */
@@ -189,31 +303,47 @@ public final class SubmitRule {
 
         /**
          * The run is open, so the batches of earlier runs have no effect any more. They leave the undecided batches,
-         * and what they held waits for a batch of this run. A withdrawal is dropped: with its batch dead the entity is
-         * the node's already. A reassignment's contents are computed again by {@link Reassignment}.
+         * and what they held waits for a batch of this run, unless it is overtaken. A withdrawal is dropped: with its
+         * batch dead the entity is the node's already. A reassignment's contents are computed again by
+         * {@link Reassignment}.
          */
         private void retireClosedRuns() {
+            var outbox = in.node().outbox();
             for (var iterator = undecided.iterator(); iterator.hasNext(); ) {
                 var batch = iterator.next();
                 if (batch.id().run() == run) {
                     continue;
                 }
-                batch.moves()
-                     .stream()
-                     .filter(m -> m.source().equals(self) && !m.target().equals(self))
-                     .forEach(heldMoves::add);
-                heldRemovals.addAll(batch.removals());
+                for (var move : batch.moves()) {
+                    if (!move.source().equals(self) || move.target().equals(self)) {
+                        continue;
+                    }
+                    if (outbox.isOvertaken(batch.id(), move.entityId())) {
+                        overtaken++;
+                    } else {
+                        heldMoves.add(move);
+                    }
+                }
+                for (var removal : batch.removals()) {
+                    if (outbox.isOvertaken(batch.id(), removal.entityId())) {
+                        overtaken++;
+                    } else {
+                        heldRemovals.add(removal);
+                    }
+                }
                 iterator.remove();
             }
         }
 
-        /** Held items that the log has overtaken: another version, or no longer this node's. */
+        /** Held items that are no longer this node's to propose: another version, or an entity that is not its own. */
         private void dropStale() {
+            int held = heldMoves.size() + heldRemovals.size();
             heldMoves.removeIf(m -> m.version() != ownership.version(m.entityId()) || !mine(m.entityId()));
             heldRemovals.removeIf(r -> r.version() != ownership.version(r.entityId())
                                        || !ownership.owned(r.entityId())
                                                     .map(e -> e.owner().equals(self))
                                                     .orElse(false));
+            overtaken += held - heldMoves.size() - heldRemovals.size();
         }
 
         /** Whether the entity is still this node's to move. One it no longer holds is not: it left with a block. */
@@ -236,6 +366,7 @@ public final class SubmitRule {
          */
         private Optional<Removal> removal(String entityId) {
             if (!runs(entityId)) {
+                mayNotRun++;
                 return Optional.empty();
             }
             return ownership.owned(entityId)
@@ -277,6 +408,7 @@ public final class SubmitRule {
          */
         private void withdraw() {
             var moves = new LinkedHashMap<String, Move>();
+            var outbox = in.node().outbox();
             // Entities with an undecided move of this node's, at their current version, to a node that is there.
             var goingSomewhere = undecided.stream()
                                           .flatMap(b -> b.moves().stream())
@@ -288,6 +420,7 @@ public final class SubmitRule {
                 for (var move : batch.moves()) {
                     if (!move.source().equals(self) || move.target().equals(self) || in.view().contains(move.target())
                         || move.version() != ownership.version(move.entityId()) || !mine(move.entityId())
+                        || outbox.isOvertaken(batch.id(), move.entityId())
                         || goingSomewhere.contains(move.entityId())) {
                         continue;
                     }

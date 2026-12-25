@@ -1,8 +1,12 @@
 package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialKey;
+import com.hellblazer.luciferase.lucien.collision.CollisionShape;
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntityManager;
 import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -372,7 +376,17 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
      *
      * <p>Entities are re-inserted at their <em>source refinement level</em> (recovered from
      * {@link SpatialIndex#getEntityLocations}), not a hardcoded level 0 — preserving each entity's level
-     * across the migration.
+     * across the migration. A spanned entity takes the level it was spanned at with it.
+     *
+     * <p>Each entity goes into the target before it leaves its source, so one the target refuses, or whose ID the target
+     * already holds, stays in its source. An entity takes its bounds and collision shape with it. The method takes plain
+     * indexes, so it cannot see whether a tree is split or is a child of a split.
+     * <p>
+     * Each move waits for a split, a merge or a removal of either tree to finish, and none starts while it is under way.
+     * A plan made before still names the old trees. A move out of or into a tree that has left its forest, or into a
+     * tree that has been split, is not made: the entity stays in its source and the call logs why. A thread inside a
+     * manager write or a write to a tree, or holding the lock of one of the given trees, does not wait; where
+     * it would have to, the entity stays and the call logs why.
      *
      * @param plan                  the migration plan
      * @param trees                 the tree id → index map
@@ -392,57 +406,132 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
         }
 
         var migratedCount = 0;
-        for (var entityId : plan.getEntityIds()) {
-            try {
-                var content = sourceTree.getEntity(entityId);
-                if (content != null) {
+        try {
+            for (var entityId : plan.getEntityIds()) {
+                var moved = false;
+                // Both trees are held over the move, so that no split or merge of either sees it half made
+                var mayWait = !TreeGates.mustNotWait(trees.values());
+                try (var gates = TreeGates.shared(List.of(sourceTree, targetTree), mayWait)) {
+                    if (gates == null) {
+                        log.warn("Entity {} stays in tree {}: a tree of the move is being split or merged", entityId,
+                                 plan.getSourceTreeId());
+                        continue;
+                    }
+                    // A removal, a merge or a split may have taken a tree of the move from the forest while this waited
+                    // for it, or before the call: nothing is moved out of the one, or into the other
+                    var gone = TreeGates.gone(sourceTree);
+                    var closed = gone != null ? gone : TreeGates.closedTo(targetTree);
+                    if (closed != null) {
+                        log.warn("Entity {} is not moved from tree {} to tree {}: {}", entityId,
+                                 plan.getSourceTreeId(), plan.getTargetTreeId(), closed);
+                        continue;
+                    }
+                    var content = sourceTree.getEntity(entityId);
+                    if (content == null) {
+                        continue;
+                    }
                     var position = new Point3f();
                     entityPositionProvider.accept(entityId, position);
 
-                    // Preserve the entity's refinement level across the migration (Luciferase-fhc9): re-insert
-                    // at the source level rather than a hardcoded 0, which would coarsen every migrated entity.
-                    var level = entityLevel(sourceTree, entityId);
+                    // Preserve the entity's refinement level across the migration (Luciferase-fhc9): a hardcoded 0
+                    // would coarsen every migrated entity
+                    var level = (byte) sourceTree.getEntityLocations(entityId)
+                                                 .stream()
+                                                 .mapToInt(SpatialKey::getLevel)
+                                                 .min()
+                                                 .orElse(0);
                     // Carry the entity's bounds so a spanning entity stays spanning in the target (otherwise the
                     // 4-arg insert silently re-creates it as a point entity, shrinking its footprint).
                     var bounds = sourceTree.getEntityBounds(entityId);
+                    var shape = sourceTree.getCollisionShape(entityId);
 
-                    sourceTree.removeEntity(entityId);
-                    if (bounds != null) {
-                        targetTree.insert(entityId, position, level, content, bounds);
-                    } else {
-                        targetTree.insert(entityId, position, level, content);
+                    // An insert would keep the entity the target holds under this ID, and this one would be lost
+                    if (targetTree.containsEntity(entityId)) {
+                        log.warn("Entity {} stays in tree {}: tree {} already holds that ID", entityId,
+                                 plan.getSourceTreeId(), plan.getTargetTreeId());
+                        continue;
                     }
-                    migratedCount++;
+                    // Into the target first: a tree that does not take the entity leaves it in its source. A listener
+                    // failure of the target is held until the move is made, so anything insert itself throws is a write
+                    // that did not finish
+                    var held = holdListenerFailures(targetTree);
+                    Throwable thrown = null;
+                    try {
+                        var inserted = false;
+                        try {
+                            // An entity the source reaches from its root is filed so that the target's root reaches
+                            // it too, and a spanned one takes the level it was spanned at with it
+                            if (sourceTree instanceof AbstractSpatialIndex<Key, ID, Content> from
+                            && targetTree instanceof AbstractSpatialIndex<Key, ID, Content> to
+                            && (from.isReachedFromRoot(entityId)
+                                || from.getEntityManager().getSpanLevel(entityId) >= 0)) {
+                                Forest.insertMoved(from.getEntityManager(), to, entityId, position, content, bounds,
+                                                   from.isReachedFromRoot(entityId));
+                            } else if (bounds != null) {
+                                targetTree.insert(entityId, position, level, content, bounds);
+                            } else {
+                                targetTree.insert(entityId, position, level, content);
+                            }
+                            inserted = true;
+                            moved = true;
+                        } finally {
+                            if (!inserted) {
+                                Forest.takeBack(targetTree, entityId);
+                            }
+                        }
+                        try {
+                            if (shape != null) {
+                                carryShape(targetTree, entityId, shape, bounds);
+                            }
+                        } finally {
+                            try {
+                                sourceTree.removeEntity(entityId);
+                            } finally {
+                                migratedCount++;
+                            }
+                        }
+                    } catch (Throwable e) {
+                        thrown = e;
+                        throw e;
+                    } finally {
+                        if (held != null) {
+                            held.closeAfter(thrown);
+                        }
+                    }
+                } catch (Exception e) {
+                    if (moved) {
+                        log.error("Entity {} is now in tree {}, but the move from tree {} did not finish cleanly: {}",
+                                  entityId, plan.getTargetTreeId(), plan.getSourceTreeId(), e.getMessage());
+                    } else {
+                        log.error("Failed to migrate entity {}: {}", entityId, e.getMessage());
+                    }
                 }
-            } catch (Exception e) {
-                log.error("Failed to migrate entity {}: {}", entityId, e.getMessage());
             }
-        }
+        } finally {
+            log.info("Migrated {} entities from tree {} to tree {}",
+                    migratedCount, plan.getSourceTreeId(), plan.getTargetTreeId());
 
-        log.info("Migrated {} entities from tree {} to tree {}",
-                migratedCount, plan.getSourceTreeId(), plan.getTargetTreeId());
-
-        // Ghosts on both trees are stale after entities moved; rebuild once for the batch (Luciferase-fhc9).
-        if (migratedCount > 0) {
-            ghostRebuildHook.run();
+            // Ghosts on both trees are stale after entities moved; rebuild once for the batch (Luciferase-fhc9).
+            // Also when an Error ends the batch: what has moved has moved.
+            if (migratedCount > 0) {
+                ghostRebuildHook.run();
+            }
         }
     }
 
-    /**
-     * The refinement level at which {@code entityId} is stored in {@code tree} (Luciferase-fhc9). Uses the
-     * coarsest (minimum) location level for a spanning entity; falls back to level 0 only if the entity has no
-     * recorded location (logged), preserving the prior behaviour for that degenerate case.
-     */
-    private byte entityLevel(SpatialIndex<Key, ID, Content> tree, ID entityId) {
-        byte level = Byte.MAX_VALUE;
-        for (var key : tree.getEntityLocations(entityId)) {
-            level = (byte) Math.min(level, key.getLevel());
+    /** The index's hold on its listeners' failures, or null for an index of a kind that has none. */
+    private EntityManager.ListenerFailureHold holdListenerFailures(SpatialIndex<Key, ID, Content> index) {
+        return index instanceof AbstractSpatialIndex<Key, ID, Content> held ? held.getEntityManager()
+                                                                                  .holdListenerFailures() : null;
+    }
+
+    /** Give the moved entity its collision shape, and keep the bounds it had if they are not the shape's box. */
+    private void carryShape(SpatialIndex<Key, ID, Content> target, ID entityId, CollisionShape shape,
+                            EntityBounds bounds) {
+        target.setCollisionShape(entityId, shape);
+        if (bounds != null && target instanceof AbstractSpatialIndex<Key, ID, Content> index) {
+            index.getEntityManager().setEntityBounds(entityId, bounds);
         }
-        if (level == Byte.MAX_VALUE) {
-            log.warn("Entity {} has no recorded location; migrating at level 0", entityId);
-            return 0;
-        }
-        return level;
     }
 
     /**

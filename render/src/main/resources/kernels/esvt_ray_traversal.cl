@@ -8,17 +8,18 @@
 
 #define CAST_STACK_DEPTH 22
 #define MAX_RAYCAST_ITERATIONS 10000
-// Vendor-configurable epsilon: Intel GPUs need relaxed precision (1e-5f)
-// VendorKernelConfig prepends #define RAY_EPSILON 1e-5f for Intel
-#ifdef RAY_EPSILON
-#define EPSILON RAY_EPSILON
-#else
-#define EPSILON 1e-7f  // Default for NVIDIA/AMD/Apple (tighter for tetrahedra)
-#endif
 
-// The smallest direction component the traversal divides by: 2^-21, as ESVTRay.EPSILON of the CPU reader (EPSILON above is the
-// tolerance of the intersection tests and is vendor-tuned)
-#define DIR_EPSILON 4.7683716e-7f
+// A triangle hit is at a distance above 0, on every vendor's device: an absolute least distance drops the near faces of
+// a deep leaf. A triangle is rejected as parallel to the ray when |a|, the determinant, is at most
+// DETERMINANT_TOLERANCE (2^-19) times the largest component of each of its two edges from v0 and of the direction: a
+// test on the angle, the same at every size of leaf. The same constant, with the same order of factors, is in
+// MollerTrumboreIntersection, where it is derived, and in raycast_esvt.comp.
+#define DETERMINANT_TOLERANCE 1.9073486328125e-6f
+// A hit whose |a| is at most this times the same product is kept only if the point at t is on the triangle
+// (MollerTrumboreIntersection.GRAZING_TOLERANCE)
+#define GRAZING_TOLERANCE 0.00390625f
+// A direction component under the least normal float is a ray parallel to that axis' faces of the unit cube (slab)
+#define SMALLEST_NORMAL 1.17549435e-38f
 // A ray whose entry into the unit cube is more than REORIGIN_DISTANCE away starts REORIGIN_MARGIN before the entry, so the
 // positions and distances of the traversal are of the size of the cube whatever the camera distance (ESVTTraversal.REORIGIN_*)
 #define REORIGIN_DISTANCE 2.0f
@@ -32,6 +33,10 @@
 // is the larger one from an edge under 0.04, a leaf of depth 5 or deeper), so a ray that touches a deep leaf only along
 // an edge or at a vertex still enters it
 #define BOUNDARY_FLOAT_ERROR 4e-7f
+// A cell whose side is under SMALL_CELL is tested from an origin on the ray beside it, with the slack of positions known
+// to SMALL_CELL_FLOAT_ERROR (MollerTrumboreIntersection, the same constants)
+#define SMALL_CELL 0.000244140625f
+#define SMALL_CELL_FLOAT_ERROR 1e-7f
 
 // Slack on the barycentric coordinates of the "origin is inside" test (pointInTetrahedron), the same as
 // MollerTrumboreIntersection.INSIDE_TOLERANCE.
@@ -371,9 +376,48 @@ void refineHitWithContoursInplace(ESVTNode node, int entryFace,
 // MOLLER-TRUMBORE RAY-TRIANGLE INTERSECTION
 // ============================================================================
 
+// The triangle test's cross and dot, written out in the order javax.vecmath's Vector3f does them, with contraction off
+// in each: the cross and dot built-ins (and a contracted a * b - c * d) round differently from the CPU reader's Java, and
+// a ray that runs along a face or an edge shared by several leaves (a grid plane, or a diagonal of one) is decided by
+// that rounding. With the built-ins up to 1 in 100 hits of such rays differed from the CPU reader's: a wrong leaf, or
+// none, on one side or the other. This makes the two readers agree; it does not make either more accurate. The pragma
+// is needed, and only Apple's compiler has been tried. The contour clip still uses the built-ins.
+float3 exactCross(float3 a, float3 b) {
+    #pragma OPENCL FP_CONTRACT OFF
+    float x = a.y * b.z - a.z * b.y;
+    float y = b.x * a.z - b.z * a.x;
+    float z = a.x * b.y - a.y * b.x;
+    return (float3)(x, y, z);
+}
+
+float exactDot(float3 a, float3 b) {
+    #pragma OPENCL FP_CONTRACT OFF
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+// The largest component in magnitude, by comparisons (fabs() can crash on macOS OpenCL)
+float maxAbs(float3 v) {
+    float x = (v.x >= 0.0f) ? v.x : -v.x;
+    float y = (v.y >= 0.0f) ? v.y : -v.y;
+    float z = (v.z >= 0.0f) ? v.z : -v.z;
+    float xy = (x > y) ? x : y;
+    return (xy > z) ? xy : z;
+}
+
+// Whether the point at t is on the triangle of edge1 and edge2; s is the origin less their common vertex
+bool onTriangle(float t, float3 rayDir, float3 s, float3 edge1, float3 edge2, float tol) {
+    #pragma OPENCL FP_CONTRACT OFF
+    float3 p = fma((float3)(t), rayDir, s);
+    float d11 = exactDot(edge1, edge1), d12 = exactDot(edge1, edge2), d22 = exactDot(edge2, edge2);
+    float p1 = exactDot(p, edge1), p2 = exactDot(p, edge2);
+    float inverse = 1.0f / (d11 * d22 - d12 * d12);
+    float u = (d22 * p1 - d12 * p2) * inverse, v = (d11 * p2 - d12 * p1) * inverse;
+    return !(u < -tol || v < -tol || u + v > 1.0f + tol);
+}
+
 // ARITHMETIC VERSION: Avoids fabs() which can crash on macOS OpenCL
 TriangleHit intersectTriangle(float3 rayOrigin, float3 rayDir,
-                              float3 v0, float3 v1, float3 v2) {
+                              float3 v0, float3 v1, float3 v2, float least, float floatError) {
     TriangleHit result;
     result.hit = false;
     result.t = 1e30f;
@@ -383,34 +427,40 @@ TriangleHit intersectTriangle(float3 rayOrigin, float3 rayDir,
     float3 edge1 = v1 - v0;
     float3 edge2 = v2 - v0;
 
-    float3 h = cross(rayDir, edge2);
-    float a = dot(edge1, h);
+    float3 h = exactCross(rayDir, edge2);
+    float a = exactDot(edge1, h);
 
     // MANUAL absolute value (fabs() can crash on macOS OpenCL)
     float absA = (a >= 0.0f) ? a : -a;
-    if (absA < EPSILON) {
+    // Multiplications and comparisons only, which round as the CPU reader's do
+    float leastA = DETERMINANT_TOLERANCE * maxAbs(edge1) * maxAbs(edge2) * maxAbs(rayDir);
+    if (absA <= leastA) {
         return result;
     }
 
     float f = 1.0f / a;
     float3 s = rayOrigin - v0;
-    float u = f * dot(s, h);
-    float tol = max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / min(length(edge1), length(edge2)));
+    float u = f * exactDot(s, h);
+    float tol = max(BOUNDARY_TOLERANCE, floatError / min(length(edge1), length(edge2)));
 
     if (u < -tol || u > 1.0f + tol) {
         return result;
     }
 
-    float3 q = cross(s, edge1);
-    float v = f * dot(rayDir, q);
+    float3 q = exactCross(s, edge1);
+    float v = f * exactDot(rayDir, q);
 
     if (v < -tol || u + v > 1.0f + tol) {
         return result;
     }
 
-    float t = f * dot(edge2, q);
+    float t = f * exactDot(edge2, q);
 
-    if (t > EPSILON) {
+    if (t > least) {
+        if (absA <= GRAZING_TOLERANCE * maxAbs(edge1) * maxAbs(edge2) * maxAbs(rayDir)
+            && !onTriangle(t, rayDir, s, edge1, edge2, tol)) {
+            return result;
+        }
         result.hit = true;
         result.t = t;
         result.u = u;
@@ -424,24 +474,72 @@ TriangleHit intersectTriangle(float3 rayOrigin, float3 rayDir,
 // RAY-TETRAHEDRON INTERSECTION
 // ============================================================================
 
-// True when p is inside the tetrahedron (v0..v3) or within rounding of its boundary: all four barycentric
-// coordinates are at least -INSIDE_TOLERANCE.
-bool pointInTetrahedron(float3 p, float3 v0, float3 v1, float3 v2, float3 v3) {
+// The least of the four barycentric coordinates of p, written as MollerTrumboreIntersection writes it so that the two
+// readers round it alike; minus infinity for a flat tetrahedron
+float leastBarycentric(float3 p, float3 v0, float3 v1, float3 v2, float3 v3) {
+    #pragma OPENCL FP_CONTRACT OFF
     float3 a = v1 - v0;
     float3 b = v2 - v0;
     float3 c = v3 - v0;
     float3 d = p - v0;
-    float3 bc = cross(b, c);
-    float det = dot(a, bc);
+    float3 bc = exactCross(b, c);
+    float det = exactDot(a, bc);
     if (det > -1e-30f && det < 1e-30f) {
-        return false;
+        return -INFINITY;
     }
     float inv = 1.0f / det;
-    float l1 = dot(d, bc) * inv;
-    float l2 = dot(a, cross(d, c)) * inv;
-    float l3 = dot(a, cross(b, d)) * inv;
+    float l1 = exactDot(d, bc) * inv;
+    float l2 = exactDot(a, exactCross(d, c)) * inv;
+    float l3 = exactDot(a, exactCross(b, d)) * inv;
     float l0 = 1.0f - l1 - l2 - l3;
-    return l0 >= -INSIDE_TOLERANCE && l1 >= -INSIDE_TOLERANCE && l2 >= -INSIDE_TOLERANCE && l3 >= -INSIDE_TOLERANCE;
+    return fmin(fmin(l0, l1), fmin(l2, l3));
+}
+
+// True when p is inside the tetrahedron (v0..v3) or within rounding of its boundary: all four barycentric
+// coordinates are at least -INSIDE_TOLERANCE.
+bool pointInTetrahedron(float3 p, float3 v0, float3 v1, float3 v2, float3 v3) {
+    return leastBarycentric(p, v0, v1, v2, v3) >= -INSIDE_TOLERANCE;
+}
+
+// Inside with no slack: in the tetrahedron's box and with no barycentric coordinate below 0
+bool strictlyInside(float3 p, float3 v0, float3 v1, float3 v2, float3 v3) {
+    float3 low = fmin(fmin(v0, v1), fmin(v2, v3));
+    float3 high = fmax(fmax(v0, v1), fmax(v2, v3));
+    return p.x >= low.x && p.y >= low.y && p.z >= low.z && p.x <= high.x && p.y <= high.y && p.z <= high.z
+           && leastBarycentric(p, v0, v1, v2, v3) >= 0.0f;
+}
+
+// What a ray hits of the four faces of a tetrahedron: how many, and the nearest and farthest of them
+typedef struct {
+    int count;
+    int minFace;
+    int maxFace;
+    float tMin;
+    float tMax;
+} FaceHits;
+
+void addFace(FaceHits* faces, int face, TriangleHit tri) {
+    if (tri.hit) {
+        faces->count++;
+        if (tri.t < faces->tMin) { faces->tMin = tri.t; faces->minFace = face; }
+        if (tri.t > faces->tMax) { faces->tMax = tri.t; faces->maxFace = face; }
+    }
+}
+
+// Face i is opposite vertex i
+FaceHits castFaces(float3 rayOrigin, float3 rayDir, float3 v0, float3 v1, float3 v2, float3 v3, float least,
+                   float floatError) {
+    FaceHits faces;
+    faces.count = 0;
+    faces.minFace = -1;
+    faces.maxFace = -1;
+    faces.tMin = 1e30f;
+    faces.tMax = -1e30f;
+    addFace(&faces, 0, intersectTriangle(rayOrigin, rayDir, v1, v2, v3, least, floatError));
+    addFace(&faces, 1, intersectTriangle(rayOrigin, rayDir, v0, v2, v3, least, floatError));
+    addFace(&faces, 2, intersectTriangle(rayOrigin, rayDir, v0, v1, v3, least, floatError));
+    addFace(&faces, 3, intersectTriangle(rayOrigin, rayDir, v0, v1, v2, least, floatError));
+    return faces;
 }
 
 // INTEGER-BASED tetrahedron intersection (avoids macOS OpenCL crash patterns)
@@ -450,63 +548,67 @@ void intersectTetrahedronInplace(float3 rayOrigin, float3 rayDir,
                                  float3 v0, float3 v1, float3 v2, float3 v3,
                                  bool* hitOut, float* tEntryOut, float* tExitOut,
                                  int* entryFaceOut, int* exitFaceOut) {
-    float tMin = 1e30f;
-    float tMax = -1e30f;
-    int minFace = -1;
-    int maxFace = -1;
-    int hitCount = 0;
-
-    // Face 0: opposite v0, triangle (v1, v2, v3)
-    TriangleHit tri0 = intersectTriangle(rayOrigin, rayDir, v1, v2, v3);
-    if (tri0.hit) {
-        hitCount++;
-        if (tri0.t < tMin) { tMin = tri0.t; minFace = 0; }
-        if (tri0.t > tMax) { tMax = tri0.t; maxFace = 0; }
+    // Every edge of a tetrahedron of a tree has the cell's side as its largest component. A small cell is tested from an
+    // origin on the ray at about its own distance, base further on; a hit must still be ahead of the ray's own origin
+    float base = 0.0f;
+    float3 from = rayOrigin;
+    float floatError = BOUNDARY_FLOAT_ERROR;
+    if (maxAbs(v1 - v0) < SMALL_CELL) {
+        floatError = SMALL_CELL_FLOAT_ERROR;
+        float along = exactDot(v0 - rayOrigin, rayDir) / exactDot(rayDir, rayDir);
+        if (along > 0.0f) {
+            base = along;
+            from = fma((float3)(base), rayDir, rayOrigin);
+        }
     }
-
-    // Face 1: opposite v1, triangle (v0, v2, v3)
-    TriangleHit tri1 = intersectTriangle(rayOrigin, rayDir, v0, v2, v3);
-    if (tri1.hit) {
-        hitCount++;
-        if (tri1.t < tMin) { tMin = tri1.t; minFace = 1; }
-        if (tri1.t > tMax) { tMax = tri1.t; maxFace = 1; }
-    }
-
-    // Face 2: opposite v2, triangle (v0, v1, v3)
-    TriangleHit tri2 = intersectTriangle(rayOrigin, rayDir, v0, v1, v3);
-    if (tri2.hit) {
-        hitCount++;
-        if (tri2.t < tMin) { tMin = tri2.t; minFace = 2; }
-        if (tri2.t > tMax) { tMax = tri2.t; maxFace = 2; }
-    }
-
-    // Face 3: opposite v3, triangle (v0, v1, v2)
-    TriangleHit tri3 = intersectTriangle(rayOrigin, rayDir, v0, v1, v2);
-    if (tri3.hit) {
-        hitCount++;
-        if (tri3.t < tMin) { tMin = tri3.t; minFace = 3; }
-        if (tri3.t > tMax) { tMax = tri3.t; maxFace = 3; }
-    }
+    FaceHits faces = castFaces(from, rayDir, v0, v1, v2, v3, -base, floatError);
+    int hitCount = faces.count;
+    int minFace = faces.minFace;
+    int maxFace = faces.maxFace;
+    float tMin = faces.tMin;
+    float tMax = faces.tMax;
 
     // Integer-based hit determination (avoids float == comparison crash on macOS)
-    // Cases:
+    // Cases, in the order MollerTrumboreIntersection takes them:
+    //   a forward hit and the origin inside with no slack: the ray only leaves. Asked first, because a ray aimed at an
+    //     edge crosses the two faces of that edge at distances that differ by rounding, which reads as entry and exit
     //   hitCount >= 2 with minFace != maxFace: Valid intersection (normal or edge hit)
-    //   hitCount == 1 with positive t: Ray starts inside tetrahedron, when the origin is inside it. A ray that
-    //     grazes one face of a tetrahedron it does not start in (for example a ray lying in the plane that two
-    //     root tetrahedra share) also gives one forward hit; it is a miss, not a hit at t = 0 (Luciferase-r8jrw).
+    //   one forward distance (one hit, or two at one t where the ray leaves through an edge) with positive t: Ray
+    //     starts inside tetrahedron, when the origin is inside it within rounding. A ray that grazes a tetrahedron it
+    //     does not start in (for example a ray lying in the plane that two root tetrahedra share) also gives one forward
+    //     distance; it is a miss, not a hit at t = 0 (Luciferase-r8jrw).
+    //   two or more faces at one distance otherwise: test once more from an origin at that distance
     //   Otherwise: Miss
     bool hit = false;
-    if (hitCount >= 2) {
-        if (minFace != maxFace) {
-            hit = true;
-            if (tMin <= 0.0f) {
-                tMin = 0.0f;  // Ray starts inside
-            }
-        }
-    } else if (hitCount == 1 && maxFace >= 0 && tMax > 0.0f && pointInTetrahedron(rayOrigin, v0, v1, v2, v3)) {
+    if (hitCount >= 1 && maxFace >= 0 && tMax > -base && strictlyInside(rayOrigin, v0, v1, v2, v3)) {
         hit = true;
-        tMin = 0.0f;  // Ray starts inside
+        minFace = maxFace;
+        tMin = -base;
+    } else if (hitCount >= 2 && minFace != maxFace) {
+        hit = true;
+        if (tMin <= -base) {
+            tMin = -base;  // Ray starts inside
+        }
+    } else if (hitCount >= 1 && maxFace >= 0 && tMax > -base && pointInTetrahedron(rayOrigin, v0, v1, v2, v3)) {
+        hit = true;
+        tMin = -base;  // Ray starts inside
+    } else if (hitCount >= 2) {
+        // The entry and exit of the cell round to one float distance: from an origin on the ray at that distance a float
+        // step is far smaller. Kept only with an entry and an exit.
+        float shift = base + tMin;
+        float3 nearOrigin = fma((float3)(shift), rayDir, rayOrigin);
+        FaceHits again = castFaces(nearOrigin, rayDir, v0, v1, v2, v3, -shift, floatError);
+        if (again.count >= 2 && again.minFace != again.maxFace) {
+            hit = true;
+            minFace = again.minFace;
+            maxFace = again.maxFace;
+            base = shift;
+            tMin = again.tMin;
+            tMax = again.tMax;
+        }
     }
+    tMin += base;
+    tMax += base;
 
     *hitOut = hit;
     *tEntryOut = tMin;
@@ -541,29 +643,33 @@ typedef struct {
     int entryFace;  // 0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z
 } AABBHit;
 
+// The distances at which the ray enters and leaves the space between the planes 0 and 1 of one axis. A component under
+// the least normal float is a parallel ray: everywhere between them, or nowhere, by the origin (the planes included).
+// As MollerTrumboreIntersection.slab.
+void slab(float origin, float dir, float* nearOut, float* farOut) {
+    if (dir < SMALLEST_NORMAL && dir > -SMALLEST_NORMAL) {
+        bool between = origin >= 0.0f && origin <= 1.0f;
+        *nearOut = between ? -INFINITY : INFINITY;
+        *farOut = between ? INFINITY : -INFINITY;
+        return;
+    }
+    float inverse = 1.0f / dir;
+    float t1 = (0.0f - origin) * inverse;
+    float t2 = (1.0f - origin) * inverse;
+    *nearOut = (t1 < t2) ? t1 : t2;
+    *farOut = (t1 < t2) ? t2 : t1;
+}
+
 // Ray-AABB intersection for unit cube [0,1]^3
 // Uses slab method with proper handling of direction signs
 void intersectUnitCubeInplace(float3 rayOrigin, float3 rayDir,
                                bool* hitOut, float* tEntryOut, float* tExitOut,
                                int* entryFaceOut) {
-    // Compute inverse direction (rayDir already has EPSILON minimum from caller)
-    float3 invDir = (float3)(1.0f / rayDir.x, 1.0f / rayDir.y, 1.0f / rayDir.z);
-
-    // Compute t values for each slab
-    float tx1 = (0.0f - rayOrigin.x) * invDir.x;
-    float tx2 = (1.0f - rayOrigin.x) * invDir.x;
-    float ty1 = (0.0f - rayOrigin.y) * invDir.y;
-    float ty2 = (1.0f - rayOrigin.y) * invDir.y;
-    float tz1 = (0.0f - rayOrigin.z) * invDir.z;
-    float tz2 = (1.0f - rayOrigin.z) * invDir.z;
-
-    // Find entry/exit for each axis (avoid conditional swap - use min/max)
-    float txMin = (tx1 < tx2) ? tx1 : tx2;
-    float txMax = (tx1 < tx2) ? tx2 : tx1;
-    float tyMin = (ty1 < ty2) ? ty1 : ty2;
-    float tyMax = (ty1 < ty2) ? ty2 : ty1;
-    float tzMin = (tz1 < tz2) ? tz1 : tz2;
-    float tzMax = (tz1 < tz2) ? tz2 : tz1;
+    // Compute t values for each slab (avoid struct return)
+    float txMin, txMax, tyMin, tyMax, tzMin, tzMax;
+    slab(rayOrigin.x, rayDir.x, &txMin, &txMax);
+    slab(rayOrigin.y, rayDir.y, &tyMin, &tyMax);
+    slab(rayOrigin.z, rayDir.z, &tzMin, &tzMax);
 
     // Find overall entry/exit and track entry face
     float tEntry = txMin;
@@ -673,10 +779,15 @@ __kernel void traverseESVT(
     __global float4* hitResults,      // xyz = hit point, w = distance (arg 4)
     __global float4* hitNormals,      // xyz = normal, w = 1 if hit (arg 5)
     const uint maxDepth,              // (arg 6)
-    const uint contourCount)          // Number of ints in the contour buffer; a larger index is no contour (arg 7)
+    const uint contourCount,          // Number of ints in the contour buffer; a larger index is no contour (arg 7)
+    const uint rayCount)              // Rays in rays[] and entries in hitResults[] and hitNormals[] (arg 8)
     // Note: sceneMin/sceneMax removed - root tetrahedron uses SIMPLEX_STANDARD
 {
     int gid = get_global_id(0);
+    // The global size is rounded up to the work group size: a work item past the last ray has nothing to read or write
+    if ((uint) gid >= rayCount) {
+        return;
+    }
 
     // Extract ray data from raw float buffer (avoids ALL struct alignment issues)
     float3 rayOrigin = getRayOriginFromBuffer(rays, gid);
@@ -703,21 +814,8 @@ __kernel void traverseESVT(
     return;
     #endif
 
-    // The direction as given: the clamp below tilts a zero component by up to 2^-21, and the move to the cube is along the
-    // direction as given, so that the tilt is about the point it moves to (a far camera would shift the ray by the tilt
-    // times its distance)
-    float3 givenDir = rayDir;
-
-    // Avoid division by zero - USE MANUAL ABS (fabs() crashes on macOS OpenCL!)
-    float absX = (rayDir.x >= 0.0f) ? rayDir.x : -rayDir.x;
-    float absY = (rayDir.y >= 0.0f) ? rayDir.y : -rayDir.y;
-    float absZ = (rayDir.z >= 0.0f) ? rayDir.z : -rayDir.z;
-    // The clamp of the CPU reader ESVTRay.prepareForTraversal: a component under 2^-21 becomes 2^-21 with its sign, by
-    // copySign, so by the sign bit (as_int, not a comparison: -0.0 gives -2^-21). It was EPSILON (1e-7) for any
-    // component under it, whatever its sign, which dropped the sign of a tiny negative one (Luciferase-r8jrw).
-    if (absX < DIR_EPSILON) rayDir.x = (as_int(rayDir.x) < 0) ? -DIR_EPSILON : DIR_EPSILON;
-    if (absY < DIR_EPSILON) rayDir.y = (as_int(rayDir.y) < 0) ? -DIR_EPSILON : DIR_EPSILON;
-    if (absZ < DIR_EPSILON) rayDir.z = (as_int(rayDir.z) < 0) ? -DIR_EPSILON : DIR_EPSILON;
+    // The direction is taken as given, zero components and all, as in ESVTTraversal: only the unit cube test divides by
+    // one, and it treats a zero exactly (slab)
 
     // Local stack
     StackEntry stack[CAST_STACK_DEPTH];
@@ -782,10 +880,10 @@ __kernel void traverseESVT(
     // the cube's entry and exit again from there; tShift is added back to the distance reported.
     float tShift = 0.0f;
     if (rootCubeHit) {
-        float givenLength = length(givenDir);
+        float givenLength = length(rayDir);
         if (rootHit_tEntry * givenLength > REORIGIN_DISTANCE) {
             tShift = rootHit_tEntry - REORIGIN_MARGIN / givenLength;
-            rayOrigin = fma((float3)(tShift), givenDir, rayOrigin);
+            rayOrigin = fma((float3)(tShift), rayDir, rayOrigin);
             intersectUnitCubeInplace(rayOrigin, rayDir,
                                       &rootCubeHit, &rootHit_tEntry, &rootHit_tExit,
                                       &rootHit_entryFace);

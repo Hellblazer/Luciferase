@@ -20,7 +20,10 @@ public final class RunRule {
 
     public enum Verdict {
         RUN,
-        /** The node's first batch is not applied yet: it must not act on a half-replayed log. */
+        /**
+         * The node's run is not open: the batch that opens it is not applied yet, or a late opening has closed it. It
+         * must not act on a half-replayed log, or on entities that the log no longer holds it to.
+         */
         NOT_OPENED,
         /** The identifier repeats another node's, or this node has rejected it before. */
         REJECTED_IDENTIFIER,
@@ -42,7 +45,7 @@ public final class RunRule {
      * @param hasLog   whether the world has a log; a world without one transfers nothing
      * @param self     the node's member digest
      * @param maps     the two maps
-     * @param outbox   the node's undecided batches, and whether its first batch is applied
+     * @param outbox   the node's run and its undecided batches
      * @param rejected identifiers this node has rejected
      */
     public record NodeView(boolean hasLog, Digest self, OwnershipMaps maps, Outbox outbox, Set<String> rejected) {
@@ -66,7 +69,7 @@ public final class RunRule {
         if (!node.hasLog()) {
             return Verdict.RUN;
         }
-        if (!node.outbox().firstBatchApplied(node.self(), node.maps())) {
+        if (!node.outbox().isOpen(node.self(), node.maps())) {
             return Verdict.NOT_OPENED;
         }
         var ownership = node.maps().ownership();

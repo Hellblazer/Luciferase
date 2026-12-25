@@ -105,6 +105,10 @@
             <artifactId>caffeine</artifactId>
         </dependency>
         <dependency>
+            <groupId>com.fasterxml.uuid</groupId>
+            <artifactId>java-uuid-generator</artifactId>
+        </dependency>
+        <dependency>
             <!-- CommitteeBallotBox imports HashMultiset; arrived only through delos and grpc. -->
             <groupId>com.google.guava</groupId>
             <artifactId>guava</artifactId>

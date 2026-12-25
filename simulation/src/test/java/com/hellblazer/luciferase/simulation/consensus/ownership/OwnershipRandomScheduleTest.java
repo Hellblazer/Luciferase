@@ -4,6 +4,7 @@
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
 import com.hellblazer.delos.cryptography.Digest;
+import com.hellblazer.luciferase.lucien.tetree.TetreeKey;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -19,6 +20,26 @@ import static org.junit.jupiter.api.Assertions.*;
  * made twice, and limits small enough to cut batches. I1, I4 (a batch that is repeated or late) and I6 are checked at
  * every step, and so is the safety half of I3: no batch is left that nobody will submit. Every hundred steps, and at
  * the end, the losses stop and I3, I2 and I5 are asserted. A failure names its seed.
+ * <p>
+ * A second search adds what can leave a node holding a move or removal of an identifier's earlier life
+ * (Luciferase-ut59r): a late opening that closes a running node's run, a checkpoint restored into a running node, more
+ * removals, and an identifier made again by its creator once the log has forgotten it. Now and then one host falls
+ * behind: it gets no block until it wakes, by catching up or by a checkpoint. While it is behind, the removals go for
+ * what it holds and an identifier made again is sent to it, and the others may go on until nothing is left to do. The
+ * search fails if a move or removal of one life takes effect on another in a schedule it reaches. It reassigns only
+ * stopped hosts and gives each life its own mark, and with its names no seed reaches either case that {@link
+ * SubmitRule} leaves open. That holds for those names only: with minted ones, which sort in another order, seed 170
+ * reaches the first case ({@code
+ * OwnershipScenarioTest.limitAWithdrawalOutlivedByItsMoveTakesTheNextLifeBackToTheEarlierState}). No search runs minted
+ * names with an identifier made again.
+ * <p>
+ * The first two searches name their entities themselves ({@link TestNode#createPastTheMinter}), "e0", "e1" and so on,
+ * and an identifier is made again as a caller that breaks the minting rule would make it.
+ * <p>
+ * A third search has the same disturbances and no such caller: every entity comes from its node's
+ * {@link CreatedEntities}. Where the second would make a forgotten identifier again, this one creates through the
+ * node's own path, and every node forgets its removed entities, over restarts, checkpoint joins and restores into a
+ * running node.
  */
 @Timeout(60)
 class OwnershipRandomScheduleTest {
@@ -38,6 +59,18 @@ class OwnershipRandomScheduleTest {
     private long cuts;
     private long viewChanges;
     private long late;
+    private boolean reusing;
+    /** The third search: the second's disturbances, and nothing made past the minter. */
+    private boolean minting;
+    private long afterForgetting;
+    private int next;
+    private long madeAgain;
+    private long overtaken;
+    private long forALaterLife;
+    private long closings;
+    private long liveRestores;
+    /** The host that gets no block, in the second search; or null. */
+    private TestNode behind;
 
     private World          world;
     private List<TestNode> hosts;
@@ -57,29 +90,33 @@ class OwnershipRandomScheduleTest {
         var random = new Random(seed);
         world = World.unopened(seed);
         world.settle();
+        world.livesKeptApart = reusing || minting;
         hosts = List.of(world.a(), world.b(), world.c());
         goneWithACrash = new HashSet<>();
+        behind = null;
         var bubbles = List.of(BUBBLE_A, BUBBLE_B, BUBBLE_C);
         var all = List.of(A, B, C, P);
         var ids = new ArrayList<String>();
         var removed = new HashSet<String>();
-        int next = 0;
+        var again = new HashSet<String>();
+        next = 0;
         for (int i = 0; i < 6; i++) {
-            var id = "e" + next++;
-            hosts.get(i % 3).create(id, cell(i % 3 + 1));
-            ids.add(id);
+            ids.add(newEntity(hosts.get(i % 3), cell(i % 3 + 1)));
         }
         for (int step = 1; step <= STEPS; step++) {
             var host = hosts.get(random.nextInt(3));
-            var opened = host.alive && host.outbox.firstBatchApplied(host.self, host.maps);
-            var choice = random.nextInt(130);
+            var opened = host.alive && host.outbox.isOpen(host.self, host.maps);
+            var choice = random.nextInt(reusing || minting ? 160 : 130);
             if (choice < 12) {
                 var running = List.copyOf(host.running());
                 for (int i = random.nextInt(4); i >= 0 && !running.isEmpty(); i--) {
                     host.cross(running.get(random.nextInt(running.size())), bubbles.get(random.nextInt(3)));
                 }
-            } else if (choice < 14) {
+            } else if (choice < 14 || choice >= 146 && choice < 154) {
                 var running = List.copyOf(host.running());
+                if (behind != null && behind != host && running.stream().anyMatch(behind.store::containsKey)) {
+                    running = running.stream().filter(behind.store::containsKey).toList();
+                }
                 if (!running.isEmpty()) {
                     var id = running.get(random.nextInt(running.size()));
                     host.crossing.remove(id);
@@ -88,11 +125,47 @@ class OwnershipRandomScheduleTest {
                     }
                     host.remove(id);
                 }
+            } else if (choice >= 154) {
+                fallBehindOrWake(random, host, ids, again, all);
+            } else if (choice >= 140) {
+                // A host makes again an entity of its own that the log has removed and forgotten.
+                var forgotten = !opened || host.log.behind() ? List.<String>of() : ids.stream()
+                                                                                      .filter(id -> !world.repeated(id)
+                                                                                                    && !host.store.containsKey(
+                                                                                      id) && world.forgotten(id,
+                                                                                                             host.self))
+                                                                                      .toList();
+                if (!forgotten.isEmpty()) {
+                    var id = forgotten.get(random.nextInt(forgotten.size()));
+                    var mark = 1000.0 + ++madeAgain;
+                    if (minting) {
+                        // Where an identifier could be used again, the node's own path gives a new one.
+                        id = host.create(cell(hosts.indexOf(host) + 1), TestNode.state(mark));
+                        assertFalse(ids.contains(id), "made again: " + id);
+                        ids.add(id);
+                        afterForgetting++;
+                    } else {
+                        world.madeAgain(id, mark);
+                        host.crossing.remove(id);
+                        host.createPastTheMinter(id, cell(hosts.indexOf(host) + 1), TestNode.state(mark));
+                        again.add(id);
+                    }
+                    host.cross(id, bubbles.get(behind == null ? random.nextInt(3) : hosts.indexOf(behind)));
+                }
+            } else if (choice >= 137) {
+                if (host.alive) {
+                    world.closeRun(host.self);
+                    closings++;
+                }
+            } else if (choice >= 130) {
+                var donor = List.copyOf(world.nodes.values()).get(random.nextInt(4));
+                if (donor != host && donor.alive && host.alive && donor.log.height() > host.log.height()) {
+                    host.restartFrom(donor.maps.checkpoint(), donor.log.height());
+                    liveRestores++;
+                }
             } else if (choice >= 122) {
                 if (opened && host.running().size() + 1 < 8) {
-                    var id = "e" + next++;
-                    host.create(id, cell(hosts.indexOf(host) + 1));
-                    ids.add(id);
+                    ids.add(newEntity(host, cell(hosts.indexOf(host) + 1)));
                 }
             } else if (choice < 40) {
                 host.tick();
@@ -118,7 +191,7 @@ class OwnershipRandomScheduleTest {
                 }
             } else if (choice < 99) {
                 var node = List.copyOf(world.nodes.values()).get(random.nextInt(4));
-                for (int i = random.nextInt(4); i >= 0 && node.alive && node.log.behind(); i--) {
+                for (int i = random.nextInt(4); i >= 0 && node != behind && node.alive && node.log.behind(); i--) {
                     world.deliver(node);
                 }
             } else if (choice < 100) {
@@ -156,12 +229,12 @@ class OwnershipRandomScheduleTest {
                 if (opened && host.reassignment == null && stopped.isPresent()) {
                     host.reassignment = Reassignment.start(stopped.get().self, host.self, host.maps);
                 }
-            } else if (choice < 110) {
+            } else if (choice < 110 && !minting) {
                 // A second entity under an identifier that no block has shown yet, and both are sent on their way.
                 var id = ids.get(ids.size() - 1 - random.nextInt(Math.min(3, ids.size())));
                 if (opened && !world.moved(id) && !world.madeBy(id, host.self) && !host.store.containsKey(id)
                     && host.maps.ownership().creator(id).isEmpty()) {
-                    host.create(id, cell(hosts.indexOf(host) + 1));
+                    host.createPastTheMinter(id, cell(hosts.indexOf(host) + 1));
                     host.cross(id, bubbles.get(random.nextInt(3)));
                     hosts.stream()
                          .filter(n -> n != host && n.store.containsKey(id))
@@ -194,11 +267,17 @@ class OwnershipRandomScheduleTest {
             world.check();
             assertNoBatchIsForgotten();
             if (step % 100 == 0) {
+                behind = null;
                 quiesce(all);
             }
         }
 
         var maps = world.a().maps;
+        if (minting) {
+            assertEquals(ids.size(), new HashSet<>(ids).size(), () -> "an identifier given twice: " + ids);
+            assertTrue(ids.stream().noneMatch(world::repeated), "one identifier made by two nodes");
+            assertNoDeadIdentifierIsKept();
+        }
         maps.ownership().entities().forEach((id, entry) -> {
             if (!world.repeated(id)) {
                 assertEquals(List.of(world.node(entry.owner())), world.runners(id),
@@ -208,7 +287,8 @@ class OwnershipRandomScheduleTest {
         // A removal asked of a node that then stopped may never reach the log; one that did is final.
         world.p().applied.forEach(result -> result.removed().forEach(r -> removed.add(r.entityId())));
         for (var id : ids) {
-            if (world.repeated(id)) {
+            // Of one made again, "removed" and "lost" speak of a life that is over: the steps have checked it.
+            if (world.repeated(id) || again.contains(id)) {
                 continue;
             }
             boolean run = !world.runners(id).isEmpty();
@@ -237,8 +317,91 @@ class OwnershipRandomScheduleTest {
         hosts.forEach(h -> {
             cuts += h.cuts;
             placementProposals += h.placementProposals;
+            overtaken += h.overtaken;
+            forALaterLife += h.givenUpForALaterLife;
         });
         late += world.repeatedOrLate();
+    }
+
+    /**
+     * A host with a batch of its own on the way falls behind, sometimes with its run closed at once; the one behind
+     * wakes now and then, by catching up or by the checkpoint of a node that has the whole log.
+     */
+    private void fallBehindOrWake(Random random, TestNode host, List<String> ids, Set<String> again,
+                                  List<Digest> all) {
+        if (behind == null) {
+            if (host.alive && !host.outbox.undecided().isEmpty()) {
+                behind = host;
+                world.log.pendingFrom(host.self).forEach(s -> {
+                    if (random.nextBoolean()) {
+                        world.decide(s);
+                    }
+                });
+                if (random.nextBoolean()) {
+                    world.closeRun(host.self);
+                    closings++;
+                }
+            }
+        } else if (random.nextInt(3) > 0) {
+            // The others go on without it, which is what ends a life and makes room for the next.
+            world.settle(behind);
+            makeAgainWhatIsHeld(random, ids, again, all);
+        } else {
+            var donor = hosts.stream()
+                             .filter(n -> n != behind && n.alive && n.log.height() > behind.log.height())
+                             .max(Comparator.comparingLong(n -> n.log.height()));
+            if (random.nextBoolean() && behind.alive && donor.isPresent()) {
+                behind.restartFrom(donor.get().maps.checkpoint(), donor.get().log.height());
+                liveRestores++;
+            }
+            behind = null;
+        }
+    }
+
+    /**
+     * An identifier that the one behind holds a move or removal of, and that its creator may make again, is made again
+     * and passed on until the one behind owns it at the version held: the state in which an item taken up for the
+     * earlier life looks as if it were for this one.
+     */
+    private void makeAgainWhatIsHeld(Random random, List<String> ids, Set<String> again, List<Digest> all) {
+        if (minting) {
+            return;
+        }
+        var held = new HashMap<String, Long>();
+        behind.outbox.undecided().forEach(b -> {
+            b.moves().forEach(m -> held.put(m.entityId(), m.version()));
+            b.removals().forEach(r -> held.put(r.entityId(), r.version()));
+        });
+        behind.outbox.heldMoves().forEach(m -> held.put(m.entityId(), m.version()));
+        behind.outbox.heldRemovals().forEach(r -> held.put(r.entityId(), r.version()));
+        var others = hosts.stream().filter(n -> n != behind && n.alive && n.outbox.isOpen(n.self, n.maps)).toList();
+        for (var id : ids) {
+            long version = held.getOrDefault(id, 0L);
+            var creator = others.stream()
+                                .filter(n -> !n.store.containsKey(id) && world.forgotten(id, n.self))
+                                .findFirst();
+            if (version == 0 || world.repeated(id) || creator.isEmpty()) {
+                continue;
+            }
+            var holder = creator.get();
+            var mark = 1000.0 + ++madeAgain;
+            world.madeAgain(id, mark);
+            holder.crossing.remove(id);
+            holder.createPastTheMinter(id, cell(hosts.indexOf(holder) + 1), TestNode.state(mark));
+            again.add(id);
+            others.forEach(n -> n.view.addAll(all));
+            for (long next = 1; next <= version && holder.store.containsKey(id); next++) {
+                var from = holder;
+                var to = next == version ? behind : others.stream().filter(n -> n != from).findFirst().orElse(null);
+                if (to == null) {
+                    return;
+                }
+                holder.cross(id, List.of(BUBBLE_A, BUBBLE_B, BUBBLE_C).get(hosts.indexOf(to)));
+                world.settle(behind);
+                holder = to;
+            }
+            return;
+        }
     }
 
     /** I3 between two steps: each batch that is not applied or closed is pending, on its way, or to be sent again. */
@@ -299,22 +462,75 @@ class OwnershipRandomScheduleTest {
         }
     }
 
-    @Test
-    void fourNodesWithSeededLossRepetitionAndLagKeepTheInvariants() {
-        for (long seed = 1; seed <= 60; seed++) {
+    /** A new entity of the host's: under the node's own path in the third search, else under the search's next name. */
+    private String newEntity(TestNode host, TetreeKey<?> cell) {
+        if (minting) {
+            return host.create(cell);
+        }
+        var id = "e" + next++;
+        host.createPastTheMinter(id, cell);
+        return id;
+    }
+
+    /**
+     * A node holds as created only what is still in the world: an entity that moved and was not removed, or one that
+     * never moved and that it still has.
+     */
+    private void assertNoDeadIdentifierIsKept() {
+        for (var node : world.nodes.values()) {
+            var ownership = node.maps.ownership();
+            for (var id : node.creations.snapshot().ids()) {
+                assertTrue(ownership.owned(id).isPresent()
+                           || ownership.creator(id).isEmpty() && node.store.containsKey(id),
+                           () -> node + " keeps " + id + ", which has left the world");
+            }
+        }
+    }
+
+    private String runSeeds(int seeds) {
+        for (long seed = 1; seed <= seeds; seed++) {
             try {
                 run(seed);
             } catch (AssertionError | RuntimeException e) {
                 throw new AssertionError("seed " + seed + ": " + e.getMessage(), e);
             }
         }
-        var counts = "moves " + moves + " removals " + removals + " restarts " + restarts + " lost " + lost
-                     + " withdrawals " + withdrawals + " reassigned " + reassigned + " placementProposals "
-                     + placementProposals + " duplicates " + duplicates + " checkpoints " + checkpoints + " cuts " + cuts
-                     + " viewChanges " + viewChanges + " late " + late;
+        return "moves " + moves + " removals " + removals + " restarts " + restarts + " lost " + lost
+               + " withdrawals " + withdrawals + " reassigned " + reassigned + " placementProposals "
+               + placementProposals + " duplicates " + duplicates + " checkpoints " + checkpoints + " cuts " + cuts
+               + " viewChanges " + viewChanges + " late " + late;
+    }
+
+    @Test
+    void fourNodesWithSeededLossRepetitionAndLagKeepTheInvariants() {
+        // 200 seeds, as the other searches: a withdrawal that counts is a few in 100 seeds, and 60 can hold none.
+        var counts = runSeeds(200);
         System.out.println("RANDOM " + counts);
-        assertTrue(moves > 200 && removals > 30 && restarts > 60 && withdrawals > 0 && reassigned > 0
+        assertTrue(moves > 600 && removals > 100 && restarts > 200 && withdrawals > 0 && reassigned > 0
                    && placementProposals > 0 && duplicates > 0 && checkpoints > 0 && cuts > 0 && viewChanges > 0
                    && late > 0, counts);
+    }
+
+    @Test
+    void anIdentifierMadeAgainDoesNotTakeOnWhatWasMeantForItsEarlierLifeInTheSchedulesSearched() {
+        reusing = true;
+        var counts = runSeeds(200) + " madeAgain " + madeAgain + " overtaken " + overtaken + " forALaterLife "
+                     + forALaterLife + " closings " + closings + " liveRestores " + liveRestores;
+        System.out.println("REUSE " + counts);
+        // Not overtaken: a stale item of an identifier used once counts there too.
+        assertTrue(madeAgain > 30 && forALaterLife > 0 && closings > 0 && liveRestores > 0, counts);
+    }
+
+    @Test
+    void creatingAndForgettingThroughTheNodesOwnPathIsNeverRefusedInTheSchedulesSearched() {
+        minting = true;
+        var counts = runSeeds(200) + " afterForgetting " + afterForgetting + " closings " + closings + " liveRestores "
+                     + liveRestores;
+        System.out.println("MINTED " + counts);
+        // The minters share the world's one seeded source, so that they differ is given here, not tested. What can fail
+        // a seed is a node's own path: create() refuses an identifier that the maps or the node hold already, and
+        // forget() an entity that the maps or the outbox still show in the world.
+        assertTrue(afterForgetting > 30 && restarts > 60 && checkpoints > 0 && closings > 0 && liveRestores > 0
+                   && duplicates == 0, counts);
     }
 }

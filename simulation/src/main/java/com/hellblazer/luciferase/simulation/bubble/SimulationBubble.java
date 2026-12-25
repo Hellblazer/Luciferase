@@ -14,6 +14,8 @@ import com.hellblazer.luciferase.simulation.behavior.FlockingBehavior;
 import com.hellblazer.luciferase.simulation.config.SimulationMetrics;
 import com.hellblazer.luciferase.simulation.config.WorldBounds;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.simulation.tick.ControllerTime;
+import com.hellblazer.luciferase.simulation.tick.EventChain;
 import com.hellblazer.primeMover.annotations.Entity;
 import com.hellblazer.primeMover.annotations.NonEvent;
 import com.hellblazer.primeMover.api.Kronos;
@@ -23,9 +25,14 @@ import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
+import java.time.Duration;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 
 /**
  * Prime-Mover event-driven simulation bubble.
@@ -58,15 +65,17 @@ import java.util.concurrent.TimeUnit;
  * </ul>
  *
  * <p>
- * <b>Global controller limitation</b>: the constructor registers its Prime-Mover
- * {@code RealTimeController} via {@link com.hellblazer.primeMover.Kairos#setController}, which
- * mutates <em>global static</em> Prime-Mover state. {@code Kairos} exposes no per-entity or
- * per-thread controller scoping, so constructing more than one {@code SimulationBubble} in the
- * same JVM context is unsafe: the most recently constructed instance's controller wins for
- * <em>all</em> {@code @Entity} scheduling, silently breaking earlier instances. Construct at most
- * one live {@code SimulationBubble} per JVM context. When a second instance is constructed while a
- * different controller is already registered, a warning is logged (see {@link #ACTIVE_CONTROLLER})
- * so the otherwise-silent last-writer-wins overwrite is observable.
+ * <b>Controller scope</b>: a bubble has one Prime-Mover {@code RealTimeController} for its life. It runs from the first
+ * {@link #start()} to {@link #shutdown()}; {@link #stop()} leaves it running with nothing to do, because one started
+ * again right after a stop can lose events ({@link EventChain}). {@code Kairos.setController} is thread-local, so
+ * {@link #start()} binds the controller to the calling thread only while it posts the first tick and puts the caller's
+ * binding back; later ticks are posted from the controller's own thread. Several simulations can be built and started
+ * on one thread.
+ * <p>
+ * <b>Stopping</b>: {@link #stop()} waits up to two seconds for the tick in flight (not at all when called from a tick);
+ * two ticks never run at once, also across a restart. A restart takes up the controller's time where it would stand had
+ * the ticks not stopped ({@link ControllerTime}): that time never goes back, and the ticks of the time stood stopped are
+ * not run. {@link #shutdown()} is final.
  *
  * @author hal.hildebrand
  * @see com.hellblazer.luciferase.simulation.loop.SimulationLoop
@@ -77,14 +86,6 @@ public class SimulationBubble {
     private static final Logger log = LoggerFactory.getLogger(SimulationBubble.class);
 
     private final RefusedMoveLog refusedPositions = new RefusedMoveLog();
-
-    /**
-     * Tracks the controller most recently registered with the global {@link com.hellblazer.primeMover.Kairos}
-     * state. Used solely to detect and warn on the last-writer-wins overwrite described in the class
-     * documentation — it does not make multi-instance construction safe.
-     */
-    private static final java.util.concurrent.atomic.AtomicReference<com.hellblazer.primeMover.controllers.RealTimeController> ACTIVE_CONTROLLER =
-        new java.util.concurrent.atomic.AtomicReference<>();
 
     /**
      * Default tick rate: 60 ticks per second (16.67ms per tick).
@@ -108,8 +109,17 @@ public class SimulationBubble {
     private final WorldBounds              worldBounds;
     private final com.hellblazer.primeMover.controllers.RealTimeController controller;
     private final SimulationBubbleEntity   entity;
+    private final Clock                    wallClock;   // the time the controller runs on
+    private final ControllerTime           controllerTime;
+    private final ReentrantLock            tickLock = new ReentrantLock(); // held over the work of every tick
+    private       boolean                  shutDown;    // guarded by this: shutdown() was called
     private       volatile Clock           clock = Clock.system();
     private       volatile boolean         running = false;
+    private       volatile EventChain      chain;       // the ticks of the last start()
+    private       volatile Thread          lastTick;    // the thread of the last tick to begin
+    private       volatile Duration        stopWait = Duration.ofSeconds(2);
+    private       volatile Consumer<com.hellblazer.primeMover.controllers.RealTimeController> controllerStop =
+    com.hellblazer.primeMover.controllers.RealTimeController::stop;
     private final Map<String, Vector3f>    velocities = new ConcurrentHashMap<>();
     private final SimulationMetrics        metrics = new SimulationMetrics();
 
@@ -144,6 +154,23 @@ public class SimulationBubble {
      */
     public SimulationBubble(EnhancedBubble bubble, EntityBehavior behavior,
                             long tickIntervalMs, WorldBounds worldBounds) {
+        this(bubble, behavior, tickIntervalMs, worldBounds, Clock.system());
+    }
+
+    /**
+     * Create a simulation bubble that paces its controller by a clock of the caller's.
+     *
+     * @param bubble         The bubble to simulate
+     * @param behavior       The behavior to apply to all entities
+     * @param tickIntervalMs Milliseconds between ticks
+     * @param worldBounds    World boundary configuration
+     * @param wallClock      The time the controller's simulated time is held against. Prime-Mover reads
+     *                       {@code System.nanoTime()} itself to decide when an event falls due, so this clock's
+     *                       {@code nanoTime()} must advance with it; {@link Clock#system()} unless a test offsets it.
+     *                       {@link #setClock(Clock)} is a different clock, which times ticks for the metrics
+     */
+    public SimulationBubble(EnhancedBubble bubble, EntityBehavior behavior,
+                            long tickIntervalMs, WorldBounds worldBounds, Clock wallClock) {
         if (bubble == null) {
             throw new IllegalArgumentException("Bubble cannot be null");
         }
@@ -160,19 +187,10 @@ public class SimulationBubble {
         this.bubble = bubble;
         this.behavior = behavior;
         this.worldBounds = worldBounds;
+        this.wallClock = Objects.requireNonNull(wallClock, "wallClock");
+        this.controllerTime = new ControllerTime(wallClock);
         this.controller = new com.hellblazer.primeMover.controllers.RealTimeController("SimBubble-" + bubble.id());
         this.entity = new SimulationBubbleEntity(tickIntervalMs);
-        // Kairos.setController mutates GLOBAL static Prime-Mover state (last-writer-wins).
-        // Detect overwriting a different, already-registered controller and warn so the
-        // otherwise-silent multi-instance hazard is observable. See class documentation.
-        var previous = ACTIVE_CONTROLLER.getAndSet(controller);
-        if (previous != null && previous != controller) {
-            log.warn("SimulationBubble {} is overwriting the global Kairos controller previously "
-                     + "registered by another SimulationBubble; only one live SimulationBubble is "
-                     + "supported per JVM context — earlier instances' @Entity scheduling is now broken",
-                     bubble.id());
-        }
-        Kairos.setController(controller);
 
         log.debug("Created SimulationBubble: bubble={}, tickIntervalMs={}, worldBounds={}",
                   bubble.id(), tickIntervalMs, worldBounds);
@@ -189,32 +207,120 @@ public class SimulationBubble {
 
     /**
      * Start the simulation bubble.
-     * Triggers the initial physicsTick() event and starts the Prime-Mover controller.
+     * Triggers the initial physicsTick() event, and starts the Prime-Mover controller on the first call. Does nothing
+     * if the simulation is already running.
+     * <p>
+     * A restart within one tick interval of the last tick runs its first tick only when the stopped run's next one
+     * would have fallen due: up to one interval late.
+     *
+     * @throws IllegalStateException after {@link #shutdown()}
      */
-    public void start() {
+    public synchronized void start() {
+        if (shutDown) {
+            throw new IllegalStateException("SimulationBubble has been shut down");
+        }
+        if (running) {
+            return;
+        }
         running = true;
-        entity.physicsTick();
-        controller.start();
+        var run = new EventChain(controller::getTotalEvents, wallClock);
+        chain = run;
+
+        // The event goes to the controller bound to the posting thread, which belongs to the caller
+        var previous = Kairos.queryController();
+        Kairos.setController(controller);
+        try {
+            entity.physicsTick(run);
+        } finally {
+            Kairos.setController(previous);
+        }
+
+        controller.start(); // does nothing while it runs, which is until shutdown()
         log.info("Simulation started: {} entities", bubble.entityCount());
     }
 
     /**
-     * Stop the simulation bubble.
+     * Stop the simulation bubble. A tick in flight completes, and this returns after it has, waiting up to two seconds;
+     * an interrupt does not cut the wait short. A tick that takes longer, or a call made from within a tick, is not
+     * waited for; it schedules nothing after itself. The controller runs on, idle, for the next {@link #start()};
+     * {@link #shutdown()} stops it.
      */
     public void stop() {
-        running = false;
-        controller.stop();
+        synchronized (this) {
+            running = false;
+            if (chain != null) {
+                chain.stop();
+            }
+        }
+        // Waited for outside the monitor: the tick in flight may itself call into this object
+        EventChain.awaitRelease(tickLock, stopWait, wallClock);
         log.info("Simulation stopped after {} ticks", entity.getTickCount());
     }
 
+    /** Package-private seam: how long {@link #stop()} waits for the tick in flight. */
+    void setStopWaitForTesting(Duration wait) {
+        stopWait = wait;
+    }
+
+    /** Package-private seam: the lock every tick holds over its work, so that a test can hold a tick before it. */
+    ReentrantLock tickLockForTesting() {
+        return tickLock;
+    }
+
+    /** Package-private seam: how a controller is stopped, so that a test can see when it is. */
+    void setControllerStopForTesting(Consumer<com.hellblazer.primeMover.controllers.RealTimeController> stop) {
+        controllerStop = stop;
+    }
+
     /**
-     * Shutdown the simulation bubble and release resources.
+     * Stop the simulation for good and release resources: {@link #start()} throws from here on.
+     * <p>
+     * The controller is stopped where the stop cannot catch a tick ({@link EventChain}): once the stopped run's last tick
+     * has been evaluated, or while its queued tick is more than a second off. This waits up to two seconds for that,
+     * after {@link #stop()} has waited up to two seconds for a tick in flight. Where neither holds by then, as with a
+     * tick interval of a few seconds or a tick still running, a thread of its own stops the controller when one does.
+     * Called from within a tick, this leaves all of that to another thread.
+     * <p>
      * Releases the EnhancedBubble's ghost coordinator and owned controller via bubble.close().
      * EnhancedBubble.close() is idempotent; safe to call even if caller also closes the bubble.
      */
     public void shutdown() {
+        synchronized (this) {
+            shutDown = true;
+        }
         stop();
+        if (tickLock.isHeldByCurrentThread()) {
+            // the calling tick cannot wait for itself
+            Thread.ofVirtual().name("SimBubble-stop-" + bubble.id()).start(this::stopController);
+        } else {
+            stopController();
+        }
         bubble.close();
+    }
+
+    /** Stop the controller where that cannot break a tick ({@link EventChain}), now or from a thread that waits. */
+    private void stopController() {
+        var ending = chain;
+        if (ending == null || nextTickFarOff() || ending.awaitEnd(stopWait) || nextTickFarOff()) {
+            controllerStop.accept(controller);
+            return;
+        }
+        Thread.ofVirtual().name("SimBubble-stop-" + bubble.id()).start(() -> {
+            while (!ending.hasEnded() && !nextTickFarOff()) {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+            }
+            controllerStop.accept(controller);
+        });
+    }
+
+    /**
+     * Whether no tick is being evaluated and the stopped run's queued one is over a second off, as with a long tick
+     * interval, so that stopping the controller cannot catch it. Each event runs on a thread of its own, which ends
+     * with its evaluation.
+     */
+    private boolean nextTickFarOff() {
+        var last = lastTick;
+        return (last == null || !last.isAlive()) && controllerTime.ahead(controller) > TimeUnit.SECONDS.toNanos(1);
     }
 
     /**
@@ -278,7 +384,8 @@ public class SimulationBubble {
     }
 
     /**
-     * Get the Prime-Mover controller.
+     * Get the bubble's Prime-Mover controller, the same one for its life. A caller does not stop it: {@link #shutdown()}
+     * does, and one started again after a stop can lose events ({@link EventChain}).
      *
      * @return RealTimeController
      */
@@ -341,8 +448,8 @@ public class SimulationBubble {
      * Deterministic test seam: runs the same per-tick work as the Prime-Mover
      * {@code physicsTick()} event (buffer swap, per-entity behavior + integration,
      * metrics) but without {@code Kronos.sleep()}, the wall-clock-driven
-     * {@code RealTimeController}, or any global {@link com.hellblazer.primeMover.Kairos}
-     * controller registration. Callers drive a fixed number of ticks to obtain
+     * {@code RealTimeController}, or a {@link com.hellblazer.primeMover.runtime.Kairos}
+     * controller binding. Callers drive a fixed number of ticks to obtain
      * reproducible, clock-independent behavior instead of starting the bubble and
      * sleeping. Does not touch the {@code running} flag and never starts the controller.
      * <p>
@@ -458,6 +565,7 @@ public class SimulationBubble {
     public class SimulationBubbleEntity {
         private final long frameRateNs;
         private       long tickCount = 0;
+        private       EventChain ticking;   // the run the last tick belonged to
 
         public SimulationBubbleEntity(long tickIntervalMs) {
             this.frameRateNs = TimeUnit.NANOSECONDS.convert(tickIntervalMs, TimeUnit.MILLISECONDS);
@@ -480,7 +588,33 @@ public class SimulationBubble {
          * Delegates to outer class for actual work, manages timing and recursive scheduling.
          * Follows VolumeAnimator.AnimationFrame.track() pattern exactly.
          */
-        public void physicsTick() {
+        public void physicsTick(EventChain run) {
+            lastTick = Thread.currentThread();
+            if (!run.enter()) {
+                return;
+            }
+            tickLock.lock();
+            try {
+                if (run.isStopped()) { // stop() may have returned between enter() and the lock: no work after it
+                    run.end();
+                    return;
+                }
+                if (run != ticking) {
+                    ticking = run;
+                    controllerTime.resume(controller);
+                } else {
+                    controllerTime.observe(controller);
+                }
+                tick(run);
+            } catch (RuntimeException | Error e) {
+                run.fail();
+                throw e;
+            } finally {
+                tickLock.unlock();
+            }
+        }
+
+        private void tick(EventChain run) {
             tickCount++;
             float deltaTime = frameRateNs / 1_000_000_000.0f;
 
@@ -502,14 +636,15 @@ public class SimulationBubble {
             }
 
             // Stop rescheduling once the bubble has been stopped, so the entity does not
-            // re-queue itself indefinitely (and never schedules a tick on a stopped controller).
-            if (!SimulationBubble.this.running) {
+            // re-queue itself indefinitely.
+            if (run.isStopped()) {
+                run.end();
                 return;
             }
 
             // Schedule next tick (recursive event scheduling)
             Kronos.sleep(frameRateNs);
-            this.physicsTick();
+            this.physicsTick(run);
         }
     }
 }

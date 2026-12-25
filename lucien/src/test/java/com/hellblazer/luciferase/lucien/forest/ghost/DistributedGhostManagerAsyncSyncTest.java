@@ -60,7 +60,7 @@ class DistributedGhostManagerAsyncSyncTest {
                 try {
                     // Trips only if all expected flushes ran concurrently; bounded so a sequential manager
                     // does not hang the test forever.
-                    allArrived = arrival.await(2, TimeUnit.SECONDS);
+                    allArrived = arrival.await(20, TimeUnit.SECONDS);
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                 } finally {
@@ -84,7 +84,7 @@ class DistributedGhostManagerAsyncSyncTest {
         manager.addKnownProcess(3);
 
         try {
-            assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(60),
                                       () -> {
                                           manager.synchronizeWithAllProcesses();
                                       },

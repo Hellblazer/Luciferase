@@ -3,6 +3,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.ownership;
 
+import com.hellblazer.delos.cryptography.Digest;
 import org.junit.jupiter.api.Test;
 import javax.vecmath.Point3d;
 import org.junit.jupiter.api.Timeout;
@@ -11,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 import static com.hellblazer.luciferase.simulation.consensus.ownership.World.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -26,7 +28,7 @@ class SubmitRuleTest {
     @Test
     void theFirstActOfARunIsBatchZeroWithThePaddingSettingAndTheSeed() {
         var world = World.unopened(1);
-        world.a().create("e", cell(1));
+        world.a().createPastTheMinter("e", cell(1));
         world.a().cross("e", BUBBLE_B);
         var first = world.a().tick();
         assertEquals(1, first.submit().size());
@@ -67,9 +69,9 @@ class SubmitRuleTest {
     void oneNewBatchPerTickHoldsTheCrossingsAndRemovals() {
         var world = World.open();
         world.moveToB("goes");
-        world.b().create("x", cell(2));
-        world.b().create("y", cell(2));
-        world.b().create("unmoved", cell(2));
+        world.b().createPastTheMinter("x", cell(2));
+        world.b().createPastTheMinter("y", cell(2));
+        world.b().createPastTheMinter("unmoved", cell(2));
         world.b().cross("x", BUBBLE_A);
         world.b().cross("y", BUBBLE_C);
         world.b().remove("goes");
@@ -97,7 +99,7 @@ class SubmitRuleTest {
     @Test
     void aMoveIsNotProposedToAnAbsentOrAPaddingTarget() {
         var world = World.open();
-        world.a().create("e", cell(1));
+        world.a().createPastTheMinter("e", cell(1));
         world.a().cross("e", BUBBLE_B);
         world.a().view.remove(B);
         world.a().view.add(World.digest("fifth"));
@@ -119,7 +121,7 @@ class SubmitRuleTest {
     void belowFourMembersRemovalsStillGoIntoABatch() {
         var world = World.open();
         world.moveToB("goes");
-        world.b().create("stays", cell(2));
+        world.b().createPastTheMinter("stays", cell(2));
         world.log.members(List.of(A, B, C));
         world.b().cross("stays", BUBBLE_A);
         world.b().remove("goes");
@@ -134,7 +136,7 @@ class SubmitRuleTest {
         var world = World.open();
         world.moveToB("goes");
         world.b().maxUndecided = 1;
-        world.b().create("x", cell(2));
+        world.b().createPastTheMinter("x", cell(2));
         world.b().cross("x", BUBBLE_A);
         world.b().tick();
         var first = world.only(B);
@@ -159,7 +161,7 @@ class SubmitRuleTest {
         var ids = new ArrayList<String>();
         for (int i = 0; i < 20; i++) {
             ids.add("e" + (100 + i));
-            world.a().create(ids.getLast(), cell(1));
+            world.a().createPastTheMinter(ids.getLast(), cell(1));
             world.a().cross(ids.getLast(), BUBBLE_B);
         }
         world.a().maxBatchBytes = 1000;
@@ -179,7 +181,7 @@ class SubmitRuleTest {
     void anEntityFrozenForPlacementIsProposedToTheNodeItsBubbleIsPlacedOn() {
         var world = World.open();
         world.moveToB("moved");
-        world.b().create("unmoved", cell(2));
+        world.b().createPastTheMinter("unmoved", cell(2));
         world.c().reassignment = Reassignment.start(B, C, world.c().maps);
         world.c().tick();
         // Only the entries: B's bubble goes to C while B still holds its entities.
@@ -241,11 +243,11 @@ class SubmitRuleTest {
     void anEntityFrozenForPlacementStaysFrozenAtTheLimitAndGoesIntoTheFirstBatchAfterIt() {
         var world = World.open();
         world.b().maxUndecided = 1;
-        world.b().create("x", cell(2));
+        world.b().createPastTheMinter("x", cell(2));
         world.b().cross("x", BUBBLE_A);
         world.b().tick();
         var first = world.only(B);
-        world.b().create("held", cell(2));
+        world.b().createPastTheMinter("held", cell(2));
         placeBsBubbleOnC(world);
 
         for (int tick = 0; tick < 3; tick++) {
@@ -265,8 +267,8 @@ class SubmitRuleTest {
     void aCrossingRefusedAtTheLimitEntersALaterBatch() {
         var world = World.open();
         world.a().maxUndecided = 1;
-        world.a().create("x", cell(1));
-        world.a().create("y", cell(1));
+        world.a().createPastTheMinter("x", cell(1));
+        world.a().createPastTheMinter("y", cell(1));
         world.a().cross("x", BUBBLE_B);
         world.a().tick();
         var first = world.only(A);
@@ -285,7 +287,7 @@ class SubmitRuleTest {
     @Test
     void aCrossingReportedAgainAfterARefusalIsProposed() {
         var world = World.open();
-        world.a().create("e", cell(1));
+        world.a().createPastTheMinter("e", cell(1));
         world.a().cross("e", BUBBLE_B);
         world.a().view.remove(B);
         world.a().view.add(World.digest("fifth"));
@@ -324,7 +326,7 @@ class SubmitRuleTest {
     void theSizeLimitCountsAnEntitysContent() {
         var world = World.open();
         for (var id : List.of("c1", "c2")) {
-            world.a().create(id, cell(1), new EntityState(new Point3d(1, 1, 1), null, null, 0.1f, 1L, null,
+            world.a().createPastTheMinter(id, cell(1), new EntityState(new Point3d(1, 1, 1), null, null, 0.1f, 1L, null,
                                                           EntityState.ContentKind.STRING, "x".repeat(4000)));
             world.a().cross(id, BUBBLE_B);
         }
@@ -338,7 +340,7 @@ class SubmitRuleTest {
     void aWithdrawalIsCutAtTheSizeLimitAndTheRestIsWithdrawnAfterIt() {
         var world = World.open();
         for (int i = 0; i < 6; i++) {
-            world.a().create("e" + i, cell(1));
+            world.a().createPastTheMinter("e" + i, cell(1));
             world.a().cross("e" + i, BUBBLE_B);
         }
         world.a().tick();
@@ -370,26 +372,168 @@ class SubmitRuleTest {
     }
 
     @Test
-    void aRunThatWasOpenedAndClosedBetweenTwoTicksHasHadItsFirstBatch() {
+    void aRunThatWasOpenedAndClosedBetweenTwoTicksIsNotOpen() {
         var world = World.unopened(1);
         world.a().tick();
         world.decide(world.only(A));
         world.closeRun(A);
         world.catchUp(world.a());
-        assertTrue(world.a().outbox.firstBatchApplied(A, world.a().maps));
-        world.a().create("e", cell(1));
-        assertNotEquals(RunRule.Verdict.NOT_OPENED, world.a().verdict("e"));
+        assertFalse(world.a().outbox.isOpen(A, world.a().maps));
+        world.a().createPastTheMinter("e", cell(1));
+        assertEquals(RunRule.Verdict.NOT_OPENED, world.a().verdict("e"));
+    }
+
+    @Test
+    void aDecisionIsRefusedWhenABatchWasAppliedAndNotReported() {
+        var world = World.open();
+        world.a().createPastTheMinter("e", cell(1));
+        world.a().cross("e", BUBBLE_B);
+        world.a().tick();
+        var batch = world.a().outbox.undecided().getFirst().id();
+        world.decide(world.only(A));
+        var height = world.log.height();
+        var result = world.a().maps.apply(world.log.block(height), height);
+        assertThrows(IllegalStateException.class, () -> world.a().tick());
+        world.a().outbox = world.a().outbox.report(batch, result);
+        assertTrue(world.a().outbox.undecided().isEmpty());
+        world.a().tick();
+    }
+
+    @Test
+    void aDecisionThatABlockOverlapsIsRefused() {
+        var world = World.open();
+        world.a().createPastTheMinter("e", cell(1));
+        world.a().cross("e", BUBBLE_B);
+        var opening = new Batch(Batch.FORMAT, new BatchId(P, 909, 0), true, List.of(), null, 0, List.of(), List.of(),
+                                0);
+        var refused = assertThrows(IllegalStateException.class, () -> decideOnTheLiveMaps(world, () -> {
+            var result = world.a().maps.apply(opening, world.log.height() + 1);
+            world.a().outbox = world.a().outbox.report(opening.id(), result);
+        }));
+        assertTrue(refused.getMessage().contains("while the node was deciding"), refused::getMessage);
+    }
+
+    /** The second batch of a block leaves the maps' height as the first left it. */
+    @Test
+    void aSecondBatchOfABlockAppliedDuringADecisionIsRefused() {
+        var world = World.open();
+        world.a().createPastTheMinter("e", cell(1));
+        world.a().createPastTheMinter("x", cell(1));
+        world.a().cross("x", BUBBLE_B);
+        world.a().tick();
+        world.b().createPastTheMinter("f", cell(2));
+        world.b().cross("f", BUBBLE_A);
+        world.b().tick();
+        var mine = world.only(A);
+        var theirs = world.only(B);
+        var height = world.log.decideTogether(List.of(theirs, mine));
+        var first = world.a().maps.apply(theirs.batch, height);
+        world.a().outbox = world.a().outbox.report(theirs.batch.id(), first);
+        var refused = assertThrows(IllegalStateException.class, () -> decideOnTheLiveMaps(world, () -> {
+            var result = world.a().maps.apply(mine.batch, height);
+            world.a().outbox = world.a().outbox.report(mine.batch.id(), result);
+        }));
+        assertTrue(refused.getMessage().contains("while the node was deciding"), refused::getMessage);
+    }
+
+    /**
+     * A decides on its live maps, not on a copy, and {@code during} runs once while it does: as it asks the view how
+     * many members there are, for the move of "e", which A must have created.
+     */
+    private static SubmitRule.Decision decideOnTheLiveMaps(World world, Runnable during) {
+        var a = world.a();
+        var view = new TreeSet<Digest>(OwnershipMap.NODE_ORDER) {
+            private boolean ran;
+
+            @Override
+            public int size() {
+                if (!ran) {
+                    ran = true;
+                    during.run();
+                }
+                return super.size();
+            }
+        };
+        view.addAll(a.view);
+        return SubmitRule.decide(new SubmitRule.Inputs(
+        new RunRule.NodeView(true, A, a.maps, a.outbox, Set.of()), a.creations.snapshot(), Map.of("e", cell(1)), false,
+        List.of(),
+        1, null, 1, List.of(new SubmitRule.Crossing("e", BUBBLE_B, TestNode.state(1))), List.of(), List.of(), List.of(),
+        List.of(), Set.of(), view, view, 16, 1 << 20));
+    }
+
+    @Test
+    void aRefusedRemovalIsCountedOnAnOpenNodeAndOnTheOneThatStops() {
+        for (boolean stopped : new boolean[] { false, true }) {
+            var world = World.open();
+            world.moveToB("e");
+            // Frozen by a move that the log has not decided.
+            world.b().cross("e", BUBBLE_A);
+            world.b().tick();
+            if (stopped) {
+                world.closeRun(B);
+                world.catchUp(world.b());
+            }
+            world.b().remove("e");
+            var decision = world.b().tick();
+            assertEquals(1, decision.refusals().mayNotRun(), () -> "stopped: " + stopped);
+            assertTrue(decision.outbox().heldRemovals().isEmpty());
+        }
+    }
+
+    /**
+     * A held item whose entry has not changed, and that is not the node's to propose: here the entity is B's, and A
+     * holds neither. The reports and a restore give up only what has changed, so this is the decision's to give up.
+     */
+    @Test
+    void aHeldItemThatIsNotTheNodesIsGivenUpAndCounted() {
+        var world = World.open();
+        world.moveToB("e");
+        world.moveToB("f");
+        var a = world.a();
+        var move = new Move("e", 1, A, C, BUBBLE_C, TestNode.state(1), null);
+        a.outbox = new Outbox(a.outbox.run(), a.outbox.nextSequence(), a.outbox.reports(), a.outbox.undecided(),
+                              List.of(move), List.of(new Removal("f", 1)));
+        var decision = a.tick();
+        assertNull(decision.newBatch());
+        assertTrue(decision.outbox().heldMoves().isEmpty() && decision.outbox().heldRemovals().isEmpty());
+        assertEquals(2, decision.refusals().overtaken());
+    }
+
+    /** A report queued before a restore and passed after it counts against the new maps, which did not apply it. */
+    @Test
+    void aReportPassedAfterTheRestoreItWasQueuedBeforeMakesDecisionsThrowUntilAnotherRestore() {
+        var world = World.open();
+        var a = world.a();
+        var queued = new BatchId(B, 909, 0);
+        var checkpoint = a.maps.checkpoint();
+        a.restartFrom(checkpoint, a.log.height());
+        a.tick();
+        a.outbox = a.outbox.report(queued, ApplyResult.ignored(ApplyResult.Status.APPLIED));
+        assertThrows(IllegalStateException.class, a::tick);
+        // Later blocks count on both sides, so the difference stays.
+        world.b().createPastTheMinter("f", cell(2));
+        world.b().cross("f", BUBBLE_A);
+        world.b().tick();
+        world.decide(world.only(B));
+        world.catchUp(a);
+        assertNull(a.failure);
+        assertThrows(IllegalStateException.class, a::tick);
+        // Another restore starts both counts again.
+        a.restartFrom(a.maps.checkpoint(), a.log.height());
+        a.tick();
     }
 
     @Test
     void anInputThatIsMissingIsRefused() {
         var world = World.open();
         var node = world.a().nodeView();
+        var none = world.a().creations.snapshot();
         assertThrows(NullPointerException.class, () -> new SubmitRule.Inputs(
-        null, Set.of(), Map.of(), false, List.of(), 1, null, 1, List.of(), List.of(), List.of(), List.of(), List.of(),
+        null, none, Map.of(), false, List.of(), 1, null, 1, List.of(), List.of(), List.of(), List.of(), List.of(),
         Set.of(), Set.of(), Set.of(), 1, 1));
         assertThrows(NullPointerException.class, () -> new SubmitRule.Inputs(
-        node, Set.of(), Map.of(), false, List.of(), 1, null, 1, List.of(), List.of(), List.of(), List.of(), List.of(),
+        node, none, Map.of(), false, List.of(), 1, null, 1, List.of(), List.of(), List.of(), List.of(), List.of(),
         null, Set.of(), Set.of(), 1, 1));
     }
 
@@ -418,7 +562,7 @@ class SubmitRuleTest {
         world.b().tick();
         world.log.decideAll();
         world.catchUp(world.a());
-        world.a().create("f", cell(1));
+        world.a().createPastTheMinter("f", cell(1));
         world.a().cross("f", BUBBLE_B);
         assertFalse(world.a().tick().newBatch().moves().isEmpty());
         assertNull(world.a().tick().newBatch());

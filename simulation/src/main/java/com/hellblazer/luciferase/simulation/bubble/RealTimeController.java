@@ -85,7 +85,7 @@ public class RealTimeController {
     protected final AtomicBoolean           running;
     protected final long                    tickPeriodNs;
     protected final List<TickListener>      tickListeners; // Phase 7B.3: tick notification callbacks
-    protected Thread                        tickThread;
+    protected volatile Thread               tickThread; // the thread of the current run; an earlier one ends its loop
 
     /**
      * Injected clock for deadline scheduling. Defaults to {@link Clock#system()} for production;
@@ -255,7 +255,9 @@ public class RealTimeController {
         // Deadline-based scheduling: advance deadline by tickPeriodNs each tick so that
         // work time is automatically subtracted from the next sleep, preventing clock drift.
         long nextDeadline = clock.nanoTime() + tickPeriodNs;
-        while (running.get()) {
+        // A thread stop() gave up waiting for finds, after a restart, that it is no longer the controller's: it must
+        // not tick beside its successor
+        while (running.get() && Thread.currentThread() == tickThread) {
             var currentSimTime = simulationTime.incrementAndGet();
             var currentLamportClock = clockGenerator.tick();
 

@@ -11,8 +11,9 @@ import java.util.concurrent.TimeoutException;
 
 /**
  * An {@link OwnershipLog} that the test drives: it chooses the order of the batches, repeats them, loses submissions,
- * ends a submission without deciding it, and delays any node's view of the log. One batch is one block; the height of a
- * block is its position, from 1. Every node gets the bytes and decodes its own copy. No threads.
+ * ends a submission without deciding it, and delays any node's view of the log. As in CHOAM a block holds any number of
+ * batches, none included, and every block has a height: its position, from 1. Every node gets the bytes and decodes its
+ * own copy. No threads.
  */
 final class ScriptedLog {
 
@@ -37,8 +38,8 @@ final class ScriptedLog {
     }
 
     private final List<Submission>      pending = new ArrayList<>();
-    private final List<byte[]>          blocks  = new ArrayList<>();
-    private final Map<Integer, Submission> awaiting = new HashMap<>();
+    private final List<List<byte[]>>    blocks  = new ArrayList<>();
+    private final Map<Integer, List<Submission>> awaiting = new HashMap<>();
     private final Map<Digest, Port>     ports   = new TreeMap<>(OwnershipMap.NODE_ORDER);
     private final Set<Digest>           members = new TreeSet<>(OwnershipMap.NODE_ORDER);
 
@@ -69,11 +70,24 @@ final class ScriptedLog {
      * unless the test ends it first.
      */
     long decide(Submission submission) {
-        if (!pending.remove(submission)) {
-            throw new IllegalStateException("not pending: " + submission);
+        return decideTogether(List.of(submission));
+    }
+
+    /** Puts the submissions into one block, in this order. */
+    long decideTogether(List<Submission> submissions) {
+        for (var submission : submissions) {
+            if (!pending.remove(submission)) {
+                throw new IllegalStateException("not pending: " + submission);
+            }
         }
-        blocks.add(submission.bytes);
-        awaiting.put(blocks.size(), submission);
+        blocks.add(submissions.stream().map(s -> s.bytes).toList());
+        awaiting.put(blocks.size(), List.copyOf(submissions));
+        return blocks.size();
+    }
+
+    /** A block that holds no batch, as CHOAM's checkpoint, assembly and reconfiguration blocks do. */
+    long appendEmpty() {
+        blocks.add(List.of());
         return blocks.size();
     }
 
@@ -103,19 +117,28 @@ final class ScriptedLog {
 
     /** Appends a block that no node of this test submitted. */
     long append(byte[] bytes) {
-        blocks.add(bytes.clone());
+        blocks.add(List.of(bytes.clone()));
         return blocks.size();
     }
 
-    /** The batch in the block at {@code height}. */
+    /** The batches in the block at {@code height}, in order. */
+    List<Batch> batches(long height) {
+        return blocks.get((int) height - 1).stream().map(OwnershipCodec::decode).toList();
+    }
+
+    /** The batch in the block at {@code height}, which holds one. */
     Batch block(long height) {
-        return OwnershipCodec.decode(blocks.get((int) height - 1));
+        var batches = batches(height);
+        if (batches.size() != 1) {
+            throw new IllegalStateException("the block at " + height + " holds " + batches.size() + " batches");
+        }
+        return batches.getFirst();
     }
 
     /** The height of the block that holds the batch, or 0. */
     long heightOf(BatchId id) {
         for (int i = 0; i < blocks.size(); i++) {
-            if (OwnershipCodec.decode(blocks.get(i)).id().equals(id)) {
+            if (batches(i + 1).stream().anyMatch(b -> b.id().equals(id))) {
                 return i + 1;
             }
         }
@@ -166,11 +189,14 @@ final class ScriptedLog {
             }
             var height = cursor + 1L;
             try {
-                subscriber.decided(OwnershipCodec.decode(blocks.get(cursor)), height);
+                for (var bytes : blocks.get(cursor)) {
+                    subscriber.decided(OwnershipCodec.decode(bytes), height);
+                }
                 cursor++;
-                var own = awaiting.get(cursor);
-                if (own != null && own.from.equals(self)) {
-                    own.future.complete(null);
+                for (var own : awaiting.getOrDefault(cursor, List.of())) {
+                    if (own.from.equals(self)) {
+                        own.future.complete(null);
+                    }
                 }
             } catch (RuntimeException e) {
                 stopped = true;
@@ -179,8 +205,18 @@ final class ScriptedLog {
             return true;
         }
 
-        /** A node that restarts reads the log from the start, or from a checkpoint's height. */
+        /**
+         * A node that restarts reads the log from the start, or from a checkpoint's height. It never applies the blocks
+         * that a checkpoint covers, so the futures of its own submissions in them time out, as CHOAM's do.
+         */
         void restart(long from) {
+            for (int height = cursor + 1; height <= from; height++) {
+                for (var own : awaiting.getOrDefault(height, List.of())) {
+                    if (own.from.equals(self)) {
+                        own.future.completeExceptionally(new TimeoutException("covered by a checkpoint"));
+                    }
+                }
+            }
             cursor = (int) from;
             stopped = false;
         }
