@@ -19,8 +19,12 @@ package com.hellblazer.luciferase.lucien.balancing;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -166,6 +170,77 @@ class DistributedViolationAggregatorTest {
 
         // Shutdown should not throw
         assertDoesNotThrow(() -> aggregator.shutdown());
+    }
+
+    /**
+     * A partner that never answers is a timeout: the configured {@code timeoutMillis} bounds the exchange, the call is
+     * interrupted, and it is not retried. The {@code @Timeout} is a hang guard, on its own thread so that an
+     * aggregation that never returns fails the test.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void aPartnerThatNeverAnswersTimesOut() throws Exception {
+        var calls = new AtomicInteger();
+        var interrupted = new CountDownLatch(1);
+        ViolationExchange<MortonKey> silent = batch -> {
+            calls.incrementAndGet();
+            try {
+                new CountDownLatch(1).await();
+                throw new AssertionError("never released");
+            } catch (InterruptedException e) {
+                interrupted.countDown();
+                throw new IllegalStateException("interrupted", e);
+            }
+        };
+        assertThrows(IllegalArgumentException.class,
+                     () -> new DistributedViolationAggregator<>(0, 2, silent, 0));
+        var bounded = new DistributedViolationAggregator<>(0, 2, silent, 100);
+        var local = List.of(createViolation(1, 2, 5, 7, 2, 0));
+
+        var result = bounded.aggregateDistributed(local);
+
+        assertEquals(Set.copyOf(local), result, "the local violations survive the silent partner");
+        assertTrue(result.partial(), "the result says it is partial");
+        assertEquals(List.of(1), result.missingPartners());
+        assertEquals(1, calls.get(), "a timeout is not retried");
+        assertEquals(1L, bounded.getMetrics().get("timeouts"));
+        assertEquals(1L, bounded.getMetrics().get("failedExchanges"));
+        assertTrue(interrupted.await(30, TimeUnit.SECONDS), "the blocked call is interrupted, not left behind");
+    }
+
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void anInterruptedExchangeKeepsTheInterrupt() {
+        ViolationExchange<MortonKey> silent = batch -> {
+            try {
+                new CountDownLatch(1).await();
+                throw new AssertionError("never released");
+            } catch (InterruptedException e) {
+                throw new IllegalStateException("interrupted", e);
+            }
+        };
+        var bounded = new DistributedViolationAggregator<>(0, 2, silent, 50_000);
+        Thread.currentThread().interrupt();
+
+        bounded.aggregateDistributed(List.of());
+
+        assertTrue(Thread.interrupted(), "the interrupt is kept for the caller");
+    }
+
+    @Test
+    void aResultSaysItIsPartialOnlyWhenAPartnerWasNotHeardFrom() {
+        ViolationExchange<MortonKey> answering = batch -> new ViolationBatch<>(batch.responderRank(),
+                                                                               batch.requesterRank(),
+                                                                               batch.roundNumber(), List.of(), 0L);
+        ViolationExchange<MortonKey> unconnected = batch -> null;
+
+        var whole = new DistributedViolationAggregator<>(0, 2, answering).aggregateDistributed(List.of());
+        var partial = new DistributedViolationAggregator<>(0, 4, unconnected).aggregateDistributed(List.of());
+
+        assertFalse(whole.partial());
+        assertEquals(List.of(), whole.missingPartners());
+        assertTrue(partial.partial());
+        assertEquals(List.of(1, 2), partial.missingPartners());
     }
 
     /**

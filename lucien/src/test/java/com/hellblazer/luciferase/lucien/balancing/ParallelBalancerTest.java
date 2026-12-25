@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ForestConfig;
 import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
+import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager.SyncOutcome;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -110,23 +111,28 @@ public class ParallelBalancerTest {
                     "Should throw on null ghost manager");
     }
 
+    // These two asserted success over four partitions with no refinement exchange. Nothing was compared across a
+    // partition boundary, so that success checked nothing; it is a failure now.
+
     @Test
-    public void testCrossPartitionBalanceConverges() {
-        // Test Phase 3: Cross-partition balance should converge in O(log P) rounds
-
-        assertNotNull(balancer, "Balancer should be created");
-
+    public void testCrossPartitionBalanceWithoutAnExchangeFails() {
         var result = balancer.crossPartitionBalance(mockRegistry);
 
-        assertTrue(result.successful(), "Cross-partition balance should succeed");
-        assertTrue(result.finalMetrics().roundCount() > 0, "Should complete at least one round");
+        assertNotConfigured(result);
+        assertEquals(0, result.finalMetrics().roundCount(), "no round ran");
+    }
 
-        // O(log P) convergence: for P=4 partitions, should complete in ~2 rounds
-        var expectedMaxRounds = (int) Math.ceil(Math.log(mockRegistry.getPartitionCount()) / Math.log(2)) + 1;
-        assertTrue(result.finalMetrics().roundCount() <= expectedMaxRounds,
-                  String.format("Should converge in O(log P) rounds (P=%d, expected<=%d, actual=%d)",
-                               mockRegistry.getPartitionCount(), expectedMaxRounds,
-                               result.finalMetrics().roundCount()));
+    @Test
+    public void testCrossPartitionBalanceOfOnePartitionSucceeds() {
+        var result = balancer.crossPartitionBalance(new MockPartitionRegistry(1));
+
+        assertTrue(result.successful(), result.message());
+    }
+
+    private static void assertNotConfigured(BalanceResult result) {
+        assertFalse(result.successful(), result.message());
+        assertTrue(result.message().contains("Cross-partition refinement did not run: no refinement exchange is "
+                                             + "configured"), result.message());
     }
 
     @Test
@@ -150,8 +156,17 @@ public class ParallelBalancerTest {
 
         var result = balancer.balance(distributedForest);
 
-        assertTrue(result.successful(), "Full balance cycle should succeed");
+        // Four partitions and no exchange: the first two phases run, and the third says it did not
+        assertNotConfigured(result);
         assertNotNull(result.finalMetrics(), "Should have final metrics");
+    }
+
+    @Test
+    public void testFullBalanceCycleOfOnePartitionSucceeds() {
+        var result = balancer.balance(new MockDistributedForest(mockForest, mockGhostManager,
+                                                                new MockPartitionRegistry(1)));
+
+        assertTrue(result.successful(), result.message());
         assertTrue(result.finalMetrics().roundCount() > 0, "Should have completed rounds");
     }
 
@@ -167,7 +182,7 @@ public class ParallelBalancerTest {
         var initialRounds = metrics.roundCount();
 
         // Perform a balance operation
-        balancer.crossPartitionBalance(mockRegistry);
+        balancer.crossPartitionBalance(new MockPartitionRegistry(1));
 
         var finalRounds = metrics.roundCount();
         assertTrue(finalRounds > initialRounds, "Round count should increase after balancing");
@@ -182,7 +197,7 @@ public class ParallelBalancerTest {
         var metrics = balancer.getMetrics();
 
         // Perform a balance operation
-        balancer.crossPartitionBalance(mockRegistry);
+        balancer.crossPartitionBalance(new MockPartitionRegistry(1));
 
         var snapshot = metrics.snapshot();
         assertTrue(snapshot.totalTime().toNanos() > 0, "Should have non-zero total time");
@@ -204,7 +219,7 @@ public class ParallelBalancerTest {
         mockRegistry.requestRefinement(new MortonKey(1L, (byte) 0));
 
         // Perform balance
-        var result = balancer.crossPartitionBalance(mockRegistry);
+        var result = balancer.crossPartitionBalance(new MockPartitionRegistry(1));
 
         var snapshot = result.finalMetrics();
         assertTrue(snapshot.refinementsRequested() >= 0, "Should track refinement requests");
@@ -223,7 +238,7 @@ public class ParallelBalancerTest {
 
         assertNotNull(balancer, "Balancer should be created");
 
-        var result = balancer.crossPartitionBalance(mockRegistry);
+        var result = balancer.crossPartitionBalance(new MockPartitionRegistry(1));
 
         assertTrue(result.finalMetrics().roundCount() <= 3,
                   "Should not exceed max rounds (3)");
@@ -242,7 +257,7 @@ public class ParallelBalancerTest {
 
         assertNotNull(balancer, "Balancer should be created");
 
-        var result = balancer.crossPartitionBalance(mockRegistry);
+        var result = balancer.crossPartitionBalance(new MockPartitionRegistry(1));
 
         // Each round should complete within timeout
         var snapshot = result.finalMetrics();
@@ -285,7 +300,7 @@ public class ParallelBalancerTest {
         for (int i = 0; i < threadCount; i++) {
             executor.submit(() -> {
                 try {
-                    var result = balancer.crossPartitionBalance(mockRegistry);
+                    var result = balancer.crossPartitionBalance(new MockPartitionRegistry(1));
                     if (result.successful()) {
                         successCount.incrementAndGet();
                     }
@@ -308,6 +323,15 @@ public class ParallelBalancerTest {
 
     private static class MockPartitionRegistry implements ParallelBalancer.PartitionRegistry {
         private final AtomicInteger refinementRequests = new AtomicInteger(0);
+        private final int           partitions;
+
+        MockPartitionRegistry() {
+            this(4);
+        }
+
+        MockPartitionRegistry(int partitions) {
+            this.partitions = partitions;
+        }
 
         @Override
         public int getCurrentPartitionId() {
@@ -316,7 +340,7 @@ public class ParallelBalancerTest {
 
         @Override
         public int getPartitionCount() {
-            return 4; // Simulate 4 partitions
+            return partitions;
         }
 
         @Override
@@ -378,8 +402,9 @@ public class ParallelBalancerTest {
         }
 
         @Override
-        public void synchronizeWithAllProcesses() {
+        public SyncOutcome synchronizeWithAllProcesses(java.time.Duration timeout) {
             // Mock implementation - no-op for testing
+            return SyncOutcome.COMPLETE;
         }
     }
 

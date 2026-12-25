@@ -25,6 +25,7 @@ import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ForestConfig;
 import com.hellblazer.luciferase.lucien.forest.TreeNode;
 import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
+import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager.SyncOutcome;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -523,7 +524,7 @@ public class DefaultParallelBalancerPhase1Test {
         }
 
         @Override
-        public void synchronizeWithAllProcesses() {
+        public SyncOutcome synchronizeWithAllProcesses(java.time.Duration timeout) {
             exchangeCalled = true;
 
             // Simulate receiving ghosts from exchange
@@ -534,6 +535,7 @@ public class DefaultParallelBalancerPhase1Test {
             var ghost = new GhostElement<>(key, entityId, "ghost-content", position, 0, 0L);
 
             receivedGhosts.add(ghost);
+            return SyncOutcome.COMPLETE;
         }
 
         public List<GhostElement<MortonKey, LongEntityID, String>> getReceivedGhosts() {

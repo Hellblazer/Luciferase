@@ -405,7 +405,7 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
 
     public void synchronizeDistributedGhosts() {
         if (distributedGhostManager != null) {
-            distributedGhostManager.synchronizeWithAllProcesses();
+            distributedGhostManager.synchronizeOrThrow();
         }
     }
 

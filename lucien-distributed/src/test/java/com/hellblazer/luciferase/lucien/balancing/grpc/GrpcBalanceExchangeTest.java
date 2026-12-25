@@ -41,6 +41,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -139,14 +140,15 @@ class GrpcBalanceExchangeTest {
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void requestRefinementNullClientResponseMapsToEmpty() throws Exception {
-        client.refinementResponse = null;  // wrapped client returns null when no connection
+    void requestRefinementNullClientResponseFailsTheRequest() {
+        // The wrapped client returns null when the request got no response. That is a failed request: as an empty
+        // response it read as an answer, and a balance counted a dead rank as one that had nothing to send.
+        client.refinementResponse = null;
 
-        var domain = adapter.requestRefinementAsync(1, 0L, 1, 0, List.of()).get();
+        var response = adapter.requestRefinementAsync(1, 0L, 1, 0, List.of());
 
-        assertNotNull(domain, "Domain refinement response contract is non-null");
-        assertTrue(domain.ghostElements().isEmpty());
-        assertFalse(domain.needsFurtherRefinement());
+        var thrown = assertThrows(ExecutionException.class, response::get);
+        assertInstanceOf(IllegalStateException.class, thrown.getCause());
     }
 
     @Test

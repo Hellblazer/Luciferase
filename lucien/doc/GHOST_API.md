@@ -64,6 +64,18 @@ manager.setSyncInterval(1000);               // milliseconds
 manager.shutdown();
 ```
 
+A synchronization waits 30 seconds by default (`setSyncTimeout`, or a `Duration` passed to a synchronize method) and
+cancels the flushes still out. `synchronizeWithAllProcesses`, `synchronizeWithProcess` and
+`updateDistributedGhostLayer(Duration)` return a `SyncOutcome` naming the ranks that timed out or failed, and throw
+nothing for that. `initialize`, `createDistributedGhostLayer`, `updateDistributedGhostLayer()`, `synchronizeIfDue` and
+the index's `synchronizeDistributedGhosts` return nothing and throw a `CompletionException` when the synchronization was
+not complete. An incomplete synchronization is owed (`isSyncOwed`): the next `synchronizeIfDue` runs whatever the sync
+interval.
+
+A complete outcome means every flush succeeded. Over `GrpcGhostChannel` today a flush sends the keys of the queued ghosts
+as a ghost request and drops the reply, so no ghost content moves in either direction. The other rank answers only from a
+ghost layer registered with `GhostCommunicationManager.addGhostLayer`, which nothing in this library does.
+
 Ownership is recorded per key: `setElementOwner(key, rank)` and `getElementOwner(key)`. Known processes are added with
 `addKnownProcess(rank)` and removed with `removeKnownProcess(rank)`. `getStatistics()` returns a map of counters.
 
