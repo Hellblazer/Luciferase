@@ -135,6 +135,17 @@ class ForestPruningTest {
     }
 
     /** Rounding puts this entity within the radius, though the query's box as floats ends short of it. */
+    /** A box reaches past the positions written to its tree, so a tree that has held one is not skipped by them. */
+    @Test
+    void aBoxThatReachesFarFromItsPositionIsNotPrunedAway() {
+        var index = new Octree<LongEntityID, String>(ids);
+        ForestTestUtil.addTreeWithBounds(forest, index, cube(0, 10_000), "boxed");
+        var id = ids.generateID();
+        index.insert(id, new Point3f(1_000, 1_000, 1_000), LEVEL, "box", cube(900, 40_000));
+
+        assertEquals(List.of(id), forest.findEntitiesInRegion(around(new Point3f(30_000, 30_000, 30_000))));
+    }
+
     @Test
     void anEntityThatRoundingPutsWithinTheRadiusDoesNotLoseItsTree() {
         var tree = new Octree<LongEntityID, String>(ids);

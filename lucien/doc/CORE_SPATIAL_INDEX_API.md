@@ -202,8 +202,9 @@ Under `memoryOptimized()`, and under `adaptive()` when it takes the memory-effic
 file a spanning box in the cell of its centre, and across its cells as well only when it is more than two cells wide.
 When the centre is outside the domain they file it as the spanning row above says.
 
-`Prism` does not span: it files every entity at its position (and, under the memory-efficient path, at the centre of
-its box).
+A `Prism` spans by default and takes no other policy. It files a box in at most 16 prisms
+(`Prism.MOST_PRISMS_PER_BOX`), at the level asked for or a coarser one, and a box wholly outside its world at its
+position.
 
 `updateEntity` translates the bounds with the position and files the entity again under the spanning policy, at the
 level given, as `insert` would.
@@ -262,12 +263,9 @@ point; no box is filed under such a key, so `lookup` there tests each spanned en
 
 A forest move between `PyramidIndex` trees files the box at level 0, and a lookup at its earlier level misses it.
 
-An entity with bounds that was never spanned (a policy that does not span) is held in one node and looked at through
-it. `entitiesInRegion` and `findCollisionsInRegion` of a `Tetree` or a `PyramidIndex` do not return one whose box meets
-the region while its node does not; `planeIntersectAll` returns none whose node the plane misses, and `rayIntersectAll`
-of `Octree`, `SFCArrayIndex`, `Tetree` and `PyramidIndex` none whose node the ray misses. `Prism` never spans, whatever
-its policy: its `findCollisionsInRegion` does not return a box that reaches the region away from its node, while its
-`entitiesInRegion` and `rayIntersectAll` do.
+An entity with bounds that was never spanned (a policy that does not span) is held in one node.
+`entitiesInRegion`, `findCollisionsInRegion`, `planeIntersectAll` and `rayIntersectAll` find it by its box, also where
+the box reaches away from that node.
 
 A position written through `getEntityManager()` (`updateEntityPosition`, `createOrUpdateEntity`) is refused like one
 given to `insert`.
@@ -297,8 +295,8 @@ a node of an `Octree` or a `Tetree` that holds it splits, whether by an insert, 
 the entity moves down into the children its box meets and the child of its position, and on down while the children are
 split, as far as the level recorded and the limit above allow. This holds under every spanning policy: a box below the
 policy's threshold at the coarser level stays spanned. `SFCArrayIndex`, `Prism` and `PyramidIndex` do not do this:
-`SFCArrayIndex` has no node splits, so a forest move there files an entity it reached from a root in a level-0 cell,
-`Prism` does not span, and `PyramidIndex` has no split that keeps spanned entities.
+`SFCArrayIndex` and `Prism` split no node, so a forest move there files an entity it reached from a root in a level-0
+cell, and `PyramidIndex` has no split that keeps spanned entities.
 
 Filing the entity again changes `getEntitySpanCount`, `getEntityLocations` and `nodeCount`, and the index's change
 listeners are told of it. That includes an entity in one node: a split, a merge or a balancer pass that moves it down

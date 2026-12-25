@@ -390,7 +390,7 @@ class SingleWriteFaultTest {
     /**
      * A held entity that the index spanned, or looks up by its box, is all of that again after a write of it is undone:
      * the level it was spanned at, the nodes that hold it for its box, and a point of the box far from its position that
-     * finds it. A prism does not span: it files a box at its position alone, and no other cell finds it.
+     * finds it.
      */
     @ParameterizedTest
     @EnumSource(IndexKind.class)
@@ -408,7 +408,7 @@ class SingleWriteFaultTest {
                     var id = fixture.held.get(2);
                     fixture.index.insert(id, centre, LEVEL, "held", box);
                     var before = fixture.boxRecords(id, far);
-                    assertEquals(kind != IndexKind.PRISM, before.foundFarFromItsPosition(), "the box finds it: " + box);
+                    assertTrue(before.foundFarFromItsPosition(), "the box finds it: " + box);
                     fixture.indexCountdown = at;
                     try {
                         fixture.write(write);

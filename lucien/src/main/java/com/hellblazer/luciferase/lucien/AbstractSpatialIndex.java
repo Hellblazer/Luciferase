@@ -3408,9 +3408,10 @@ implements SpatialIndex<Key, ID, Content>,
      * Hook for subclasses to handle entity spanning. RDR-008 P6: the surrounding spanning-dispatch logic
      * (insertWithAdaptiveSpanning/AdvancedSpanning/BalancedSpanning/MemoryEfficientSpanning/PerformanceOptimizedSpanning)
      * moved into {@code EntityLifecycleManager}; this protected method is kept as the subclass extension point —
-     * Octree, Tetree, PyramidIndex and SFCArrayIndex override it. The default implementation, which Prism uses, falls
-     * back to a single-node insertion via the entity manager's current position; the feature
-     * object reaches it through {@code EntityLifecycleGeometryImpl.insertWithSpanning} → virtual dispatch.
+     * Octree, Tetree, PyramidIndex, SFCArrayIndex and Prism override it. The default implementation, which Prism calls
+     * for a box wholly outside its world, falls back to a single-node insertion via the entity manager's current
+     * position; the feature object reaches it through {@code EntityLifecycleGeometryImpl.insertWithSpanning} → virtual
+     * dispatch.
      */
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
         // Default: single node insertion. Subclasses can override for spanning

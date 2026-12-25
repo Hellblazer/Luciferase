@@ -1220,8 +1220,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * auto-balance check after insertion.
      *
      * <p>Public so that the facade's default {@code insertWithSpanning}, for an index that does not override it, can
-     * come here. Octree, SFCArrayIndex, Tetree and PyramidIndex override it; Prism does not span, so a prism files an
-     * entity with a box at its position, by way of that default.
+     * come here. Octree, SFCArrayIndex, Tetree, PyramidIndex and Prism override it; a prism comes here by way of that
+     * default for a box wholly outside its world.
      */
     public void insertAtPosition(ID entityId, Point3f position, byte level) {
         insertAtKey(entityId, callback.calculateSpatialIndex(position, level), position, level);

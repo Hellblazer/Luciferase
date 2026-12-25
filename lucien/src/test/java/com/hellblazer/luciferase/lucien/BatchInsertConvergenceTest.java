@@ -58,11 +58,6 @@ class BatchInsertConvergenceTest {
                         .toList();
     }
 
-    /** A prism does not override the spanning insert, so it stores a box in one node. */
-    private static boolean spans(IndexKind kind) {
-        return kind != IndexKind.PRISM;
-    }
-
     private static AbstractSpatialIndex<?, LongEntityID, String> create(IndexKind kind) {
         var next = new AtomicLong();
         return kind.create(() -> new LongEntityID(next.incrementAndGet()), () -> {
@@ -123,9 +118,8 @@ class BatchInsertConvergenceTest {
             }
 
             if (!threw) {
-                assertEquals(spans(kind),
-                             manager.getAllEntityIds().stream().anyMatch(id -> manager.getEntitySpanCount(id) > 1),
-                             "a box spanned several nodes");
+                assertTrue(manager.getAllEntityIds().stream().anyMatch(id -> manager.getEntitySpanCount(id) > 1),
+                           "a box spanned several nodes");
                 break;
             }
             failures++;
@@ -201,7 +195,7 @@ class BatchInsertConvergenceTest {
         var second = new Point3f(300_000, 200_000, 100_000);
         index.insert(id, first, LEVEL, "first", box(first, 0));
         var nodes = manager.getEntityLocations(id);
-        assertEquals(spans(kind), nodes.size() > 1, "a box that spans several nodes");
+        assertTrue(nodes.size() > 1, "a box that spans several nodes");
 
         index.insert(id, first, LEVEL, "first", box(first, 0));
         assertEquals(nodes, manager.getEntityLocations(id), "where it was");
