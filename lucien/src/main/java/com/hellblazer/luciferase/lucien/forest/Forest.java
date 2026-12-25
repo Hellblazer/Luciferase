@@ -25,6 +25,7 @@ import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.VolumeBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
+import com.hellblazer.luciferase.lucien.entity.EntityManager;
 import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,7 +63,7 @@ import java.util.stream.Stream;
 public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     
     private static final Logger log = LoggerFactory.getLogger(Forest.class);
-    
+
     /**
      * Single source of truth for all trees: concurrent map keyed by tree ID.
      * Eliminates the dual-structure (CopyOnWriteArrayList + ConcurrentHashMap) that
@@ -98,26 +99,19 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
 
     /**
      * Copy an entity into a tree as it is held in {@code source}: content, position, bounds, level and collision shape.
-     * The source keeps it, so that a split or a merge that fails has lost nothing.
+     * A spanned entity takes the level it was spanned at, so that the target spans it there again once split that far.
+     * An entity the source reaches from its root is filed so that the root of the target reaches it too, as
+     * {@link AbstractSpatialIndex#insertFromRoot} files it. One the source holds below an unsplit or missing node was not
+     * reached there, and is copied at the level it is held. The source keeps it, so that a split or a merge that fails
+     * has lost nothing.
      */
     void copyEntity(AbstractSpatialIndex<Key, ID, Content> source, ID entityId, Point3f position,
                             TreeNode<Key, ID, Content> target) {
         var index = target.getSpatialIndex();
         var content = source.getEntity(entityId);
         var bounds = source.getEntityBounds(entityId);
-        // The coarsest level it is stored at, or the root for an entity in no node
-        var stored = source.getEntityLocations(entityId).stream().mapToInt(key -> key.getLevel()).min().orElse(0);
-        var level = (byte) Math.min(stored, index.getMaxDepth());
-
-        if (source.getEntitySpanCount(entityId) > 1) {
-            index.insert(entityId, position, level, content, bounds);
-        } else {
-            // One node in the source, so one node here: bounds given to insert could spread it over several
-            index.insert(entityId, position, level, content);
-            if (bounds != null) {
-                index.getEntityManager().setEntityBounds(entityId, bounds);
-            }
-        }
+        insertMoved(source.getEntityManager(), index, entityId, position, content, bounds,
+                    source.isReachedFromRoot(entityId));
         var shape = source.getCollisionShape(entityId);
         if (shape != null) {
             index.setCollisionShape(entityId, shape);
@@ -175,6 +169,36 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
             } catch (RuntimeException | Error e) {
                 log.warn("Entity {} could not be taken out of the tree that did not take it", entityId, e);
             }
+        }
+    }
+
+    /**
+     * File in {@code target} an entity that {@code held} has, spanned if it was spanned there: from the root, no deeper
+     * than the level it is filed at there, or else at the coarsest level it is held at. The level it was spanned at goes
+     * with it, so a later split of the target, or a later move from the root, spans it that far again where its box has
+     * few enough cells ({@link com.hellblazer.luciferase.lucien.Constants#MAX_SPANNING_CELLS}).
+     */
+    static <K extends SpatialKey<K>, I extends EntityID, C> void insertMoved(EntityManager<K, I, C> held,
+                                                                            AbstractSpatialIndex<K, I, C> target,
+                                                                            I entityId, Point3f position, C content,
+                                                                            EntityBounds bounds, boolean fromRoot) {
+        var filing = (byte) Math.min(held.getFilingLevel(entityId), target.getMaxDepth());
+        // Only what was spanned: bounds given to an insert could spread over several nodes an entity held in one
+        var spanned = held.getSpanLevel(entityId) >= 0 ? bounds : null;
+        if (fromRoot) {
+            // The walk from the root stops where the target is not split, at the filing level at the deepest
+            target.insertFromRoot(entityId, position, filing, content, spanned);
+        } else {
+            // At the level it is held, not the one it was spanned at, which no walk would bound here
+            var heldAt = (byte) Math.min(held.getEntityLocations(entityId)
+                                             .stream()
+                                             .mapToInt(SpatialKey::getLevel)
+                                             .min()
+                                             .orElse(0), target.getMaxDepth());
+            target.insertAsHeld(entityId, position, heldAt, filing, content, spanned);
+        }
+        if (spanned == null && bounds != null) {
+            target.getEntityManager().setEntityBounds(entityId, bounds);
         }
     }
 

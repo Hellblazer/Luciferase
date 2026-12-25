@@ -307,16 +307,17 @@ class DsocDeferralConcurrencyTest {
         assertEquals(t.at(t.visibleSpot), t.index.getEntityPosition(t.e), kind + ": at the destination");
     }
 
-    // ---- an update that throws ---------------------------------------------------------------------------------
+    // ---- a refused update, and a record moved under a pending move ----------------------------------------------
 
     /**
-     * The update fails after it has moved the entity (its new position is rejected by the index) and before it clears
-     * the pending entry. The pending move belongs to the entity as it was; the check of the stored position drops it.
-     * Nothing else covers this path: no remove, insert or clear happened.
+     * An update the index refuses changes nothing, so the move pending from before it still stands. A move of the
+     * entity's record with no remove, insert or clear, here a write through the entity manager, is caught by the check
+     * of the stored position, which drops the pending move.
      */
     @ParameterizedTest(name = "{0}")
     @MethodSource("kinds")
-    void aMoveLeftPendingByAnUpdateThatThrewIsDropped(DsocOcclusionScene.Kind kind) throws Exception {
+    void aPendingMoveOutlivesARefusedUpdateAndIsDroppedWhenTheRecordMoves(DsocOcclusionScene.Kind kind)
+    throws Exception {
         var t = new DsocDeferredMoveTest.Setup(kind, false);
         t.hideWithTbv();
         t.defer(t.visibleSpot); // pending, destination visible
@@ -326,21 +327,16 @@ class DsocDeferralConcurrencyTest {
             }
         });
         assertEquals(1, t.controller.deferredMoveCount());
-        // A position the index rejects after the update has moved the entity's record: a negative one for Octree and
-        // Prism; Tetree validates those first, so it gets one beyond its domain.
-        Point3f moved = null;
-        for (var bad : new Point3f[] { new Point3f(-5f, -5f, -5f), new Point3f(5e6f, 5e6f, 5e6f) }) {
-            try {
-                t.index.updateEntity(t.e, bad, kind.level());
-                throw new AssertionError(kind + ": the index took " + bad);
-            } catch (IllegalArgumentException | UnsupportedOperationException expected) {
-                if (bad.equals(t.index.getEntityManager().getEntityPosition(t.e))) {
-                    moved = bad;
-                    break;
-                }
-            }
+        var held = new Point3f(t.index.getEntityManager().getEntityPosition(t.e));
+        var outside = new Point3f(-5f, -5f, -5f);
+        for (var bad : new Point3f[] { outside, new Point3f(5e6f, 5e6f, 5e6f) }) {
+            assertThrows(IllegalArgumentException.class, () -> t.index.updateEntity(t.e, bad, kind.level()),
+                         kind + ": " + bad);
         }
-        assertTrue(moved != null, kind + ": an update that throws after it moved the entity's record");
+        assertEquals(held, t.index.getEntityManager().getEntityPosition(t.e), kind + ": not moved by a refusal");
+        assertEquals(1, t.controller.deferredMoveCount(), kind + ": still pending");
+
+        t.index.getEntityManager().updateEntityPosition(t.e, held);
         var result = ids(t.controller.frustumCullVisibleWithDSOC(t.scene.frustum, t.scene.eye));
         assertFalse(result.contains(t.e), kind + ": not tested at the stale destination");
         assertEquals(0, t.controller.deferredMoveCount(), kind + ": the stale pending move was dropped");

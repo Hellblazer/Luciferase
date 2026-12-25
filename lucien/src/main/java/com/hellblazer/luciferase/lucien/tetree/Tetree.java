@@ -533,19 +533,24 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     /**
      * Batch insertion that computes the TM keys on the common pool first, which leaves them in the key cache for the
-     * insertion that follows. The entities are then stored as {@link #insertBatchWithPrecomputation} stores them.
+     * insertion that follows. Every position is checked first: one outside the domain is refused with an
+     * {@link IllegalArgumentException} and nothing of the batch is stored. The entities are then stored as
+     * {@link #insertBatchWithPrecomputation} stores them, so anything else that refuses one can leave some of the others
+     * inserted.
      *
      * @param entities List of EntityData to insert
      * @return List of inserted entity IDs, in the order given
      */
     public List<ID> insertBatchParallel(List<EntityData<ID, Content>> entities) {
+        // Every position first: a refused one stores nothing of the batch
+        entities.forEach(data -> validateEntityPosition(data.position()));
         entities.parallelStream().forEach(data -> locate(data.position(), data.level()).tmIndex());
         return insertBatchWithPrecomputation(entities);
     }
 
     /**
      * Advanced parallel batch insertion with configurable parallelism threshold. Only uses parallel processing for
-     * batches larger than the threshold to avoid overhead.
+     * batches larger than the threshold to avoid overhead. A refused entity can leave some of the others inserted.
      *
      * @param entities          List of EntityData to insert
      * @param parallelThreshold Minimum batch size to enable parallel processing
@@ -561,7 +566,7 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     /**
      * Insert the entities under one hold of the write lock, one by one in the order given, so that the index built is
-     * the one that {@link #insert} builds.
+     * the one that {@link #insert} builds. Not all-or-nothing: a refused entity leaves those before it inserted.
      *
      * @param entities List of EntityData containing ID, position, level, and content
      * @return List of inserted entity IDs, in the order given
@@ -585,7 +590,7 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     /**
      * Locality-aware batch insertion that groups nearby entities for better cache performance. This implementation
      * groups entities by spatial proximity and processes each group to maximize cache hits for parent chain
-     * computations.
+     * computations. A refused entity leaves those inserted before it, in the order of the groups, in the index.
      *
      * @param entities List of EntityData to insert
      * @return List of inserted entity IDs
@@ -1697,6 +1702,8 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             }
         }
 
+        spanIntoChildren(parentTetIndex, parentLevel, parentNode);
+
         // Also set the specific child bits for the children that were created
         for (int i = 0; i < children.length; i++) {
             if (spatialIndex.containsKey(children[i].tmIndex())) {
@@ -1754,12 +1761,27 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     // insertAtPosition is now handled by AbstractSpatialIndex with proper subdivided node handling
     // The following was moved to AbstractSpatialIndex to reduce code duplication
 
+    @Override
+    protected Point3f nearestPositionWithCell(Point3f position) {
+        return Constants.nearestPositionWithCell(position);
+    }
+
+    @Override
+    protected int cellsPerCube() {
+        return 6;
+    }
+
     /**
      * Optimized tetrahedral spanning insertion using SFC ranges
      * Finds all tetrahedra that intersect with the entity bounds
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
+        if (exceedsSpanningCap(bounds, level, cellsPerCube())) {
+            insertUnspanned(entityId, bounds, level);
+            return;
+        }
+
         // Find all tetrahedra at the given level that intersect with the bounds
         Set<TetreeKey<? extends TetreeKey<?>>> intersectingTets = findIntersectingTetrahedra(bounds, level);
         if (intersectingTets.isEmpty()) {
@@ -1783,6 +1805,24 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         }
     }
     
+    @Override
+    protected java.util.Collection<TetreeKey<? extends TetreeKey<?>>> childrenMeeting(
+    TetreeKey<? extends TetreeKey<?>> key, byte level, EntityBounds bounds) {
+        var min = new Point3f(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE);
+        var max = new Point3f(-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE);
+        for (var vertex : Tet.tetrahedron(key).coordinates()) {
+            min.set(Math.min(min.x, vertex.x), Math.min(min.y, vertex.y), Math.min(min.z, vertex.z));
+            max.set(Math.max(max.x, vertex.x), Math.max(max.y, vertex.y), Math.max(max.z, vertex.z));
+        }
+        var inCell = within(bounds, min, max);
+        if (inCell == null) {
+            return List.of();
+        }
+        return findIntersectingTetrahedra(inCell, (byte) (level + 1)).stream()
+                                                                    .filter(cell -> key.equals(cell.parent()))
+                                                                    .toList();
+    }
+
     /**
      * Find all tetrahedra at the given level that intersect with the bounds
      */
@@ -1790,15 +1830,19 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
         var result = new HashSet<TetreeKey<? extends TetreeKey<?>>>();
         var cellSize = Constants.lengthAtLevel(level);
         
-        // Calculate the range of cube cells that might contain intersecting tetrahedra
-        // There are no cells below zero: a box that reaches there is filed in the cells of it that exist
-        var minX = Math.max(0, (int) Math.floor(bounds.getMinX() / cellSize) * cellSize);
-        var minY = Math.max(0, (int) Math.floor(bounds.getMinY() / cellSize) * cellSize);
-        var minZ = Math.max(0, (int) Math.floor(bounds.getMinZ() / cellSize) * cellSize);
-        
-        var maxX = (int) Math.floor(bounds.getMaxX() / cellSize) * cellSize;
-        var maxY = (int) Math.floor(bounds.getMaxY() / cellSize) * cellSize;
-        var maxZ = (int) Math.floor(bounds.getMaxZ() / cellSize) * cellSize;
+        // Calculate the range of cube cells that might contain intersecting tetrahedra. Only cells of the domain exist:
+        // a box that reaches past it is filed in the cells of it that do
+        var minX = Constants.firstCell(bounds.getMinX(), cellSize);
+        var minY = Constants.firstCell(bounds.getMinY(), cellSize);
+        var minZ = Constants.firstCell(bounds.getMinZ(), cellSize);
+
+        var maxX = Constants.lastCell(bounds.getMaxX(), cellSize);
+        var maxY = Constants.lastCell(bounds.getMaxY(), cellSize);
+        var maxZ = Constants.lastCell(bounds.getMaxZ(), cellSize);
+
+        // A cube holds one tetrahedron of each of the six types, except at level 0: the domain's one cell is the root
+        // tetrahedron, which is of type 0
+        var types = level == 0 ? 1 : 6;
         
         // Debug output
         boolean debug = true;
@@ -1810,13 +1854,19 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
             log.debug("  z range: {} to {}", minZ, maxZ);
         }
         
+        if (maxX < minX || maxY < minY || maxZ < minZ) {
+            return result;
+        }
+
         // Check each cube that might contain intersecting tetrahedra
-        for (int x = minX; x <= maxX; x += cellSize) {
-            for (int y = minY; y <= maxY; y += cellSize) {
-                for (int z = minZ; z <= maxZ; z += cellSize) {
-                    // Each cube at this level contains 6 tetrahedra (S0-S5)
-                    // Check each tetrahedron for intersection with bounds
-                    for (byte type = 0; type < 6; type++) {
+        for (int i = minX; i <= maxX; i++) {
+            for (int j = minY; j <= maxY; j++) {
+                for (int k = minZ; k <= maxZ; k++) {
+                    var x = i * cellSize;
+                    var y = j * cellSize;
+                    var z = k * cellSize;
+                    // Check each tetrahedron of the cube for intersection with bounds
+                    for (byte type = 0; type < types; type++) {
                         var tet = new Tet(x, y, z, level, type);
                         
                         // Debug specific tetrahedron

@@ -376,7 +376,7 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
      *
      * <p>Entities are re-inserted at their <em>source refinement level</em> (recovered from
      * {@link SpatialIndex#getEntityLocations}), not a hardcoded level 0 — preserving each entity's level
-     * across the migration.
+     * across the migration. A spanned entity takes the level it was spanned at with it.
      *
      * <p>Each entity goes into the target before it leaves its source, so one the target refuses, or whose ID the target
      * already holds, stays in its source. An entity takes its bounds and collision shape with it. The method takes plain
@@ -402,6 +402,7 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
         var migratedCount = 0;
         try {
             for (var entityId : plan.getEntityIds()) {
+                var moved = false;
                 try {
                     var content = sourceTree.getEntity(entityId);
                     if (content == null) {
@@ -410,9 +411,13 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                     var position = new Point3f();
                     entityPositionProvider.accept(entityId, position);
 
-                    // Preserve the entity's refinement level across the migration (Luciferase-fhc9): re-insert
-                    // at the source level rather than a hardcoded 0, which would coarsen every migrated entity.
-                    var level = entityLevel(sourceTree, entityId);
+                    // Preserve the entity's refinement level across the migration (Luciferase-fhc9): a hardcoded 0
+                    // would coarsen every migrated entity
+                    var level = (byte) sourceTree.getEntityLocations(entityId)
+                                                 .stream()
+                                                 .mapToInt(SpatialKey::getLevel)
+                                                 .min()
+                                                 .orElse(0);
                     // Carry the entity's bounds so a spanning entity stays spanning in the target (otherwise the
                     // 4-arg insert silently re-creates it as a point entity, shrinking its footprint).
                     var bounds = sourceTree.getEntityBounds(entityId);
@@ -427,15 +432,26 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                     // Into the target first: a tree that does not take the entity leaves it in its source. A listener
                     // failure of the target is held until the move is made, so anything insert itself throws is a write
                     // that did not finish
-                    try (var held = holdListenerFailures(targetTree)) {
+                    var held = holdListenerFailures(targetTree);
+                    Throwable thrown = null;
+                    try {
                         var inserted = false;
                         try {
-                            if (bounds != null) {
+                            // An entity the source reaches from its root is filed so that the target's root reaches
+                            // it too, and a spanned one takes the level it was spanned at with it
+                            if (sourceTree instanceof AbstractSpatialIndex<Key, ID, Content> from
+                            && targetTree instanceof AbstractSpatialIndex<Key, ID, Content> to
+                            && (from.isReachedFromRoot(entityId)
+                                || from.getEntityManager().getSpanLevel(entityId) >= 0)) {
+                                Forest.insertMoved(from.getEntityManager(), to, entityId, position, content, bounds,
+                                                   from.isReachedFromRoot(entityId));
+                            } else if (bounds != null) {
                                 targetTree.insert(entityId, position, level, content, bounds);
                             } else {
                                 targetTree.insert(entityId, position, level, content);
                             }
                             inserted = true;
+                            moved = true;
                         } finally {
                             if (!inserted) {
                                 Forest.takeBack(targetTree, entityId);
@@ -452,9 +468,21 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
                                 migratedCount++;
                             }
                         }
+                    } catch (Throwable e) {
+                        thrown = e;
+                        throw e;
+                    } finally {
+                        if (held != null) {
+                            held.closeAfter(thrown);
+                        }
                     }
                 } catch (Exception e) {
-                    log.error("Failed to migrate entity {}: {}", entityId, e.getMessage());
+                    if (moved) {
+                        log.error("Entity {} is now in tree {}, but the move from tree {} did not finish cleanly: {}",
+                                  entityId, plan.getTargetTreeId(), plan.getSourceTreeId(), e.getMessage());
+                    } else {
+                        log.error("Failed to migrate entity {}: {}", entityId, e.getMessage());
+                    }
                 }
             }
         } finally {
@@ -482,23 +510,6 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
         if (bounds != null && target instanceof AbstractSpatialIndex<Key, ID, Content> index) {
             index.getEntityManager().setEntityBounds(entityId, bounds);
         }
-    }
-
-    /**
-     * The refinement level at which {@code entityId} is stored in {@code tree} (Luciferase-fhc9). Uses the
-     * coarsest (minimum) location level for a spanning entity; falls back to level 0 only if the entity has no
-     * recorded location (logged), preserving the prior behaviour for that degenerate case.
-     */
-    private byte entityLevel(SpatialIndex<Key, ID, Content> tree, ID entityId) {
-        byte level = Byte.MAX_VALUE;
-        for (var key : tree.getEntityLocations(entityId)) {
-            level = (byte) Math.min(level, key.getLevel());
-        }
-        if (level == Byte.MAX_VALUE) {
-            log.warn("Entity {} has no recorded location; migrating at level 0", entityId);
-            return 0;
-        }
-        return level;
     }
 
     /**

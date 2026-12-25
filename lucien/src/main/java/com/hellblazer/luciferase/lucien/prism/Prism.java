@@ -466,6 +466,19 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
         return result;
     }
     
+    /** The world is {@code [0, worldSize)} on each axis. */
+    @Override
+    protected Point3f nearestPositionWithCell(Point3f position) {
+        // NaN compares false with everything, so is outside
+        if (!(position.x >= 0 && position.x < worldSize && position.y >= 0 && position.y < worldSize && position.z >= 0
+              && position.z < worldSize)) {
+            var last = Math.nextDown(worldSize);
+            return new Point3f(Math.max(0, Math.min(last, position.x)), Math.max(0, Math.min(last, position.y)),
+                               Math.max(0, Math.min(last, position.z)));
+        }
+        return position;
+    }
+
     @Override
     protected float getCellSizeAtLevel(byte level) {
         // Normalized [0,1) world: the cell size is fractional (worldSize / 2^level). Returning the
