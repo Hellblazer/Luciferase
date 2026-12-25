@@ -86,6 +86,9 @@ Which entities are reported, each once:
 it is the signed distance of whichever of its two extreme corners, the farthest behind the plane and the farthest in
 front, is nearer to it.
 
+`planeIntersectWithinDistance` with a negative `maxDistance` returns nothing, a box the plane crosses included, as
+`rayIntersectWithin` and `frustumCullWithinDistance` do.
+
 Example:
 
 ```java

@@ -85,6 +85,23 @@ class PlaneEntityOracleTest {
         checkPlanes(kind, (byte) (kind.level - 3));
     }
 
+    /** No entity is within a negative distance, a box the plane crosses included. */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void aNegativeDistanceFindsNothing(Index kind) {
+        var index = kind.create();
+        var at = new Point3f(5000, 5000, 5000);
+        var box = new LongEntityID(1);
+        index.insert(box, at, (byte) kind.level, "box",
+                     new EntityBounds(new Point3f(4900, 4900, 4900), new Point3f(5100, 5100, 5100)));
+        index.insert(new LongEntityID(2), at, (byte) kind.level, "point on the plane");
+        var plane = Plane3D.fromPointAndNormal(at, new Vector3f(1, 0, 0));
+
+        assertTrue(index.planeIntersectWithinDistance(plane, 0).stream().anyMatch(hit -> hit.entityId().equals(box)),
+                   "fixture: the plane crosses the box");
+        assertEquals(List.of(), index.planeIntersectWithinDistance(plane, -1));
+    }
+
     private void checkPlanes(Index kind, byte coarsest) {
         var random = new Random(0x5eed);
         var index = kind.create();
