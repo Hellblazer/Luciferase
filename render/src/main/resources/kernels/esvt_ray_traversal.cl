@@ -779,10 +779,15 @@ __kernel void traverseESVT(
     __global float4* hitResults,      // xyz = hit point, w = distance (arg 4)
     __global float4* hitNormals,      // xyz = normal, w = 1 if hit (arg 5)
     const uint maxDepth,              // (arg 6)
-    const uint contourCount)          // Number of ints in the contour buffer; a larger index is no contour (arg 7)
+    const uint contourCount,          // Number of ints in the contour buffer; a larger index is no contour (arg 7)
+    const uint rayCount)              // Rays in rays[] and entries in hitResults[] and hitNormals[] (arg 8)
     // Note: sceneMin/sceneMax removed - root tetrahedron uses SIMPLEX_STANDARD
 {
     int gid = get_global_id(0);
+    // The global size is rounded up to the work group size: a work item past the last ray has nothing to read or write
+    if ((uint) gid >= rayCount) {
+        return;
+    }
 
     // Extract ray data from raw float buffer (avoids ALL struct alignment issues)
     float3 rayOrigin = getRayOriginFromBuffer(rays, gid);
