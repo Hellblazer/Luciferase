@@ -263,6 +263,67 @@ class GhostExchangeTimeoutTest {
         assertEquals(3, incomplete.refinementsApplied(), incomplete.message());
     }
 
+    /** A balance that ends in an exception has still refined what its local phase refined. */
+    @Test
+    void aBalanceThatThrowsStillReportsWhatTheLocalPhaseRefined() {
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG) {
+            @Override
+            public BalanceResult localBalance(Forest<MortonKey, LongEntityID, String> forest) {
+                return BalanceResult.success(getMetrics().snapshot(), 3);
+            }
+        };
+        var forest = distributed(manager(flush -> true));
+
+        var result = balancer.balance(new ParallelBalancer.DistributedForest<>() {
+            @Override
+            public Forest<MortonKey, LongEntityID, String> getLocalForest() {
+                return forest.getLocalForest();
+            }
+
+            @Override
+            public DistributedGhostManager<MortonKey, LongEntityID, String> getGhostManager() {
+                return forest.getGhostManager();
+            }
+
+            @Override
+            public ParallelBalancer.PartitionRegistry getPartitionRegistry() {
+                throw new IllegalStateException("no registry");
+            }
+        });
+
+        assertFalse(result.successful(), result.message());
+        assertTrue(result.message().contains("no registry"), result.message());
+        assertEquals(3, result.refinementsApplied(), result.message());
+    }
+
+    /** The refinements of the balancer's earlier balances are not those of one that threw before refining. */
+    @Test
+    void aBalanceThatThrowsBeforeItRefinesReportsNoEarlierRefinements() {
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG);
+        balancer.getMetrics().recordRefinementApplied();       // as an earlier balance leaves the metrics
+        var forest = distributed(manager(flush -> true));
+
+        var result = balancer.balance(new ParallelBalancer.DistributedForest<>() {
+            @Override
+            public Forest<MortonKey, LongEntityID, String> getLocalForest() {
+                throw new IllegalStateException("no forest");
+            }
+
+            @Override
+            public DistributedGhostManager<MortonKey, LongEntityID, String> getGhostManager() {
+                return forest.getGhostManager();
+            }
+
+            @Override
+            public ParallelBalancer.PartitionRegistry getPartitionRegistry() {
+                return forest.getPartitionRegistry();
+            }
+        });
+
+        assertFalse(result.successful(), result.message());
+        assertEquals(0, result.refinementsApplied(), result.message());
+    }
+
     private static RefinementExchange<MortonKey, LongEntityID, String> answering() {
         return (rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(RefinementResponse.empty());
     }

@@ -324,6 +324,8 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
     private BalanceResult executeFullBalance(DistributedForest<Key, ID, Content> distributedForest, int balance) {
         log.info("Starting full parallel balance cycle");
 
+        // What this call has refined so far, for a result that reports a failure
+        var applied = 0;
         try {
             // Store context for a direct call of crossPartitionBalance
             var forest = distributedForest.getLocalForest();
@@ -336,6 +338,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
             if (!localResult.successful()) {
                 return localResult;
             }
+            applied = localResult.refinementsApplied();
 
             // Phase 2: Ghost exchange
             var exchange = exchangeGhosts(ghostManager);
@@ -349,7 +352,9 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
             var refined = refine(distributedForest.getPartitionRegistry(), forest, ghostManager, owed, balance);
             var crossPartitionResult = refined.result();
             // A refinement that did not run refined nothing: what Phase 1 did is what there is to report
-            var applied = refined.ran() ? crossPartitionResult.refinementsApplied() : localResult.refinementsApplied();
+            if (refined.ran()) {
+                applied = crossPartitionResult.refinementsApplied();
+            }
 
             // The refinement phase, where it ran, has run the exchange again and judged by the outcome. Where it did
             // not, the exchange is as incomplete as it was.
@@ -371,7 +376,8 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
 
         } catch (Exception e) {
             log.error("Balance cycle failed with exception", e);
-            return BalanceResult.failure(metrics.snapshot(), "Balance failed: " + e.getMessage());
+            // not BalanceResult.failure, whose count is that of every balance this balancer has run
+            return new BalanceResult(false, metrics.snapshot(), applied, "Balance failed: " + e.getMessage());
         } finally {
             // Clear context after balance cycle
             this.currentForest = null;
