@@ -10,6 +10,7 @@ import com.hellblazer.luciferase.lucien.balancing.fault.FaultHandler;
 import com.hellblazer.luciferase.lucien.balancing.fault.ForestMonitor;
 import com.hellblazer.luciferase.lucien.balancing.fault.PartitionTopology;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
@@ -19,8 +20,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RunnableScheduledFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -34,7 +36,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -108,23 +109,13 @@ class ScheduledForestTaskErrorTest {
                 }
             }
             case DENSITY_ANALYSIS -> {
+                // The analysis catches what it does itself; this Error comes from the bookkeeping around it
                 var scheduler = mock(ScheduledExecutorService.class);
-                AdaptiveForest forest;
-                try (var executors = mockStatic(Executors.class, invocation -> invocation.getMethod()
-                                                                                        .getName()
-                                                                                        .contains("Scheduled")
-                                                                               ? scheduler
-                                                                               : invocation.callRealMethod())) {
-                    forest = new AdaptiveForest(new SequentialLongIDGenerator());
-                }
-                var regions = mock(java.util.concurrent.ConcurrentHashMap.class);
-                doThrow(new InjectedError()).when(regions).entrySet();
-                var field = AdaptiveForest.class.getDeclaredField("densityRegions");
-                field.setAccessible(true);
-                field.set(forest, regions);
-                var task = ArgumentCaptor.forClass(Runnable.class);
-                verify(scheduler).scheduleWithFixedDelay(task.capture(), anyLong(), anyLong(), any(TimeUnit.class));
-                assertLoggedAndThrown(AdaptiveForest.class, task.getValue()::run);
+                var forest = densityForest(scheduler);
+                var waiter = mock(CompletableFuture.class);
+                doThrow(new InjectedError()).when(waiter).complete(any());
+                set(forest, "quiescence", waiter);
+                assertLoggedAndThrown(AdaptiveForest.class, analysisScheduledOn(scheduler)::run);
             }
             case HEALTH_POLL -> {
                 var handler = mock(FaultHandler.class);
@@ -143,5 +134,47 @@ class ScheduledForestTaskErrorTest {
                 assertLoggedAndThrown(ForestMonitor.class, task.getValue()::run);
             }
         }
+    }
+
+    /** The analysis catches an Error of its own, so that the periodic analysis goes on. */
+    @Test
+    void anErrorInsideTheDensityAnalysisIsLoggedAndTheScheduleGoesOn() throws Exception {
+        var scheduler = mock(ScheduledExecutorService.class);
+        var forest = densityForest(scheduler);
+        var regions = mock(ConcurrentHashMap.class);
+        doThrow(new InjectedError()).when(regions).entrySet();
+        set(forest, "densityRegions", regions);
+        var task = analysisScheduledOn(scheduler);
+        var logger = (Logger) LoggerFactory.getLogger(AdaptiveForest.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            task.run();
+            task.run();
+            var errors = appender.list.stream().filter(e -> e.getLevel() == Level.ERROR).toList();
+            assertEquals(2, errors.size(), appender.list.toString());
+            assertEquals(InjectedError.class.getName(), errors.get(0).getThrowableProxy().getClassName());
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    private static AdaptiveForest<?, ?, ?> densityForest(ScheduledExecutorService scheduler) {
+        return new AdaptiveForest(ForestConfig.defaultConfig(), AdaptiveForest.AdaptationConfig.builder().build(),
+                                  new SequentialLongIDGenerator(), "density", scheduler);
+    }
+
+    private static Runnable analysisScheduledOn(ScheduledExecutorService scheduler) {
+        var task = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).scheduleWithFixedDelay(task.capture(), anyLong(), anyLong(), any(TimeUnit.class));
+        return task.getValue();
+    }
+
+    private static void set(AdaptiveForest<?, ?, ?> forest, String name, Object value) throws Exception {
+        var field = AdaptiveForest.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(forest, value);
     }
 }

@@ -924,7 +924,11 @@ class BubbleMigratorWalFaultTest {
 
     /** What the manager logs, kept for the rest of the test. */
     private ListAppender<ILoggingEvent> managerLog() {
-        var logger = (Logger) LoggerFactory.getLogger(PersistenceManager.class);
+        return linesOf(PersistenceManager.class);
+    }
+
+    private ListAppender<ILoggingEvent> linesOf(Class<?> source) {
+        var logger = (Logger) LoggerFactory.getLogger(source);
         var level = logger.getLevel();
         var appender = new ListAppender<ILoggingEvent>();
         appender.start();
@@ -998,7 +1002,13 @@ class BubbleMigratorWalFaultTest {
         node.disk.failingTruncates = Integer.MAX_VALUE;
         node.disk.segmentForcesFailFrom = node.disk.syncs + 1;
         var others = entityIds().stream().map(id -> nextUuid()).toList();
+        var wal = linesOf(WriteAheadLog.class);
         assertThrows(IOException.class, () -> node.pm.logMigrationCommit(others));
+        // The new commit's ids are on record at once, from the log itself, whatever the flush's bound holds back
+        assertTrue(wal.list.stream().anyMatch(line -> line.getLevel() == Level.ERROR && others.stream()
+                                                                                             .allMatch(id -> line.getFormattedMessage()
+                                                                                                                 .contains(id.toString()))),
+                   wal.list.toString());
 
         node.pm.batchFlush();
         assertEquals(1, flushLines(log).size(), "one ERROR an interval, whatever fails: " + flushLines(log));

@@ -27,7 +27,6 @@ import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.mockito.MockedStatic;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3d;
@@ -37,7 +36,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -51,8 +49,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockConstruction;
-import static org.mockito.Mockito.mockStatic;
 
 /**
  * A task scheduled to run once has its failure logged: the future an executor keeps it in is read by nobody. Each case
@@ -80,10 +76,12 @@ class OneShotTaskFailureTest {
         return recording;
     }
 
-    /** While open, every scheduled executor built on this thread is the recording one. */
-    private MockedStatic<Executors> handOutScheduler() {
-        return mockStatic(Executors.class, invocation -> invocation.getMethod().getName().contains("Scheduled")
-                                                         ? scheduler : invocation.callRealMethod());
+    /** Put the recording scheduler where the owner keeps its own, which is shut down. */
+    private void recordSchedulesOf(Object owner, String schedulerField) throws Exception {
+        var field = owner.getClass().getDeclaredField(schedulerField);
+        field.setAccessible(true);
+        ((ScheduledExecutorService) field.get(owner)).shutdownNow();
+        field.set(owner, scheduler);
     }
 
     private List<ILoggingEvent> errorsOf(Class<?> owner) {
@@ -120,21 +118,21 @@ class OneShotTaskFailureTest {
     }
 
     @Test
-    void aVotingTimeoutThatThrowsIsLogged() {
+    void aVotingTimeoutThatThrowsIsLogged() throws Exception {
         var log = errorsOf(CommitteeVotingProtocol.class);
         @SuppressWarnings("unchecked")
         DynamicContext<Member> context = mock(DynamicContext.class);
         var view = DigestAlgorithm.DEFAULT.getOrigin();
-        try (var ballots = mockConstruction(CommitteeBallotBox.class)) {
-            var protocol = new CommitteeVotingProtocol(context, CommitteeConfig.defaultConfig(), scheduler);
-            protocol.requestConsensus(new MigrationProposal(UUID.randomUUID(), UUID.randomUUID(), view, view, view, 1L),
-                                      Set.of(view));
-            doAnswer(invocation -> {
-                throw new InjectedError();
-            }).when(ballots.constructed().get(0)).getResultIfPresent(any());
+        var protocol = new CommitteeVotingProtocol(context, CommitteeConfig.defaultConfig(), scheduler);
+        var ballots = mock(CommitteeBallotBox.class);
+        set(protocol, "ballotBox", ballots);
+        protocol.requestConsensus(new MigrationProposal(UUID.randomUUID(), UUID.randomUUID(), view, view, view, 1L),
+                                  Set.of(view));
+        doAnswer(invocation -> {
+            throw new InjectedError();
+        }).when(ballots).getResultIfPresent(any());
 
-            assertLoggedAndThrown(log, scheduled.get(0));
-        }
+        assertLoggedAndThrown(log, scheduled.get(0));
     }
 
     private record Joining(Bubble bubble, Consumer<Message> handler, AtomicInteger responses,
@@ -142,7 +140,7 @@ class OneShotTaskFailureTest {
     }
 
     /** A bubble whose join responses fail: each send takes the next of {@code failures}, then they succeed. */
-    private Joining joining(Throwable... failures) {
+    private Joining joining(Throwable... failures) throws Exception {
         var responses = new AtomicInteger();
         var transport = mock(Transport.class);
         doAnswer(invocation -> {
@@ -154,10 +152,8 @@ class OneShotTaskFailureTest {
             }
             return null;
         }).when(transport).sendToNeighbor(any(), any());
-        Bubble bubble;
-        try (var executors = handOutScheduler()) {
-            bubble = new Bubble(UUID.randomUUID(), (byte) 10, 16L, transport);
-        }
+        var bubble = new Bubble(UUID.randomUUID(), (byte) 10, 16L, transport);
+        recordSchedulesOf(bubble, "retryScheduler");
         bubble.addEntity("entity", new Point3f(0.5f, 0.5f, 0.5f), "content");
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Consumer<Message>> handler = ArgumentCaptor.forClass(Consumer.class);
@@ -168,7 +164,7 @@ class OneShotTaskFailureTest {
     }
 
     @Test
-    void aJoinResponseRetryThatFailsUncheckedIsRetriedAgain() {
+    void aJoinResponseRetryThatFailsUncheckedIsRetriedAgain() throws Exception {
         var joining = joining(new Transport.TransportException("unreachable"), new IllegalStateException("injected"));
         joining.handler().accept(joining.request());
 
@@ -181,7 +177,7 @@ class OneShotTaskFailureTest {
     }
 
     @Test
-    void anErrorInAJoinResponseRetryIsLogged() {
+    void anErrorInAJoinResponseRetryIsLogged() throws Exception {
         var log = errorsOf(Bubble.class);
         var joining = joining(new Transport.TransportException("unreachable"), new InjectedError());
         joining.handler().accept(joining.request());
@@ -193,10 +189,8 @@ class OneShotTaskFailureTest {
     @SuppressWarnings({ "unchecked", "rawtypes" })
     void anErrorInAGrpcSendRetryIsLogged() throws Exception {
         var log = errorsOf(GrpcBubbleNetworkChannel.class);
-        GrpcBubbleNetworkChannel channel;
-        try (var executors = handOutScheduler()) {
-            channel = new GrpcBubbleNetworkChannel(true);
-        }
+        var channel = new GrpcBubbleNetworkChannel(true);
+        recordSchedulesOf(channel, "retryScheduler");
         var attempts = new AtomicInteger();
         Consumer<StreamObserver> rpc = observer -> {
             if (attempts.incrementAndGet() == 1) {
@@ -217,10 +211,9 @@ class OneShotTaskFailureTest {
     @Test
     void anErrorInADelayedGhostDeliveryIsLogged() throws Exception {
         var log = errorsOf(InMemoryGhostChannel.class);
-        InMemoryGhostChannel<?, ?> channel;
-        try (var executors = handOutScheduler()) {
-            channel = new InMemoryGhostChannel<>(5);
-        }
+        var constructor = InMemoryGhostChannel.class.getDeclaredConstructor(long.class, ScheduledExecutorService.class);
+        constructor.setAccessible(true);
+        InMemoryGhostChannel<?, ?> channel = constructor.newInstance(5L, scheduler);
         channel.onReceive((target, ghosts) -> {
             throw new InjectedError();
         });

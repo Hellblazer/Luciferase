@@ -13,6 +13,7 @@ import com.hellblazer.luciferase.lucien.distributed.migration.proto.MigrationRes
 
 // Domain event classes
 import com.hellblazer.luciferase.simulation.causality.EntityMigrationState;
+import com.hellblazer.luciferase.common.concurrent.LoggedTask;
 import com.hellblazer.luciferase.common.grpc.GrpcCredentialFactory;
 import com.hellblazer.luciferase.common.grpc.GrpcServerHardening;
 import com.hellblazer.luciferase.common.time.Clock;
@@ -500,14 +501,14 @@ public class GrpcBubbleNetworkChannel implements BubbleNetworkChannel, AutoClose
                     warnThrottled(peerId, "Transient failure sending {} to {} (attempt {}/{}, {}); retrying in {}ms",
                                   label, peerId, attempt + 1, MAX_RPC_RETRIES, code, backoff);
                     try {
-                        retryScheduler.schedule(() -> {
+                        retryScheduler.schedule(new LoggedTask("Retry of " + label + " to " + peerId, log, () -> {
                             try {
                                 sendWithRetry(label, peerId, attempt + 1, rpc, onNext, onGiveUp);
                             } catch (RuntimeException e) {
                                 log.error("Failed to send {} to {}: the retry could not be made", label, peerId, e);
                                 onGiveUp.run();
                             }
-                        }, backoff, TimeUnit.MILLISECONDS);
+                        }), backoff, TimeUnit.MILLISECONDS);
                     } catch (RejectedExecutionException rejected) {
                         log.warn("Retry scheduler unavailable (shutting down) for {} to {}", label, peerId);
                         onGiveUp.run();

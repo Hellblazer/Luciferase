@@ -169,10 +169,15 @@ public class DefaultFailureDetector implements FailureDetector, AutoCloseable {
      * <p>Called periodically by the executor. Checks if any partitions have
      * exceeded timeout thresholds and reports failures to the FaultHandler.
      *
+     * <p>A handler that throws keeps no other partition from being told. The partition it threw for is told again at
+     * the next check, whatever its state then is, and this method throws once every partition has had its turn: the
+     * first failure, with the others suppressed in it.
+     *
      * <p>Package-visible for testing purposes.
      */
     void checkHealth() {
         var now = clock.currentTimeMillis();
+        IllegalStateException failed = null;
 
         for (var partitionId : new HashSet<>(lastHeartbeat.keySet())) {
             var lastHb = lastHeartbeat.get(partitionId);
@@ -183,31 +188,50 @@ public class DefaultFailureDetector implements FailureDetector, AutoCloseable {
             var timeSinceHeartbeat = now - lastHb;  // elapsed millis
             var currentState = detectorState.get(partitionId);
 
-            // Transition based on timeouts
-            if (timeSinceHeartbeat > config.failureTimeout().toMillis()) {
-                // Exceeded failure timeout — drive handler directly to FAILED in one call
-                if (currentState != PartitionStatus.FAILED) {
-                    detectorState.put(partitionId, PartitionStatus.FAILED);
-                    faultHandler.reportPartitionFailed(partitionId);
-                    log.warn("Partition {} marked FAILED (timeout: {}ms)",
-                            partitionId, timeSinceHeartbeat);
+            try {
+                transition(partitionId, currentState, timeSinceHeartbeat);
+            } catch (RuntimeException e) {
+                var state = detectorState.remove(partitionId);    // unknown again, so the next check tells the handler
+                var failure = new IllegalStateException(
+                    "The fault handler threw when told that partition " + partitionId + " is " + state, e);
+                if (failed == null) {
+                    failed = failure;
+                } else {
+                    failed.addSuppressed(failure);
                 }
-            } else if (timeSinceHeartbeat > config.suspectTimeout().toMillis()) {
-                // Exceeded suspect timeout — report without fabricating a node UUID
-                if (currentState != PartitionStatus.SUSPECTED &&
-                    currentState != PartitionStatus.FAILED) {
-                    detectorState.put(partitionId, PartitionStatus.SUSPECTED);
-                    faultHandler.reportHeartbeatFailure(partitionId);
-                    log.warn("Partition {} marked SUSPECTED (timeout: {}ms)",
-                            partitionId, timeSinceHeartbeat);
-                }
-            } else {
-                // Within timeout - mark as healthy
-                if (currentState != PartitionStatus.HEALTHY) {
-                    detectorState.put(partitionId, PartitionStatus.HEALTHY);
-                    faultHandler.markHealthy(partitionId);
-                    log.debug("Partition {} marked HEALTHY", partitionId);
-                }
+            }
+        }
+        if (failed != null) {
+            throw failed;
+        }
+    }
+
+    /** Record the state {@code partitionId}'s silence puts it in, and tell the handler if it has changed. */
+    private void transition(UUID partitionId, PartitionStatus currentState, long timeSinceHeartbeat) {
+        // Transition based on timeouts
+        if (timeSinceHeartbeat > config.failureTimeout().toMillis()) {
+            // Exceeded failure timeout — drive handler directly to FAILED in one call
+            if (currentState != PartitionStatus.FAILED) {
+                detectorState.put(partitionId, PartitionStatus.FAILED);
+                faultHandler.reportPartitionFailed(partitionId);
+                log.warn("Partition {} marked FAILED (timeout: {}ms)",
+                        partitionId, timeSinceHeartbeat);
+            }
+        } else if (timeSinceHeartbeat > config.suspectTimeout().toMillis()) {
+            // Exceeded suspect timeout — report without fabricating a node UUID
+            if (currentState != PartitionStatus.SUSPECTED &&
+                currentState != PartitionStatus.FAILED) {
+                detectorState.put(partitionId, PartitionStatus.SUSPECTED);
+                faultHandler.reportHeartbeatFailure(partitionId);
+                log.warn("Partition {} marked SUSPECTED (timeout: {}ms)",
+                        partitionId, timeSinceHeartbeat);
+            }
+        } else {
+            // Within timeout - mark as healthy
+            if (currentState != PartitionStatus.HEALTHY) {
+                detectorState.put(partitionId, PartitionStatus.HEALTHY);
+                faultHandler.markHealthy(partitionId);
+                log.debug("Partition {} marked HEALTHY", partitionId);
             }
         }
     }

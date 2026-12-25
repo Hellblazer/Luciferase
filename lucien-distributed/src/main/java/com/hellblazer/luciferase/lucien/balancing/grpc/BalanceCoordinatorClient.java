@@ -696,32 +696,43 @@ public class BalanceCoordinatorClient {
             log.debug("Flushing batch of {} refinement requests to rank {}", batch.size(), targetRank);
 
             // Process each request individually (could be optimized with batch RPC in future)
-            virtualExecutor.submit(() -> {
-                for (var batchedReq : batch) {
-                    try {
-                        var stub = getBlockingStub(targetRank);
-                        if (stub == null) {
-                            batchedReq.future.completeExceptionally(
-                                new RuntimeException("No connection to rank " + targetRank));
-                            continue;
-                        }
-
-                        var response = stub.requestRefinement(batchedReq.request);
-                        var bad = RankBounds.badRank(response, maxRank);
-                        if (bad != null) {
-                            log.error("Rejecting refinement response from rank {}: {} is not in [0, {}]", targetRank,
-                                      bad, maxRank);
-                            failureCount.incrementAndGet();
-                            batchedReq.future.completeExceptionally(
-                                new IllegalStateException("refinement response rejected: " + bad));
-                            continue;
-                        }
-                        batchedReq.future.complete(response);
-                    } catch (Exception e) {
-                        batchedReq.future.completeExceptionally(e);
-                    }
+            try {
+                virtualExecutor.submit(() -> send(batch));
+            } catch (RuntimeException | Error e) {
+                // This runs from the batch timeout, whose future nobody reads, and nothing else will complete these
+                log.error("Could not send a batch of {} refinement requests to rank {}", batch.size(), targetRank, e);
+                batch.forEach(batchedReq -> batchedReq.future.completeExceptionally(e));
+                if (e instanceof Error error) {
+                    throw error;
                 }
-            });
+            }
+        }
+
+        private void send(List<BatchedRequest> batch) {
+            for (var batchedReq : batch) {
+                try {
+                    var stub = getBlockingStub(targetRank);
+                    if (stub == null) {
+                        batchedReq.future.completeExceptionally(
+                            new RuntimeException("No connection to rank " + targetRank));
+                        continue;
+                    }
+
+                    var response = stub.requestRefinement(batchedReq.request);
+                    var bad = RankBounds.badRank(response, maxRank);
+                    if (bad != null) {
+                        log.error("Rejecting refinement response from rank {}: {} is not in [0, {}]", targetRank,
+                                  bad, maxRank);
+                        failureCount.incrementAndGet();
+                        batchedReq.future.completeExceptionally(
+                            new IllegalStateException("refinement response rejected: " + bad));
+                        continue;
+                    }
+                    batchedReq.future.complete(response);
+                } catch (Exception e) {
+                    batchedReq.future.completeExceptionally(e);
+                }
+            }
         }
 
         void shutdown() {

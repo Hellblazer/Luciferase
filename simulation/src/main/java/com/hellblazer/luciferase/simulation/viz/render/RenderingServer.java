@@ -375,7 +375,7 @@ public class RenderingServer implements AutoCloseable {
         regionManager.backfillDirtyRegions();
 
         // bfgm: Schedule periodic backfill retry for dirty regions skipped due to queue backpressure
-        backfillRetryExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+        backfillRetryExecutor = Executors.newScheduledThreadPool(1, r -> {
             var thread = new Thread(r, "backfill-retry");
             thread.setDaemon(true);
             return thread;

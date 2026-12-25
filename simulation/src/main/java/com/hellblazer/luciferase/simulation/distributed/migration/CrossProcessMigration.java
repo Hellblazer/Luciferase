@@ -230,7 +230,7 @@ public class CrossProcessMigration implements AutoCloseable, MigrationRecovery.C
 
         // Luciferase-77tn: Initialize periodic cleanup scheduler
         // Runs every 60 seconds to clean up orphaned entities (>5min timeout)
-        this.cleanupScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        this.cleanupScheduler = Executors.newScheduledThreadPool(1, r -> {
             var thread = new Thread(r, "CrossProcessMigration-Cleanup");
             thread.setDaemon(true);
             return thread;

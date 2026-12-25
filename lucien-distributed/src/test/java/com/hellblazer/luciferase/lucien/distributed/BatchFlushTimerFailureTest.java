@@ -14,7 +14,6 @@ import org.slf4j.LoggerFactory;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -26,7 +25,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 
 /** A batch timeout whose flush fails is logged, and fails the requests it had taken. */
@@ -53,13 +51,11 @@ class BatchFlushTimerFailureTest {
                 return Map.of();
             }
         };
-        BalanceCoordinatorClient client;
-        try (var executors = mockStatic(Executors.class, invocation -> invocation.getMethod()
-                                                                                .getName()
-                                                                                .contains("Scheduled")
-                                                                       ? scheduler : invocation.callRealMethod())) {
-            client = new BalanceCoordinatorClient(1, discovery, 10, 100L, GrpcCredentialFactory.insecureChannel());
-        }
+        var client = new BalanceCoordinatorClient(1, discovery, 10, 100L, GrpcCredentialFactory.insecureChannel());
+        var batchScheduler = BalanceCoordinatorClient.class.getDeclaredField("batchScheduler");
+        batchScheduler.setAccessible(true);
+        ((ScheduledExecutorService) batchScheduler.get(client)).shutdownNow();
+        batchScheduler.set(client, scheduler);
         var logger = (Logger) LoggerFactory.getLogger(BalanceCoordinatorClient.class);
         var appender = new ListAppender<ILoggingEvent>();
         appender.start();

@@ -60,6 +60,10 @@ public class EntityVisualizationServer {
     private SimulationBubble simulation;
     private ScheduledFuture<?> streamTask;
     private volatile Clock clock = Clock.system();
+    // One for the server, not one for each start of streaming, so that its bound on the log lines holds across them
+    private final PeriodicTask broadcastTask = new PeriodicTask("Entity broadcast", log,
+                                                                () -> this.clock.currentTimeMillis(),
+                                                                this::broadcastEntities);
 
     /**
      * Create server with default port.
@@ -322,7 +326,7 @@ public class EntityVisualizationServer {
     private void startStreamingInternal() {
         if (streaming.compareAndSet(false, true)) {
             streamTask = scheduler.scheduleAtFixedRate(
-                new PeriodicTask("Entity broadcast", log, () -> clock.currentTimeMillis(), this::broadcastEntities),
+                broadcastTask,
                 0,
                 STREAM_INTERVAL_MS,
                 TimeUnit.MILLISECONDS

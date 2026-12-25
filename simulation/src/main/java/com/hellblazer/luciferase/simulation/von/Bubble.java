@@ -17,6 +17,7 @@
 
 package com.hellblazer.luciferase.simulation.von;
 
+import com.hellblazer.luciferase.common.concurrent.LoggedTask;
 import com.hellblazer.luciferase.common.concurrent.PeriodicTask;
 import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import com.hellblazer.luciferase.simulation.von.transport.VonWireConverter;
@@ -687,7 +688,7 @@ public class Bubble extends EnhancedBubble implements Node {
             pendingJoinResponses.remove(joinerId);
             log.debug("Successfully sent JOIN response to {} after {} attempts", joinerId, attemptCount + 1);
 
-        } catch (Transport.TransportException e) {
+        } catch (RuntimeException e) {        // a TransportException, or anything else: either way, try again
             if (attemptCount >= MAX_JOIN_RETRIES - 1) {
                 // Max retries exceeded - perform compensation
                 log.error("Failed to send JOIN response to {} after {} attempts: {}. Removing neighbor.",
@@ -702,7 +703,8 @@ public class Bubble extends EnhancedBubble implements Node {
                         joinerId, attemptCount + 1, MAX_JOIN_RETRIES, LogText.bounded(e.getMessage()), delayMs);
 
                 var retryFuture = retryScheduler.schedule(
-                    () -> sendJoinResponseWithRetry(joinerId, response, nextAttempt),
+                    new LoggedTask("JOIN response retry to " + joinerId, log,
+                                   () -> sendJoinResponseWithRetry(joinerId, response, nextAttempt)),
                     delayMs,
                     TimeUnit.MILLISECONDS
                 );

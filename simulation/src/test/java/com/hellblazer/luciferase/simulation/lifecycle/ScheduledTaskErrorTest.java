@@ -17,14 +17,16 @@ import com.hellblazer.luciferase.simulation.viz.render.RenderingServerConfig;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
-import org.mockito.MockedStatic;
 import org.slf4j.LoggerFactory;
 
+import java.lang.reflect.Field;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RunnableScheduledFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,8 +38,6 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockConstruction;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -56,24 +56,33 @@ class ScheduledTaskErrorTest {
         JOIN_SWEEP, MIGRATION_MAINTENANCE, VIEW_STABILITY_POLL, BACKFILL_RETRY
     }
 
-    /** A scheduler that only records what it is given. */
-    private static ScheduledExecutorService recordingScheduler() {
-        var scheduler = mock(ScheduledExecutorService.class);
-        doReturn(mock(ScheduledFuture.class)).when(scheduler)
-                                             .scheduleAtFixedRate(any(), anyLong(), anyLong(), any(TimeUnit.class));
-        return scheduler;
+    private static Field field(Object owner, String name) throws Exception {
+        var field = owner.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
     }
 
-    /** While open, every scheduled executor built on this thread is {@code scheduler}. */
-    private static MockedStatic<Executors> handOut(ScheduledExecutorService scheduler) {
-        return mockStatic(Executors.class, invocation -> invocation.getMethod().getName().contains("Scheduled")
-                                                         ? scheduler : invocation.callRealMethod());
-    }
-
-    private static Runnable taskGivenTo(ScheduledExecutorService scheduler) {
-        var task = ArgumentCaptor.forClass(Runnable.class);
-        verify(scheduler).scheduleAtFixedRate(task.capture(), anyLong(), anyLong(), any(TimeUnit.class));
-        return task.getValue();
+    /**
+     * The periodic task waiting on the owner's scheduler, run here as the scheduler would run it: a throw ends the
+     * schedule, and is thrown to the caller.
+     */
+    private static Runnable waitingOn(Object owner, String schedulerField) throws Exception {
+        var scheduler = (ScheduledThreadPoolExecutor) field(owner, schedulerField).get(owner);
+        var scheduled = (RunnableScheduledFuture<?>) scheduler.getQueue().peek();
+        return () -> {
+            scheduled.run();
+            assertTrue(scheduled.isDone(), "the schedule has ended");
+            try {
+                scheduled.get();
+            } catch (ExecutionException e) {
+                if (e.getCause() instanceof Error error) {
+                    throw error;
+                }
+                throw new AssertionError(e.getCause());
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        };
     }
 
     private static void assertLoggedAndThrown(Class<?> owner, Runnable task) {
@@ -94,50 +103,58 @@ class ScheduledTaskErrorTest {
     @ParameterizedTest
     @EnumSource(Site.class)
     void anErrorInAPeriodicTaskIsLoggedAndThrownOn(Site site) throws Exception {
-        var scheduler = recordingScheduler();
         switch (site) {
             case JOIN_SWEEP -> {
-                Bubble bubble;
-                try (var executors = handOut(scheduler)) {
-                    bubble = new Bubble(UUID.randomUUID(), (byte) 10, 16L, mock(Transport.class));
+                var bubble = new Bubble(UUID.randomUUID(), (byte) 10, 16L, mock(Transport.class));
+                try {
+                    var clock = mock(Clock.class);
+                    doThrow(new InjectedError()).when(clock).currentTimeMillis();
+                    bubble.setClock(clock);
+                    assertLoggedAndThrown(Bubble.class, waitingOn(bubble, "retryScheduler"));
+                } finally {
+                    bubble.setClock(Clock.system());      // close() reads it too
+                    bubble.close();
                 }
-                var clock = mock(Clock.class);
-                doThrow(new InjectedError()).when(clock).currentTimeMillis();
-                bubble.setClock(clock);
-                assertLoggedAndThrown(Bubble.class, taskGivenTo(scheduler));
             }
             case MIGRATION_MAINTENANCE -> {
                 var dedup = mock(IdempotencyStore.class);
                 doThrow(new InjectedError()).when(dedup).cleanup();
-                try (var executors = handOut(scheduler)) {
-                    new CrossProcessMigration(dedup, new MigrationMetrics());
+                try (var migration = new CrossProcessMigration(dedup, new MigrationMetrics())) {
+                    assertLoggedAndThrown(CrossProcessMigration.class, waitingOn(migration, "cleanupScheduler"));
                 }
-                assertLoggedAndThrown(CrossProcessMigration.class, taskGivenTo(scheduler));
             }
             case VIEW_STABILITY_POLL -> {
                 var monitor = mock(com.hellblazer.luciferase.simulation.causality.FirefliesViewMonitor.class);
                 doThrow(new InjectedError()).when(monitor).isViewStable();
-                ViewStabilityGate gate;
-                try (var executors = handOut(scheduler)) {
-                    gate = new ViewStabilityGate(monitor, 60_000);
-                }
+                var gate = new ViewStabilityGate(monitor, 60_000);
+                var scheduler = mock(ScheduledExecutorService.class);
+                doReturn(mock(ScheduledFuture.class)).when(scheduler)
+                                                     .scheduleAtFixedRate(any(), anyLong(), anyLong(),
+                                                                          any(TimeUnit.class));
+                var executor = field(gate, "scheduler");
+                ((ScheduledExecutorService) executor.get(gate)).shutdownNow();
+                executor.set(gate, scheduler);
                 CompletableFuture<Void> stable = gate.awaitStability();
-                assertLoggedAndThrown(ViewStabilityGate.class, taskGivenTo(scheduler));
+                var task = ArgumentCaptor.forClass(Runnable.class);
+                verify(scheduler).scheduleAtFixedRate(task.capture(), anyLong(), anyLong(), any(TimeUnit.class));
+                assertLoggedAndThrown(ViewStabilityGate.class, task.getValue());
                 assertTrue(stable.isCompletedExceptionally(), "no later poll will complete it");
                 assertSame(InjectedError.class, stable.handle((v, t) -> t.getClass()).join());
             }
             case BACKFILL_RETRY -> {
-                try (var regions = mockConstruction(AdaptiveRegionManager.class);
-                     var executors = handOut(scheduler)) {
-                    var server = new RenderingServer(RenderingServerConfig.testing());
-                    server.start();
-                    try {
-                        var task = taskGivenTo(scheduler);
-                        doThrow(new InjectedError()).when(regions.constructed().get(0)).backfillDirtyRegions();
-                        assertLoggedAndThrown(RenderingServer.class, task);
-                    } finally {
-                        server.close();
-                    }
+                var server = new RenderingServer(RenderingServerConfig.testing());
+                server.start();
+                var manager = field(server, "regionManager");
+                var real = manager.get(server);
+                try {
+                    var failing = mock(AdaptiveRegionManager.class);
+                    doThrow(new InjectedError()).when(failing).backfillDirtyRegions();
+                    var task = waitingOn(server, "backfillRetryExecutor");
+                    manager.set(server, failing);
+                    assertLoggedAndThrown(RenderingServer.class, task);
+                } finally {
+                    manager.set(server, real);
+                    server.close();
                 }
             }
         }

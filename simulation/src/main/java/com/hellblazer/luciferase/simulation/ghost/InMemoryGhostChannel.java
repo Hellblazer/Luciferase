@@ -3,6 +3,7 @@
  */
 package com.hellblazer.luciferase.simulation.ghost;
 
+import com.hellblazer.luciferase.common.concurrent.LoggedTask;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import com.hellblazer.luciferase.simulation.von.transport.LogText;
 import org.slf4j.Logger;
@@ -156,8 +157,9 @@ public class InMemoryGhostChannel<ID extends EntityID, Content> implements Ghost
         // latency configured, defer delivery onto the daemon scheduler so sendBatch returns
         // immediately; delivery still happens after the configured delay.
         if (simulatedLatencyMs > 0 && delayScheduler != null) {
-            delayScheduler.schedule(() -> deliver(targetBubbleId, ghosts), simulatedLatencyMs,
-                                    TimeUnit.MILLISECONDS);
+            delayScheduler.schedule(new LoggedTask("Delayed ghost delivery to " + targetBubbleId, log,
+                                                   () -> deliver(targetBubbleId, ghosts)),
+                                    simulatedLatencyMs, TimeUnit.MILLISECONDS);
         } else {
             deliver(targetBubbleId, ghosts);
         }
