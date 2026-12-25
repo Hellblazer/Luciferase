@@ -110,19 +110,21 @@ class ForestManagersOnAdaptiveForestTest {
     }
 
     @Test
-    void theDynamicManagerCannotAddATetrahedralForestATreeThatIsNotAGridCell() {
+    void theDynamicManagerAddsATetrahedralForestATreeThatIsNotAGridCell() {
         create(SubdivisionStrategy.TETRAHEDRAL, new ForestEntityManager.RoundRobinStrategy<>());
         var dynamic = new DynamicForestManager<MortonKey, LongEntityID, String>(forest, manager,
                                                                                 () -> new Octree<>(idGenerator));
 
-        assertThrows(IllegalArgumentException.class,
-                     () -> dynamic.addTree(TreeMetadata.TreeType.OCTREE, "box", box(0, 1000)));
-        assertEquals(0, forest.getTreeCount());
+        var treeId = dynamic.addTree(TreeMetadata.TreeType.OCTREE, "box", box(0, 1000));
+        fill(treeId, 0);
+        adapt(forest);
+
+        assertEquals(6, forest.getTree(treeId).getChildTreeIds().size());
     }
 
     /**
-     * The manager splits the box a tree's entities reach, which here is no grid cell, nor are its halves: it takes
-     * them all the same, as trees of no bounds, which the forest does not split into tetrahedra.
+     * The manager splits the box a tree's entities reach, which here is no grid cell, nor are its halves: the pieces
+     * have those boxes as their bounds, which the forest can split into tetrahedra.
      */
     @Test
     void theDynamicManagerStillSplitsATreeOfATetrahedralForest() {
@@ -142,6 +144,8 @@ class ForestManagersOnAdaptiveForestTest {
         assertNull(forest.getTree(treeId), "replaced");
         assertTrue(forest.getTreeCount() > 1);
         assertEquals(11, forest.getAllTrees().stream().mapToInt(tree -> tree.getSpatialIndex().entityCount()).sum());
+        assertTrue(forest.getAllTrees().stream().allMatch(tree -> tree.getTreeBounds() instanceof CubicBounds),
+                   "each piece has its box as its bounds");
     }
 
     private void assertLeafHolding(String rootId, String chosen, LongEntityID id, Point3f at) {

@@ -105,8 +105,8 @@ class AdaptiveForestSiblingMergeTest {
         AdaptiveForest<TetreeKey<? extends TetreeKey<?>>, LongEntityID, String> forest = create(
         SubdivisionStrategy.TETRAHEDRAL);
         var tet = new Tet(0, 0, 0, (byte) 11, (byte) 0);
-        var rootId = add(forest, new Tetree<>(idGenerator), new TetrahedralBounds(tet));
-        var volume = (double) new TetrahedralBounds(tet).volume();
+        var rootId = add(forest, new Tetree<>(idGenerator), ForestTestUtil.boundsOf(tet));
+        var volume = (double) ForestTestUtil.boundsOf(tet).volume();
 
         for (int round = 0; round < 2; round++) {
             fill(forest, rootId, beyPoints(tet));
@@ -116,7 +116,8 @@ class AdaptiveForestSiblingMergeTest {
             assertLeavesCover(forest, volume);
 
             var childId = children.get(0);
-            var child = ((TetrahedralBounds) forest.getTree(childId).getTreeBounds()).tet();
+            var beyTets = BeySubdivision.subdivide(tet);
+            var child = beyTets[ForestTestUtil.indexOfTet(beyTets, forest.getTree(childId).getTreeBounds())];
             remove(forest, childId, forest.getTree(childId).getSpatialIndex().getEntitiesWithPositions().keySet());
             fill(forest, childId, beyPoints(child));
             adapt(forest);
@@ -543,7 +544,7 @@ class AdaptiveForestSiblingMergeTest {
     }
 
     private static Point3f inside(Tet tet, int i) {
-        var centroid = new TetrahedralBounds(tet).centroid();
+        var centroid = ForestTestUtil.boundsOf(tet).centroid();
         return new Point3f(centroid.x + i, centroid.y + i, centroid.z + i);
     }
 

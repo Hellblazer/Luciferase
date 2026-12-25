@@ -18,8 +18,8 @@ import static com.hellblazer.luciferase.lucien.forest.ForestTestUtil.adapt;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The TETRAHEDRAL split of a cube. A cube that is a Tetree grid cell is split into the six tetrahedra of types 0 to 5
- * that share its anchor and its level, which tile exactly that cube. Any other cube is refused.
+ * The TETRAHEDRAL split of a box. Every axis-aligned box is split into its six Kuhn tetrahedra, in the order of the
+ * types 0 to 5; on a Tetree grid cell those are the six grid tetrahedra of the cell.
  */
 class TetrahedralCubeSplitTest {
 
@@ -57,95 +57,88 @@ class TetrahedralCubeSplitTest {
         all.addAll(shared);
         split(1024, 2048, all);
 
-        var tets = childTets(6);
+        var tets = childBounds(6);
+        var grid = new ArrayList<Tet>();
         double volume = 0;
         for (int type = 0; type < 6; type++) {
-            var tet = tets.get(type);
-            assertEquals(type, tet.type(), "type");
-            assertEquals(11, tet.l(), "the tets are at the cube's own level");
-            assertEquals(1024, tet.x(), "anchor x");
-            assertEquals(1024, tet.y(), "anchor y");
-            assertEquals(1024, tet.z(), "anchor z");
-            volume += new TetrahedralBounds(tet).volume();
+            grid.add(new Tet(1024, 1024, 1024, (byte) 11, (byte) type));
+            ForestTestUtil.assertIsTet(grid.get(type), tets.get(type), "type " + type);
+            volume += tets.get(type).volume();
         }
         assertEquals(Math.pow(1024, 3), volume, Math.pow(1024, 3) * 1e-6, "the six volumes make up the cube's");
 
         for (var point : interior) {
-            assertEquals(1, tets.stream().filter(t -> t.contains12DOP(point.x, point.y, point.z)).count(),
-                         "tets containing " + point);
+            assertEquals(1, grid.stream().filter(t -> t.contains12DOP(point.x, point.y, point.z)).count(),
+                         "grid tets containing " + point);
+            assertEquals(1, tets.stream().filter(t -> t.containsPoint(point.x, point.y, point.z)).count(),
+                         "children containing " + point);
         }
         assertEachHeldByOneChildThatContainsIt(all);
     }
 
     @Test
-    void aCubeWhoseEdgeIsNoPowerOfTwoIsRefused() {
-        assertRefusedOnAdd(box(0, 0, 0, 2000, 2000, 2000), "not a power of two");
+    void aCubeWhoseEdgeIsNoPowerOfTwoIsSplit() {
+        assertSplitIntoItsSix(box(0, 0, 0, 2000, 2000, 2000));
     }
 
     @Test
-    void aCubeOffItsGridIsRefused() {
-        assertRefusedOnAdd(box(1000, 0, 0, 2024, 1024, 1024), "not a multiple of their edge 1024");
+    void aCubeOffItsGridIsSplit() {
+        assertSplitIntoItsSix(box(1000, 0, 0, 2024, 1024, 1024));
     }
 
     @Test
-    void theWholeDomainIsRefused() {
+    void theWholeDomainIsSplit() {
         float domain = 1 << 21;
-        assertRefusedOnAdd(box(0, 0, 0, domain, domain, domain), "type 0 only");
+        assertSplitIntoItsSix(box(0, 0, 0, domain, domain, domain));
     }
 
     @Test
-    void aBoxThatIsNoCubeIsRefused() {
-        assertRefusedOnAdd(box(0, 0, 0, 1024, 512, 1024), "are not a cube");
+    void aBoxThatIsNoCubeIsSplit() {
+        assertSplitIntoItsSix(box(0, 0, 0, 1024, 512, 1024));
     }
 
     @Test
-    void aCubeWithANegativeAnchorIsRefused() {
-        assertRefusedOnAdd(box(-1024, 0, 0, 0, 1024, 1024), "negative anchor");
+    void aCubeWithANegativeAnchorIsSplit() {
+        assertSplitIntoItsSix(box(-10, 0, 0, 54, 64, 64));
     }
 
     @Test
-    void aCubeThatReachesOutOfTheDomainIsRefused() {
-        float half = 1 << 20;
-        assertRefusedOnAdd(box(2 * half, 0, 0, 3 * half, half, half), "outside the domain");
+    void aBoxThatReachesOutOfTheDomainIsSplit() {
+        assertSplitIntoItsSix(box(0, 0, 0, 5 << 19, 64, 64));
     }
 
-    /** Without initialBounds there is nothing to check when the tree is added. */
     @Test
-    void aTreeWithoutCubeBoundsIsRefusedWhenItIsToBeSplit() {
+    void aTreeWithoutBoundsIsSplitIntoOctants() {
         create(config());
         var unbounded = addTree(null);
         var cell = addTree(box(0, 0, 0, 1024, 1024, 1024));
         fill(unbounded);
         fill(cell);
 
-        var refusal = assertThrows(IllegalStateException.class, forest::checkAndAdapt);
-        ForestTestUtil.awaitAdaptation(forest);
+        adapt(forest);
 
-        assertTrue(refusal.getMessage().contains(unbounded), refusal.getMessage());
-        assertTrue(refusal.getMessage().contains("no cube bounds"), refusal.getMessage());
-        assertFalse(forest.getTree(unbounded).isSubdivided(), "not split, by tetrahedra or anything else");
-        assertTrue(forest.getTree(unbounded).getChildTreeIds().isEmpty());
-        assertEquals(6, forest.getTree(cell).getChildTreeIds().size(), "the other tree is split");
+        assertEquals(8, forest.getTree(unbounded).getChildTreeIds().size(), "octants");
+        assertEquals(6, forest.getTree(cell).getChildTreeIds().size(), "tetrahedra");
     }
 
     @Test
-    void boundsChangedAfterTheTreeWasAddedAreCheckedWhenItIsToBeSplit() {
+    void theBoundsSplitAreTheOnesTheTreeHasThen() {
         create(config());
         var treeId = addTree(box(0, 0, 0, 1024, 1024, 1024));
-        forest.getTree(treeId).setTreeBounds(new CubicBounds(box(0, 0, 0, 1000, 1000, 1000)));
+        var changed = box(0, 0, 0, 1000, 1000, 1000);
+        forest.getTree(treeId).setTreeBounds(new CubicBounds(changed));
         fill(treeId);
 
-        var refusal = assertThrows(IllegalStateException.class, forest::checkAndAdapt);
-        ForestTestUtil.awaitAdaptation(forest);
+        adapt(forest);
 
-        assertTrue(refusal.getMessage().contains("not a power of two"), refusal.getMessage());
-        assertEquals(1, forest.getTreeCount());
-        assertEquals(0, forest.getSubdivisionCount());
+        var children = forest.getTree(treeId).getChildTreeIds();
+        assertEquals(TetrahedralBounds.ofBox(changed),
+                     children.stream().map(id -> forest.getTree(id).getTreeBounds()).toList());
     }
 
-    /** An insertion and the periodic analysis report such a tree in the log, and go on with the rest. */
+    /** An insertion and the periodic analysis split a crowded tree, with bounds or without. */
     @Test
-    void aBackgroundCheckDoesNotThrowForATreeItCannotSplit() {
+    void aBackgroundCheckSplitsATreeWithOrWithoutBounds() {
         create(config().densityCheckInterval(1).enableAutoSubdivision(true));
         var unbounded = addTree(null);
         var cell = addTree(box(0, 0, 0, 1024, 1024, 1024));
@@ -154,19 +147,37 @@ class TetrahedralCubeSplitTest {
         fill(cell);
         ForestTestUtil.awaitAdaptation(forest);
         forest.performDensityAnalysis();
+        ForestTestUtil.awaitAdaptation(forest);
 
-        assertFalse(forest.getTree(unbounded).isSubdivided());
+        assertTrue(forest.getTree(unbounded).isSubdivided());
         assertTrue(forest.getTree(cell).isSubdivided());
     }
 
-    private void assertRefusedOnAdd(EntityBounds bounds, String reason) {
+    /** Two points inside each of the box's six tetrahedra, then a split: each goes to the child that has it. */
+    private void assertSplitIntoItsSix(EntityBounds bounds) {
+        var points = new ArrayList<Point3f>();
+        var fractions = new float[][] { { 0.7f, 0.3f, 0.5f }, { 0.7f, 0.5f, 0.3f }, { 0.5f, 0.7f, 0.3f },
+                                        { 0.3f, 0.7f, 0.5f }, { 0.3f, 0.5f, 0.7f }, { 0.5f, 0.3f, 0.7f } };
+        for (var f : fractions) {
+            for (var shift : new float[] { 0, 0.01f }) {
+                points.add(new Point3f(bounds.getMinX() + (f[0] + shift) * (bounds.getMaxX() - bounds.getMinX()),
+                                       bounds.getMinY() + (f[1] + shift) * (bounds.getMaxY() - bounds.getMinY()),
+                                       bounds.getMinZ() + (f[2] + shift) * (bounds.getMaxZ() - bounds.getMinZ())));
+            }
+        }
         create(config());
+        rootId = addTree(bounds);
+        points.forEach(point -> insert(rootId, point));
 
-        var refusal = assertThrows(IllegalArgumentException.class, () -> addTree(bounds));
+        adapt(forest);
 
-        assertTrue(refusal.getMessage().contains(reason), refusal.getMessage());
-        assertTrue(refusal.getMessage().contains(bounds.getMin().toString()), refusal.getMessage());
-        assertEquals(0, forest.getTreeCount(), "the tree was not added");
+        var tets = childBounds(6);
+        assertEquals(TetrahedralBounds.ofBox(bounds), tets);
+        var children = forest.getTree(rootId).getChildTreeIds();
+        for (var child : children) {
+            assertEquals(2, forest.getTree(child).getSpatialIndex().entityCount(), "two points in each");
+        }
+        assertEachHeldByOneChildThatContainsIt(points);
     }
 
     @Test
@@ -212,7 +223,8 @@ class TetrahedralCubeSplitTest {
         }
         split(4, 5, points);
         var tetId = forest.getTree(rootId).getChildTreeIds().get(0);
-        assertEquals(21, ((TetrahedralBounds) forest.getTree(tetId).getTreeBounds()).tet().l());
+        ForestTestUtil.assertIsTet(new Tet(4, 4, 4, (byte) 21, (byte) 0), forest.getTree(tetId).getTreeBounds(),
+                                   "a tetrahedron of the finest level");
         assertEquals(10, forest.getTree(tetId).getSpatialIndex().entityCount());
 
         adapt(forest);
@@ -270,12 +282,10 @@ class TetrahedralCubeSplitTest {
         adapt(forest);
     }
 
-    private List<Tet> childTets(int expected) {
+    private List<TetrahedralBounds> childBounds(int expected) {
         var children = forest.getTree(rootId).getChildTreeIds();
-        assertEquals(expected, children.size(), "children of the cube");
-        return children.stream()
-                       .map(id -> ((TetrahedralBounds) forest.getTree(id).getTreeBounds()).tet())
-                       .toList();
+        assertEquals(expected, children.size(), "children of the box");
+        return children.stream().map(id -> (TetrahedralBounds) forest.getTree(id).getTreeBounds()).toList();
     }
 
     private void assertEachHeldByOneChildThatContainsIt(List<Point3f> points) {

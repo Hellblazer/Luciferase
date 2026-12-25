@@ -492,25 +492,10 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
      * @param name     optional name for the tree
      * @param bounds   optional initial bounds, which the tree is added with as its {@link CubicBounds}
      * @return the ID of the newly added tree
-     * @throws IllegalArgumentException if the forest is an {@link AdaptiveForest} with the TETRAHEDRAL strategy and the
-     *                                  bounds are not a Tetree grid cell; the tree is not added
      */
     public String addTree(TreeMetadata.TreeType treeType, String name, EntityBounds bounds) {
         return addTree(createTree(treeType), treeType, name, bounds,
                        bounds == null ? null : new CubicBounds(bounds));
-    }
-
-    /**
-     * The bounds to add a piece of a split tree with: its box, or none if the forest could not make tetrahedra of that
-     * box and so would refuse the tree. The box an entity reaches need not be a Tetree grid cell.
-     */
-    private CubicBounds pieceBounds(String name, EntityBounds bounds) {
-        if (bounds == null) {
-            return null;
-        }
-        var cubic = new CubicBounds(bounds);
-        return forest instanceof AdaptiveForest<?, ?, ?> adaptive && adaptive.tetSplitRefusal(name, cubic) != null ? null
-                                                                                                             : cubic;
     }
 
     private String addTree(AbstractSpatialIndex<Key, ID, Content> tree, TreeMetadata.TreeType treeType, String name,
@@ -946,7 +931,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             for (var i = 0; i < splits.size(); i++) {
                 var split = splits.get(i);
                 var newTreeId = addTree(indexes.get(i), treeType, split.getName(), split.getBounds(),
-                                        pieceBounds(split.getName(), split.getBounds()));
+                                        split.getBounds() == null ? null : new CubicBounds(split.getBounds()));
                 newTreeIds.add(newTreeId);
                 
                 // Set up neighbor relationships
