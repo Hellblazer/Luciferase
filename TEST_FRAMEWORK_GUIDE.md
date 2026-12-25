@@ -120,11 +120,13 @@ This test method carries `@DisabledIfEnvironmentVariable(named = "CI", matches =
 
 **Threshold**: `testNoPerformanceRegression` requires that a live ghost cost less than 400 ns a frame, on the median of 21 passes (owner's decision of 2026-12-25, Luciferase-8znoq.71). It replaces a ratio: 100 ghosts added less than 150% to the cost of an animated frame. The method is tagged `performance`, so the default build and CI exclude it; the other tests in the class run in both. Run it locally with `mvn test -pl simulation -Dtest=VolumeAnimatorGhostTest`.
 
-**What it times**: a frame receives every ghost again (`GhostStateManager.updateGhost`), calls `animator.tick` and `bubble.tickGhosts`, and reads `animator.getAnimatedEntities`. One bubble holds 100 owned entities and 250 ghosts, another the same 100 entities and no ghost. A pass is 500 frames; after 20 warm-up passes of each, 21 passes of each are timed in alternation, and a pass's cost of a ghost is the difference divided by 250. The test counts the live ghosts before timing and the animated entities in every pass. The ghosts move where their velocity says, so no correction is pending, and they lie outside the receiving bubble's bounds, so their positions are clamped. The log line and the failure message give the median, minimum and maximum.
+**What it protects**: this bounds `GhostStateManager` and `EnhancedVolumeAnimator`. The demo's ghosts go through `BubbleExchange` and `GhostStore`, which this test does not time.
 
-**Figures**: a probe of the same frames, which took the difference of the two medians of 21 passes, read a median of 189 ns on main and 185 ns with this change on hellmini on 2026-12-25 (20 JVM runs each, one fork). The test has not been run on hellmini, or under the weekly job's four forks.
+**What it times**: a frame receives every ghost again (`GhostStateManager.updateGhost`), calls `animator.tick` and `bubble.tickGhosts`, and reads `animator.getAnimatedEntities`. One bubble holds 100 owned entities and 250 ghosts, another the same 100 entities and no ghost. A pass is 500 frames; after 20 warm-up passes of each, 21 passes of each are timed in alternation, and a pass's cost of a ghost is the difference divided by 250. The test counts the live ghosts before timing and the animated entities in every pass. Those counts hold even if a resend or a tick does nothing, so after the timed passes the test also checks that every ghost holds the last frame's resend and that a tick past the ghosts' lifetime leaves none. The ghosts move where their velocity says, so no correction is pending. Of the 250, 104 lie inside the receiving bubble's bounds and are read where they are; the other 146 lie outside and are clamped. The log line and the failure message give the median, minimum and maximum.
 
-**Why the ratio went**: until 2026-12-23 it added its ghosts at simulation time 0 and a warm-up ticked them past their 500 ms lifetime, so it compared two loops with no ghost. With live ghosts it read about 160% to 190% on hellmini, and the ratio also moved with the cost of reading the owned entities.
+**Figures**: a probe of the same frames, which took the difference of the two medians of 21 passes, read on hellmini on 2026-12-25 a median of 189 ns at main `135f4466b` and 185 ns at `04fbad3c4`, this branch before PR 485 was merged in (20 JVM runs each, one fork). Most of that is receiving the ghost. What the three ghost-path cuts buy shows on a tick and read of a ghost that is not resent: about 38.1 to 32.7 ns per ghost per frame between the same two commits. `04fbad3c4` also carried the expiry-race fix. No figure from the test itself on hellmini is recorded here.
+
+**Why the ratio went**: until this change (Luciferase-8znoq.71) it added its ghosts at simulation time 0 and a warm-up ticked them past their 500 ms lifetime, so it compared two loops with no ghost. With live ghosts it read about 160% to 190% on hellmini, and the ratio also moved with the cost of reading the owned entities.
 
 #### 3. MultiBubbleLoadTest (simulation module)
 
@@ -417,7 +419,7 @@ assertTrue(latch.await(45, TimeUnit.SECONDS), ...);
 
 ### Ghost Animation Overhead
 
-A live ghost cost about 190 ns a frame on hellmini on 2026-12-25 (received, ticked and read), against a bound of 400 ns. See "2. VolumeAnimatorGhostTest" above.
+A live ghost cost about 190 ns a frame on hellmini on 2026-12-25 (received, ticked and read; 189 ns at main `135f4466b`, 185 ns at `04fbad3c4`, both before PR 485 was merged in), against a bound of 400 ns. See "2. VolumeAnimatorGhostTest" above.
 
 ### Network Simulation Timing
 
