@@ -165,11 +165,16 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
      * @param timeout the wait, positive
      */
     public void setSyncTimeout(Duration timeout) {
+        this.syncTimeout = requirePositive(timeout);
+    }
+
+    /** {@code timeout}, if it is one that {@link #setSyncTimeout} takes. */
+    static Duration requirePositive(Duration timeout) {
         Objects.requireNonNull(timeout, "timeout must not be null");
         if (timeout.isNegative() || timeout.isZero()) {
             throw new IllegalArgumentException("timeout must be positive: " + timeout);
         }
-        this.syncTimeout = timeout;
+        return timeout;
     }
 
     /**
@@ -299,7 +304,8 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
     /** As {@link #synchronizeWithAllProcesses()}, for a caller that returns nothing: what is incomplete is thrown. */
     void synchronizeOrThrow() {
         var causes = new ArrayList<Throwable>();
-        var outcome = synchronizeAll(syncTimeout, causes);
+        var timeout = syncTimeout; // one read: the message names the time this call waited
+        var outcome = synchronizeAll(timeout, causes);
         if (outcome.complete()) {
             return;
         }
@@ -307,7 +313,7 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
                                       : outcome.interrupted() ? new InterruptedException()
                                                               : new TimeoutException(
                                                               "rank(s) " + outcome.timedOut() + " did not complete in "
-                                                              + syncTimeout);
+                                                              + timeout);
         throw new CompletionException("Ghost synchronization was not complete: " + outcome, cause);
     }
     

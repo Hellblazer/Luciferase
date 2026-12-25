@@ -1136,9 +1136,12 @@ implements SpatialIndex<Key, ID, Content>,
     /**
      * Bulk insert with full {@link EntityData} records, under the ids they carry. RDR-008 P6: delegates to
      * {@code EntityLifecycleManager}. The entities are inserted one by one, and not all-or-nothing: on a throw the
-     * entries before the failing one stay stored, and the failing one is not stored, or keeps what it was before the
-     * call. The ghost update of a large list, outside a bulk load, follows the inserts: when it fails, this throws with
-     * every entry stored. Inserting the same list again completes it.
+     * entries before the failing one stay stored, the failing one is not stored, or keeps what it was before the call,
+     * and those after it are not tried. Inserting the same list again files the stored entries again, where they are,
+     * and fails at the same entry unless what refused it has changed; an entry that has moved in between would then be
+     * held at both positions. The ghost update of a large list, outside a bulk load, follows the inserts: when it
+     * fails, this throws with every entry stored, and inserting the same list again stores nothing new and runs the
+     * update again.
      */
     public void insertAll(List<EntityData<ID, Content>> entities) {
         entityLifecycle.insertAll(entities);
@@ -4167,8 +4170,8 @@ implements SpatialIndex<Key, ID, Content>,
     
     /**
      * Set how long a distributed ghost synchronization waits for the other ranks, 30 seconds unless set. A batch whose
-     * ghost update synchronizes and is not complete in that time fails. Does nothing before
-     * {@link #setupDistributedGhosts}.
+     * ghost update synchronizes and is not complete in that time fails. The value is kept: one set before
+     * {@link #setupDistributedGhosts} applies to what that call sets up, and a later setup keeps it.
      *
      * @param timeout the wait, positive
      */

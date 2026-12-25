@@ -79,8 +79,8 @@ synchronization for the sync interval (30 seconds) or one is owed. While a rank 
 sync timeout and fails: `insertBatch` and `insertBatchWithSpanning` take the batch out again, and `insertAll` and
 `finalizeBulkLoading` throw with everything stored. The synchronization stays owed, so every later such call does the
 same until the rank answers, is removed (`removeDistributedProcess`) or auto-sync is turned off
-(`setDistributedGhostAutoSync(false)`). The index sets the timeout with `setDistributedGhostSyncTimeout`; it has no
-setting for the interval.
+(`setDistributedGhostAutoSync(false)`). The index sets the timeout with `setDistributedGhostSyncTimeout`, before or
+after `setupDistributedGhosts`, and keeps it for a later setup; it has no setting for the interval.
 
 A complete outcome means every flush succeeded. Over `GrpcGhostChannel` today a flush sends the keys of the queued ghosts
 as a ghost request and drops the reply, so no ghost content moves in either direction. The other rank answers only from a

@@ -25,6 +25,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 
@@ -256,6 +257,68 @@ class DistributedGhostManagerTimeoutTest {
 
         assertEquals(3, flushes.size(), "the complete one, the failed one, and one more for what was owed");
         assertFalse(manager.isSyncOwed());
+    }
+
+    @Test
+    void aSyncNamesTheTimeoutItWaitedThoughAnotherIsSetMeanwhile() {
+        var held = new AtomicReference<DistributedGhostManager<MortonKey, LongEntityID, String>>();
+        var manager = manager(rank -> {
+            held.get().setSyncTimeout(LONG);        // set while the synchronization is under way
+            return silence();
+        }, 1);
+        held.set(manager);
+        manager.setSyncTimeout(SHORT);
+
+        var thrown = assertThrows(CompletionException.class, manager::synchronizeOrThrow);
+
+        assertTrue(thrown.getCause().getMessage().endsWith("did not complete in " + SHORT),
+                   thrown.getCause().getMessage());
+    }
+
+    @Test
+    void aSyncTimeoutSetBeforeTheSetupIsTheOneTheManagerUses() {
+        var octree = faceGhostIndex();
+        octree.setDistributedGhostSyncTimeout(SHORT);
+
+        setUpWithASilentPeer(octree);
+
+        assertTheSyncGivesUpAfter(octree, SHORT);
+    }
+
+    @Test
+    void theSyncTimeoutIsKeptForTheManagerOfASecondSetup() {
+        var octree = faceGhostIndex();
+        setUpWithASilentPeer(octree);
+        octree.setDistributedGhostSyncTimeout(SHORT);
+
+        setUpWithASilentPeer(octree);
+
+        assertTheSyncGivesUpAfter(octree, SHORT);
+    }
+
+    @Test
+    void aSyncTimeoutThatIsNotPositiveIsRefusedBeforeTheSetup() {
+        var octree = faceGhostIndex();
+
+        assertThrows(IllegalArgumentException.class, () -> octree.setDistributedGhostSyncTimeout(Duration.ZERO));
+        assertThrows(NullPointerException.class, () -> octree.setDistributedGhostSyncTimeout(null));
+    }
+
+    private static Octree<LongEntityID, String> faceGhostIndex() {
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        octree.setGhostType(GhostType.FACES);
+        return octree;
+    }
+
+    private void setUpWithASilentPeer(Octree<LongEntityID, String> octree) {
+        octree.setupDistributedGhosts(channel(rank -> silence()), null, null, 0, 0L);
+        octree.addDistributedProcess(1);
+    }
+
+    private static void assertTheSyncGivesUpAfter(Octree<LongEntityID, String> octree, Duration timeout) {
+        var thrown = assertThrows(CompletionException.class, octree::synchronizeDistributedGhosts);
+        assertTrue(thrown.getCause().getMessage().endsWith("did not complete in " + timeout),
+                   thrown.getCause().getMessage());
     }
 
     private CompletableFuture<Void> failed() {
