@@ -242,17 +242,10 @@ public class GhostLifecycleStateMachine {
         Objects.requireNonNull(entityId, "entityId must not be null");
 
         states.computeIfPresent(entityId, (id, existing) -> {
-            var newState = existing.state == State.CREATED ? State.ACTIVE : existing.state;
-            var updated = new GhostLifecycleState(
-                entityId,
-                newState,
-                existing.createdAt,
-                timestamp,
-                existing.sourceBubbleId
-            );
+            var updated = advanced(existing, timestamp);
 
             log.trace("Ghost updated: {} state {} → {} at time {}",
-                     LogText.bounded(String.valueOf(entityId)), existing.state, newState, timestamp);
+                     LogText.bounded(String.valueOf(entityId)), existing.state, updated.state, timestamp);
 
             return updated;
         });
@@ -280,6 +273,10 @@ public class GhostLifecycleStateMachine {
             return refreshed(existing, id, sourceBubbleId, timestamp);
         });
 
+        if (created[0]) {
+            log.debug("Ghost created: {} from bubble {} at time {}", LogText.bounded(String.valueOf(entityId)), sourceBubbleId, timestamp);
+        }
+
         if (metrics != null) {
             if (created[0]) {
                 metrics.onGhostCreated(entityId);
@@ -293,8 +290,13 @@ public class GhostLifecycleStateMachine {
         if (existing == null) {
             return new GhostLifecycleState(entityId, State.ACTIVE, timestamp, timestamp, sourceBubbleId);
         }
+        return advanced(existing, timestamp);
+    }
+
+    /** The record an update makes of a known ghost: CREATED becomes ACTIVE, and the update time moves. */
+    private static GhostLifecycleState advanced(GhostLifecycleState existing, long timestamp) {
         var state = existing.state == State.CREATED ? State.ACTIVE : existing.state;
-        return new GhostLifecycleState(entityId, state, existing.createdAt, timestamp, existing.sourceBubbleId);
+        return new GhostLifecycleState(existing.entityId, state, existing.createdAt, timestamp, existing.sourceBubbleId);
     }
 
     /**
