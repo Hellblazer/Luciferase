@@ -30,6 +30,7 @@ import com.hellblazer.luciferase.lucien.forest.ghost.ContentSerializer;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostExchange;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostType;
+import com.hellblazer.luciferase.lucien.forest.ghost.PublishingGhostChannel;
 import com.hellblazer.luciferase.lucien.forest.ghost.ServiceDiscovery;
 import com.hellblazer.luciferase.lucien.forest.ghost.proto.*;
 
@@ -92,6 +93,8 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
     private final ServiceDiscovery serviceDiscovery;
     private final ChannelCredentials channelCredentials;
     private final int maxRank;
+    // The largest reply a channel takes
+    private final int maxInboundMessageBytes;
 
     // the time source of the channels' peer rechecks (injectable for testing); read when a channel is first built
     private volatile Clock clock = Clock.system();
@@ -184,6 +187,28 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
                              ServiceDiscovery serviceDiscovery,
                              ChannelCredentials channelCredentials,
                              int maxRank) {
+        this(currentRank, contentSerializer, entityIdClass, serviceDiscovery, channelCredentials, maxRank,
+             GrpcServerHardening.DEFAULT_MAX_INBOUND_MESSAGE_BYTES);
+    }
+
+    /**
+     * Creates a new ghost service client with an explicit bound on the size of a reply.
+     *
+     * @param maxInboundMessageBytes the largest reply accepted, positive; a larger one fails its call. The other
+     *        constructors use {@link GrpcServerHardening#DEFAULT_MAX_INBOUND_MESSAGE_BYTES}
+     * @see #GhostServiceClient(int, ContentSerializer, Class, ServiceDiscovery, ChannelCredentials, int)
+     */
+    public GhostServiceClient(int currentRank,
+                             ContentSerializer<Content> contentSerializer,
+                             Class<ID> entityIdClass,
+                             ServiceDiscovery serviceDiscovery,
+                             ChannelCredentials channelCredentials,
+                             int maxRank,
+                             int maxInboundMessageBytes) {
+        if (maxInboundMessageBytes <= 0) {
+            throw new IllegalArgumentException("maxInboundMessageBytes must be positive: " + maxInboundMessageBytes);
+        }
+        this.maxInboundMessageBytes = maxInboundMessageBytes;
         this.maxRank = RankBounds.requireValidMaxRank(maxRank);
         this.currentRank = currentRank;
         this.contentSerializer = contentSerializer;
@@ -333,6 +358,68 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
     public CompletableFuture<GhostBatch> requestGhostsAsync(int targetRank, long treeId,
                                                            com.hellblazer.luciferase.lucien.forest.ghost.GhostType ghostType, List<Key> boundaryKeys) {
         return cancellable(() -> requestGhosts(targetRank, treeId, ghostType, boundaryKeys));
+    }
+
+    /**
+     * Fetch all of what a rank has published of a tree. The future fails unless the whole publication was read: it
+     * fails if the rank cannot be reached, has published nothing of the tree, or answers with a reply this client does
+     * not accept or an element of which cannot be converted. Cancelling it cancels the call.
+     */
+    CompletableFuture<PublishingGhostChannel.Publication<Key, ID, Content>> fetchPublicationAsync(int targetRank,
+                                                                                                long treeId,
+                                                                                                GhostType ghostType) {
+        return cancellable(() -> fetchPublication(targetRank, treeId, ghostType));
+    }
+
+    private PublishingGhostChannel.Publication<Key, ID, Content> fetchPublication(int targetRank, long treeId,
+                                                                                 GhostType ghostType) {
+        requestCount.incrementAndGet();
+        var stub = getBlockingStub(targetRank);
+        if (stub == null) {
+            throw fetchFailed(targetRank, "no endpoint is known for it", null);
+        }
+        // No boundary keys: all of it
+        var request = GhostRequest.newBuilder()
+                                  .setRequesterRank(currentRank)
+                                  .setRequesterTreeId(treeId)
+                                  .setGhostType(convertGhostType(ghostType))
+                                  .build();
+        GhostBatch batch;
+        try {
+            batch = stub.withDeadlineAfter(requestTimeout.toNanos(), TimeUnit.NANOSECONDS).requestGhosts(request);
+        } catch (StatusRuntimeException e) {
+            throw fetchFailed(targetRank,
+                              e.getStatus() + " (this client accepts a reply of up to " + maxInboundMessageBytes
+                              + " bytes)", e);
+        }
+        var badRank = RankBounds.badRank(batch, maxRank);
+        if (badRank != null) {
+            throw fetchFailed(targetRank, badRank + " is not in [0, " + maxRank + "]", null);
+        }
+        if (batch.getSourceRank() != targetRank) {
+            throw fetchFailed(targetRank, "the reply is from rank " + batch.getSourceRank(), null);
+        }
+        var version = PublishedGhostLayer.versionOf(batch);
+        if (version.isEmpty()) {
+            throw fetchFailed(targetRank, "it has published nothing for tree " + treeId, null);
+        }
+        // Every element or none: one dropped here would be a ghost lost from the rank's set
+        var ghosts = new ArrayList<GhostElement<Key, ID, Content>>(batch.getElementsCount());
+        for (var proto : batch.getElementsList()) {
+            try {
+                ghosts.add(ProtobufConverters.<Key, ID, Content>ghostElementFromProtobuf(proto, contentSerializer,
+                                                                                        entityIdClass));
+            } catch (ContentSerializer.SerializationException | RuntimeException e) {
+                throw fetchFailed(targetRank, "element " + (ghosts.size() + 1) + " of " + batch.getElementsCount()
+                                  + " cannot be read: " + e.getMessage(), e);
+            }
+        }
+        return new PublishingGhostChannel.Publication<>(version.getAsLong(), ghosts);
+    }
+
+    private IllegalStateException fetchFailed(int targetRank, String why, Throwable cause) {
+        failureCount.incrementAndGet();
+        return new IllegalStateException("fetch from rank " + targetRank + " failed: " + why, cause);
     }
 
     CompletableFuture<SyncResponse> syncGhostsAsync(int targetRank, List<Long> treeIds,
@@ -585,7 +672,7 @@ public class GhostServiceClient<Key extends SpatialKey<Key>, ID extends EntityID
                 .keepAliveTime(30, TimeUnit.SECONDS)
                 .keepAliveTimeout(5, TimeUnit.SECONDS)
                 .keepAliveWithoutCalls(true)
-                .maxInboundMessageSize(GrpcServerHardening.DEFAULT_MAX_INBOUND_MESSAGE_BYTES)
+                .maxInboundMessageSize(maxInboundMessageBytes)
                 .build();
         });
     }
