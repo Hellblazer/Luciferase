@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -31,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * - Mixed animation of owned entities and ghosts
  * - Ghost removal from animation after culling
  * - Animation frame ticks update ghost positions
- * - 100 ghosts add less than 150% to the cost of an animated frame (performance tag)
+ * - A live ghost costs less than 400 ns in a frame that receives it, ticks it and reads it (performance tag)
  * - Velocity affects ghost position updates
  * - Ghosts don't modify spatial index (read-only)
  * <p>
@@ -48,10 +49,15 @@ class VolumeAnimatorGhostTest {
 
     private static final Logger log = LoggerFactory.getLogger(VolumeAnimatorGhostTest.class);
 
-    private static final int GHOST_WARMUP_PASSES = 20;
+    /** The owner's bound of 2026-12-25 (Luciferase-8znoq.71). */
+    private static final double   GHOST_NS_PER_FRAME_BOUND = 400;
+    private static final int      OWNED_ENTITIES           = 100;
+    private static final int      LIVE_GHOSTS              = 250;
+    private static final int      FRAMES_PER_PASS          = 500;
+    private static final int      WARMUP_PASSES            = 20;
     /** Odd, so the median is one of the samples. */
-    private static final int GHOST_TIMED_PASSES  = 21;
-    private static final int FRAMES_PER_PASS     = 10_000;
+    private static final int      TIMED_PASSES             = 21;
+    private static final Point3f  GHOST_VELOCITY           = new Point3f(0.01f, 0.01f, 0.0f);
 
     private EnhancedBubble bubble;
     private RealTimeController controller;
@@ -283,83 +289,94 @@ class VolumeAnimatorGhostTest {
     }
 
     /**
-     * Test 6: what 100 ghosts add to an animated frame ({@code animator.tick}, {@code bubble.tickGhosts} and reading the
-     * animated positions), against the same frame with none: less than 150% on top.
+     * Test 6: a live ghost costs less than 400 ns a frame.
      * <p>
-     * A frame reads the positions because that is what animating them costs. {@code tick} alone reads none (it does
-     * every 100th frame, for a log line), so without the read a frame with no ghosts does next to nothing and the ratio
-     * of the two is noise.
+     * A frame here is what a bubble does with its ghosts: it receives every one of them again, ticks the animator and
+     * the ghosts, and reads the animated entities. Two bubbles own the same 100 entities and one of them also holds 250
+     * ghosts. They are timed in alternation, 500 frames to a pass, after warm-up. A pass's cost of a ghost is the
+     * difference between the two frames divided by the ghosts, and the bound is on the median of 21 passes.
      * <p>
-     * Two bubbles own the same 100 entities and one of them also holds 100 ghosts. They are timed in alternation, after
-     * warm-up, and the medians are compared. A ghost lives 500 ms from its timestamp, so the frames' times stay within
-     * 300 ms of it, and each pass checks how many entities it animated: a measurement over expired ghosts compares two
-     * equal loops.
+     * A ghost lives 500 ms from its newest timestamp. The frames' times stay within 300 ms of the start and every ghost
+     * is sent again with the frame's time, so all 250 stay live: each pass checks how many entities it animated.
      */
     @Test
     @Tag("performance")
     void testNoPerformanceRegression() {
-        addOwnedEntities(bubble);
-        var ghostTime = controller.getSimulationTime();
-        for (int i = 0; i < 100; i++) {
-            var event = new EntityUpdateEvent(new StringEntityID("ghost-" + i),
-                                              new Point3f(0.5f + i * 0.005f, 0.5f, 0.5f),
-                                              new Point3f(0.01f, 0.01f, 0.0f), ghostTime,
-                                              controller.getLamportClock());
-            bubble.getGhostStateManager().updateGhost(remoteBubbleId, event);
-        }
-
+        var ghosted = new GhostFrames(bubble, animator, controller.getSimulationTime(), LIVE_GHOSTS);
         var baselineId = UUID.randomUUID();
         var baselineController = new RealTimeController(baselineId, "baseline-bubble", 100);
-        var baseline = new EnhancedBubble(baselineId, (byte) 10, 16L, baselineController);
-        addOwnedEntities(baseline);
-        var baselineAnimator = new EnhancedVolumeAnimator(baseline, baselineController);
+        var baselineBubble = new EnhancedBubble(baselineId, (byte) 10, 16L, baselineController);
+        var alone = new GhostFrames(baselineBubble, new EnhancedVolumeAnimator(baselineBubble, baselineController),
+                                    baselineController.getSimulationTime(), 0);
 
-        for (int pass = 0; pass < GHOST_WARMUP_PASSES; pass++) {
-            timeFrames(baseline, baselineAnimator, ghostTime, 100);
-            timeFrames(bubble, animator, ghostTime, 200);
+        for (int pass = 0; pass < WARMUP_PASSES; pass++) {
+            alone.pass();
+            ghosted.pass();
         }
-        var withoutMs = new double[GHOST_TIMED_PASSES];
-        var withMs = new double[GHOST_TIMED_PASSES];
-        for (int pass = 0; pass < GHOST_TIMED_PASSES; pass++) {
-            withoutMs[pass] = timeFrames(baseline, baselineAnimator, ghostTime, 100);
-            withMs[pass] = timeFrames(bubble, animator, ghostTime, 200);
-        }
-        var without = median(withoutMs);
-        var with = median(withMs);
-        var overhead = (with - without) / without;
-        log.info("Ghost overhead {}%: median of {} passes of {} frames, {} ms with no ghosts, {} ms with 100",
-                 Math.round(overhead * 100), GHOST_TIMED_PASSES, FRAMES_PER_PASS, without, with);
+        assertEquals(LIVE_GHOSTS, animator.getAnimatedEntities().stream().filter(e -> e.isGhost()).count(),
+                     "live ghosts before timing");
 
-        assertTrue(overhead < 1.5,
-            "Ghost animation overhead should be < 150%, was: " + (overhead * 100) + "% " +
-            "(median pass, no ghosts: " + without + "ms, with 100 ghosts: " + with + "ms)");
+        var ghostNs = new double[TIMED_PASSES];
+        for (int pass = 0; pass < TIMED_PASSES; pass++) {
+            var aloneNs = alone.pass();
+            ghostNs[pass] = (ghosted.pass() - aloneNs) / ((double) FRAMES_PER_PASS * LIVE_GHOSTS);
+        }
+        Arrays.sort(ghostNs);
+        var median = ghostNs[TIMED_PASSES / 2];
+        var figures = String.format(Locale.ROOT, "median %.1f, min %.1f, max %.1f ns per ghost per frame "
+                                    + "(%d passes of %d frames, %d ghosts, %d owned entities)",
+                                    median, ghostNs[0], ghostNs[TIMED_PASSES - 1], TIMED_PASSES, FRAMES_PER_PASS,
+                                    LIVE_GHOSTS, OWNED_ENTITIES);
+        log.info("Ghost cost: {}", figures);
+
+        assertTrue(median < GHOST_NS_PER_FRAME_BOUND,
+                   "A live ghost should cost less than " + GHOST_NS_PER_FRAME_BOUND + " ns a frame: " + figures);
     }
 
-    private static void addOwnedEntities(EnhancedBubble target) {
-        for (int i = 0; i < 100; i++) {
-            target.addEntity("owned-" + i, new Point3f(0.1f + i * 0.005f, 0.1f, 0.1f), "content");
-        }
-    }
+    /** A bubble with its owned entities, and the frames that receive, tick and read its ghosts. */
+    private static final class GhostFrames {
+        private final EnhancedBubble         target;
+        private final EnhancedVolumeAnimator frames;
+        private final long                   start;
+        private final UUID                   source = UUID.randomUUID();
+        private final StringEntityID[]       ghosts;
 
-    /** Times a pass of frames, then checks that every frame animated {@code entities} entities. */
-    private static double timeFrames(EnhancedBubble target, EnhancedVolumeAnimator frames, long ghostTime,
-                                     int entities) {
-        var animated = 0L;
-        var start = System.nanoTime();
-        for (int i = 0; i < FRAMES_PER_PASS; i++) {
-            frames.tick();
-            target.tickGhosts(ghostTime + (i % 30) * 10L);
-            animated += frames.getAnimatedEntities().size();
+        GhostFrames(EnhancedBubble target, EnhancedVolumeAnimator frames, long start, int ghostCount) {
+            this.target = target;
+            this.frames = frames;
+            this.start = start;
+            for (int i = 0; i < OWNED_ENTITIES; i++) {
+                target.addEntity("owned-" + i, new Point3f(0.1f + i * 0.005f, 0.1f, 0.1f), "content");
+            }
+            ghosts = new StringEntityID[ghostCount];
+            for (int i = 0; i < ghostCount; i++) {
+                ghosts[i] = new StringEntityID("ghost-" + i);
+            }
         }
-        var elapsedMs = (System.nanoTime() - start) / 1_000_000.0;
-        assertEquals((long) entities * FRAMES_PER_PASS, animated, "entities animated in the pass");
-        return elapsedMs;
-    }
 
-    private static double median(double[] values) {
-        var sorted = values.clone();
-        Arrays.sort(sorted);
-        return sorted[sorted.length / 2];
+        /** Runs a pass of frames and returns the nanoseconds it took. */
+        long pass() {
+            var animated = 0L;
+            var begin = System.nanoTime();
+            for (int frame = 0; frame < FRAMES_PER_PASS; frame++) {
+                var age = (frame % 30) * 10L;
+                for (int g = 0; g < ghosts.length; g++) {
+                    // where its velocity puts it, so dead reckoning has no error to correct
+                    var position = new Point3f(0.5f + g * 0.002f + GHOST_VELOCITY.x * age / 1000f,
+                                               0.5f + GHOST_VELOCITY.y * age / 1000f, 0.5f);
+                    target.getGhostStateManager()
+                          .updateGhost(source, new EntityUpdateEvent(ghosts[g], position, GHOST_VELOCITY,
+                                                                     start + age, frame));
+                }
+                frames.tick();
+                target.tickGhosts(start + age);
+                animated += frames.getAnimatedEntities().size();
+            }
+            var elapsed = System.nanoTime() - begin;
+            assertEquals((long) (OWNED_ENTITIES + ghosts.length) * FRAMES_PER_PASS, animated,
+                         "entities animated in the pass");
+            return elapsed;
+        }
     }
 
     /**
