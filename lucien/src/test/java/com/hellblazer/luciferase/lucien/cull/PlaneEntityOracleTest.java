@@ -27,6 +27,7 @@ import java.util.Random;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Plane queries report every entity a scan of all of them reports, once, whatever cells it is filed in.
@@ -71,6 +72,20 @@ class PlaneEntityOracleTest {
     @ParameterizedTest
     @EnumSource(Index.class)
     void planeQueriesReportWhatAScanOfTheEntitiesReports(Index kind) {
+        checkPlanes(kind, (byte) kind.level);
+    }
+
+    /**
+     * The same with the entities filed three levels coarser, so that an octree and a tetree split many levels down and
+     * their split nodes hold nothing. The other three indexes split no node.
+     */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void planeQueriesOfADeeplySplitTreeReportTheSame(Index kind) {
+        checkPlanes(kind, (byte) (kind.level - 3));
+    }
+
+    private void checkPlanes(Index kind, byte coarsest) {
         var random = new Random(0x5eed);
         var index = kind.create();
         var positions = new HashMap<LongEntityID, Point3f>();
@@ -87,7 +102,10 @@ class PlaneEntityOracleTest {
                 boxes.put(id, bounds);
             }
             positions.put(id, p);
-            index.insert(id, p, (byte) (kind.level + random.nextInt(3)), "e" + i, bounds);
+            index.insert(id, p, (byte) (coarsest + random.nextInt(3)), "e" + i, bounds);
+        }
+        if (coarsest < kind.level && (kind == Index.OCTREE || kind == Index.TETREE)) {
+            assertTrue(index.nodes().anyMatch(node -> node.sfcIndex().getLevel() > coarsest + 2), "split deep");
         }
 
         var wrong = new ArrayList<String>();

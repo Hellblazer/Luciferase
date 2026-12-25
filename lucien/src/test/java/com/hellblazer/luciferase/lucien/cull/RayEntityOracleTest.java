@@ -64,7 +64,7 @@ class RayEntityOracleTest {
         }
     }
 
-    private record Item(Point3f position, EntityBounds bounds) {
+    private record Item(Point3f position, EntityBounds bounds, byte level) {
     }
 
     @ParameterizedTest
@@ -74,6 +74,16 @@ class RayEntityOracleTest {
             var random = new Random(seed);
             var index = kind.create();
             var items = fill(kind, index, random);
+            if (kind == Index.OCTREE || kind == Index.TETREE) {
+                // the rays go through split trees: a split has moved entities below the level they were filed at
+                assertTrue(items.entrySet()
+                                .stream()
+                                .anyMatch(item -> index.getEntityManager()
+                                                       .getEntityLocations(item.getKey())
+                                                       .stream()
+                                                       .anyMatch(key -> key.getLevel() > item.getValue().level)),
+                           "split");
+            }
             var all = new ArrayList<>(items.keySet());
             var missed = new ArrayList<String>();
             var missedWithin = new ArrayList<String>();
@@ -160,7 +170,7 @@ class RayEntityOracleTest {
             } else {
                 index.insert(id, position, level, "point");
             }
-            items.put(id, new Item(position, bounds));
+            items.put(id, new Item(position, bounds, level));
         }
         return items;
     }

@@ -103,7 +103,7 @@ class RegionBoxOracleTest {
             var random = new Random(0x8e9 + kind.ordinal());
             var index = kind.create(spanning);
             var extents = fill(index, kind.level, random, 2);
-            check(index, extents, random, (spanning ? "spanning " : "default ") + ": ", missed);
+            check(index, extents, kind.level, random, (spanning ? "spanning " : "default ") + ": ", missed);
         }
         assertEquals(Set.of(), missed);
     }
@@ -116,7 +116,7 @@ class RegionBoxOracleTest {
         var index = kind.create(false);
         var extents = fill(index, kind.level, random, 0);
         var missed = new TreeSet<String>();
-        check(index, extents, random, "points: ", missed);
+        check(index, extents, kind.level, random, "points: ", missed);
         assertEquals(Set.of(), missed);
     }
 
@@ -173,7 +173,35 @@ class RegionBoxOracleTest {
     void aFrustumAimedAtAPointOfABoxFindsIt(Index kind) {
         var random = new Random(0xf7 + kind.ordinal());
         var index = kind.create(false);
-        var extents = fill(index, kind.level, random, 2);
+        assertFrustumsFindBoxes(index, fill(index, kind.level, random, 2));
+    }
+
+    /**
+     * Entities filed far coarser than their number allows, so that an octree and a tetree split many levels down:
+     * their split nodes hold nothing, and the answers come from the cells below. The other three indexes split no node,
+     * and hold them in a few coarse cells.
+     */
+    @ParameterizedTest
+    @EnumSource(Index.class)
+    void regionAndFrustumQueriesFindABoxInADeeplySplitTree(Index kind) {
+        // cells 65536 wide, whose children the entities straddle; a split that would move them all to one is declined
+        var level = (byte) (kind == Index.PRISM ? 1 : 5);
+        var missed = new TreeSet<String>();
+        for (var spanning : new boolean[] { false, true }) {
+            var random = new Random(0xdee9 + kind.ordinal());
+            var index = kind.create(spanning, 3);
+            var extents = fill(index, level, random, 2);
+            if (kind == Index.OCTREE || kind == Index.TETREE) {
+                assertTrue(index.nodes().anyMatch(node -> node.sfcIndex().getLevel() > level + 2), "split deep");
+            }
+            check(index, extents, level, random, (spanning ? "spanning " : "default ") + ": ", missed);
+            assertFrustumsFindBoxes(index, extents);
+        }
+        assertEquals(Set.of(), missed);
+    }
+
+    private static void assertFrustumsFindBoxes(AbstractSpatialIndex<?, LongEntityID, String> index,
+                                                Map<LongEntityID, Extent> extents) {
         var missed = 0;
         var tried = 0;
         for (var entry : extents.entrySet()) {
@@ -229,7 +257,8 @@ class RegionBoxOracleTest {
 
     @SuppressWarnings("unchecked")
     private static <Key extends SpatialKey<Key>> void check(AbstractSpatialIndex<Key, LongEntityID, String> index,
-                                                            Map<LongEntityID, Extent> extents, Random random,
+                                                            Map<LongEntityID, Extent> extents, byte arrayLevel,
+                                                            Random random,
                                                             String mode, Set<String> missed) {
         var all = new ArrayList<>(extents.keySet());
         for (int query = 0; query < 200; query++) {
@@ -265,7 +294,7 @@ class RegionBoxOracleTest {
             if ((Object) index instanceof SFCArrayIndex<?, ?> any) {
                 var sfc = (SFCArrayIndex<LongEntityID, String>) any;
                 var found = sfc.entitiesInRegionSFC(new VolumeBounds(low[0], low[1], low[2], high[0], high[1], high[2]),
-                                                    (byte) 10);
+                                                    arrayLevel);
                 if (!Set.copyOf(found).equals(expected)) {
                     missed.add(mode + "entitiesInRegionSFC");
                 }
