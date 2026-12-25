@@ -60,9 +60,9 @@ The four simulation batches are Maven profiles `ci-batch-1` to `ci-batch-4` in `
 | Batch | Profile | Test packages (surefire includes) |
 |-------|---------|-----------------------------------|
 | 1 | `ci-batch-1` | bubble, behavior, metrics (including topology/metrics), validation, tumbler, viz, spatial, lifecycle, config, events (including topology/events), and `SingleBubble*Test` in the top-level simulation package |
-| 2 | `ci-batch-2` | von, transport, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples |
+| 2 | `ci-batch-2` | von, transport, integration (the top-level simulation/integration package), topology (top-level classes only), animation, entity, persistence, scheduling, tick, examples, consensus/choam |
 | 3 | `ci-batch-3` | causality, distributed/migration, distributed/grid |
-| 4 | `ci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos, consensus (including consensus/committee/integration), ghost |
+| 4 | `ci-batch-4` | distributed (top level), distributed/integration, distributed/network, delos, consensus (including consensus/committee/integration, without consensus/choam), ghost |
 | Other | none (module list) | grpc, common, lucien, lucien-distributed, sentry, render, portal |
 
 Timings from the first clean run (commit 94e31da, 2026-01-13): batch 1 1m07s, batch 2 8m42s, batch 3 4m31s, batch 4 8m28s, batch 5 48s, other modules 3m15s. Batches 2 and 4 set the total. As of 2026-12-16 both are still single jobs; the split proposed under Future improvements has not been made.

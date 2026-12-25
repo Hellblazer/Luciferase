@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import com.hellblazer.luciferase.common.concurrent.FailureLog;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.internal.DelegatingClock;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListSet;
 import java.util.concurrent.ExecutionException;
@@ -58,6 +60,7 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
     private static final Logger log = LoggerFactory.getLogger(DistributedViolationAggregator.class);
     private static final long DEFAULT_TIMEOUT_MILLIS = 5000;
     private static final int MAX_RETRIES = 1;
+    private static final int DROPPED_RANKS_NAMED = 16;
 
     private final int totalPartitions;
     private final ViolationExchange<Key> exchange;
@@ -72,6 +75,14 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
     private final AtomicLong retries;
     private final AtomicLong timeouts;
     private final Map<Integer, Long> exchangeLatencies;
+
+    // What partners' batches named as missing and was not taken over, a log for each reason so that each is summed up.
+    // A number that is no partition is a partner's fault; a partner that did not hear from this rank is expected.
+    private final FailureLog noSuchPartition =
+    FailureLog.oncePerIntervalAtWarn("Taking over a partner's missing ranks", log, aggregatorClock::currentTimeMillis);
+    private final FailureLog namedThisRank   =
+    FailureLog.oncePerIntervalNotice("Passing over this rank where a partner names it missing", log,
+                                     aggregatorClock::currentTimeMillis);
 
     /**
      * Creates a new distributed violation aggregator with default timeout.
@@ -226,11 +237,7 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
                     // empty-batch fallback without counting it as a success (graceful degradation).
                     if (responseBatch != null) {
                         successfulExchanges.incrementAndGet();
-                        // This rank has its own violations, whoever else did not hear from it. A number that is no
-                        // partition is not passed on: a server refuses a batch that names too many
-                        responseBatch.missingRanks().stream()
-                                     .filter(rank -> rank >= 0 && rank < totalPartitions && rank != myRank)
-                                     .forEach(missing::add);
+                        addMissing(missing, partner, responseBatch.missingRanks());
                         var latency = clock.currentTimeMillis() - startTime;
                         exchangeLatencies.put(partner, latency);
 
@@ -279,6 +286,37 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
             missing.add(partner);
             return new ViolationBatch<>(partner, myRank, batch.roundNumber(), List.of(), clock.currentTimeMillis());
         };
+    }
+
+    /**
+     * Add to {@code missing} the ranks {@code partner}'s batch names as missing, and log those that are not added: this
+     * rank has its own violations, whoever else did not hear from it, and a number that is no partition is not passed
+     * on, since a server refuses a batch that names too many.
+     */
+    private void addMissing(Set<Integer> missing, int partner, List<Integer> named) {
+        var noPartition = new TreeSet<Integer>();
+        var own = false;
+        for (var rank : named) {
+            if (rank < 0 || rank >= totalPartitions) {
+                noPartition.add(rank);
+            } else if (rank == myRank) {
+                own = true;
+            } else {
+                missing.add(rank);
+            }
+        }
+        if (!noPartition.isEmpty()) {
+            var shown = noPartition.stream().limit(DROPPED_RANKS_NAMED).toList();
+            var rest = noPartition.size() - shown.size();
+            noSuchPartition.failedWithout("no partition", "Dropped missing rank(s) " + shown
+                                                       + (rest > 0 ? " and " + rest + " more" : "")
+                                                       + " named by partner " + partner + ": none of the "
+                                                       + totalPartitions + " partitions");
+        }
+        if (own) {
+            namedThisRank.failedWithout("own rank", "Dropped missing rank [" + myRank + "] named by partner " + partner
+                                                   + ": this rank, which has its own violations");
+        }
     }
 
     /**

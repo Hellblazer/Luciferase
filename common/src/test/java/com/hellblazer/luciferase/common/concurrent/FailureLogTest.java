@@ -127,6 +127,43 @@ class FailureLogTest {
     }
 
     @Test
+    void aLogAtWarnHoldsBackTheSameAndWritesNoError() {
+        var warnings = FailureLog.oncePerIntervalAtWarn("The thing", logger, now::get);
+        var failure = new IllegalStateException("closed");
+
+        warnings.failed(failure);
+        warnings.failed(failure);
+        warnings.failedWithout("a", "a is stuck");
+        now.addAndGet(FailureLog.REPORT_INTERVAL_MS);
+        warnings.failedWithout("a", "a is still stuck");
+
+        assertEquals(List.of("The thing failed", "a is stuck",
+                             "The thing still failing: 2 more failures since the last report: a is still stuck"),
+                     lines(Level.WARN));
+        assertEquals(List.of(), lines(Level.ERROR));
+    }
+
+    @Test
+    void aNoticeIsSummedUpAsOneAndNeverCalledAFailure() {
+        var notices = FailureLog.oncePerIntervalNotice("The thing", logger, now::get);
+
+        notices.failedWithout("a", "a was left out");
+        notices.failedWithout("a", "a was left out again");
+        now.addAndGet(FailureLog.REPORT_INTERVAL_MS);
+        notices.failedWithout("a", "a was left out still");
+        notices.failedWithout("a", "a was left out last");
+        now.addAndGet(FailureLog.REPORT_INTERVAL_MS);
+        notices.succeeded();
+
+        assertEquals(List.of("a was left out",
+                             "The thing: 2 more since the last report, the latest: a was left out still",
+                             "The thing: 1 more since the last report, the latest: a was left out last"),
+                     lines(Level.WARN));
+        assertEquals(List.of(), lines(Level.INFO));
+        assertEquals(List.of(), lines(Level.ERROR));
+    }
+
+    @Test
     void aFailureWithoutAnExceptionIsBoundedByWhatItIs() {
         failures.failedWithout("a", "a is stuck, run 1");
         failures.failedWithout("a", "a is stuck, run 2");

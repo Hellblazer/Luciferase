@@ -6,14 +6,19 @@
 package com.hellblazer.luciferase.lucien.forest.ghost;
 
 import com.hellblazer.luciferase.common.time.TestClock;
+import com.hellblazer.luciferase.lucien.BulkOperationConfig;
 import com.hellblazer.luciferase.lucien.balancing.fault.GhostSyncCallback;
+import com.hellblazer.luciferase.lucien.entity.EntityData;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import javax.vecmath.Point3f;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -25,6 +30,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 
@@ -256,6 +262,114 @@ class DistributedGhostManagerTimeoutTest {
 
         assertEquals(3, flushes.size(), "the complete one, the failed one, and one more for what was owed");
         assertFalse(manager.isSyncOwed());
+    }
+
+    @Test
+    void aSyncNamesTheTimeoutItWaitedThoughAnotherIsSetMeanwhile() {
+        var held = new AtomicReference<DistributedGhostManager<MortonKey, LongEntityID, String>>();
+        var manager = manager(rank -> {
+            held.get().setSyncTimeout(LONG);        // set while the synchronization is under way
+            return silence();
+        }, 1);
+        held.set(manager);
+        manager.setSyncTimeout(SHORT);
+
+        var thrown = assertThrows(CompletionException.class, manager::synchronizeOrThrow);
+
+        assertTrue(thrown.getCause().getMessage().endsWith("did not complete in " + SHORT),
+                   thrown.getCause().getMessage());
+    }
+
+    @Test
+    void aSyncTimeoutSetBeforeTheSetupIsTheOneTheManagerUses() {
+        var octree = faceGhostIndex();
+        octree.setDistributedGhostSyncTimeout(SHORT);
+
+        setUpWithASilentPeer(octree);
+
+        assertTheSyncGivesUpAfter(octree, SHORT);
+    }
+
+    @Test
+    void theSyncTimeoutIsKeptForTheManagerOfASecondSetup() {
+        var octree = faceGhostIndex();
+        setUpWithASilentPeer(octree);
+        octree.setDistributedGhostSyncTimeout(SHORT);
+
+        setUpWithASilentPeer(octree);
+
+        assertTheSyncGivesUpAfter(octree, SHORT);
+    }
+
+    @Test
+    void aSyncTimeoutThatIsNotPositiveIsRefusedBeforeTheSetup() {
+        var octree = faceGhostIndex();
+
+        assertThrows(IllegalArgumentException.class, () -> octree.setDistributedGhostSyncTimeout(Duration.ZERO));
+        assertThrows(NullPointerException.class, () -> octree.setDistributedGhostSyncTimeout(null));
+    }
+
+    /** The refusal says which entry the list stopped at, so it is what comes out, with the ghost failure under it. */
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void anInsertAllThatRefusesAnEntryWhileARankIsSilentThrowsTheRefusal(boolean deferred) {
+        var octree = faceGhostIndex();
+        octree.configureBulkOperations(new BulkOperationConfig().withBatchSize(4)
+                                                                .withDeferredSubdivision(deferred));
+        setUpWithASilentPeer(octree);
+        octree.setDistributedGhostSyncTimeout(SHORT);
+        var entries = new ArrayList<EntityData<LongEntityID, String>>();
+        for (var i = 0; i < 8; i++) {
+            // the seventh is outside the domain
+            var position = i == 6 ? new Point3f(-1, 1, 1) : new Point3f(100 + 10 * i, 100, 100);
+            entries.add(new EntityData<>(new LongEntityID(i), position, (byte) 10, "c", null));
+        }
+
+        var thrown = assertThrows(IllegalArgumentException.class, () -> octree.insertAll(entries));
+
+        assertEquals(1, thrown.getSuppressed().length, "the ghost failure");
+        var ghost = assertInstanceOf(CompletionException.class, thrown.getSuppressed()[0]);
+        assertTrue(ghost.getCause().getMessage().endsWith("did not complete in " + SHORT),
+                   ghost.getCause().getMessage());
+        assertEquals(6, octree.entityCount(), "the entries before the refused one");
+    }
+
+    @Test
+    void anAutoSyncSettingMadeBeforeTheSetupIsTheOneTheManagerUses() {
+        var octree = faceGhostIndex();
+        octree.setDistributedGhostAutoSync(false);
+
+        setUpWithASilentPeer(octree);
+
+        assertEquals(false, octree.getDistributedGhostStatistics().get("autoSyncEnabled"));
+    }
+
+    @Test
+    void theAutoSyncSettingIsKeptForTheManagerOfASecondSetup() {
+        var octree = faceGhostIndex();
+        setUpWithASilentPeer(octree);
+        octree.setDistributedGhostAutoSync(false);
+
+        setUpWithASilentPeer(octree);
+
+        assertEquals(false, octree.getDistributedGhostStatistics().get("autoSyncEnabled"));
+    }
+
+    private static Octree<LongEntityID, String> faceGhostIndex() {
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        octree.setGhostType(GhostType.FACES);
+        return octree;
+    }
+
+    private void setUpWithASilentPeer(Octree<LongEntityID, String> octree) {
+        octree.setupDistributedGhosts(channel(rank -> silence()), null, null, 0, 0L);
+        octree.addDistributedProcess(1);
+    }
+
+    private static void assertTheSyncGivesUpAfter(Octree<LongEntityID, String> octree, Duration timeout) {
+        var thrown = assertThrows(CompletionException.class, octree::synchronizeDistributedGhosts);
+        assertTrue(thrown.getCause().getMessage().endsWith("did not complete in " + timeout),
+                   thrown.getCause().getMessage());
     }
 
     private CompletableFuture<Void> failed() {

@@ -16,10 +16,16 @@
  */
 package com.hellblazer.luciferase.lucien.balancing;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.hellblazer.luciferase.common.time.TestClock;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -27,6 +33,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -288,6 +295,78 @@ class DistributedViolationAggregatorTest {
 
         assertEquals(List.of(3), result.missingPartners());
         assertEquals(List.of(3), sent.getLast().missingRanks(), "what the next partner is told");
+    }
+
+    /** What is dropped is said, with why, at the first aggregation and then once a minute. */
+    @Test
+    void theRanksThatAreDroppedAreLoggedOnceAMinute() {
+        var time = new TestClock(1_000L);
+        ViolationExchange<MortonKey> exchange = batch -> new ViolationBatch<>(batch.responderRank(),
+                                                                              batch.requesterRank(),
+                                                                              batch.roundNumber(), List.of(), 0L,
+                                                                              List.of(-1, 0, 3, 4));
+        var logger = (Logger) LoggerFactory.getLogger(DistributedViolationAggregator.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var aggregator = new DistributedViolationAggregator<>(0, 4, exchange, 5_000, time);
+
+            aggregator.aggregateDistributed(List.of());        // two partners, each naming the same ranks
+            aggregator.aggregateDistributed(List.of());
+
+            var lines = droppedRankLines(appender);
+            assertEquals(2, lines.size(), "one line for each reason: " + lines);
+            assertTrue(lines.get(0).contains("[-1, 4]") && lines.get(0).contains("none of the 4 partitions"),
+                       lines.get(0));
+            assertTrue(lines.get(1).contains("[0]") && lines.get(1).contains("this rank"), lines.get(1));
+
+            time.advance(60_000);
+            aggregator.aggregateDistributed(List.of());
+
+            lines = droppedRankLines(appender);
+            assertEquals(4, lines.size(), "one summary for each reason: " + lines);
+            assertTrue(lines.get(2).contains("4 more failures since the last report")
+                       && lines.get(2).contains("[-1, 4]"), lines.get(2));
+            assertTrue(lines.get(3).contains("4 more since the last report") && lines.get(3).contains("this rank"),
+                       lines.get(3));
+            // a rank that names this one is expected: neither its line nor its summary calls that a failure
+            assertFalse(lines.get(1).contains("fail") || lines.get(3).contains("fail"), lines.toString());
+            assertTrue(appender.list.stream().noneMatch(e -> e.getLevel() == Level.ERROR), appender.list.toString());
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    /** A line names no more than sixteen of the ranks it drops, however many a partner sends. */
+    @Test
+    void aLineOfDroppedRanksNamesNoMoreThanSixteen() {
+        var named = IntStream.range(4, 24).boxed().toList();
+        ViolationExchange<MortonKey> exchange = batch -> new ViolationBatch<>(batch.responderRank(),
+                                                                              batch.requesterRank(),
+                                                                              batch.roundNumber(), List.of(), 0L,
+                                                                              named);
+        var logger = (Logger) LoggerFactory.getLogger(DistributedViolationAggregator.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            new DistributedViolationAggregator<>(0, 4, exchange).aggregateDistributed(List.of());
+
+            var lines = droppedRankLines(appender);
+            assertEquals(1, lines.size(), lines.toString());
+            assertTrue(lines.getFirst().contains("18, 19] and 4 more"), lines.getFirst());
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    private static List<String> droppedRankLines(ListAppender<ILoggingEvent> appender) {
+        return appender.list.stream()
+                            .filter(e -> e.getLevel() == Level.WARN)
+                            .map(ILoggingEvent::getFormattedMessage)
+                            .filter(line -> line.contains("Dropped"))
+                            .toList();
     }
 
     /**

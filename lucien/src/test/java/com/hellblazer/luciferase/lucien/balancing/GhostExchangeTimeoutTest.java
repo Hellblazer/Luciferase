@@ -6,10 +6,12 @@
 package com.hellblazer.luciferase.lucien.balancing;
 
 import com.hellblazer.luciferase.lucien.Constants;
+import com.hellblazer.luciferase.lucien.balancing.fault.InFlightOperationTracker;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ForestConfig;
+import com.hellblazer.luciferase.lucien.forest.TreeNode;
 import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostAlgorithm;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostBoundaryDetector;
@@ -23,15 +25,21 @@ import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
 import java.time.Duration;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntPredicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Phase 2 of a balance waits no longer than {@link BalanceConfiguration#timeoutPerRound()} for the ghost exchange,
@@ -261,6 +269,215 @@ class GhostExchangeTimeoutTest {
         assertFalse(incomplete.successful(), incomplete.message());
         assertTrue(incomplete.message().contains("ghost exchange was incomplete"), incomplete.message());
         assertEquals(3, incomplete.refinementsApplied(), incomplete.message());
+    }
+
+    /** A balance that ends in an exception has still refined what its local phase refined. */
+    @Test
+    void aBalanceThatThrowsStillReportsWhatTheLocalPhaseRefined() {
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG) {
+            @Override
+            public BalanceResult localBalance(Forest<MortonKey, LongEntityID, String> forest) {
+                return BalanceResult.success(getMetrics().snapshot(), 3);
+            }
+        };
+        var forest = distributed(manager(flush -> true));
+
+        var result = balancer.balance(new ParallelBalancer.DistributedForest<>() {
+            @Override
+            public Forest<MortonKey, LongEntityID, String> getLocalForest() {
+                return forest.getLocalForest();
+            }
+
+            @Override
+            public DistributedGhostManager<MortonKey, LongEntityID, String> getGhostManager() {
+                return forest.getGhostManager();
+            }
+
+            @Override
+            public ParallelBalancer.PartitionRegistry getPartitionRegistry() {
+                throw new IllegalStateException("no registry");
+            }
+        });
+
+        assertFalse(result.successful(), result.message());
+        assertTrue(result.message().contains("no registry"), result.message());
+        assertEquals(3, result.refinementsApplied(), result.message());
+    }
+
+    /** The refinements of the balancer's earlier balances are not those of one that threw before refining. */
+    @Test
+    void aBalanceThatThrowsBeforeItRefinesReportsNoEarlierRefinements() {
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG);
+        balancer.getMetrics().recordRefinementApplied();       // as an earlier balance leaves the metrics
+        var forest = distributed(manager(flush -> true));
+
+        var result = balancer.balance(new ParallelBalancer.DistributedForest<>() {
+            @Override
+            public Forest<MortonKey, LongEntityID, String> getLocalForest() {
+                throw new IllegalStateException("no forest");
+            }
+
+            @Override
+            public DistributedGhostManager<MortonKey, LongEntityID, String> getGhostManager() {
+                return forest.getGhostManager();
+            }
+
+            @Override
+            public ParallelBalancer.PartitionRegistry getPartitionRegistry() {
+                return forest.getPartitionRegistry();
+            }
+        });
+
+        assertFalse(result.successful(), result.message());
+        assertEquals(0, result.refinementsApplied(), result.message());
+    }
+
+    /** A local phase that fails at its first tree refined nothing, whatever earlier balances had. */
+    @Test
+    void aFailedLocalPhaseReportsNoEarlierRefinements() {
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG);
+        balancer.getMetrics().recordRefinementApplied();       // as earlier balances leave the metrics
+        balancer.getMetrics().recordRefinementApplied();
+
+        var result = balancer.balance(distributing(failingAfter(List.of())));
+
+        assertFalse(result.successful(), result.message());
+        assertEquals("Local balance failed", result.message());
+        assertEquals(0, result.refinementsApplied(), result.message());
+    }
+
+    /** What the local phase had refined when it failed is what the call reports. */
+    @Test
+    void aFailedLocalPhaseReportsWhatItHadRefined() {
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG);
+        balancer.getMetrics().recordRefinementApplied();       // as earlier balances leave the metrics
+        balancer.getMetrics().recordRefinementApplied();
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 2, (byte) 21);
+        octree.enableBulkLoading();                            // leaves a cell for the balance to split
+        for (var i = 0; i < 12; i++) {
+            octree.insert(new Point3f(1000 + 40 * i, 500 + 20 * i, 100 + i), (byte) 10, "held");
+        }
+        var trees = new Forest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig());
+        var tree = trees.getTree(trees.addTree(octree));
+
+        var result = balancer.balance(distributing(failingAfter(List.of(tree))));
+
+        var refined = balancer.getMetrics().refinementsApplied() - 2;
+        assertTrue(refined > 0, "the first tree was split");
+        assertFalse(result.successful(), result.message());
+        assertEquals(refined, result.refinementsApplied(), result.message());
+    }
+
+    /** A direct call that fails has refined nothing, whatever earlier balances had. */
+    @Test
+    void aDirectRefinementThatCannotRunReportsNoEarlierRefinements() {
+        var balancer = refining();
+        balancer.getMetrics().recordRefinementApplied();       // as earlier balances leave the metrics
+        balancer.getMetrics().recordRefinementApplied();
+
+        var result = balancer.crossPartitionBalance(distributed(manager(flush -> true)).getPartitionRegistry());
+
+        assertFalse(result.successful(), result.message());
+        assertTrue(result.message().contains("no forest to look at"), result.message());
+        assertEquals(0, result.refinementsApplied(), result.message());
+    }
+
+    /** As above, for a call that throws once it is in the refinement: it has the forest of the balance it is made in. */
+    @Test
+    void aDirectRefinementThatThrowsReportsNoEarlierRefinements() {
+        var registry = mock(ParallelBalancer.PartitionRegistry.class);
+        when(registry.getPartitionCount()).thenReturn(2);
+        when(registry.getCurrentPartitionId()).thenThrow(new IllegalStateException("no rank"));
+        var direct = new AtomicReference<BalanceResult>();
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG) {
+            @Override
+            public BalanceResult localBalance(Forest<MortonKey, LongEntityID, String> forest) {
+                direct.set(crossPartitionBalance(registry));
+                return BalanceResult.success(getMetrics().snapshot(), 0);
+            }
+
+            @Override
+            RefinementExchange<MortonKey, LongEntityID, String> createRefinementExchange(PartitionRegistry partitions) {
+                return answering();
+            }
+        };
+        balancer.getMetrics().recordRefinementApplied();       // as earlier balances leave the metrics
+        balancer.getMetrics().recordRefinementApplied();
+
+        balancer.balance(distributed(manager(flush -> true)));
+
+        var result = direct.get();
+        assertFalse(result.successful(), result.message());
+        assertTrue(result.message().contains("no rank"), result.message());
+        assertEquals(0, result.refinementsApplied(), result.message());
+    }
+
+    /** The token of the operation throws as it closes, after the phases have run: what they refined is reported. */
+    @Test
+    void aBalanceWhoseOperationDoesNotCloseReportsWhatItRefined() {
+        var token = mock(InFlightOperationTracker.OperationToken.class);
+        doThrow(new IllegalStateException("the operation did not close")).when(token).close();
+        var tracker = mock(InFlightOperationTracker.class);
+        when(tracker.tryBeginOperation()).thenReturn(Optional.of(token));
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG, tracker) {
+            @Override
+            public BalanceResult localBalance(Forest<MortonKey, LongEntityID, String> forest) {
+                return BalanceResult.success(getMetrics().snapshot(), 3);
+            }
+        };
+        balancer.getMetrics().recordRefinementApplied();       // as earlier balances leave the metrics
+        balancer.getMetrics().recordRefinementApplied();
+
+        var result = balancer.balance(distributed(manager(flush -> true)));
+
+        assertFalse(result.successful(), result.message());
+        assertEquals("Balance failed: the operation did not close", result.message());
+        assertEquals(3, result.refinementsApplied(), result.message());
+    }
+
+    /** A forest that lists {@code first} and then a tree whose listing fails. */
+    private static Forest<MortonKey, LongEntityID, String> failingAfter(
+    List<TreeNode<MortonKey, LongEntityID, String>> first) {
+        return new Forest<>(ForestConfig.defaultConfig()) {
+            @Override
+            public List<TreeNode<MortonKey, LongEntityID, String>> getAllTrees() {
+                return new AbstractList<>() {
+                    @Override
+                    public TreeNode<MortonKey, LongEntityID, String> get(int index) {
+                        if (index < first.size()) {
+                            return first.get(index);
+                        }
+                        throw new IllegalStateException("the tree cannot be listed");
+                    }
+
+                    @Override
+                    public int size() {
+                        return first.size() + 1;
+                    }
+                };
+            }
+        };
+    }
+
+    private ParallelBalancer.DistributedForest<MortonKey, LongEntityID, String> distributing(
+    Forest<MortonKey, LongEntityID, String> local) {
+        var peers = distributed(manager(flush -> true));
+        return new ParallelBalancer.DistributedForest<>() {
+            @Override
+            public Forest<MortonKey, LongEntityID, String> getLocalForest() {
+                return local;
+            }
+
+            @Override
+            public DistributedGhostManager<MortonKey, LongEntityID, String> getGhostManager() {
+                return peers.getGhostManager();
+            }
+
+            @Override
+            public ParallelBalancer.PartitionRegistry getPartitionRegistry() {
+                return peers.getPartitionRegistry();
+            }
+        };
     }
 
     private static RefinementExchange<MortonKey, LongEntityID, String> answering() {

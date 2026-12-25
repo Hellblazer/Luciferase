@@ -393,13 +393,22 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * insertions.
      *
      * <p>
-     * The ghost update follows the store. It runs after the batch has let the write lock go, except for a batch that
-     * defers subdivision ({@code deferSubdivision}), whose {@link #finalizeBulkLoading} holds the lock, and for a region
-     * of a parallel insert, which holds it through the batch: those wait for the other ranks under it. If the tree of
-     * this index leaves its forest, or is split, while the update runs without the lock, the batch cannot be taken out
-     * and <b>stands</b>: a refused update is then logged and the call returns, and any other failure is thrown with the
-     * batch still stored. A caller has no public way to detect a standing batch: what tells it apart is internal to the
-     * library.
+     * The ghost update follows the store. It runs after the batch has let the write lock go, with two exceptions. A batch
+     * that defers subdivision ({@code deferSubdivision}) synchronizes under the lock, in its
+     * {@link #finalizeBulkLoading}, and then rebuilds the local boundary set after letting the lock go. A region of a
+     * parallel insert holds the lock through all of it. A synchronization made under the lock waits for the other ranks
+     * under it. If the tree of this index leaves its forest, or is split, while any part of the update runs without the
+     * lock, the batch cannot be taken out and <b>stands</b>: a refused update is then logged and the call returns, and
+     * any other failure is thrown with the batch still stored. A caller has no public way to detect a standing batch:
+     * what tells it apart is internal to the library.
+     *
+     * <p>
+     * With {@code deferSubdivision} the batch puts its splits off until it has stored: its own
+     * {@link #finalizeBulkLoading} makes them before this returns, under the same hold of the write lock. A batch
+     * inside the caller's own bulk load ({@link #enableBulkLoading}), whatever {@code deferSubdivision} says, returns
+     * with them outstanding: the nodes over the split threshold are not split, hold all their entities, and are queried
+     * as they are until the caller calls {@link #finalizeBulkLoading}. Nodes are also split during a load each time
+     * 10,000 of them are waiting. A batch that goes to the stack-based builder defers nothing.
      *
      * @param positions the positions of entities to insert
      * @param contents  the contents to store (must be same length as positions)

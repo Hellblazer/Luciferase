@@ -77,10 +77,12 @@ An index with distributed ghosts and auto-sync on (the default) synchronizes aft
 configured batch size outside a bulk load, and in `finalizeBulkLoading`. It does so when there has been no complete
 synchronization for the sync interval (30 seconds) or one is owed. While a rank does not answer, such a call waits the
 sync timeout and fails: `insertBatch` and `insertBatchWithSpanning` take the batch out again, and `insertAll` and
-`finalizeBulkLoading` throw with everything stored. The synchronization stays owed, so every later such call does the
-same until the rank answers, is removed (`removeDistributedProcess`) or auto-sync is turned off
-(`setDistributedGhostAutoSync(false)`). The index sets the timeout with `setDistributedGhostSyncTimeout`; it has no
-setting for the interval.
+`finalizeBulkLoading` throw with everything stored. An `insertAll` that had already failed on an entry throws that
+failure, with the synchronization's suppressed in it, and what it stored before that entry stays. The synchronization
+stays owed, so every later such call does the same until the rank answers, is removed (`removeDistributedProcess`) or
+auto-sync is turned off (`setDistributedGhostAutoSync(false)`). The index sets the timeout with
+`setDistributedGhostSyncTimeout`. It keeps both settings, so either can be set before `setupDistributedGhosts` and holds
+for a later setup. It has no setting for the interval.
 
 A complete outcome means every flush succeeded. Over `GrpcGhostChannel` today a flush sends the keys of the queued ghosts
 as a ghost request and drops the reply, so no ghost content moves in either direction. The other rank answers only from a

@@ -176,7 +176,8 @@ public class LocalBalancePhase<Key extends SpatialKey<Key>, ID extends EntityID,
         } catch (Exception e) {
             log.error("Local balance phase failed", e);
             var duration = since(startTime);
-            return new LocalBalanceResult(false, 0, duration);
+            // the trees balanced before the failure stay balanced
+            return new LocalBalanceResult(false, refinementsApplied, duration);
         }
     }
 
