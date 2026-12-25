@@ -17,6 +17,7 @@
 package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.lucien.*;
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -130,22 +131,20 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
      * @throws RuntimeException if a tree's query fails: it is thrown as the tree threw it, with no partial answer
      */
     public List<ID> findEntitiesWithinDistance(Point3f center, float radius) {
-        // The trees with a position the query may reach, by the extent of what has been written to each index
-        var reach = Forest.reach(center, radius);
-        var relevantTrees = forest.getAllTrees()
-                                  .stream()
-                                  .filter(tree -> Forest.mayHoldIn(tree, reach))
-                                  .collect(Collectors.toList());
-
-        if (relevantTrees.isEmpty()) {
+        var trees = forest.getAllTrees();
+        if (trees.isEmpty()) {
             return Collections.emptyList();
         }
 
+        // A tree is left out only when its turn comes: one that was empty when the query began may hold an entity that
+        // has moved into it since
+        var reach = Forest.reach(center, radius);
+
         // Use parallel processing if enough trees
-        if (relevantTrees.size() >= config.getMinTreesForParallel()) {
-            return findEntitiesWithinDistanceParallel(center, radius, relevantTrees);
+        if (trees.size() >= config.getMinTreesForParallel()) {
+            return findEntitiesWithinDistanceParallel(center, radius, reach, trees);
         } else {
-            return findEntitiesWithinDistanceSequential(center, radius, relevantTrees);
+            return findEntitiesWithinDistanceSequential(center, radius, reach, trees);
         }
     }
     
@@ -387,11 +386,14 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
                          .collect(Collectors.toList());
     }
 
-    private List<ID> findEntitiesWithinDistanceSequential(Point3f center, float radius, 
+    private List<ID> findEntitiesWithinDistanceSequential(Point3f center, float radius, EntityBounds reach,
                                                           List<TreeNode<Key, ID, Content>> trees) {
         var results = new HashSet<ID>();
         
         for (var tree : trees) {
+            if (!Forest.mayHoldIn(tree, reach)) {
+                continue;
+            }
             var spatialIndex = tree.getSpatialIndex();
             var candidates = spatialIndex.kNearestNeighbors(center, Integer.MAX_VALUE, radius);
             
@@ -406,13 +408,16 @@ public class ForestSpatialQueries<Key extends SpatialKey<Key>, ID extends Entity
         return new ArrayList<>(results);
     }
     
-    private List<ID> findEntitiesWithinDistanceParallel(Point3f center, float radius,
+    private List<ID> findEntitiesWithinDistanceParallel(Point3f center, float radius, EntityBounds reach,
                                                         List<TreeNode<Key, ID, Content>> trees) {
         var futures = new ArrayList<CompletableFuture<Set<ID>>>();
         
         for (var tree : trees) {
             var future = CompletableFuture.<Set<ID>>supplyAsync(() -> {
                 var localResults = new HashSet<ID>();
+                if (!Forest.mayHoldIn(tree, reach)) {
+                    return localResults;
+                }
                 var spatialIndex = tree.getSpatialIndex();
                 var candidates = spatialIndex.kNearestNeighbors(center, Integer.MAX_VALUE, radius);
                 

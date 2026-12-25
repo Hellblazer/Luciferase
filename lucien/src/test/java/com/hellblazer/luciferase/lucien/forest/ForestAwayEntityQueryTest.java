@@ -12,12 +12,15 @@ import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.vecmath.Point3f;
 import javax.vecmath.Vector3f;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -142,5 +145,45 @@ class ForestAwayEntityQueryTest {
             assertEquals(List.of(mover[0]), queries.frustumCullVisible(frustum));
             assertEquals(List.of(mover[0]), queries.frustumCullVisibleSorted(frustum, eye));
         }, mover, to);
+    }
+
+    /**
+     * A tree that is empty when the query begins is still looked at when its turn comes: the entity moves into it while
+     * the tree before it is asked. One thread in the pool, so that the parallel query asks the trees in order too.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = { 100, 1 })
+    void aWithinDistanceQueryFindsAnEntityThatEntersAnEmptyTreeAsItRuns(int minTreesForParallel) {
+        var forest = new Forest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig());
+        var ids = new SequentialLongIDGenerator();
+        var whileAsked = new AtomicReference<Runnable>();
+        var first = new Octree<LongEntityID, String>(ids) {
+            @Override
+            public List<LongEntityID> kNearestNeighbors(Point3f point, int k, float maxDistance) {
+                var hook = whileAsked.getAndSet(null);
+                if (hook != null) {
+                    hook.run();
+                }
+                return super.kNearestNeighbors(point, k, maxDistance);
+            }
+        };
+        var second = new Octree<LongEntityID, String>(ids);
+        forest.addTree(first);
+        forest.addTree(second);
+        var at = new Point3f(1_000, 1_000, 1_000);
+        var staying = first.insert(at, LEVEL, "staying");
+        var entering = new AtomicReference<LongEntityID>();
+        whileAsked.set(() -> entering.set(second.insert(at, LEVEL, "entering")));
+        var queries = new ForestSpatialQueries<>(forest, ForestSpatialQueries.QueryConfig.defaultConfig()
+                                                                                        .withParallelism(1)
+                                                                                        .withMinTreesForParallel(
+                                                                                        minTreesForParallel));
+        try {
+            var found = queries.findEntitiesWithinDistance(at, 50);
+
+            assertEquals(Set.of(staying, entering.get()), Set.copyOf(found));
+        } finally {
+            queries.shutdown();
+        }
     }
 }

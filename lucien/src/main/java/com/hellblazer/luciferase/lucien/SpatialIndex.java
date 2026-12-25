@@ -391,13 +391,18 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * Insert multiple entities in a single batch operation. This is significantly more efficient than individual
      * insertions.
      *
+     * <p>
+     * The ghost update follows the store, outside the write lock. If the tree of this index leaves its forest, or is
+     * split, in between, the batch cannot be taken out and <b>stands</b>: a refused update is then logged and the call
+     * returns, and any other failure is thrown with the batch still stored.
+     *
      * @param positions the positions of entities to insert
      * @param contents  the contents to store (must be same length as positions)
      * @param level     the refinement level for all insertions
      * @return the generated entity IDs, the i-th for the i-th position. The list is empty when the batch goes to the
      *         stack-based builder and its configuration has {@code trackInsertedIds} off
-     * @throws RuntimeException if storing fails; nothing of the batch is then stored: what was is removed again, which
-     *                          change listeners see
+     * @throws RuntimeException if storing or the ghost update fails; nothing of the batch is then stored, except as
+     *                          above: what was is removed again, which change listeners see
      */
     List<ID> insertBatch(List<Point3f> positions, List<Content> contents, byte level);
 
@@ -407,12 +412,17 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * Insert multiple entities with bounds in a single batch operation. Supports entity spanning across multiple
      * nodes.
      *
+     * <p>
+     * The ghost update follows the store, outside the write lock. If the tree of this index leaves its forest, or is
+     * split, in between, the batch cannot be taken out and <b>stands</b>: a refused update is then logged and the call
+     * returns, and any other failure is thrown with the batch still stored.
+     *
      * @param bounds   the bounds of entities to insert
      * @param contents the contents to store (must be same length as bounds)
      * @param level    the refinement level for all insertions
      * @return list of generated entity IDs in the same order as inputs
-     * @throws RuntimeException if storing fails; nothing of the batch is then stored: what was is removed again, which
-     *                          change listeners see
+     * @throws RuntimeException if storing or the ghost update fails; nothing of the batch is then stored, except as
+     *                          above: what was is removed again, which change listeners see
      */
     List<ID> insertBatchWithSpanning(List<EntityBounds> bounds, List<Content> contents, byte level);
 

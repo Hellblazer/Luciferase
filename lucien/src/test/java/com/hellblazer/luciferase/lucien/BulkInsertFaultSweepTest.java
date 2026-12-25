@@ -260,7 +260,10 @@ class BulkInsertFaultSweepTest {
                .forEach(id -> assertEquals(1, manager.getEntityLocations(id).size(), "the nodes of point " + id));
     }
 
-    /** Every batch, and every region of a parallel one, updates the ghosts once it has stored. */
+    /**
+     * The ghost updates a batch makes, of both kinds: of the adaptation, for a tree that changed, and of the bulk
+     * insert. A position batch whose tree changed makes one of each; a spanning batch and a stack-built one make one.
+     */
     @ParameterizedTest
     @MethodSource("kindsAndPaths")
     void aBatchPathUpdatesTheGhosts(IndexKind kind, Path path) throws Exception {
@@ -269,7 +272,9 @@ class BulkInsertFaultSweepTest {
         var updates = run.ghosts.get();
         switch (path) {
             case INSERT_ALL, UPDATE_BATCH, REMOVE_BATCH, REBALANCE, SUBDIVIDE -> assertEquals(0, updates);
-            case PARALLEL_REGIONS -> assertTrue(updates > 1, "one for each region: " + updates);
+            case PARALLEL_REGIONS -> assertTrue(updates > 2, "for each region: " + updates);
+            case BATCH_DIRECT, BATCH_GROUPED, BATCH_DEFERRED, BATCH_IMMEDIATE, PARALLEL_SMALL ->
+            assertEquals(2, updates);
             default -> assertEquals(1, updates);
         }
     }

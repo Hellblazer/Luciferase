@@ -18,6 +18,7 @@ package com.hellblazer.luciferase.lucien;
 
 import java.lang.invoke.MethodHandles;
 import com.hellblazer.luciferase.lucien.internal.GateAccess;
+import com.hellblazer.luciferase.lucien.internal.StandingBatch;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import org.slf4j.Logger;
@@ -156,6 +157,9 @@ implements AutoCloseable {
      *
      * <p>A region, or a small batch, that fails stores nothing ({@code insertBatch} takes out what it had stored), so
      * the inputs of {@link ParallelOperationResult#getFailedInputs()} are not in the index and can be inserted again.
+     * A small batch whose tree left its forest or was split after it was stored stands (see
+     * {@link SpatialIndex#insertBatch}): none of its inputs is named as failed, and a failure other than the index's
+     * refusal is still in {@link ParallelOperationResult#getErrors()}.
      *
      * <p>An interrupt of the caller gives up every region that has not begun; those that have begun are still waited
      * for, and the thread's interrupt status is left set. The method declares {@link InterruptedException} but does
@@ -214,8 +218,17 @@ implements AutoCloseable {
             } catch (Throwable e) {
                 // An Error too, as a split batch's regions record it
                 errors.add(e instanceof Exception exception ? exception : new RuntimeException("The batch failed", e));
-                allInsertedIds.addAll(Collections.nCopies(positions.size(), null));
-                IntStream.range(0, positions.size()).forEach(failedInputs::add);
+                var standing = StandingBatch.of(e);
+                if (standing != null) {
+                    // It failed with its entities stored in a tree that takes no more writes: they are not to be
+                    // inserted again
+                    @SuppressWarnings("unchecked")
+                    var ids = (List<ID>) standing.ids();
+                    allInsertedIds.addAll(ids);
+                } else {
+                    allInsertedIds.addAll(Collections.nCopies(positions.size(), null));
+                    IntStream.range(0, positions.size()).forEach(failedInputs::add);
+                }
             }
             timings.put("total", clock.currentTimeMillis() - startTime);
             return new ParallelOperationResult<>(allInsertedIds, timings, statistics, errors, failedInputs);

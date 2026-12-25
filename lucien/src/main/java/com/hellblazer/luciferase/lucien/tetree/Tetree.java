@@ -567,7 +567,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     /**
      * Insert the entities under one hold of the write lock, one by one in the order given, so that the index built is
      * the one that {@link #insert} builds. All or nothing: when it throws, an entity the index did not hold is not in
-     * it, and one it held is as it was.
+     * it, and one it held is as it was. The hold covers the whole load. A ghost update follows it, and one that fails
+     * takes the load out again, unless the tree of this index left its forest or was split in between: the load then
+     * stands, as a batch does (see {@link com.hellblazer.luciferase.lucien.SpatialIndex#insertBatch}).
      *
      * @param entities List of EntityData containing ID, position, level, and content
      * @return List of inserted entity IDs, in the order given

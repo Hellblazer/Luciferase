@@ -1144,7 +1144,8 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * Bulk position+content batch insert. RDR-008 P6: delegates to {@code EntityLifecycleManager}. A batch that throws
-     * stores nothing: what it had stored is removed again, which change listeners see.
+     * stores nothing: what it had stored is removed again, which change listeners see. The exception is a batch whose
+     * tree left its forest or was split before its ghost update, which stands: see {@link SpatialIndex#insertBatch}.
      */
     @Override
     public List<ID> insertBatch(List<Point3f> positions, List<Content> contents, byte level) {
@@ -1171,7 +1172,9 @@ implements SpatialIndex<Key, ID, Content>,
 
     /**
      * Bulk insert with explicit bounds. RDR-008 P6: delegates to {@code EntityLifecycleManager}. A batch that throws
-     * stores nothing: what it had stored is removed again, which change listeners see.
+     * stores nothing: what it had stored is removed again, which change listeners see. The exception is a batch whose
+     * tree left its forest or was split before its ghost update, which stands: see
+     * {@link SpatialIndex#insertBatchWithSpanning}.
      */
     @Override
     public List<ID> insertBatchWithSpanning(List<EntityBounds> bounds, List<Content> contents, byte level) {

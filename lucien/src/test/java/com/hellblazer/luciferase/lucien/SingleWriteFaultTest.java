@@ -340,7 +340,7 @@ class SingleWriteFaultTest {
             }
             faults++;
             countdown[0] = 0;
-            var message = "listener failing at its call " + at;
+            var message = (batched ? "the listener" : "the clock") + " failing at its call " + at;
             assertEquals(scene.stored(), index.getEntityPosition(id), message);
             assertEquals(before, Motion.of(dynamics), message);
             assertEquals(held, scene.dsocState(), message);
@@ -352,7 +352,7 @@ class SingleWriteFaultTest {
             scene.applyDeferred();
             assertEquals(scene.target(), index.getEntityPosition(id), message + ": the move is still the entity's");
         }
-        assertTrue(faults > 0, "the write tells the listeners something");
+        assertTrue(faults > 0, batched ? "the batch tells the listeners something" : "the write reads the clock");
     }
 
     /** A move that stands although a listener threw has told DSOC, as one that did not throw. */
@@ -465,28 +465,40 @@ class SingleWriteFaultTest {
     }
 
     /**
-     * A box that crosses the domain's edge is rejected by some indexes once the entity is filed. Whether an index takes
-     * it or refuses it, it is found afterwards and nothing of a refused one stays.
+     * A write of a box that crosses the domain's edge, which every index files: one it fails to file stores nothing, and
+     * a held entity is as it was. No index refuses such a box itself, so the fault is forced.
      */
     @ParameterizedTest
     @EnumSource(IndexKind.class)
-    void aBoxTheIndexRejectsStoresNothing(IndexKind kind) {
+    void aBoxAcrossTheEdgeThatTheIndexFailsToFileStoresNothing(IndexKind kind) {
         var p = new Point3f(1_862.6f, 188.4f, 548.9f);
         var box = new EntityBounds(p, 2_500f);
         List<Consumer<Fixture<?>>> writes = List.of(f -> f.index.insert(FRESH, p, LEVEL, "new", box),
                                                     f -> f.index.insert(f.held.get(2), p, LEVEL, "held", box),
                                                     f -> f.index.insertBatchWithSpanning(List.of(box), List.of("new"),
                                                                                          LEVEL));
-        for (var write : writes) {
-            var fixture = new Fixture<>(kind);
-            var before = fixture.state();
-            try {
-                write.accept(fixture);
-            } catch (IllegalArgumentException | AssertionError rejected) { // Tet asserts its coordinates
-                assertEquals(before, fixture.state(), rejected.getMessage());
+        for (var write = 0; write < writes.size(); write++) {
+            var faults = 0;
+            for (var at = 1; at <= 60; at++) {
+                var fixture = new Fixture<>(kind);
+                var before = fixture.state();
+                fixture.indexCountdown = at;
+                try {
+                    writes.get(write).accept(fixture);
+                } catch (IllegalStateException forced) {
+                    assertEquals("index fault", forced.getMessage());
+                }
+                if (!fixture.indexFired) {
+                    break;
+                }
+                faults++;
+                fixture.indexCountdown = 0;
+                var message = "write " + write + " of a box across the edge, the index failing at its look " + at;
+                assertEquals(before, fixture.state(), message);
+                fixture.assertSound(message);
+                IndexKind.assertRemovable(fixture.index);
             }
-            fixture.assertSound("a box across the edge");
-            IndexKind.assertRemovable(fixture.index);
+            assertTrue(faults > 0, "write " + write + " looks for a split node");
         }
     }
 

@@ -711,7 +711,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         // The nearest found so far, the farthest of them first
         var nearest = new PriorityQueue<Candidate<ID>>(Comparator.<Candidate<ID>>comparingDouble(Candidate::distance)
                                                                  .reversed());
-        var seen = new HashSet<ID>();
+        // The candidate in nearest for each id, so that two entities that share an id answer as the nearer
+        var kept = new HashMap<ID, Candidate<ID>>();
 
         for (var levelData : levels) {
             for (var treeId : levelData.treeIds) {
@@ -723,11 +724,21 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
                 var spatialIndex = tree.getSpatialIndex();
                 for (var id : spatialIndex.kNearestNeighbors(queryPoint, k, Float.MAX_VALUE)) {
                     var position = spatialIndex.getEntityPosition(id);
-                    if (position != null && seen.add(id)) {
-                        nearest.add(new Candidate<>(id, queryPoint.distance(position)));
-                        if (nearest.size() > k) {
-                            nearest.poll();
+                    if (position == null) {
+                        continue;
+                    }
+                    var found = new Candidate<>(id, queryPoint.distance(position));
+                    var held = kept.get(id);
+                    if (held != null) {
+                        if (held.distance() <= found.distance()) {
+                            continue;
                         }
+                        nearest.remove(held);
+                    }
+                    kept.put(id, found);
+                    nearest.add(found);
+                    if (nearest.size() > k) {
+                        kept.remove(nearest.poll().id());
                     }
                 }
             }

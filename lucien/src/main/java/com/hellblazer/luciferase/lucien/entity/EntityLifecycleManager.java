@@ -26,6 +26,8 @@ import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.SpatialNodeImpl;
 import com.hellblazer.luciferase.lucien.internal.GatedReadWriteLock;
 import com.hellblazer.luciferase.lucien.internal.ObjectPools;
+import com.hellblazer.luciferase.lucien.internal.StandingBatch;
+import com.hellblazer.luciferase.lucien.internal.WriteRefusedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -41,7 +43,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.function.Consumer;
 
 /**
@@ -461,7 +463,9 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * configured, otherwise stores each entity at the key computed for it in preprocessing. With the default
      * configuration (no pre-sorting, no deferred subdivision) the index built is the one that inserting the entities
      * one by one in the order given would build. Triggers ghost updates on completion. A batch that throws, in the
-     * storing or in the ghost update after it, stores nothing: what it had stored is taken out again.
+     * storing or in the ghost update after it, stores nothing: what it had stored is taken out again. The exception is a
+     * batch whose tree left its forest or was split between the two, which stands: see
+     * {@link com.hellblazer.luciferase.lucien.SpatialIndex#insertBatch}.
      */
     public List<ID> insertBatch(List<Point3f> positions, List<Content> contents, byte level) {
         validateBatchInputs(positions, contents);
@@ -484,16 +488,17 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                         stackBuilt.addAll(performStackBasedBulkInsert(positions, contents, effectiveLevel,
                                                                       insertedIds::add));
                     }
-                    return false;
+                    return Ghosts.BULK;
                 }
-                return inBulkMode(() -> {
+                var mode = inBulkMode(() -> {
                     // A batch no larger than the configured batch size is stored at the level asked for, whatever
                     // level dynamic selection names
                     var storeLevel = positions.size() > host.bulkConfig().getBatchSize() ? effectiveLevel : level;
                     insertPreprocessed(preprocessBatchEntities(positions, contents, storeLevel), storeLevel,
                                        insertedIds);
                 });
-            }, () -> removeFailedBatch(insertedIds));
+                return mode == BulkMode.NONE ? Ghosts.ADAPTATION_AND_BULK : Ghosts.BULK;
+            }, () -> removeFailedBatch(insertedIds), () -> stack[0] ? stackBuilt : insertedIds);
 
             if (stack[0]) {
                 return stackBuilt;
@@ -507,32 +512,44 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         }
     }
 
+    /** The ghost updates a stored batch still has to make, outside the write lock. */
+    private enum Ghosts {
+        /** the tree changed, and the caller of a bulk insert has not been told */
+        ADAPTATION_AND_BULK,
+        /** the tree changed */
+        ADAPTATION,
+        /** nothing has told the ghost layer of the batch */
+        BULK,
+        /** finalizeBulkLoading told it, as part of the store */
+        TOLD
+    }
+
     /**
-     * Run {@code store} under the write lock, then the ghost updates for what it stored. When either throws, {@code undo}
+     * Run {@code store} under the write lock, then the ghost updates it answers with. When either throws, {@code undo}
      * takes out what was stored: a throw from {@code store} under the same hold of the lock, so that no reader of the
-     * lock sees a part of the batch. {@code store} answers whether the ghost layer has yet to be told that the tree
-     * changed, as it has not for a batch that deferred its splits, or one inside the caller's bulk loading.
+     * lock sees a part of the batch.
      * <p>
      * A batch that is a region of a parallel insert is kept only once its ghost updates are done, so that the caller of
      * the insert can give it up while either waits for a lock that the caller holds.
      * <p>
      * The ghost updates run after the write lock is let go, so the tree of the index can leave its forest, or be split,
-     * in between. The index then takes no more writes: what was stored has gone with the tree and cannot be taken back,
-     * so the batch stands and the failure is logged.
+     * in between. The index then takes no more writes, and what was stored cannot be taken back: the batch stands. When
+     * the update failed only because the index refused it, the failure is logged and the call returns. Any other failure
+     * is thrown, with a {@link StandingBatch} of {@code stored} suppressed in it.
      */
-    private void storeAllOrNothing(BooleanSupplier store, Runnable undo) {
+    private void storeAllOrNothing(Supplier<Ghosts> store, Runnable undo, Supplier<List<ID>> stored) {
         AtomicBoolean region = null;
-        var treeChanged = false;
+        var ghosts = Ghosts.TOLD;
         core.lock().writeLock().lock();
         try {
             // Taken, so that a batch a change listener inserts from inside this one does not settle the region
             region = host.takeRegion();
-            var stored = false;
+            var done = false;
             try {
-                treeChanged = store.getAsBoolean();
-                stored = true;
+                ghosts = store.get();
+                done = true;
             } finally {
-                if (!stored) {
+                if (!done) {
                     undo.run();
                 }
             }
@@ -540,30 +557,29 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             core.lock().writeLock().unlock();
         }
 
-        var settled = false;
         try {
             if (region != null && region.get()) {
                 throw givenUp();
             }
-            if (treeChanged) {
+            if (ghosts == Ghosts.ADAPTATION_AND_BULK || ghosts == Ghosts.ADAPTATION) {
                 host.triggerGhostUpdateAfterAdaptation();
             }
-            host.triggerGhostUpdateAfterBulkInsert();
+            if (ghosts == Ghosts.ADAPTATION_AND_BULK || ghosts == Ghosts.BULK) {
+                host.triggerGhostUpdateAfterBulkInsert();
+            }
             if (region != null && !region.compareAndSet(false, true)) {
                 throw givenUp();
             }
-            settled = true;
-        } catch (RuntimeException failed) {
-            settled = true;
-            if (undoWhileWritable(undo)) {
-                throw failed;
+        } catch (Throwable thrown) {
+            if (!undoWhileWritable(undo)) {
+                if (thrown instanceof WriteRefusedException refused && refused.isFrom(core.lock())) {
+                    log.warn("The tree of this index left its forest or was split after a batch was stored in it, so the "
+                             + "batch stands, without its ghost update", thrown);
+                    return;
+                }
+                thrown.addSuppressed(new StandingBatch(stored.get()));
             }
-            log.warn("The tree of this index left its forest or was split after a batch was stored in it, so the batch "
-                     + "stands, though its ghost update failed", failed);
-        } finally {
-            if (!settled) {
-                undoWhileWritable(undo); // an Error, which goes on up
-            }
+            throw thrown;
         }
     }
 
@@ -589,17 +605,23 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         return new IllegalStateException("The parallel insert gave this region up");
     }
 
-    /**
-     * Run {@code store} with bulk loading on, if subdivision is configured to be deferred, and restore the mode. The
-     * answer is that of {@link #storeAllOrNothing}: a batch that defers is reported by finalizeBulkLoading, and one
-     * inside the caller's bulk loading by the caller's.
-     */
-    private boolean inBulkMode(Runnable store) {
-        var enabledHere = host.bulkConfig().isDeferSubdivision() && !host.bulkLoadingMode();
+    /** How a batch was stored, as far as its ghost update goes. */
+    private enum BulkMode {
+        /** no bulk loading: the tree changed as the batch was stored */
+        NONE,
+        /** this batch turned bulk loading on, and finalizeBulkLoading has told the ghost layer */
+        DEFERRED,
+        /** inside the caller's bulk loading */
+        CALLERS
+    }
+
+    /** Run {@code store} with bulk loading on, if subdivision is configured to be deferred, and restore the mode. */
+    private BulkMode inBulkMode(Runnable store) {
+        var callers = host.bulkLoadingMode();
+        var enabledHere = host.bulkConfig().isDeferSubdivision() && !callers;
         if (enabledHere) {
             host.enableBulkLoading();
         }
-        var treeChanged = !enabledHere && !host.bulkLoadingMode();
         try {
             store.run();
         } finally {
@@ -608,13 +630,15 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 host.finalizeBulkLoading();
             }
         }
-        return treeChanged;
+        return enabledHere ? BulkMode.DEFERRED : callers ? BulkMode.CALLERS : BulkMode.NONE;
     }
 
     /**
      * Insert every entity under the id it gives, as {@link #insert(EntityID, Point3f, byte, Object, EntityBounds)} does,
      * or none: when it throws, the ids the index did not hold are gone, and those it held have their position, bounds,
-     * nodes, velocity history and deferred move as before.
+     * nodes, velocity history and deferred move as before. The exception is a batch whose tree left its forest or was
+     * split before its ghost update, which stands: see
+     * {@link com.hellblazer.luciferase.lucien.SpatialIndex#insertBatch}.
      */
     public List<ID> insertAllOrNothing(List<EntityData<ID, Content>> batch) {
         var ids = new ArrayList<ID>(batch.size());
@@ -631,8 +655,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 ids.add(data.id());
                 insert(data.id(), data.position(), data.level(), data.content(), data.bounds());
             }
-            return false;
-        }, () -> undoBatch(ids, held));
+            return Ghosts.BULK;
+        }, () -> undoBatch(ids, held), () -> ids);
         return ids;
     }
 
@@ -755,7 +779,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     /**
      * Bulk insert with explicit bounds per entity — uses the spanning policy to decide single-node vs.
      * spanning placement. Drives the bulk-loading mode flag via the host like {@link #insertBatch}, and like it stores
-     * nothing when it throws: what it had stored is taken out again.
+     * nothing when it throws: what it had stored is taken out again. So too the exception: a batch whose tree left its
+     * forest or was split before its ghost update stands, and a refused update is logged, not thrown.
      */
     public List<ID> insertBatchWithSpanning(List<EntityBounds> bounds, List<Content> contents, byte level) {
         if (bounds == null || contents == null) {
@@ -771,37 +796,45 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         var startTime = clock.nanoTime();
         List<ID> insertedIds = new ArrayList<>(bounds.size()); // every id the batch may have stored
 
-        storeAllOrNothing(() -> inBulkMode(() -> {
-            // Process each entity with bounds
-            for (int i = 0; i < bounds.size(); i++) {
-                var entityBounds = bounds.get(i);
-                var content = contents.get(i);
+        storeAllOrNothing(() -> {
+            var mode = inBulkMode(() -> {
+                // Process each entity with bounds
+                for (int i = 0; i < bounds.size(); i++) {
+                    var entityBounds = bounds.get(i);
+                    var content = contents.get(i);
 
-                // The entity's position is the centre of its box, or where that has no cell the nearest point that has
-                // one
-                var center = callback.nearestPositionWithCell(entityBounds.getCenter());
+                    // The entity's position is the centre of its box, or where that has no cell the nearest point that has
+                    // one
+                    var center = callback.nearestPositionWithCell(entityBounds.getCenter());
 
-                try (var held = core.entityManager().holdListenerFailures()) {
-                    // Generate ID and store entity
-                    var entityId = core.entityManager().generateEntityId();
-                    insertedIds.add(entityId);
-                    core.entityManager().fileEntity(entityId, content, center, entityBounds);
+                    try (var held = core.entityManager().holdListenerFailures()) {
+                        // Generate ID and store entity
+                        var entityId = core.entityManager().generateEntityId();
+                        insertedIds.add(entityId);
+                        core.entityManager().fileEntity(entityId, content, center, entityBounds);
 
-                    // Handle spanning if configured
-                    var entitySize = Math.max(entityBounds.getMaxX() - entityBounds.getMinX(),
-                                              Math.max(entityBounds.getMaxY() - entityBounds.getMinY(),
-                                                       entityBounds.getMaxZ() - entityBounds.getMinZ()));
-                    var nodeSize = callback.getCellSizeAtLevel(level);
-                    if (host.spanningPolicy().shouldSpan(entitySize, nodeSize)) {
-                        callback.insertWithSpanning(entityId, entityBounds, level);
-                        core.entityManager().setSpanLevel(entityId, level);
-                        holdAtPosition(entityId, callback.calculateSpatialIndex(center, level), center);
-                    } else {
-                        insertAtPosition(entityId, center, level);
+                        // Handle spanning if configured
+                        var entitySize = Math.max(entityBounds.getMaxX() - entityBounds.getMinX(),
+                                                  Math.max(entityBounds.getMaxY() - entityBounds.getMinY(),
+                                                           entityBounds.getMaxZ() - entityBounds.getMinZ()));
+                        var nodeSize = callback.getCellSizeAtLevel(level);
+                        if (host.spanningPolicy().shouldSpan(entitySize, nodeSize)) {
+                            callback.insertWithSpanning(entityId, entityBounds, level);
+                            core.entityManager().setSpanLevel(entityId, level);
+                            holdAtPosition(entityId, callback.calculateSpatialIndex(center, level), center);
+                        } else {
+                            insertAtPosition(entityId, center, level);
+                        }
                     }
                 }
-            }
-        }), () -> removeFailedBatch(insertedIds));
+            });
+            // One update for the batch, whichever way it was stored: a tree that changed is told as an adaptation
+            return switch (mode) {
+                case NONE -> Ghosts.ADAPTATION;
+                case DEFERRED -> Ghosts.TOLD;
+                case CALLERS -> Ghosts.BULK;
+            };
+        }, () -> removeFailedBatch(insertedIds), () -> insertedIds);
 
         var elapsedTime = clock.nanoTime() - startTime;
 

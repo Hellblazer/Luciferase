@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien.forest;
 
+import com.hellblazer.luciferase.lucien.Frustum3D;
 import com.hellblazer.luciferase.lucien.Ray3D;
 import com.hellblazer.luciferase.lucien.Spatial;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
@@ -85,5 +86,57 @@ class ForestSharedIdQueryTest {
             queries.shutdown();
             parallel.shutdown();
         }
+    }
+
+    /** The ids both trees hand out are one id each to the query: the nearer of the two copies is the one that counts. */
+    @Test
+    void aHierarchicalNearestQueryCountsTheNearerEntityOfASharedId() {
+        var hierarchy = new HierarchicalForest<MortonKey, LongEntityID, String>(new SequentialLongIDGenerator());
+        var upper = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var lower = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        hierarchy.addTree(upper, atLevel(0));
+        hierarchy.addTree(lower, atLevel(1));
+        var point = new Point3f(1_000, 1_000, 1_000);
+        var shared = upper.insert(new Point3f(9_000, 1_000, 1_000), LEVEL, "far");
+        assertEquals(shared, lower.insert(new Point3f(1_010, 1_000, 1_000), LEVEL, "near"),
+                     "both trees number from the same start");
+        var middle = lower.insert(new Point3f(1_500, 1_000, 1_000), LEVEL, "middle");
+
+        assertEquals(List.of(shared), hierarchy.hierarchicalKNN(point, 1));
+        assertEquals(List.of(shared, middle), hierarchy.hierarchicalKNN(point, 2));
+        assertEquals(List.of(shared, middle), hierarchy.hierarchicalKNN(point, 5));
+    }
+
+    @Test
+    void aSortedFrustumCullAnswersWithASharedIdOnceAtItsNearerEntity() {
+        var a = tree();
+        var b = tree();
+        var shared = a.insert(new Point3f(1_000, 1_000, 8_000), LEVEL, "far");
+        assertEquals(shared, b.insert(new Point3f(1_000, 1_000, 2_000), LEVEL, "near"),
+                     "both trees number from the same start");
+        var middle = b.insert(new Point3f(1_000, 1_000, 5_000), LEVEL, "middle");
+        var eye = new Point3f(1_000, 1_000, 100);
+        var frustum = Frustum3D.createPerspective(eye, new Point3f(1_000, 1_000, 10_000), new Vector3f(0, 1, 0),
+                                                  (float) Math.toRadians(30), 1, 1, 20_000);
+        var queries = new ForestSpatialQueries<>(forest, ForestSpatialQueries.QueryConfig.defaultConfig()
+                                                                                        .withMinTreesForParallel(100));
+        var parallel = new ForestSpatialQueries<>(forest, ForestSpatialQueries.QueryConfig.defaultConfig()
+                                                                                         .withMinTreesForParallel(1));
+        try {
+            for (var each : List.of(queries, parallel)) {
+                assertEquals(List.of(shared, middle), each.frustumCullVisibleSorted(frustum, eye));
+            }
+        } finally {
+            queries.shutdown();
+            parallel.shutdown();
+        }
+    }
+
+    private static TreeMetadata atLevel(int level) {
+        return TreeMetadata.builder()
+                           .name("level" + level)
+                           .treeType(TreeMetadata.TreeType.OCTREE)
+                           .property("hierarchyLevel", level)
+                           .build();
     }
 }

@@ -59,6 +59,12 @@ enum IndexKind {
                 }
 
                 @Override
+                protected void triggerGhostUpdateAfterAdaptation() {
+                    ghostUpdate.run();
+                    super.triggerGhostUpdateAfterAdaptation();
+                }
+
+                @Override
                 public boolean hasChildren(MortonKey key) {
                     onSplitCheck.run();
                     return super.hasChildren(key);
@@ -68,6 +74,12 @@ enum IndexKind {
                 @Override
                 protected void triggerGhostUpdateAfterBulkInsert() {
                     ghostUpdate.run();
+                }
+
+                @Override
+                protected void triggerGhostUpdateAfterAdaptation() {
+                    ghostUpdate.run();
+                    super.triggerGhostUpdateAfterAdaptation();
                 }
 
                 @Override
@@ -83,6 +95,12 @@ enum IndexKind {
                 }
 
                 @Override
+                protected void triggerGhostUpdateAfterAdaptation() {
+                    ghostUpdate.run();
+                    super.triggerGhostUpdateAfterAdaptation();
+                }
+
+                @Override
                 public boolean hasChildren(TetreeKey<? extends TetreeKey<?>> key) {
                     onSplitCheck.run();
                     return super.hasChildren(key);
@@ -95,6 +113,12 @@ enum IndexKind {
                 }
 
                 @Override
+                protected void triggerGhostUpdateAfterAdaptation() {
+                    ghostUpdate.run();
+                    super.triggerGhostUpdateAfterAdaptation();
+                }
+
+                @Override
                 public boolean hasChildren(PyramidKey key) {
                     onSplitCheck.run();
                     return super.hasChildren(key);
@@ -104,6 +128,12 @@ enum IndexKind {
                 @Override
                 protected void triggerGhostUpdateAfterBulkInsert() {
                     ghostUpdate.run();
+                }
+
+                @Override
+                protected void triggerGhostUpdateAfterAdaptation() {
+                    ghostUpdate.run();
+                    super.triggerGhostUpdateAfterAdaptation();
                 }
 
                 @Override

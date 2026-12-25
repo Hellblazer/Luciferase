@@ -41,12 +41,15 @@ Entities are not inserted into a `Forest` directly. Use a `ForestEntityManager`.
 
 An entity ID names one entity across the whole forest. The trees a `HierarchicalForest` or `AdaptiveForest` creates
 share one generator, and `ForestEntityManager` refuses an ID it holds. Trees given their own generators can hand out the
-same ID; queries then answer with that ID once, for the nearest of its entities where the answer is ordered, and the
-caller cannot tell the two apart.
+same ID; queries then answer with that ID once, at the nearest of its entities where the answer is ordered by
+distance, and the caller cannot tell the two apart.
 
 ### Pruning
 
-Region, within-distance and k-nearest-neighbour queries skip a tree the query cannot reach. A tree is judged by the box
+Region queries, `ForestSpatialQueries.findEntitiesWithinDistance` and `HierarchicalForest`'s two queries skip a tree
+the query cannot reach (`hierarchicalKNN` once it holds `k` candidates, and `hierarchicalQuery` only among the levels its
+mode selects). `Forest.findKNearestNeighbors`, `ForestSpatialQueries.findKNearestNeighbors` and the ray and frustum
+queries ask every tree. A tree is judged by the box
 of the positions written to its index (`EntityManager.positionExtent`), not by its `globalBounds` or by the cells of its
 nodes, so an entity written outside the tree's bounds, or moved without being re-filed, is still found. The box grows as
 positions are written. After the removal or move of an entity on one of its faces it is worked out again from the
@@ -151,9 +154,9 @@ Writes and reads that do not wait:
 - A query does not wait, with one exception: a DSOC cull that has deferred moves to apply writes to the index. It
   applies none to an index that takes no writes, one whose tree has gone or been split while it waited included. A query
   made while a tree is split or merged is not a snapshot: it can see an entity in the old tree and the new one, and one
-  that goes from tree to tree can miss an entity that is moving. The nearest-neighbor and region queries of `Forest` and
-  `ForestSpatialQueries` report each ID once, which also reports once two different entities that share an ID in
-  different trees. `frustumCullVisibleSorted` and `rayIntersectAll` can list a moving entity twice.
+  that goes from tree to tree can miss an entity that is moving. The queries of `Forest`, `ForestSpatialQueries` and
+  `HierarchicalForest` report each ID once, which also reports once two different entities that share an ID in
+  different trees.
 
 Code that the library calls while it is in the middle of something cannot wait without risking a deadlock. That is a
 listener told from inside a write, a split, a merge or a removal (`TreeAdded` in a split, `TreesMerged`, `TreeRemoved`

@@ -19,6 +19,7 @@ import com.hellblazer.luciferase.lucien.entity.EntityData;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.Forest;
+import com.hellblazer.luciferase.lucien.internal.StandingBatch;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
@@ -28,11 +29,13 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -50,12 +53,17 @@ class BatchGateRefusalTest {
 
     enum Batch { PLAIN, SPANNING, LOADER }
 
-    /** An octree that does what it is told before its next ghost update for a batch. */
+    /** An octree that does what it is told before its next ghost update for a batch, of either kind. */
     private static final class Hooked extends Octree<LongEntityID, String> {
         private Runnable beforeGhostUpdate;
 
         private Hooked() {
             super(new SequentialLongIDGenerator());
+        }
+
+        @Override
+        protected void triggerGhostUpdateAfterAdaptation() {
+            triggerGhostUpdateAfterBulkInsert();
         }
 
         @Override
@@ -177,5 +185,67 @@ class BatchGateRefusalTest {
 
         assertEquals(0, index.entityCount());
         IndexKind.assertFiled(index); // no node holds an entity of the batch
+    }
+
+    @ParameterizedTest
+    @EnumSource(Batch.class)
+    void aBatchWhoseGhostUpdateFailsWithAnErrorStoresNothing(Batch batch) {
+        var index = new Hooked();
+        forestOf(index);
+        index.beforeGhostUpdate = () -> {
+            throw new AssertionError("forced");
+        };
+
+        var thrown = assertThrows(AssertionError.class, () -> index.store(batch));
+
+        assertEquals("forced", thrown.getMessage());
+        assertEquals(0, index.entityCount());
+        IndexKind.assertFiled(index);
+    }
+
+    /**
+     * A ghost update that fails for a reason of its own, as the tree leaves its forest: the batch cannot be taken out,
+     * and the failure is the caller's to hear, with what stands. So is the refusal of another index.
+     */
+    @ParameterizedTest
+    @EnumSource(Batch.class)
+    void aGhostFailureThatIsNotTheRefusalIsThrownThoughTheBatchStands(Batch batch) {
+        var gone = new Hooked();
+        leave(forestOf(gone));
+        for (Runnable failure : List.<Runnable>of(() -> {
+            throw new IllegalStateException("unrelated");
+        }, () -> gone.insert(new Point3f(9, 9, 9), LEVEL, "refused"))) {
+            var index = new Hooked();
+            var forest = forestOf(index);
+            index.beforeGhostUpdate = () -> {
+                leave(forest);
+                failure.run();
+            };
+
+            var thrown = assertThrows(IllegalStateException.class, () -> index.store(batch));
+
+            var standing = StandingBatch.of(thrown);
+            assertNotNull(standing, thrown.toString());
+            assertEquals(BATCH, standing.ids().size());
+            assertEquals(BATCH, index.entityCount());
+        }
+    }
+
+    /** A batch that stands is not reported as failed inputs, which a caller inserts again. */
+    @Test
+    void aParallelBatchThatStandsAfterAnErrorReportsItsEntitiesAsInserted() throws InterruptedException {
+        var index = new Hooked();
+        var forest = forestOf(index);
+        index.beforeGhostUpdate = () -> {
+            leave(forest);
+            throw new AssertionError("forced");
+        };
+
+        var result = index.insertBatchParallel(positions(), positions().stream().map(p -> "c").toList(), LEVEL);
+
+        assertEquals(List.of(), result.getFailedInputs());
+        assertEquals(index.getEntityManager().getAllEntityIds(), Set.copyOf(result.getInsertedIds()));
+        assertEquals(BATCH, result.getInsertedIds().size());
+        assertEquals(1, result.getErrors().size(), "the failure is still reported");
     }
 }
