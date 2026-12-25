@@ -28,7 +28,7 @@
         <protobuf.version>4.28.3</protobuf.version>
         <javafx.version>${java.target.version}</javafx.version>
         <prime-mover.version>1.0.6</prime-mover.version>
-        <delos.version>0.5.1</delos.version>
+        <delos.version>0.5.2</delos.version>
         <jmh.version>1.37</jmh.version>
         <lwjgl.version>3.3.6</lwjgl.version>
         <!-- Default LWJGL natives - will be overridden by profiles -->
@@ -173,6 +173,36 @@
                 <groupId>com.hellblazer.delos</groupId>
                 <artifactId>stereotomy</artifactId>
                 <version>${delos.version}</version>
+            </dependency>
+            <dependency>
+                <!-- CHOAM, the consensus log (RDR-025 phase 1; test scope until phase 3 uses it from main code) -->
+                <groupId>com.hellblazer.delos</groupId>
+                <artifactId>choam</artifactId>
+                <version>${delos.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.hellblazer.delos</groupId>
+                <artifactId>ethereal</artifactId>
+                <version>${delos.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.hellblazer.delos</groupId>
+                <artifactId>protocols</artifactId>
+                <version>${delos.version}</version>
+            </dependency>
+            <dependency>
+                <!-- Creates the tables of Delos's UniKERLDirect from its change log, for an identity kept on disk
+                     (RDR-025 phase 1). The version is the one Delos manages. -->
+                <groupId>org.liquibase</groupId>
+                <artifactId>liquibase-core</artifactId>
+                <version>4.8.0</version>
+            </dependency>
+            <!-- liquibase-core declares it optional and cannot run without it. The version is the one Delos manages
+                 with its liquibase. -->
+            <dependency>
+                <groupId>org.yaml</groupId>
+                <artifactId>snakeyaml</artifactId>
+                <version>2.0</version>
             </dependency>
 
             <!-- Dependency convergence fixes for Delos -->
@@ -672,6 +702,9 @@
                             <ignoredUnusedDeclaredDependency>org.junit.jupiter:junit-jupiter</ignoredUnusedDeclaredDependency>
                             <!-- Annotation processor; no source references it. -->
                             <ignoredUnusedDeclaredDependency>org.openjdk.jmh:jmh-generator-annprocess</ignoredUnusedDeclaredDependency>
+                            <!-- Optional dependency of liquibase-core that it needs at run time; no source
+                                 references it. -->
+                            <ignoredUnusedDeclaredDependency>org.yaml:snakeyaml</ignoredUnusedDeclaredDependency>
                             <!-- SLF4J backend, bound at run time by the ServiceLoader. -->
                             <ignoredUnusedDeclaredDependency>ch.qos.logback:logback-classic</ignoredUnusedDeclaredDependency>
                             <!-- JavaFX in render and portal: the classes sit in the platform-classifier jar, the

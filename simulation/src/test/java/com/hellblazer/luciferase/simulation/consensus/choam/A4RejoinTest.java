@@ -1,0 +1,116 @@
+/*
+ * Copyright (C) 2026 Hal Hildebrand. All rights reserved.
+ *
+ * This file is part of the Luciferase.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+package com.hellblazer.luciferase.simulation.consensus.choam;
+
+import com.hellblazer.delos.utils.Utils;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static com.hellblazer.luciferase.simulation.consensus.choam.RejoinScenario.Anchor.NATURAL;
+import static com.hellblazer.luciferase.simulation.consensus.choam.RejoinScenario.Anchor.ON_CHECKPOINT;
+import static com.hellblazer.luciferase.simulation.consensus.choam.RejoinScenario.WAIT;
+import static com.hellblazer.luciferase.simulation.consensus.choam.RejoinScenario.height;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * RDR-025 phase 1, A4: a member that starts with an empty block store and an identity read from disk while the group has
+ * run on without it. These are the outcomes that repeat; {@code OutcomeMeasurementTest} counts the ones that do not, for
+ * a member stopped while it was running.
+ * <p>
+ * "Caught up" is that its state holds a transaction submitted after it started, its ledger equals every other member's,
+ * with no transaction applied more often than it was submitted, and its {@code currentHeight()} is at least the others'
+ * from before that transaction. From Delos 0.5.2 the first block after genesis is always a checkpoint, and a joiner
+ * restores the newest checkpoint that enough members hold.
+ *
+ * @author hal.hildebrand
+ */
+class A4RejoinTest {
+
+    private static final ChoamSettings CHECKPOINTING = ChoamSettings.standard()
+                                                                    .withEpochs(20, 2)
+                                                                    .withCheckpointDelta(1);
+
+    /**
+     * A member that was away from the start, with a checkpoint delta that the test never reaches. On Delos 0.5.1 no
+     * checkpoint existed for it and the restorer was not called. On 0.5.2 block 1 is a checkpoint, and it restores it.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aMemberAwayFromTheStartRestoresTheCheckpointAtBlockOneAndCatchesUp(@WorkDirectory Path dir) throws Exception {
+        try (var scenario = RejoinScenario.absentFromTheStart(dir, ChoamSettings.standard())) {
+            scenario.load(8);
+
+            var node = scenario.restart(NATURAL);
+
+            assertEquals(scenario.id(), node.member().getId(), "the same member digest, read from disk");
+            assertCaughtUp(scenario, node);
+            assertEquals(List.of(1L), node.ledger().restoredHeights(), "the checkpoints it restored");
+        }
+    }
+
+    /**
+     * On Delos 0.5.1 such a member restored the ledger, left its head at genesis and processed no block again. It takes
+     * two checkpoints after genesis to set that up: the member synchronizes from the newest checkpoint block, the oldest
+     * block gossip holds, and does not hold the checkpoint before it. Block 1 is the first of the two.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aMemberThatAnchorsOnACheckpointBlockCatchesUp(@WorkDirectory Path dir) throws Exception {
+        try (var restored = new LogWatch("com.hellblazer.delos.choam.CHOAM");
+             var scenario = RejoinScenario.absentFromTheStart(dir, CHECKPOINTING)) {
+            scenario.awaitCheckpointAbove(1);
+            scenario.phase("second checkpoint");
+
+            var node = scenario.restart(ON_CHECKPOINT);
+
+            assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20,
+                                              () -> !node.ledger().restoredHeights().isEmpty()
+                                              && restored.containing("Restored to: ")
+                                                         .stream()
+                                                         .anyMatch(m -> m.contains("on: " + node.member().getId()))),
+                       "no checkpoint was restored: " + node.choam().logState());
+            assertEquals(List.of(scenario.anchorHeight()), node.ledger().restoredHeights(),
+                         "it restored the checkpoint queued as its anchor");
+            scenario.phase("anchor restored");
+            assertCaughtUp(scenario, node);
+            scenario.phase("caught up");
+        }
+    }
+
+    private static void assertCaughtUp(RejoinScenario scenario, ChoamCluster.Node node) {
+        var cluster = scenario.cluster();
+        var survivor = scenario.survivor();
+        var others = height(survivor);
+        var txn = cluster.firstDecided(survivor, WAIT);
+        assertTrue(txn >= 0, "the others decided nothing: " + cluster.states());
+        assertTrue(cluster.awaitApplied(List.of(node), List.of(txn), WAIT),
+                   "the member did not apply it: " + cluster.states());
+        assertEquals(RejoinScenario.MEMBERS, cluster.running().size(), "every member is compared");
+        // The ledgers are read one after another and a transaction asked for above may still be on its way to some of
+        // them, so they are read until one pass finds them all the same, and that pass is what is checked.
+        var ledgers = new AtomicReference<List<Map<Long, List<LedgerExecutor.Place>>>>();
+        assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20, () -> {
+            ledgers.set(cluster.running().stream().map(n -> n.ledger().applications()).toList());
+            return ledgers.get().stream().distinct().count() == 1;
+        }), "the ledgers differ: " + ledgers.get() + cluster.states());
+        assertTrue(height(node) >= others, "height: " + node.choam().logState());
+        ledgers.get().getFirst().forEach((id, places) -> {
+            assertEquals(places.stream().distinct().count(), places.size(),
+                         "transaction " + id + " applied again at a place: " + places);
+            assertTrue(places.size() <= cluster.submissions(id),
+                       "transaction " + id + " applied more often than submitted: " + places);
+        });
+    }
+}
