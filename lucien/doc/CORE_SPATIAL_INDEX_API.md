@@ -227,9 +227,11 @@ counts six tetrahedra to a cube, the others one cube each. `PyramidIndex` has se
 1,000,000 cubes or fewer but more elements is refused only once about that many elements have been enumerated.
 
 Under this limit the spanning policy has its own: a box with more than `getMaxSpanNodes()` cells at the level asked for
-is filed in the cells of a coarser level (ENTITY_MANAGEMENT_API.md, "Spanning").
+is filed in the cells of a coarser level (ENTITY_MANAGEMENT_API.md, "Spanning"). On `SFCArrayIndex` and `Prism`, which
+split no node, `lookup` returns such a box at two levels only: at the level asked for, for a point inside its bounds, and
+at the level of the cells it is filed in, for a point in one of those cells. A lookup at any finer level misses it.
 
-A box with more than that at the level asked for is not spanned: the entity is filed at its position (and at its box's
+A box with more than `Constants.MAX_SPANNING_CELLS` cells at the level asked for is not spanned: the entity is filed at its position (and at its box's
 centre where the memory-efficient path filed it there), and a warning is logged. A node split does not move an entity
 down to a level where its box has more than the limit; the entity stays in the cells it has, is found by its box like
 the other, and the warning is logged.

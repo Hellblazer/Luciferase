@@ -343,19 +343,22 @@ class SpanningCapTest {
         assertFalse(index.getEntityManager().entitiesAwayFromNodes().contains(ID));
     }
 
-    /** The default policy does not span, and a plane that misses the box's one node does not return it. */
+    /** The default policy does not span, and a plane that misses the box's one node still returns it: it goes by boxes. */
     @ParameterizedTest
     @EnumSource
-    void aPlaneThatMissesTheNodeOfAnUnspannedBoxDoesNotReturnIt(Kind kind) {
+    void aPlaneThatMissesTheNodeOfAnUnspannedBoxStillReturnsIt(Kind kind) {
         var index = kind.index(new EntitySpanningPolicy());
         index.insert(ID, AT, LEVEL, "a", new EntityBounds(AT, 100_000));
 
         assertTrue(index.planeIntersectAll(Plane3D.parallelToYZ(AT.x + 0.5f))
                         .stream()
                         .anyMatch(met -> ID.equals(met.entityId())), "through its node");
-        assertFalse(index.planeIntersectAll(Plane3D.parallelToYZ(AT.x + 50_000))
+        assertTrue(index.planeIntersectAll(Plane3D.parallelToYZ(AT.x + 50_000))
+                        .stream()
+                        .anyMatch(met -> ID.equals(met.entityId())), "through the box alone");
+        assertFalse(index.planeIntersectAll(Plane3D.parallelToYZ(AT.x + 100_001))
                          .stream()
-                         .anyMatch(met -> ID.equals(met.entityId())), "through the box alone");
+                         .anyMatch(met -> ID.equals(met.entityId())), "clear of the box");
     }
 
     /** Held at a level deeper than the one recorded: the policy decides at the level asked for. */

@@ -218,7 +218,7 @@ class BoundedEntitySpanningTest {
         index.insert(box, new Point3f(1500, 1500, 1200), fine, "box", bounds);
         var span = index.getEntitySpanCount(box);
         assertTrue(span > 1 && span <= most, "cells the box is filed in: " + span);
-        assertEveryQueryFinds(index, box, far, fine, "as inserted");
+        assertEveryQueryFinds(index, kind, box, far, fine, "as inserted");
 
         // boxes and points enough to split the cells the box is filed in, where the index splits
         var boxes = new ArrayList<LongEntityID>();
@@ -236,17 +236,19 @@ class BoundedEntitySpanningTest {
             assertTrue(after >= 1 && after <= most, "cells " + id + " is filed in after splits: " + after);
             assertTrue(index.lookup(far, fine).contains(id), "lookup of " + id + " after splits");
         }
-        assertEveryQueryFinds(index, box, far, fine, "after splits");
+        assertEveryQueryFinds(index, kind, box, far, fine, "after splits");
     }
 
-    private static void assertEveryQueryFinds(AbstractSpatialIndex<?, LongEntityID, String> index, LongEntityID box,
-                                              Point3f far, byte level, String when) {
+    private static void assertEveryQueryFinds(AbstractSpatialIndex<?, LongEntityID, String> index, Index kind,
+                                              LongEntityID box, Point3f far, byte level, String when) {
         var missing = new ArrayList<String>();
         var region = new Spatial.Cube(far.x - 100, far.y - 100, far.z - 100, 200);
         if (!index.lookup(far, level).contains(box)) {
             missing.add("lookup");
         }
-        if (!index.lookup(far, (byte) 21).contains(box)) {
+        // a flat index splits no node, and answers for a box filed coarser at the level asked for, not at finer ones
+        var flat = kind == Index.SFC_ARRAY || kind == Index.PRISM;
+        if (!flat && !index.lookup(far, (byte) 21).contains(box)) {
             missing.add("lookup at the finest level");
         }
         if (!index.entitiesInRegion(region).contains(box)) {
