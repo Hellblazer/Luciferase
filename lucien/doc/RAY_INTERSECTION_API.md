@@ -139,7 +139,7 @@ of half-width 1 to 1001. Each ray starts at a random point moved to z = 0 and po
 
 The `Tetree` columns were measured before `Tetree` descended. On a laptop on 2026-12-25, with 100,000 points in a cube
 of side 1000 filed at level 15 (24,331 nodes) and 1000 random rays, `rayIntersectAll` took 1.18 ms a ray testing every
-node and 0.36 ms descending.
+node and 0.26 to 0.36 ms descending (two runs).
 
 With boxes, `main` returns fewer of them: 4.36 hits per ray on `Octree` and 2.84 on `Tetree` at 100,000 entities, against
 5.67 for all three indices here. The passes of one row differ by up to 2 times. No benchmark of ray queries is in the
