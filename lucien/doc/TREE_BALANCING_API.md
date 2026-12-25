@@ -191,6 +191,11 @@ Over a publishing channel:
 - a round whose fetch is not complete claims no balance;
 - each fetch is given at most a quarter of the round timeout.
 
+Changes made to an index before the balance must have been published on every partition before it starts, or a partition
+may judge itself balanced against a publication from before them. `DefaultParallelBalancer.balance` publishes them in its
+ghost exchange (Phase 2). `crossPartitionBalance` on its own, and `CrossPartitionBalancePhase` used directly, do not:
+call `publish` (`publishDistributedGhosts` on an index) on every partition first.
+
 See [GHOST_API.md](GHOST_API.md) for what a fetch takes and what it refuses.
 
 ## Performance
