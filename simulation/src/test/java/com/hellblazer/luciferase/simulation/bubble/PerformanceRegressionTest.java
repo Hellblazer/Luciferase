@@ -40,11 +40,11 @@ class PerformanceRegressionTest {
     /**
      * Bound on the median pass of {@link #testPerformance1000QueueOps()} (Luciferase-8znoq.71). Rule: twice the median
      * of the samples on the host of the weekly run, rounded up to one significant figure, and above the worst sample.
-     * A sample is one JVM's median pass. hellmini, lab-mac-m, 2026-12-23, 12 samples: median 26.2 ms, worst 26.9 ms
-     * (7 more under the weekly run's -Pperformance and 4 forks: worst 28.8 ms).
-     * Most of the time is the console appender: an overflowing queue logs two warnings for each update.
+     * A sample is one JVM's median pass. hellmini, lab-mac-m, 2026-12-23, 12 samples: median 0.36 ms, worst 0.37 ms.
+     * An overflowing queue logs when the episode starts and ends, not for each update; before that change the same
+     * passes took 26 ms, nearly all of it in the console appender.
      */
-    private static final double QUEUE_MEDIAN_BOUND_MS = 60;
+    private static final double QUEUE_MEDIAN_BOUND_MS = 0.8;
 
     private OptimisticMigrator migrator;
     private FirefliesViewMonitor viewMonitor;

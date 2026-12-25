@@ -219,11 +219,11 @@ Owner decision of 2026-12-23 (Luciferase-8znoq.71): three bounds set when the te
 
 **Rule**: the bound is twice the median of the samples on the host of the weekly run, rounded up to one significant figure, and above the worst sample seen. A sample is what one JVM asserts on. Take at least ten.
 
-**Samples**: hellmini, `lab-mac-m`, 2026-12-23, 12 JVM runs for each test, one fork: the two timing tests from runs of the three test methods together, the memory test from runs of it alone (it reads less, 0.27 MB, when it follows the timing tests in one JVM). Runs of the simulation module's tagged tests as the weekly job runs them (`-Pperformance -Dtest.forks=4`) stayed under the bounds: worst 28.8 ms and 12.0 ms in seven, and 0.20 MB in each of the three that used the present memory measure.
+**Samples**: hellmini, `lab-mac-m`, 2026-12-23, 12 JVM runs for each test, one fork. The `processTimeouts` samples ran the three test methods of the first version of this table together; the memory samples ran that test alone (it reads less, 0.27 MB, when it follows the timing tests in one JVM). The queue samples were taken again after the migrator stopped logging every overflowing update. Runs of the simulation module's tagged tests as the weekly job runs them (`-Pperformance -Dtest.forks=4`) were made before that change to the migrator: `processTimeouts()` was at worst 12.0 ms in seven of them, and the retained heap 0.20 MB in each of the three that used the present memory measure. The queue bound of 0.8 ms has not been checked under the weekly job's four forks: no such run has been made on hellmini since the change.
 
 | Test | Asserts on | Median | Worst | Bound (before) |
 |------|------------|--------|-------|----------------|
-| `PerformanceRegressionTest.testPerformance1000QueueOps` | median of 11 timed passes of 1,000 queue operations | 26.2 ms | 26.9 ms | 60 ms (50 ms) |
+| `PerformanceRegressionTest.testPerformance1000QueueOps` | median of 11 timed passes of 1,000 queue operations | 0.36 ms | 0.37 ms | 0.8 ms (50 ms) |
 | `EntityMigrationTimeoutIntegrationTest.testTimeoutPerformanceScalingCheck` | median `processTimeouts()` of 11 timed passes, 400 rollbacks each | 8.9 ms | 9.3 ms | 20 ms (50 ms) |
 | `PerformanceBenchmark.benchmarkMemoryUsage` | retained heap growth over 1,000 driven ticks, 500 entities | 0.42 MB | 0.42 MB | 0.9 MB (50 MB) |
 
@@ -232,7 +232,7 @@ Owner decision of 2026-12-23 (Luciferase-8znoq.71): three bounds set when the te
 - The memory test read used heap 100 ms after `System.gc()` while the simulation was still ticking, so it counted whatever had been allocated since the collection (2 to 77 MB across the weekly runs of 2026-12-20 to 22). It now drives the ticks with `GridMultiBubbleSimulation.tick()` and, with nothing running, sums the reachable objects in the JVM's class histogram, which collects first.
 - Used heap after a full collection is not that sum. It also holds the dead space the collection leaves uncompacted (`jdk.internal.vm.FillerElement`), which read 0.44 MB of growth in one JVM and 0.70 MB in the next. The histogram lists the filler too, so the test leaves it out; five JVMs then agreed within 2 KB.
 
-Both timing figures are mostly console logging (two warnings for each update that overflows a queue, one line for each rollback), so a change to the log configuration moves them.
+The queue figure was 26 ms until `OptimisticMigratorImpl` stopped logging two warnings for each update that overflowed a queue; it now logs when an overflow episode starts, a count at most once a minute, and when it ends. The `processTimeouts` figure is mostly console logging (one line for each rollback), so a change to the log configuration moves it.
 
 ---
 
