@@ -102,6 +102,31 @@ class AbstractOpenCLRendererContextTest {
         assertEquals(1, context.getRefCount(), "the renderer's reference is released, the other user's is not");
     }
 
+    @Test
+    void initializeAfterCloseIsRefused() {
+        var renderer = new ContextOnlyRenderer(context);
+        renderer.initialize();
+        renderer.close();
+
+        assertThrows(IllegalStateException.class, renderer::initialize);
+
+        assertEquals(0, context.getRefCount(), "nothing is acquired that close() can no longer release");
+        assertFalse(renderer.isInitialized());
+    }
+
+    @Test
+    void initializeAfterAFailedInitializeIsRefused() {
+        var renderer = new ContextOnlyRenderer(context);
+        renderer.failCompile = true;
+        assertThrows(RuntimeException.class, renderer::initialize);
+        renderer.failCompile = false; // the cause has passed; the renderer is disposed all the same
+
+        assertThrows(IllegalStateException.class, renderer::initialize);
+
+        assertEquals(0, context.getRefCount(), "nothing is acquired that close() can no longer release");
+        assertFalse(renderer.isInitialized());
+    }
+
     private long warnings() {
         return contextLog.list.stream().filter(e -> e.getLevel() == Level.WARN).count();
     }

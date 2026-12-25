@@ -212,11 +212,18 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
     }
 
     /**
-     * Initialize the OpenCL context and compile the kernel.
+     * Initialize the OpenCL context and compile the kernel. Calling it again on an initialized renderer does nothing.
      *
+     * <p>A renderer is used once. {@link #close()} disposes it, as does a failed initialization, and a disposed
+     * renderer cannot be initialized again: create a new one.
+     *
+     * @throws IllegalStateException if the renderer has been disposed
      * @throws RuntimeException if initialization fails
      */
     public void initialize() {
+        if (disposed) {
+            throw new IllegalStateException(getRendererName() + " has been disposed; create a new renderer");
+        }
         if (initialized) {
             return;
         }
