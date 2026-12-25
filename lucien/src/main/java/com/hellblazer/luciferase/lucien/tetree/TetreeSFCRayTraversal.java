@@ -43,7 +43,8 @@ import java.util.stream.Stream;
  *
  * <p>A node is reported by the tree's node test ({@link Tetree#getRayNodeIntersectionDistance}), whatever path led to
  * it. The descent knows nothing of entity bounds: {@link Tetree#getRayTraversalOrder} adds the nodes whose boxes reach
- * out of their cells.
+ * out of their cells, finding them from the bounded entities, and once there are too many of those it tests every node
+ * and does not descend at all.
  *
  * @author hal.hildebrand
  */
