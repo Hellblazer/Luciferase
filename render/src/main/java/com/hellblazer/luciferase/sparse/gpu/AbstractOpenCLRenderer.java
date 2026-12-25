@@ -94,6 +94,10 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
     // OpenCL context (singleton)
     protected final OpenCLContext context;
 
+    // Set only once this renderer's own acquire() has returned: a failed acquire() is not counted by the context,
+    // so there is nothing to release, and releasing would take another user's reference
+    private boolean contextAcquired = false;
+
     // GPU kernel
     protected OpenCLKernel kernel;
 
@@ -220,6 +224,7 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
         try {
             // Acquire OpenCL context (increments ref count)
             context.acquire();
+            contextAcquired = true;
 
             // Compile kernel
             compileKernel();
@@ -243,7 +248,8 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
         }
     }
 
-    private void compileKernel() throws ComputeKernel.KernelCompilationException {
+    // package-private, as is allocateCommonBuffers(), so a test can run the lifecycle without a device
+    void compileKernel() throws ComputeKernel.KernelCompilationException {
         // Load kernel source
         var kernelSource = getKernelSource();
         if (kernelSource == null || kernelSource.isEmpty()) {
@@ -265,7 +271,7 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
         }
     }
 
-    private void allocateCommonBuffers() {
+    void allocateCommonBuffers() {
         // Allocate CPU buffers
         cpuRayBuffer = memAllocFloat(rayCount * RAY_SIZE_FLOATS);
         cpuResultBuffer = memAllocFloat(rayCount * RESULT_SIZE_FLOATS);
@@ -715,13 +721,14 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
             log.error("Error freeing output image", e);
         }
 
-        // Release OpenCL context (decrements ref count) - always attempt this.
-        // context may be null in test-only instances created via the package-private
-        // (frameWidth, frameHeight, context) constructor.
-        try {
-            if (context != null) context.release();
-        } catch (Exception e) {
-            log.error("Error releasing OpenCL context", e);
+        // Release the reference this renderer took, if it took one (decrements ref count)
+        if (contextAcquired) {
+            contextAcquired = false;
+            try {
+                context.release();
+            } catch (Exception e) {
+                log.error("Error releasing OpenCL context", e);
+            }
         }
 
         disposed = true;
