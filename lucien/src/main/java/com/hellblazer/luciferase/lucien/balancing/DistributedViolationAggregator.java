@@ -76,9 +76,13 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
     private final AtomicLong timeouts;
     private final Map<Integer, Long> exchangeLatencies;
 
-    // What partners' batches named as missing and was not taken over
-    private final FailureLog droppedRanks = FailureLog.oncePerIntervalAtWarn("Taking over a partner's missing ranks",
-                                                                             log, aggregatorClock::currentTimeMillis);
+    // What partners' batches named as missing and was not taken over, a log for each reason so that each is summed up.
+    // A number that is no partition is a partner's fault; a partner that did not hear from this rank is expected.
+    private final FailureLog noSuchPartition =
+    FailureLog.oncePerIntervalAtWarn("Taking over a partner's missing ranks", log, aggregatorClock::currentTimeMillis);
+    private final FailureLog namedThisRank   =
+    FailureLog.oncePerIntervalNotice("Passing over this rank where a partner names it missing", log,
+                                     aggregatorClock::currentTimeMillis);
 
     /**
      * Creates a new distributed violation aggregator with default timeout.
@@ -304,13 +308,13 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
         if (!noPartition.isEmpty()) {
             var shown = noPartition.stream().limit(DROPPED_RANKS_NAMED).toList();
             var rest = noPartition.size() - shown.size();
-            droppedRanks.failedWithout("no partition", "Dropped missing rank(s) " + shown
+            noSuchPartition.failedWithout("no partition", "Dropped missing rank(s) " + shown
                                                        + (rest > 0 ? " and " + rest + " more" : "")
                                                        + " named by partner " + partner + ": none of the "
                                                        + totalPartitions + " partitions");
         }
         if (own) {
-            droppedRanks.failedWithout("own rank", "Dropped missing rank [" + myRank + "] named by partner " + partner
+            namedThisRank.failedWithout("own rank", "Dropped missing rank [" + myRank + "] named by partner " + partner
                                                    + ": this rank, which has its own violations");
         }
     }

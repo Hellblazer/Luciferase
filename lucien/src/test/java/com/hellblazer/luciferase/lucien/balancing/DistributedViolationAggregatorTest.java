@@ -33,6 +33,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -324,9 +325,37 @@ class DistributedViolationAggregatorTest {
             aggregator.aggregateDistributed(List.of());
 
             lines = droppedRankLines(appender);
-            assertEquals(3, lines.size(), lines.toString());
-            assertTrue(lines.get(2).contains("more failures since the last report"), lines.get(2));
+            assertEquals(4, lines.size(), "one summary for each reason: " + lines);
+            assertTrue(lines.get(2).contains("4 more failures since the last report")
+                       && lines.get(2).contains("[-1, 4]"), lines.get(2));
+            assertTrue(lines.get(3).contains("4 more since the last report") && lines.get(3).contains("this rank"),
+                       lines.get(3));
+            // a rank that names this one is expected: neither its line nor its summary calls that a failure
+            assertFalse(lines.get(1).contains("fail") || lines.get(3).contains("fail"), lines.toString());
             assertTrue(appender.list.stream().noneMatch(e -> e.getLevel() == Level.ERROR), appender.list.toString());
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    /** A line names no more than sixteen of the ranks it drops, however many a partner sends. */
+    @Test
+    void aLineOfDroppedRanksNamesNoMoreThanSixteen() {
+        var named = IntStream.range(4, 24).boxed().toList();
+        ViolationExchange<MortonKey> exchange = batch -> new ViolationBatch<>(batch.responderRank(),
+                                                                              batch.requesterRank(),
+                                                                              batch.roundNumber(), List.of(), 0L,
+                                                                              named);
+        var logger = (Logger) LoggerFactory.getLogger(DistributedViolationAggregator.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            new DistributedViolationAggregator<>(0, 4, exchange).aggregateDistributed(List.of());
+
+            var lines = droppedRankLines(appender);
+            assertEquals(1, lines.size(), lines.toString());
+            assertTrue(lines.getFirst().contains("18, 19] and 4 more"), lines.getFirst());
         } finally {
             logger.detachAppender(appender);
         }

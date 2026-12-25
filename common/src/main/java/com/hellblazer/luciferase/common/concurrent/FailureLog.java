@@ -39,7 +39,9 @@ import java.util.function.LongSupplier;
  * logged at ERROR at once. Every other exception is treated as above.
  * <p>
  * {@link #oncePerIntervalAtWarn} is for something whose failure is not an error of its owner: what
- * {@link #oncePerInterval} logs at ERROR is logged at WARN.
+ * {@link #oncePerInterval} logs at ERROR is logged at WARN. {@link #oncePerIntervalNotice} is that for lines that report
+ * something expected, given to {@link #failedWithout}: its summaries only say how many more there have been, and a
+ * success adds no line of its own.
  * <p>
  * The minute is measured on the clock given, and the state is the instance's. Thread-safe.
  */
@@ -72,6 +74,7 @@ public final class FailureLog {
     private final LongSupplier nowMillis;
     private final boolean      eachChange;
     private final boolean      atWarn;    // what would be an ERROR line is a WARN
+    private final boolean      notice;    // nothing this writes of its own calls what it counts a failure
 
     private final Map<Origin, Reported> reported = new HashMap<>();
     private String  lastIo;           // under eachChange, the IOException last logged, null after a success
@@ -81,12 +84,14 @@ public final class FailureLog {
     private String  latest;           // the latest of the counted failures
     private boolean recoveryOwed;     // a failure has been reported and no success since
 
-    private FailureLog(String name, Logger log, LongSupplier nowMillis, boolean eachChange, boolean atWarn) {
+    private FailureLog(String name, Logger log, LongSupplier nowMillis, boolean eachChange, boolean atWarn,
+                       boolean notice) {
         this.name = name;
         this.log = log;
         this.nowMillis = nowMillis;
         this.eachChange = eachChange;
         this.atWarn = atWarn;
+        this.notice = notice;
     }
 
     /**
@@ -97,7 +102,7 @@ public final class FailureLog {
      * @param nowMillis the owner's clock
      */
     public static FailureLog oncePerInterval(String name, Logger log, LongSupplier nowMillis) {
-        return new FailureLog(name, log, nowMillis, false, false);
+        return new FailureLog(name, log, nowMillis, false, false, false);
     }
 
     /**
@@ -108,7 +113,18 @@ public final class FailureLog {
      * @param nowMillis the owner's clock
      */
     public static FailureLog oncePerIntervalAtWarn(String name, Logger log, LongSupplier nowMillis) {
-        return new FailureLog(name, log, nowMillis, false, true);
+        return new FailureLog(name, log, nowMillis, false, true, false);
+    }
+
+    /**
+     * As {@link #oncePerIntervalAtWarn}, for something expected: the summaries do not call it a failure.
+     *
+     * @param name      what is being done, as the subject of each summary
+     * @param log       the owner's logger
+     * @param nowMillis the owner's clock
+     */
+    public static FailureLog oncePerIntervalNotice(String name, Logger log, LongSupplier nowMillis) {
+        return new FailureLog(name, log, nowMillis, false, true, true);
     }
 
     /**
@@ -119,7 +135,7 @@ public final class FailureLog {
      * @param nowMillis the owner's clock
      */
     public static FailureLog eachChange(String name, Logger log, LongSupplier nowMillis) {
-        return new FailureLog(name, log, nowMillis, true, false);
+        return new FailureLog(name, log, nowMillis, true, false, false);
     }
 
     /** Report or count a failure. */
@@ -187,7 +203,11 @@ public final class FailureLog {
         counted++;
         latest = failure;
         if (now - sumMs >= REPORT_INTERVAL_MS) {
-            log.warn("{} still failing: {} more failures since the last report: {}", name, counted, latest);
+            if (notice) {
+                sumUpNotices();
+            } else {
+                log.warn("{} still failing: {} more failures since the last report: {}", name, counted, latest);
+            }
             sumMs = now;
             counted = 0;
             recoveryOwed = true;
@@ -213,15 +233,23 @@ public final class FailureLog {
         if (counted > 0) {
             var now = nowMillis.getAsLong();
             if (now - sumMs >= REPORT_INTERVAL_MS) {
-                log.warn("{} failed {} more times since the last report, the latest: {}", name, counted, latest);
+                if (notice) {
+                    sumUpNotices();
+                } else {
+                    log.warn("{} failed {} more times since the last report, the latest: {}", name, counted, latest);
+                }
                 sumMs = now;
                 counted = 0;
             }
         }
-        if (recoveryOwed) {
+        if (recoveryOwed && !notice) {
             log.info("{} succeeds again", name);
             recoveryOwed = false;
         }
+    }
+
+    private void sumUpNotices() {
+        log.warn("{}: {} more since the last report, the latest: {}", name, counted, latest);
     }
 
     /** True if this failure gets an ERROR, which it is then recorded as having had. */
