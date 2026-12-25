@@ -45,13 +45,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 /**
- * TDD tests for F4.1.3 Local Balance Integration (Phase 1).
- *
- * <p>These tests define the expected behavior for integrating TreeBalancer with
- * ParallelBalancer's localBalance() phase and ghost layer tracking.
- *
- * <p><b>TDD RED PHASE</b>: These tests are written FIRST and should FAIL until
- * implementation is complete.
+ * Tests for F4.1.3 Local Balance Integration (Phase 1): TreeBalancer under ParallelBalancer's localBalance() phase,
+ * and ghost layer tracking.
  *
  * <h2>Test Coverage</h2>
  * <ul>

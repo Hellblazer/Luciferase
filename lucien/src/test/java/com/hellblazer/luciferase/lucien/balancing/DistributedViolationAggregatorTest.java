@@ -21,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -241,6 +242,36 @@ class DistributedViolationAggregatorTest {
         assertEquals(List.of(), whole.missingPartners());
         assertTrue(partial.partial());
         assertEquals(List.of(1, 2), partial.missingPartners());
+    }
+
+    /**
+     * Of 4 ranks, 2 and 3 cannot exchange. Rank 0 exchanges with 1 and 2 without trouble, and has 3's violations from
+     * neither: rank 2's batch says so.
+     */
+    @Test
+    void aGapOnTheWayMakesTheResultPartial() {
+        var sentByTwo = new ArrayList<ViolationBatch<MortonKey>>();
+        ViolationExchange<MortonKey> ofTwo = batch -> {
+            if (batch.responderRank() == 3) {
+                return null;
+            }
+            sentByTwo.add(batch);
+            return new ViolationBatch<>(0, 2, batch.roundNumber(), List.of(), 0L);
+        };
+        new DistributedViolationAggregator<>(2, 4, ofTwo).aggregateDistributed(List.of());
+
+        assertEquals(List.of(3), sentByTwo.getFirst().missingRanks(), "the batch says what its sender is short of");
+
+        ViolationExchange<MortonKey> ofZero = batch -> batch.responderRank() == 2
+                                                       ? new ViolationBatch<>(2, 0, batch.roundNumber(), List.of(), 0L,
+                                                                              sentByTwo.getFirst().missingRanks())
+                                                       : new ViolationBatch<>(1, 0, batch.roundNumber(), List.of(), 0L,
+                                                                              List.of(0));
+        var result = new DistributedViolationAggregator<>(0, 4, ofZero).aggregateDistributed(List.of());
+
+        assertTrue(result.partial());
+        // not rank 0 itself, whatever another rank says it did not hear
+        assertEquals(List.of(3), result.missingPartners());
     }
 
     /**

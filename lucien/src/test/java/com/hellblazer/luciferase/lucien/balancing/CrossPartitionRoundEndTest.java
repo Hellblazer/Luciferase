@@ -40,6 +40,11 @@ class CrossPartitionRoundEndTest {
     private static final Duration SHORT = Duration.ofMillis(100);
     /** For the tests whose subject is not the timeout: no scheduling stall on a loaded host reaches it. */
     private static final Duration LONG  = Duration.ofSeconds(30);
+    /**
+     * For a wait that is meant to run out while a call the test does not mean to block is inside it: the round timeout
+     * whose end of round, three of them, outlasts a stall of 5 seconds on a loaded host.
+     */
+    private static final Duration EXPIRES = Duration.ofSeconds(2);
 
     /** Counted down when the registry's waiting call is interrupted. */
     private final CountDownLatch released = new CountDownLatch(1);
@@ -69,7 +74,7 @@ class CrossPartitionRoundEndTest {
                 waitForEver();
                 return true;
             }
-        });
+        }, EXPIRES);
 
         var result = phase.execute(forest(), 0, 2);
 
@@ -169,7 +174,37 @@ class CrossPartitionRoundEndTest {
                 votes.incrementAndGet();
                 return locallyConverged;
             }
-        });
+        }, EXPIRES);
+
+        var result = phase.execute(forest(), 0, 2);
+
+        assertFalse(result.successful(), result.message());
+        assertTrue(abandoned.get().join(Duration.ofSeconds(30)), "the abandoned thread ends");
+        assertEquals(0, votes.get());
+    }
+
+    /** The interrupt is all a registry is owed, and it may drop it. */
+    @Test
+    void aRegistryThatSwallowsTheInterruptCastsNoVote() throws Exception {
+        var abandoned = new AtomicReference<Thread>();
+        var votes = new AtomicInteger();
+        var phase = phase(new Registry() {
+            @Override
+            public void barrier(int round) {
+                abandoned.set(Thread.currentThread());
+                try {
+                    new CountDownLatch(1).await();
+                } catch (InterruptedException e) {
+                    // returns, and the thread's status is gone
+                }
+            }
+
+            @Override
+            public boolean allReduceConverged(boolean locallyConverged) {
+                votes.incrementAndGet();
+                return locallyConverged;
+            }
+        }, EXPIRES);
 
         var result = phase.execute(forest(), 0, 2);
 
@@ -239,7 +274,7 @@ class CrossPartitionRoundEndTest {
         var coordinator = new RefinementCoordinator<MortonKey, LongEntityID, String>(
         (rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(RefinementResponse.empty()),
         new RefinementRequestManager(), 0, 2);
-        coordinator.setRoundEndWait(SHORT);
+        coordinator.setRoundEndWait(EXPIRES.multipliedBy(3));
         return coordinator;
     }
 

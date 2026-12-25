@@ -40,6 +40,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -74,7 +75,8 @@ import java.util.stream.Stream;
  * no longer than {@link BalanceConfiguration#endOfRoundFactor()} times {@link BalanceConfiguration#timeoutPerRound()};
  * if they have not returned by then the call is interrupted and the balance is a failure. The number given to the
  * barrier counts on from one balance to the next, so a late arrival at a round of an abandoned balance does not meet a
- * round of the next one.
+ * round of the next one. The count belongs to the instance: use one phase, or one balancer, per registry, since two on
+ * one registry give the same numbers.
  *
  * <p>{@link #execute} reports success only when the partitions converged; otherwise the result is a failure whose
  * message says why.
@@ -330,11 +332,12 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
     private boolean endRound(int round, int barrier, boolean locallyBalanced)
     throws InterruptedException, TimeoutException {
         var wait = roundEndWait();
+        var abandoned = new AtomicBoolean();
         try {
-            return BoundedCall.within(wait, "balance-round-end-" + barrier, () -> {
+            return BoundedCall.within(wait, "balance-round-end-" + barrier, abandoned, () -> {
                 registry.barrier(barrier);
                 // Nobody waits for this thread any more: it casts no vote
-                if (Thread.currentThread().isInterrupted()) {
+                if (abandoned.get()) {
                     throw new InterruptedException("abandoned after the barrier of round " + round);
                 }
                 log.trace("Barrier synchronization complete for round {}", round);

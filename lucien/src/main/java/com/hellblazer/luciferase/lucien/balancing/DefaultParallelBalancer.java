@@ -43,8 +43,16 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li><b>Phase 3 (Cross-Partition Balance)</b>: Runs {@link CrossPartitionBalancePhase} with the exchange of
  *       {@link #createRefinementExchange}. No exchange is configured in this class (that method returns null and is
  *       package-private), so over more than one partition {@link #balance} and {@link #crossPartitionBalance} report
- *       failure: the refinement did not run. With one partition there is nothing to refine across, and they succeed.</li>
+ *       failure: the refinement did not run. With one partition there is nothing to refine across, and they succeed.
+ *       A direct {@link #crossPartitionBalance} outside a balance has no forest to look at, so over more than one
+ *       partition it reports failure even with an exchange.</li>
  * </ul>
+ *
+ * <p><b>Paused for recovery</b> ({@link #pauseCrossPartitionBalance}): nothing is compared, so over more than one
+ * partition {@link #balance} and {@link #crossPartitionBalance} report that they were skipped, as a failure.
+ *
+ * <p><b>One balancer per registry</b>: the numbers given to the registry's barrier are counted by the balancer, so two
+ * balancers on one registry give the same ones. Nothing refuses a second.
  *
  * <p><b>Thread Safety</b>: This class is thread-safe. Metrics are tracked using atomic operations,
  * and balance operations can be called concurrently (though typically executed sequentially by design).
@@ -199,21 +207,24 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
      */
     private Refined refine(PartitionRegistry registry, Forest<Key, ID, Content> forest,
                            DistributedGhostManager<Key, ID, Content> ghostManager, boolean owed, int balance) {
+        var partitions = registry.getPartitionCount();
         // Check if cross-partition balance is paused (during recovery)
         if (crossPartitionBalancePaused) {
-            log.debug("Cross-partition balance skipped (paused for recovery)");
-            return new Refined(BalanceResult.success(metrics.snapshot(), 0), false);
+            return new Refined(skipped(partitions, "Cross-partition balance skipped while paused for recovery: the "
+                                                   + partitions + " partitions were not balanced against each other"),
+                               false);
         }
 
         log.debug("Starting Phase 3: Cross-partition balance");
 
         var exchange = createRefinementExchange(registry);
-        // Without an exchange nothing is compared across a partition boundary, which is a success only if there is no
-        // boundary. This is the one place that decides it.
-        var partitions = registry.getPartitionCount();
-        if (exchange == null && partitions > 1) {
-            var message = "Cross-partition refinement did not run: no refinement exchange is configured, and there are "
-                          + partitions + " partitions";
+        // Without an exchange and a forest nothing is compared across a partition boundary, which is a success only if
+        // there is no boundary. This is the one place that decides it.
+        if (partitions > 1 && (exchange == null || forest == null || ghostManager == null)) {
+            var missing = exchange == null ? "no refinement exchange is configured"
+                                           : "there is no forest to look at outside a balance";
+            var message = "Cross-partition refinement did not run: " + missing + ", and there are " + partitions
+                          + " partitions";
             log.warn(message);
             return new Refined(BalanceResult.failure(metrics.snapshot(), message), false);
         }
@@ -250,7 +261,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
                                                          "Cross-partition balance failed: " + e.getMessage()), false);
             }
         } else {
-            // One partition, or a direct call outside a balance, which has no forest to look at
+            // One partition, without an exchange or a forest
             if (exchange == null) {
                 log.debug("One partition: nothing to refine across");
             } else {
@@ -276,6 +287,13 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
         }
     }
 
+    /** A skipped balance compares nothing, which is a success only if there is no partition boundary. */
+    private BalanceResult skipped(int partitions, String message) {
+        log.info(message);
+        return partitions > 1 ? BalanceResult.failure(metrics.snapshot(), message)
+                              : BalanceResult.success(metrics.snapshot(), 0);
+    }
+
     @Override
     public BalanceResult balance(DistributedForest<Key, ID, Content> distributedForest) {
         Objects.requireNonNull(distributedForest, "Distributed forest cannot be null");
@@ -286,8 +304,8 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
         // Try to begin operation (skip if paused for recovery)
         var tokenOpt = operationTracker.tryBeginOperation();
         if (tokenOpt.isEmpty()) {
-            log.info("Balance skipped - operations paused for recovery");
-            return BalanceResult.success(metrics.snapshot(), 0);
+            var partitions = distributedForest.getPartitionRegistry().getPartitionCount();
+            return skipped(partitions, "Balance skipped while paused for recovery: nothing was balanced");
         }
 
         // Track operation while executing balance
@@ -330,6 +348,8 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
             // Phase 3: Cross-partition balance
             var refined = refine(distributedForest.getPartitionRegistry(), forest, ghostManager, owed, balance);
             var crossPartitionResult = refined.result();
+            // A refinement that did not run refined nothing: what Phase 1 did is what there is to report
+            var applied = refined.ran() ? crossPartitionResult.refinementsApplied() : localResult.refinementsApplied();
 
             // The refinement phase, where it ran, has run the exchange again and judged by the outcome. Where it did
             // not, the exchange is as incomplete as it was.
@@ -340,7 +360,10 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
                 var message = crossPartitionResult.successful() ? "Balance did not converge: " + incomplete
                                                                 : crossPartitionResult.message() + "; " + incomplete;
                 log.warn(message);
-                return new BalanceResult(false, metrics.snapshot(), crossPartitionResult.refinementsApplied(), message);
+                return new BalanceResult(false, metrics.snapshot(), applied, message);
+            }
+            if (!refined.ran() && !crossPartitionResult.successful()) {
+                return new BalanceResult(false, metrics.snapshot(), applied, crossPartitionResult.message());
             }
 
             // Return final result

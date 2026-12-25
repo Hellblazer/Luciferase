@@ -204,6 +204,65 @@ class GhostExchangeTimeoutTest {
         assertEquals(List.of(1, 2 * CONFIG.maxRounds() + 1), numbers);
     }
 
+    /**
+     * A round that subdivided and could not run the re-synchronization owes it: the balancer passes that on to the
+     * ghost manager, which was never asked to send and cannot know.
+     */
+    @Test
+    void theGhostManagerIsToldOfAResyncTheRefinementCouldNotRun() {
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var detector = new GhostBoundaryDetector<>(octree, octree.getNeighborDetector(), GhostType.FACES,
+                                                   GhostAlgorithm.MINIMAL);
+        var manager = new DistributedGhostManager<MortonKey, LongEntityID, String>(
+        octree, channel(flushes, flush -> true), detector) {
+            @Override
+            public SyncOutcome updateDistributedGhostLayer(Duration timeout) {
+                throw new IllegalStateException("the ghost layer could not be rebuilt");
+            }
+        };
+        manager.addKnownProcess(1);
+        // a coarse local cell, and beside it a ghost two levels finer: this partition has to subdivide
+        byte level = 10;
+        int cell = Constants.lengthAtLevel(level);
+        int split = Constants.lengthAtLevel((byte) (level + 1));
+        octree.insert(new Point3f(cell + 100, cell + 100, cell + 100), level, "a");
+        octree.insert(new Point3f(cell + split + 100, cell + 100, cell + 100), level, "b");
+        var beside = new Point3f(2 * cell + 10, cell + 100, cell + 100);
+        byte fine = (byte) (level + 2);
+        manager.getGhostLayer()
+               .addGhostElement(new GhostElement<>(new MortonKey(Constants.calculateMortonIndex(beside, fine), fine),
+                                                   new LongEntityID(7), "fine", beside, 1, 0L));
+        var distributed = distributed(manager);
+        distributed.getLocalForest().addTree(octree);
+
+        var result = refining().balance(distributed);
+
+        assertFalse(result.successful(), result.message());
+        assertTrue(result.message().contains("ghost resync could not run"), result.message());
+        assertTrue(result.refinementsApplied() > 0, "the round subdivided: " + result.message());
+        assertTrue(manager.isSyncOwed());
+    }
+
+    /** Phase 1 has modified the trees by the time the balance finds that it cannot refine across the partitions. */
+    @Test
+    void aRefinementThatDidNotRunStillReportsWhatTheLocalPhaseRefined() {
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG) {
+            @Override
+            public BalanceResult localBalance(Forest<MortonKey, LongEntityID, String> forest) {
+                return BalanceResult.success(getMetrics().snapshot(), 3);
+            }
+        };
+
+        var exchanged = balancer.balance(distributed(manager(flush -> true)));
+        var incomplete = balancer.balance(distributed(manager(new ArrayList<>(), flush -> false)));
+
+        assertFalse(exchanged.successful(), exchanged.message());
+        assertEquals(3, exchanged.refinementsApplied(), exchanged.message());
+        assertFalse(incomplete.successful(), incomplete.message());
+        assertTrue(incomplete.message().contains("ghost exchange was incomplete"), incomplete.message());
+        assertEquals(3, incomplete.refinementsApplied(), incomplete.message());
+    }
+
     private static RefinementExchange<MortonKey, LongEntityID, String> answering() {
         return (rank, treeId, round, level, keys) -> CompletableFuture.completedFuture(RefinementResponse.empty());
     }
@@ -232,7 +291,14 @@ class GhostExchangeTimeoutTest {
         var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
         var detector = new GhostBoundaryDetector<>(octree, octree.getNeighborDetector(), GhostType.FACES,
                                                    GhostAlgorithm.MINIMAL);
-        var manager = new DistributedGhostManager<>(octree, new GhostChannel<MortonKey, LongEntityID, String>() {
+        var manager = new DistributedGhostManager<>(octree, channel(record, answered), detector);
+        manager.addKnownProcess(1);
+        return manager;
+    }
+
+    private static GhostChannel<MortonKey, LongEntityID, String> channel(List<CompletableFuture<Void>> record,
+                                                                       IntPredicate answered) {
+        return new GhostChannel<>() {
             @Override
             public void queueGhost(int targetRank, GhostElement<MortonKey, LongEntityID, String> element) {
             }
@@ -268,9 +334,7 @@ class GhostExchangeTimeoutTest {
             public GhostType getGhostType() {
                 return GhostType.FACES;
             }
-        }, detector);
-        manager.addKnownProcess(1);
-        return manager;
+        };
     }
 
     private static ParallelBalancer.DistributedForest<MortonKey, LongEntityID, String> distributed(

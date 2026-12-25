@@ -226,6 +226,18 @@ class GrpcBalanceExchangeTest {
     }
 
     @Test
+    void exchangeViolationsCarriesTheMissingRanksBothWays() throws Exception {
+        client.violationResponse = com.hellblazer.luciferase.lucien.balancing.proto.ViolationBatch.newBuilder()
+            .setRequesterRank(1).setResponderRank(0).addMissingRanks(3).addMissingRanks(5)
+            .build();
+
+        var received = adapter.exchangeViolations(new ViolationBatch<>(0, 1, 0, List.of(), 0L, List.of(2)));
+
+        assertEquals(List.of(2), client.lastSentViolationBatch.getMissingRanksList());
+        assertEquals(List.of(3, 5), received.missingRanks());
+    }
+
+    @Test
     void exchangeViolationsSkipsWireViolationWithLevelDifferenceOne() throws Exception {
         client.violationResponse = com.hellblazer.luciferase.lucien.balancing.proto.ViolationBatch.newBuilder()
             .setRequesterRank(1).setResponderRank(0).setRoundNumber(0)
