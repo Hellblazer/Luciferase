@@ -164,6 +164,10 @@ class BubbleMigratorWalFaultTest {
         private int tornWriteAt;
         private int failingPublishes;
         private boolean failClose;
+        /** Thrown unchecked, once by a force or for as long as it is set by a truncation. */
+        private RuntimeException uncheckedAtForce;
+        private RuntimeException uncheckedAtTruncate;
+        private CountDownLatch forcedAfterwards;
         private int closes;
         private int failingDeletes;
         /** From this force on, forcing a segment fails; everything else works. */
@@ -248,6 +252,14 @@ class BubbleMigratorWalFaultTest {
         @Override
         public void sync(Path path) throws IOException {
             syncs++;
+            if (uncheckedAtForce != null) {
+                var unchecked = uncheckedAtForce;
+                uncheckedAtForce = null;
+                throw unchecked;
+            }
+            if (forcedAfterwards != null) {
+                forcedAfterwards.countDown();
+            }
             if (syncs >= segmentForcesFailFrom && path.toString().endsWith(".log")) {
                 if (failedForceStillReaches && syncs == segmentForcesFailFrom) {
                     keep(path);
@@ -292,6 +304,9 @@ class BubbleMigratorWalFaultTest {
         @Override
         public void truncate(RandomAccessFile file, long length) throws IOException {
             truncates++;
+            if (uncheckedAtTruncate != null) {
+                throw uncheckedAtTruncate;
+            }
             if (gone() || failingTruncates-- > 0 || failingTruncateCalls.contains(truncates)) {
                 throw new IOException("injected: disk is gone, cannot truncate");
             }
@@ -909,7 +924,11 @@ class BubbleMigratorWalFaultTest {
 
     /** What the manager logs, kept for the rest of the test. */
     private ListAppender<ILoggingEvent> managerLog() {
-        var logger = (Logger) LoggerFactory.getLogger(PersistenceManager.class);
+        return linesOf(PersistenceManager.class);
+    }
+
+    private ListAppender<ILoggingEvent> linesOf(Class<?> source) {
+        var logger = (Logger) LoggerFactory.getLogger(source);
         var level = logger.getLevel();
         var appender = new ListAppender<ILoggingEvent>();
         appender.start();
@@ -983,12 +1002,136 @@ class BubbleMigratorWalFaultTest {
         node.disk.failingTruncates = Integer.MAX_VALUE;
         node.disk.segmentForcesFailFrom = node.disk.syncs + 1;
         var others = entityIds().stream().map(id -> nextUuid()).toList();
+        var wal = linesOf(WriteAheadLog.class);
         assertThrows(IOException.class, () -> node.pm.logMigrationCommit(others));
+        // The new commit's ids are on record at once from the log itself, before any flush
+        assertTrue(wal.list.stream().anyMatch(line -> line.getLevel() == Level.ERROR && others.stream()
+                                                                                             .allMatch(id -> line.getFormattedMessage()
+                                                                                                                 .contains(id.toString()))),
+                   wal.list.toString());
 
         node.pm.batchFlush();
 
         assertEquals(2, flushLines(log).size(), flushLines(log).toString());
         assertInDoubtError(flushLines(log).get(1), others.stream().map(UUID::toString).toList());
+    }
+
+    @Test
+    void anUncheckedFlushFailureDoesNotEndTheSchedule() throws Exception {
+        var log = managerLog();
+        var node = new Node(directory());
+        var later = new CountDownLatch(1);
+        node.disk.uncheckedAtForce = new UncheckedIOException(new IOException("injected"));
+        node.disk.forcedAfterwards = later;
+
+        node.pm.startSchedulers();
+
+        assertTrue(later.await(10, TimeUnit.SECONDS), "the tick after the one that threw");
+        node.pm.close();
+        var errors = flushLines(log).stream().filter(e -> e.getLevel() == Level.ERROR).toList();
+        assertEquals(1, errors.size(), errors.toString());
+    }
+
+    @Test
+    void anUncheckedFlushFailureIsReportedWithTheIdsOfACommitInDoubt() throws Exception {
+        var log = managerLog();
+        var stuck = stuckCommit();
+        var node = stuck.node();
+        node.disk.uncheckedAtTruncate = new IllegalStateException("injected");
+
+        node.pm.batchFlush();
+        node.pm.batchFlush();
+
+        assertEquals(1, flushLines(log).size(), flushLines(log).toString());
+        assertInDoubtError(flushLines(log).get(0), stuck.ids());
+        node.disk.uncheckedAtTruncate = null;
+        node.disk.failingTruncates = 0;
+    }
+
+    @Test
+    void aFailedAutoCompactionWaitsAMinuteBeforeTheNextAttempt() throws Exception {
+        var log = managerLog();
+        var node = new Node(directory());
+        departedThenCommittedInALaterSegment(node, entityIds(), entityIds());
+        node.disk.failingPublishes = Integer.MAX_VALUE;           // every compaction fails at its rename
+        node.pm.setCompactionThresholdBytes(1);
+        var segments = segmentBytes(node.dir).size();
+
+        for (var tick = 0; tick < 20; tick++) {
+            node.pm.batchFlush();
+        }
+        assertEquals(1, compactionLines(log).size(), compactionLines(log).toString());
+        assertEquals(Level.ERROR, compactionLines(log).get(0).getLevel());
+        assertEquals(segments + 1, segmentBytes(node.dir).size(), "one attempt, one segment sealed");
+
+        clock.advance(60_000);
+        node.pm.batchFlush();
+        node.pm.batchFlush();
+        assertEquals(segments + 2, segmentBytes(node.dir).size(), "a minute on it is tried again, once");
+        assertEquals(List.of(Level.ERROR, Level.WARN),
+                     compactionLines(log).stream().map(ILoggingEvent::getLevel).toList());
+
+        node.disk.failingPublishes = 0;
+        clock.advance(60_000);
+        node.pm.batchFlush();
+        assertEquals("Auto-compaction for node " + nodeId + " succeeds again",
+                     compactionLines(log).get(2).getFormattedMessage());
+    }
+
+    private static List<ILoggingEvent> compactionLines(ListAppender<ILoggingEvent> log) {
+        return log.list.stream()
+                       .filter(e -> e.getFormattedMessage().startsWith("Auto-compaction for node")
+                                    && e.getLevel() != Level.DEBUG)
+                       .filter(e -> !e.getFormattedMessage().contains("size trigger"))
+                       .toList();
+    }
+
+    @Test
+    void aCompactionThatMeetsTheClosedLogIsNotAnError() throws Exception {
+        var log = managerLog();
+        ((Logger) LoggerFactory.getLogger(PersistenceManager.class)).setLevel(Level.DEBUG);   // put back with the capture
+        var node = new Node(directory());
+        departedThenCommittedInALaterSegment(node, entityIds(), entityIds());
+        node.pm.close();                                          // a tick that outlasted close()'s wait
+        node.pm.setCompactionThresholdBytes(1);
+        var compact = PersistenceManager.class.getDeclaredMethod("maybeCompact");
+        compact.setAccessible(true);
+
+        compact.invoke(node.pm);
+
+        assertEquals(List.of(), compactionLines(log).stream().map(ILoggingEvent::getFormattedMessage).toList());
+        assertTrue(log.list.stream().anyMatch(e -> e.getFormattedMessage().contains("met the closed log")),
+                   "the compaction was tried, and met the closed log");
+    }
+
+    @Test
+    void anUncheckedFlushFailureWhileTheManagerIsClosingIsStillAnError() throws Exception {
+        var log = managerLog();
+        var node = new Node(directory());
+        var closing = PersistenceManager.class.getDeclaredField("closed");
+        closing.setAccessible(true);
+        var closed = (AtomicBoolean) closing.get(node.pm);
+        closed.set(true);                                         // close() has begun, the log is still open
+        node.disk.uncheckedAtForce = new IllegalStateException("injected");
+        try {
+            node.pm.batchFlush();
+        } finally {
+            closed.set(false);
+        }
+
+        assertEquals(1, flushLines(log).stream().filter(e -> e.getLevel() == Level.ERROR).count(),
+                     flushLines(log).toString());
+    }
+
+    @Test
+    void aFlushTickThatRacesCloseIsNotAnError() throws Exception {
+        var log = managerLog();
+        var node = new Node(directory());
+        node.pm.close();
+
+        node.pm.batchFlush();
+
+        assertEquals(List.of(), flushLines(log).stream().filter(e -> e.getLevel() != Level.DEBUG).toList());
     }
 
     @Test

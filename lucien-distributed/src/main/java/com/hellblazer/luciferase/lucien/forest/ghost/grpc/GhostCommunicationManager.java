@@ -35,6 +35,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.Map;
@@ -76,6 +82,10 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
     // Ghost layer management
     private final Map<Long, GhostLayer<Key, ID, Content>> ghostLayers;
     private final AtomicBoolean running;
+
+    // How long the multi-rank operations wait for all of their calls together
+    private volatile Duration syncWait = GhostServiceClient.DEFAULT_REQUEST_TIMEOUT;
+    private volatile Duration statsWait = GhostServiceClient.DEFAULT_STATS_TIMEOUT;
     
     /**
      * Creates a new ghost communication manager with explicit transport credentials (RDR-005).
@@ -231,6 +241,32 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
     }
 
     /**
+     * Sets the deadline of each ghost request and sync, and how long {@link #syncGhostsWithMultiple} waits.
+     *
+     * @param timeout the deadline, positive
+     */
+    public void setRequestTimeout(Duration timeout) {
+        client.setRequestTimeout(timeout);
+        this.syncWait = timeout;
+    }
+
+    /**
+     * Sets the deadline of each statistics request, and how long {@link #getAllRemoteStats} waits.
+     *
+     * @param timeout the deadline, positive
+     */
+    public void setStatsTimeout(Duration timeout) {
+        client.setStatsTimeout(timeout);
+        this.statsWait = timeout;
+    }
+
+    /** Sets the waits of the multi-rank operations alone, leaving the deadline of each call (test seam). */
+    void setWaitTimeouts(Duration sync, Duration stats) {
+        this.syncWait = GhostServiceClient.requirePositive(sync);
+        this.statsWait = GhostServiceClient.requirePositive(stats);
+    }
+
+    /**
      * Stops the ghost communication services.
      */
     public void shutdown() {
@@ -344,32 +380,52 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
     public Map<Integer, SyncResponse> syncGhostsWithMultiple(Set<Integer> targetRanks, 
                                                            List<Long> treeIds, 
                                                            com.hellblazer.luciferase.lucien.forest.ghost.GhostType ghostType) {
-        var futures = new ConcurrentHashMap<Integer, CompletableFuture<SyncResponse>>();
-        
+        var calls = new HashMap<Integer, CompletableFuture<SyncResponse>>();
+
         // Start all sync operations concurrently
         for (var rank : targetRanks) {
             if (rank != currentRank) {
-                futures.put(rank, CompletableFuture.supplyAsync(() -> 
-                    syncGhosts(rank, treeIds, ghostType)));
+                calls.put(rank, client.syncGhostsAsync(rank, treeIds, ghostType));
             }
         }
-        
-        // Collect results
-        var results = new ConcurrentHashMap<Integer, SyncResponse>();
-        futures.forEach((rank, future) -> {
+
+        return collect(calls, syncWait, "sync with");
+    }
+
+    /**
+     * Waits for the calls, no longer than {@code wait} in all, and cancels those still out, which releases the thread
+     * making each of them.
+     *
+     * @return the responses that came, by rank
+     */
+    private <T> Map<Integer, T> collect(Map<Integer, CompletableFuture<T>> calls, Duration wait, String what) {
+        try {
+            CompletableFuture.allOf(calls.values().toArray(CompletableFuture<?>[]::new))
+                             .get(TimeUnit.NANOSECONDS.convert(wait), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException | ExecutionException | CancellationException e) {
+            // each call is examined below
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+
+        var results = new ConcurrentHashMap<Integer, T>();
+        calls.forEach((rank, call) -> {
+            if (!call.isDone() && call.cancel(true)) {
+                log.error("Failed to {} rank {}: no answer in a wait of {}; call cancelled", what, rank, wait);
+                return;
+            }
             try {
-                var response = future.get(30, TimeUnit.SECONDS);
+                var response = call.join();
                 if (response != null) {
                     results.put(rank, response);
                 }
-            } catch (Exception e) {
-                log.error("Failed to sync with rank {}: {}", rank, e.getMessage());
+            } catch (CompletionException | CancellationException e) {
+                log.error("Failed to {} rank {}: {}", what, rank, e.getMessage());
             }
         });
-        
         return results;
     }
-    
+
     /**
      * Gets statistics from a remote process.
      * 
@@ -386,29 +442,14 @@ public class GhostCommunicationManager<Key extends SpatialKey<Key>, ID extends E
      * @return map of rank to statistics response
      */
     public Map<Integer, StatsResponse> getAllRemoteStats() {
-        var endpoints = serviceDiscovery.getAllEndpoints();
-        var results = new ConcurrentHashMap<Integer, StatsResponse>();
-        
-        var futures = new ConcurrentHashMap<Integer, CompletableFuture<StatsResponse>>();
-        endpoints.keySet().stream()
+        var calls = new HashMap<Integer, CompletableFuture<StatsResponse>>();
+        serviceDiscovery.getAllEndpoints().keySet().stream()
             .filter(rank -> rank != currentRank)
-            .forEach(rank -> futures.put(rank, CompletableFuture.supplyAsync(() -> 
-                getRemoteStats(rank))));
-        
-        futures.forEach((rank, future) -> {
-            try {
-                var stats = future.get(10, TimeUnit.SECONDS);
-                if (stats != null) {
-                    results.put(rank, stats);
-                }
-            } catch (Exception e) {
-                log.debug("Failed to get stats from rank {}: {}", rank, e.getMessage());
-            }
-        });
-        
-        return results;
+            .forEach(rank -> calls.put(rank, client.getRemoteStatsAsync(rank)));
+
+        return collect(calls, statsWait, "get stats from");
     }
-    
+
     /**
      * Gets local statistics for this process.
      * 

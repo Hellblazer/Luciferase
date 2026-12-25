@@ -31,10 +31,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
-import java.util.function.Consumer;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -51,6 +51,11 @@ import java.util.stream.Stream;
  *   <li>Load balancing across trees based on entity distribution</li>
  * </ul>
  *
+ * <p>Entity IDs: an ID names one entity across a forest. The forests of this package give their trees one ID
+ * generator, and {@code ForestEntityManager} refuses an ID the forest holds; a caller that builds the trees itself does
+ * the same. A query answers with IDs, each once: an entity that two trees hold, as one may while it is moved between
+ * them, is one entity, and two entities under one ID cannot be told apart in an answer.
+ *
  * <p>Thread Safety: trees can be added, removed and queried concurrently. A tree's index takes writes and reads from
  * several threads. A split, a merge or the removal of a tree holds off writes to each tree it works on: they wait until
  * it has finished, or are refused where
@@ -58,8 +63,7 @@ import java.util.stream.Stream;
  * more takes no more writes: they throw {@link IllegalStateException}, until a forest holds it again. So do writes made
  * straight to the index of a split tree. A read made meanwhile is not a snapshot: it can see an entity in the old tree
  * and in the new
- * one, and a read that goes from tree to tree can miss one that is moving. The nearest-neighbor and region queries
- * report an entity once.
+ * one, and a read that goes from tree to tree can miss one that is moving.
  *
  * @param <Key>     The spatial key type (e.g., MortonKey, TetreeKey)
  * @param <ID>      The entity ID type
@@ -572,6 +576,11 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
      * entities only from the unit cube at the origin regardless of the
      * caller's actual query (Luciferase-lgs).
      * <p>
+     * A tree is skipped when the region does not reach the extent of the positions written to its index
+     * ({@code EntityManager.positionExtent}), which follows every write, as the tree's global bounds need not. An
+     * entity a direct write of a tree's entity manager moved is not in the nodes around its position, so such entities
+     * of each tree asked are tested too.
+     * <p>
      * Results are deduplicated across trees by entity ID. Currently supports
      * {@link Spatial.Cube}, {@link Spatial.Sphere}, {@link Spatial.aabb},
      * {@link Spatial.Parallelepiped}, and any {@link Spatial.aabt}; other
@@ -583,29 +592,25 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     public List<ID> findEntitiesInRegion(Spatial region) {
         var results = new ArrayList<ID>();
         var seen = new HashSet<ID>();
+        var box = VolumeBounds.from(region);
+        var reach = box == null ? null : reach(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ());
 
         for (var tree : treeMap.values()) {
-            var spatialIndex = tree.getSpatialIndex();
-            var bounds = tree.getGlobalBounds();
-
-            // Quick AABB-vs-AABB overlap check; if the tree has no explicit
-            // global bounds (e.g. unbounded / not yet computed), skip the
-            // pre-filter and query the index directly.
-            if (bounds != null && !regionOverlapsBounds(region, bounds)) {
+            if (reach != null && !mayHoldIn(tree, reach)) {
                 continue;
             }
-
-            spatialIndex.bounding(region).forEach(node -> {
-                for (var id : node.entityIds()) {
-                    if (!seen.add(id)) {
-                        continue;
-                    }
-                    var position = spatialIndex.getEntityPosition(id);
-                    if (position != null && regionContainsPoint(region, position)) {
-                        results.add(id);
-                    }
+            var spatialIndex = tree.getSpatialIndex();
+            Consumer<ID> test = id -> {
+                var position = spatialIndex.getEntityPosition(id);
+                // Seen once it is in the answer: a tree that holds the id outside the region does not hide it from one
+                // that holds it inside
+                if (position != null && regionContainsPoint(region, position) && seen.add(id)) {
+                    results.add(id);
                 }
-            });
+            };
+
+            spatialIndex.getEntityManager().entitiesAwayFromNodes().forEach(test);
+            spatialIndex.bounding(region).forEach(node -> node.entityIds().forEach(test));
         }
 
         return results;
@@ -687,7 +692,9 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
     }
     
     /**
-     * Route a query to the appropriate trees based on spatial bounds.
+     * Route a query to the trees whose global bounds it overlaps, and to those whose entities it may reach: an entity
+     * written through a tree's index does not grow the global bounds, but it does grow the extent of the positions
+     * written to the index.
      *
      * @param queryBounds the spatial bounds of the query
      * @return stream of trees that potentially contain relevant data
@@ -696,7 +703,8 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         return treeMap.values().stream()
             .filter(tree -> {
                 var treeBounds = tree.getGlobalBounds();
-                return treeBounds != null && boundsOverlap(queryBounds, treeBounds);
+                return (treeBounds != null && boundsOverlap(queryBounds, treeBounds))
+                || mayHoldIn(tree, queryBounds);
             });
     }
     
@@ -902,25 +910,31 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         totalEntityCount.set(count);
     }
     
-    private boolean regionOverlapsBounds(Spatial region, EntityBounds bounds) {
-        // AABB-vs-AABB overlap test using VolumeBounds.from which dispatches per
-        // Spatial subclass (cube, sphere, aabb, parallelepiped, tetrahedron).
-        // Previously: only Spatial.Cube was handled, others fell through to
-        // 'return true' which over-fetched but was at least safe; this version
-        // tightens the prune for all known shapes.
-        var rv = VolumeBounds.from(region);
-        if (rv == null) {
-            return true;  // Unknown shape — conservative
-        }
-        var min = bounds.getMin();
-        var max = bounds.getMax();
-        return rv.maxX() >= min.x && rv.minX() <= max.x
-            && rv.maxY() >= min.y && rv.minY() <= max.y
-            && rv.maxZ() >= min.z && rv.minZ() <= max.z;
+
+    /** Whether {@code tree} may hold an entity whose position is in {@code box}. */
+    static boolean mayHoldIn(TreeNode<?, ?, ?> tree, EntityBounds box) {
+        var extent = tree.getSpatialIndex().getEntityManager().positionExtent();
+        return extent != null && boundsOverlap(box, extent);
     }
 
+    /**
+     * The box of a query, widened by the rounding a test of a position against the query may allow, so that no tree
+     * with a position the query accepts is skipped.
+     */
+    static EntityBounds reach(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+        var x = 4 * Math.ulp(Math.max(Math.abs(minX), Math.abs(maxX)));
+        var y = 4 * Math.ulp(Math.max(Math.abs(minY), Math.abs(maxY)));
+        var z = 4 * Math.ulp(Math.max(Math.abs(minZ), Math.abs(maxZ)));
+        return new EntityBounds(new Point3f(minX - x, minY - y, minZ - z), new Point3f(maxX + x, maxY + y, maxZ + z));
+    }
 
-    private boolean boundsOverlap(EntityBounds bounds1, EntityBounds bounds2) {
+    /** {@link #reach} of the box around a sphere. */
+    static EntityBounds reach(Point3f center, float radius) {
+        return reach(center.x - radius, center.y - radius, center.z - radius, center.x + radius, center.y + radius,
+                     center.z + radius);
+    }
+
+    private static boolean boundsOverlap(EntityBounds bounds1, EntityBounds bounds2) {
         var min1 = bounds1.getMin();
         var max1 = bounds1.getMax();
         var min2 = bounds2.getMin();

@@ -653,9 +653,15 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
         // Check each level's average entity density
         for (int i = 0; i < hierarchyConfig.maxLevels; i++) {
             var level = this.levels.get(i);
-            if (level.entityCount.get() > 0 && !level.treeIds.isEmpty()) {
+            // Counted from the trees: an entity written through a tree's index is in no level's own count
+            var entities = level.treeIds.stream()
+                                        .map(this::getTree)
+                                        .filter(Objects::nonNull)
+                                        .mapToInt(tree -> tree.getSpatialIndex().entityCount())
+                                        .sum();
+            if (entities > 0) {
                 // Estimate if this level is appropriate for the query
-                float avgEntitiesPerTree = (float)level.entityCount.get() / level.treeIds.size();
+                float avgEntitiesPerTree = (float) entities / level.treeIds.size();
                 
                 // Include level if it has reasonable density for the query volume
                 if (avgEntitiesPerTree * queryVolume > 10) { // Threshold for inclusion
@@ -678,95 +684,75 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     private List<ID> queryLevel(int level, Point3f center, float radius) {
         var levelData = levels.get(level);
         var results = new ArrayList<ID>();
-        
-        // Query each tree at this level
+        var reach = reach(center, radius);
+
+        // Query each tree at this level that has a position the query may reach
         for (var treeId : levelData.treeIds) {
             var tree = getTree(treeId);
-            if (tree != null) {
-                // Check if tree bounds overlap query sphere
-                if (tree.getGlobalBounds() == null || 
-                    sphereIntersectsBounds(center, radius, tree.getGlobalBounds())) {
-                    
-                    var treeResults = tree.getSpatialIndex().kNearestNeighbors(
-                        center, Integer.MAX_VALUE, radius
-                    );
-                    results.addAll(treeResults);
-                }
+            if (tree != null && mayHoldIn(tree, reach)) {
+                results.addAll(tree.getSpatialIndex().kNearestNeighbors(center, Integer.MAX_VALUE, radius));
             }
         }
-        
+
         return results;
     }
-    
+
     /**
-     * Check if sphere intersects bounds
-     */
-    private boolean sphereIntersectsBounds(Point3f center, float radius, EntityBounds bounds) {
-        // Find closest point on bounds to sphere center
-        float closestX = Math.max(bounds.getMinX(), Math.min(center.x, bounds.getMaxX()));
-        float closestY = Math.max(bounds.getMinY(), Math.min(center.y, bounds.getMaxY()));
-        float closestZ = Math.max(bounds.getMinZ(), Math.min(center.z, bounds.getMaxZ()));
-        
-        // Check if closest point is within sphere radius
-        float dx = closestX - center.x;
-        float dy = closestY - center.y;
-        float dz = closestZ - center.z;
-        
-        return (dx * dx + dy * dy + dz * dz) <= (radius * radius);
-    }
-    
-    /**
-     * Find K nearest neighbors using hierarchical optimization
+     * The {@code k} entities nearest a point, over the trees of every level, nearest first. A level says nothing about
+     * how far its entities are from the query point, so each tree that may hold a nearer one is asked.
      */
     public List<ID> hierarchicalKNN(Point3f queryPoint, int k) {
-        // Start with coarse level for initial candidates
-        var candidates = new TreeMap<Float, ID>();
-        var seen = new HashSet<ID>();
-        
-        // Query progressively finer levels
-        for (int level = 0; level < hierarchyConfig.maxLevels; level++) {
-            var levelData = levels.get(level);
-            
-            // Query this level
+        if (k < 0) {
+            throw new IllegalArgumentException("k must not be negative: " + k);
+        }
+        if (k == 0) {
+            return new ArrayList<>();
+        }
+        // The nearest found so far, the farthest of them first
+        var nearest = new PriorityQueue<Candidate<ID>>(Comparator.<Candidate<ID>>comparingDouble(Candidate::distance)
+                                                                 .reversed());
+        // The candidate in nearest for each id, so that two entities that share an id answer as the nearer
+        var kept = new HashMap<ID, Candidate<ID>>();
+
+        for (var levelData : levels) {
             for (var treeId : levelData.treeIds) {
                 var tree = getTree(treeId);
-                if (tree != null) {
-                    var results = tree.getSpatialIndex().kNearestNeighbors(queryPoint, k * 2, Float.MAX_VALUE);
-                    
-                    // Add to candidates with distance
-                    for (var id : results) {
-                        if (seen.add(id)) {
-                            var position = tree.getSpatialIndex().getEntityPosition(id);
-                            if (position != null) {
-                                float distance = queryPoint.distance(position);
-                                candidates.put(distance, id);
-                            }
-                        }
-                    }
+                if (tree == null
+                || (nearest.size() == k && !mayHoldIn(tree, reach(queryPoint, nearest.peek().distance())))) {
+                    continue;
                 }
-            }
-            
-            // Check if we have enough good candidates
-            if (candidates.size() >= k * 2) {
-                // Check if remaining levels could have closer entities
-                var kthDistance = new ArrayList<>(candidates.keySet()).get(Math.min(k, candidates.size() - 1));
-                
-                // If next level's minimum distance is greater than kth distance, we can stop
-                if (level + 1 < hierarchyConfig.maxLevels) {
-                    float nextLevelMinDist = levels.get(level + 1).minDistance;
-                    if (nextLevelMinDist > kthDistance) {
-                        break;
+                var spatialIndex = tree.getSpatialIndex();
+                for (var id : spatialIndex.kNearestNeighbors(queryPoint, k, Float.MAX_VALUE)) {
+                    var position = spatialIndex.getEntityPosition(id);
+                    if (position == null) {
+                        continue;
+                    }
+                    var found = new Candidate<>(id, queryPoint.distance(position));
+                    var held = kept.get(id);
+                    if (held != null) {
+                        if (held.distance() <= found.distance()) {
+                            continue;
+                        }
+                        nearest.remove(held);
+                    }
+                    kept.put(id, found);
+                    nearest.add(found);
+                    if (nearest.size() > k) {
+                        kept.remove(nearest.poll().id());
                     }
                 }
             }
         }
-        
-        // Return top K
-        return candidates.values().stream()
-            .limit(k)
-            .collect(Collectors.toList());
+
+        return nearest.stream()
+                      .sorted(Comparator.comparingDouble(Candidate::distance))
+                      .map(Candidate::id)
+                      .collect(Collectors.toList());
     }
-    
+
+    private record Candidate<ID>(ID id, float distance) {
+    }
+
     /**
      * Get statistics about the hierarchy
      */

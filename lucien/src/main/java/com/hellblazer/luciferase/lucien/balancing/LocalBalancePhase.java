@@ -35,15 +35,14 @@ import java.util.Objects;
  *
  * <p>This phase:
  * <ol>
- *   <li>Uses {@link TreeBalancer} to balance each tree in the forest independently</li>
+ *   <li>Uses {@link TreeBalancer} to balance each tree in the forest independently, passing over split trees and
+ *       trees that have left the forest</li>
  *   <li>Tracks metrics for round timing and refinements</li>
- *   <li>Extracts boundary ghost elements for subsequent exchange</li>
  * </ol>
+ * It extracts no boundary ghosts yet: {@link #extractBoundaryGhosts} returns an empty list.
  *
  * <p>The local balance phase operates entirely within a single partition,
  * requiring no inter-partition communication.
- *
- * <p><b>TDD RED PHASE</b>: This is a skeleton implementation that compiles but does NOT work yet.
  *
  * @param <Key> the spatial key type
  * @param <ID> the entity ID type

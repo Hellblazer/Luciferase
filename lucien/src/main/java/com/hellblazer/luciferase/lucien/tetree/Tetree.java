@@ -535,8 +535,7 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
      * Batch insertion that computes the TM keys on the common pool first, which leaves them in the key cache for the
      * insertion that follows. Every position is checked first: one outside the domain is refused with an
      * {@link IllegalArgumentException} and nothing of the batch is stored. The entities are then stored as
-     * {@link #insertBatchWithPrecomputation} stores them, so anything else that refuses one can leave some of the others
-     * inserted.
+     * {@link #insertBatchWithPrecomputation} stores them, all or nothing.
      *
      * @param entities List of EntityData to insert
      * @return List of inserted entity IDs, in the order given
@@ -550,7 +549,8 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     /**
      * Advanced parallel batch insertion with configurable parallelism threshold. Only uses parallel processing for
-     * batches larger than the threshold to avoid overhead. A refused entity can leave some of the others inserted.
+     * batches larger than the threshold to avoid overhead. All or nothing, as
+     * {@link #insertBatchWithPrecomputation} is.
      *
      * @param entities          List of EntityData to insert
      * @param parallelThreshold Minimum batch size to enable parallel processing
@@ -566,31 +566,29 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
     /**
      * Insert the entities under one hold of the write lock, one by one in the order given, so that the index built is
-     * the one that {@link #insert} builds. Not all-or-nothing: a refused entity leaves those before it inserted.
+     * the one that {@link #insert} builds. All or nothing: when it throws, an entity the index did not hold is not in
+     * it, and one it held is as it was. The hold covers the whole load. A ghost update follows it, and one that fails
+     * takes the load out again, unless the tree of this index left its forest or was split in between: the load then
+     * stands, as a batch does (see {@link com.hellblazer.luciferase.lucien.SpatialIndex#insertBatch}).
      *
      * @param entities List of EntityData containing ID, position, level, and content
      * @return List of inserted entity IDs, in the order given
      */
     public List<ID> insertBatchWithPrecomputation(List<EntityData<ID, Content>> entities) {
-        List<ID> insertedIds = new ArrayList<>(entities.size());
+        return insertAllOrNothing(entities.stream()); // in the order given
+    }
 
-        lock.writeLock().lock();
-        try {
-            for (var data : entities) {
-                insert(data.id(), data.position(), data.level(), data.content());
-                insertedIds.add(data.id());
-            }
-        } finally {
-            lock.writeLock().unlock();
-        }
-
-        return insertedIds;
+    /** The all-or-nothing insert of the bulk loaders, which carry no bounds. */
+    private List<ID> insertAllOrNothing(Stream<EntityData<ID, Content>> entities) {
+        return insertAllOrNothing(entities.map(
+        d -> new com.hellblazer.luciferase.lucien.entity.EntityData<>(d.id(), d.position(), d.level(), d.content()))
+                                          .toList());
     }
 
     /**
      * Locality-aware batch insertion that groups nearby entities for better cache performance. This implementation
      * groups entities by spatial proximity and processes each group to maximize cache hits for parent chain
-     * computations. A refused entity leaves those inserted before it, in the order of the groups, in the index.
+     * computations. All or nothing, as {@link #insertBatchWithPrecomputation} is.
      *
      * @param entities List of EntityData to insert
      * @return List of inserted entity IDs
@@ -602,27 +600,10 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
 
         // Group entities by spatial proximity
         Map<SpatialBucket, List<EntityData<ID, Content>>> buckets = groupBySpatialProximity(entities);
-        List<ID> insertedIds = new ArrayList<>(entities.size());
-
-        // Process each bucket - entities in same bucket likely share parent chains
-        for (var bucket : buckets.entrySet()) {
-            if (bucket.getValue().isEmpty()) {
-                continue;
-            }
-
-            // Warm up caches with first entity in bucket
-            var first = bucket.getValue().get(0);
-            Tet tet = locate(first.position(), first.level());
-            tet.tmIndex(); // Populate caches
-
-            // Process rest of bucket - cache hits likely
-            for (var entity : bucket.getValue()) {
-                var entityIds = insertBatchWithPrecomputation(List.of(entity));
-                insertedIds.addAll(entityIds);
-            }
-        }
-
-        return insertedIds;
+        // The entities of a bucket likely share parent chains, so they are inserted together
+        var ordered = new ArrayList<EntityData<ID, Content>>(entities.size());
+        buckets.values().forEach(ordered::addAll);
+        return insertAllOrNothing(ordered.stream());
     }
 
     /**

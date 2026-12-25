@@ -18,6 +18,8 @@
 package com.hellblazer.luciferase.lucien.balancing;
 
 import com.hellblazer.luciferase.lucien.balancing.ParallelBalancer.PartitionRegistry;
+import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -53,20 +55,18 @@ class DefaultParallelBalancerPauseTest {
      * Test that pauseCrossPartitionBalance() prevents cross-partition operations.
      * <p>
      * Expected behavior: When paused, crossPartitionBalance() should return
-     * immediately without performing balance operations.
+     * immediately without performing balance operations: successful, whatever the
+     * partition count, with a message saying that it was skipped.
      */
     @Test
     void testPauseCrossPartitionBalanceSkipsOperations() {
         // Pause cross-partition balance
         balancer.pauseCrossPartitionBalance();
 
-        // Call crossPartitionBalance - should return success but with 0 refinements
         var result = balancer.crossPartitionBalance(mockRegistry);
 
-        // Verify: Should succeed but skip actual work
-        assertTrue(result.successful(), "Should return success when paused");
-        assertEquals(0, result.refinementsApplied(),
-                    "Should apply 0 refinements when paused");
+        // Verify: success, as a paused balancer reports, and a message saying that nothing was done
+        assertSkipped(result);
 
         // Verify metrics show that operation was skipped (0 rounds)
         var metrics = balancer.getMetrics();
@@ -87,8 +87,7 @@ class DefaultParallelBalancerPauseTest {
 
         // Verify paused state by calling crossPartitionBalance
         var pausedResult = balancer.crossPartitionBalance(mockRegistry);
-        assertEquals(0, pausedResult.refinementsApplied(),
-                    "Should skip when paused");
+        assertSkipped(pausedResult);
 
         // Now resume
         balancer.resumeCrossPartitionBalance();
@@ -96,16 +95,57 @@ class DefaultParallelBalancerPauseTest {
         // Call crossPartitionBalance again - should now execute
         var resumedResult = balancer.crossPartitionBalance(mockRegistry);
 
-        // Verify: Should complete normally (even if skeleton, should not skip)
-        assertTrue(resumedResult.successful(),
-                  "Should execute after resume");
+        assertNotSkipped(resumedResult);
+    }
 
-        // Note: With current skeleton implementation, refinements may still be 0,
-        // but the operation should not be skipped (metrics will differ)
-        var metrics = balancer.getMetrics();
-        // After resume, should have at least attempted one round (skeleton adds one)
-        assertTrue(metrics.roundCount() >= 0,
-                  "Should have attempted balance after resume");
+    @Test
+    @SuppressWarnings("unchecked")
+    void aPausedBalanceOverMoreThanOnePartitionSaysNothingWasBalanced() {
+        var typed = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(BalanceConfiguration.defaultConfig());
+        ParallelBalancer.DistributedForest<MortonKey, LongEntityID, String> forest =
+        Mockito.mock(ParallelBalancer.DistributedForest.class);
+        Mockito.when(forest.getPartitionRegistry()).thenReturn(mockRegistry);
+        typed.pauseCrossPartitionBalance();
+
+        var result = typed.balance(forest);
+
+        assertSkipped(result);
+        Mockito.verify(forest, Mockito.never()).getLocalForest();
+    }
+
+    /** A single partition is skipped, and reported, as several are. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aPausedBalanceOfOnePartitionSucceeds() {
+        Mockito.when(mockRegistry.getPartitionCount()).thenReturn(1);
+        var typed = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(BalanceConfiguration.defaultConfig());
+        ParallelBalancer.DistributedForest<MortonKey, LongEntityID, String> forest =
+        Mockito.mock(ParallelBalancer.DistributedForest.class);
+        Mockito.when(forest.getPartitionRegistry()).thenReturn(mockRegistry);
+        typed.pauseCrossPartitionBalance();
+
+        var whole = typed.balance(forest);
+        var phase = typed.crossPartitionBalance(mockRegistry);
+
+        assertSkipped(whole);
+        assertSkipped(phase);
+        assertEquals(0, typed.getMetrics().roundCount());
+    }
+
+    private static void assertSkipped(BalanceResult result) {
+        assertTrue(result.successful(), result.message());
+        assertTrue(result.message().contains("skipped while paused"), result.message());
+        assertTrue(result.message().contains("nothing was balanced"), result.message());
+        assertEquals(0, result.refinementsApplied(), "Should apply 0 refinements when paused");
+    }
+
+    /**
+     * The call was not skipped as a paused one is: it reached the refinement, which for four partitions and no
+     * exchange says that it did not run. (These calls used to report success without comparing anything.)
+     */
+    private static void assertNotSkipped(BalanceResult result) {
+        assertFalse(result.successful(), result.message());
+        assertTrue(result.message().contains("no refinement exchange is configured"), result.message());
     }
 
     /**
@@ -125,20 +165,15 @@ class DefaultParallelBalancerPauseTest {
         var result3 = balancer.crossPartitionBalance(mockRegistry);
 
         // All should return immediately without doing work
-        assertTrue(result1.successful(), "First call should succeed (skip)");
-        assertTrue(result2.successful(), "Second call should succeed (skip)");
-        assertTrue(result3.successful(), "Third call should succeed (skip)");
-
-        assertEquals(0, result1.refinementsApplied(), "Should skip when paused");
-        assertEquals(0, result2.refinementsApplied(), "Should skip when paused");
-        assertEquals(0, result3.refinementsApplied(), "Should skip when paused");
+        assertSkipped(result1);
+        assertSkipped(result2);
+        assertSkipped(result3);
 
         // Resume and verify operation resumes
         balancer.resumeCrossPartitionBalance();
         var resultAfterResume = balancer.crossPartitionBalance(mockRegistry);
 
-        assertTrue(resultAfterResume.successful(),
-                  "Should execute after resume");
+        assertNotSkipped(resultAfterResume);
     }
 
     /**
@@ -148,26 +183,26 @@ class DefaultParallelBalancerPauseTest {
     void testMultiplePauseResumeCycles() {
         // Initial state: not paused, operation should proceed
         var result1 = balancer.crossPartitionBalance(mockRegistry);
-        assertTrue(result1.successful());
+        assertNotSkipped(result1);
 
         // Pause
         balancer.pauseCrossPartitionBalance();
         var result2 = balancer.crossPartitionBalance(mockRegistry);
-        assertEquals(0, result2.refinementsApplied(), "Should skip when paused");
+        assertSkipped(result2);
 
         // Resume
         balancer.resumeCrossPartitionBalance();
         var result3 = balancer.crossPartitionBalance(mockRegistry);
-        assertTrue(result3.successful());
+        assertNotSkipped(result3);
 
         // Pause again
         balancer.pauseCrossPartitionBalance();
         var result4 = balancer.crossPartitionBalance(mockRegistry);
-        assertEquals(0, result4.refinementsApplied(), "Should skip when paused again");
+        assertSkipped(result4);
 
         // Resume again
         balancer.resumeCrossPartitionBalance();
         var result5 = balancer.crossPartitionBalance(mockRegistry);
-        assertTrue(result5.successful());
+        assertNotSkipped(result5);
     }
 }

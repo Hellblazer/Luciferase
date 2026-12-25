@@ -467,6 +467,37 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
         }
     }
 
+    /**
+     * What puts back everything DSOC holds for {@code entityId} now, which a write of the entity drops: its deferred
+     * move, the hidden state and TBV that hold the deferral, and the flag that it needs an update. For a write that is
+     * undone: run it once the entity is where it is now. Both are done under the index's write lock.
+     */
+    public Runnable snapshot(ID entityId) {
+        if (visibilityManager == null) {
+            return () -> {
+            }; // configured off: nothing is held
+        }
+        var move = pendingFor(entityId);
+        var ended = endedDeferrals.contains(entityId);
+        var visibility = visibilityManager.snapshot(entityId);
+        var flag = occlusionCuller.snapshotEntity(entityId);
+        return () -> {
+            visibility.run();
+            flag.run();
+            var entity = core.entityManager().getEntity(entityId);
+            if (move == null || entity == null) {
+                return;
+            }
+            // Writing the position back counted as a write: the move is about the entity as it is now
+            deferredMoves.put(entityId, new DeferredMove(move.stored(), entity.positionVersion(), move.position(),
+                                                         move.level()));
+            if (ended) {
+                endedDeferrals.add(entityId);
+            }
+            drainedWhileDisabled = false;
+        };
+    }
+
     /** The index was cleared: nothing is pending, and DSOC holds nothing for any entity. */
     public void forgetAllDeferred() {
         deferredMoves.clear();

@@ -73,6 +73,8 @@ message ViolationBatch {
     int32 round_number = 3;
     repeated BalanceViolation violations = 4;
     int64 timestamp = 5;
+    // Ranks the sender's violations may be short of: it, or a rank whose batch reached it, did not hear from them
+    repeated int32 missing_ranks = 6;
 }
 
 // Acknowledgment for violation batch reception

@@ -150,7 +150,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     void clear();
 
     /**
-     * Finalize bulk loading mode and process any deferred subdivisions.
+     * Finalize bulk loading mode and process any deferred subdivisions. The ghost update that follows runs under the
+     * write lock; when it fails, this throws with everything stored.
      */
     void finalizeBulkLoading();
 
@@ -365,7 +366,9 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     // ===== Ray Intersection Operations =====
 
     /**
-     * Insert content with explicit entity ID
+     * Insert content with explicit entity ID. An entity already held under the id takes the position given and is filed
+     * there as well as in the nodes it is in, each listing it once; it keeps its content and, when none are given, its
+     * bounds. Use {@link #updateEntity} to move an entity.
      *
      * @param entityId the entity ID to use
      * @param position the 3D position
@@ -389,11 +392,22 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * Insert multiple entities in a single batch operation. This is significantly more efficient than individual
      * insertions.
      *
+     * <p>
+     * The ghost update follows the store. It runs after the batch has let the write lock go, except for a batch that
+     * defers subdivision ({@code deferSubdivision}), whose {@link #finalizeBulkLoading} holds the lock, and for a region
+     * of a parallel insert, which holds it through the batch: those wait for the other ranks under it. If the tree of
+     * this index leaves its forest, or is split, while the update runs without the lock, the batch cannot be taken out
+     * and <b>stands</b>: a refused update is then logged and the call returns, and any other failure is thrown with the
+     * batch still stored. A caller has no public way to detect a standing batch: what tells it apart is internal to the
+     * library.
+     *
      * @param positions the positions of entities to insert
      * @param contents  the contents to store (must be same length as positions)
      * @param level     the refinement level for all insertions
      * @return the generated entity IDs, the i-th for the i-th position. The list is empty when the batch goes to the
      *         stack-based builder and its configuration has {@code trackInsertedIds} off
+     * @throws RuntimeException if storing or the ghost update fails; nothing of the batch is then stored, except as
+     *                          above: what was is removed again, which change listeners see
      */
     List<ID> insertBatch(List<Point3f> positions, List<Content> contents, byte level);
 
@@ -403,10 +417,19 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * Insert multiple entities with bounds in a single batch operation. Supports entity spanning across multiple
      * nodes.
      *
+     * <p>
+     * The ghost update follows the store. It runs after the batch has let the write lock go, except for a batch that
+     * defers subdivision ({@code deferSubdivision}), whose {@link #finalizeBulkLoading} holds the lock. If the tree of
+     * this index leaves its forest, or is split, while the update runs without the lock, the batch cannot be taken out
+     * and <b>stands</b>: a refused update is then logged and the call returns, and any other failure is thrown with the
+     * batch still stored.
+     *
      * @param bounds   the bounds of entities to insert
      * @param contents the contents to store (must be same length as bounds)
      * @param level    the refinement level for all insertions
      * @return list of generated entity IDs in the same order as inputs
+     * @throws RuntimeException if storing or the ghost update fails; nothing of the batch is then stored, except as
+     *                          above: what was is removed again, which change listeners see
      */
     List<ID> insertBatchWithSpanning(List<EntityBounds> bounds, List<Content> contents, byte level);
 
@@ -561,7 +584,9 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     void traverseFrom(TreeVisitor<Key, ID, Content> visitor, TraversalStrategy strategy, Key startNodeIndex);
 
     /**
-     * Traverse only nodes that intersect with the given region. Each node of the region that is not already visited
+     * Traverse the nodes of the given region. The region is cut by the range query of the volume's bounding box, which
+     * over-includes: nodes outside the volume, and outside its box, may be visited, so test entities against the region
+     * where that matters. Each node so found that is not already visited
      * as a descendant of an earlier one starts a traversal and reports its own key level as the visitor's
      * {@code level}. {@link TreeVisitor#getMaxDepth()} limits depth below each such start node, so a node pruned by
      * it can still be visited as a start of its own.
