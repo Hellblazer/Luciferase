@@ -22,6 +22,7 @@ import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -452,5 +453,28 @@ class GhostLifecycleStateMachineTest {
         public void onGhostExpired(String entityId) {
             expireCount.incrementAndGet();
         }
+    }
+
+    /**
+     * The expiry scan judges each ghost from the state it is holding and does not look it up again by id
+     * (Luciferase-8znoq.71): it runs on every tick, over every ghost.
+     */
+    @Test
+    void findExpiredJudgesEachGhostWithoutASecondLookup() {
+        var lookups = new AtomicInteger();
+        var machine = new GhostLifecycleStateMachine() {
+            @Override
+            public boolean isExpired(String entityId, long currentTime) {
+                lookups.incrementAndGet();
+                return super.isExpired(entityId, currentTime);
+            }
+        };
+        var bubble = UUID.randomUUID();
+        machine.onCreate("older-than-ttl", bubble, 1000L);
+        machine.onCreate("at-ttl", bubble, 1001L);
+        machine.onCreate("ahead-of-the-clock", bubble, 5000L);
+
+        assertEquals(List.of("older-than-ttl"), machine.findExpired(1501L));
+        assertEquals(0, lookups.get(), "the scan looked ghosts up again");
     }
 }

@@ -120,7 +120,7 @@ This test method carries `@DisabledIfEnvironmentVariable(named = "CI", matches =
 
 **Threshold**: `testNoPerformanceRegression` requires that 100 ghosts add less than 150% to the cost of an animated frame (`animator.tick`, `bubble.tickGhosts`, `animator.getAnimatedEntities`) over 100 owned entities. It is tagged `performance`, so it runs under `-Pperformance` only; it carries no CI-disable annotation. The other tests in the class run in the default build and in CI. An earlier `@DisabledIfEnvironmentVariable` on this method added nothing to the tag and was removed (Luciferase-8znoq.61, commit `172b5a80`). Run it locally with `mvn test -pl simulation -Dtest=VolumeAnimatorGhostTest`.
 
-**It fails as of 2026-12-23** (Luciferase-8znoq.71): on hellmini the ghosts add about 190%. The owner has not decided what to do about it. Do not change the 150% without that decision.
+**It fails** (Luciferase-8znoq.71): on hellmini on 2026-12-23 the ghosts added about 190%. That was before three changes to the ghost path (a frame rewrites only the ghosts with a correction pending, the expiry scan looks each ghost up once, clamping converts a position once). hellmini has not measured them. On a laptop on 2026-12-25 the test read 171% and 204% with them and 237% without (one paired run), so it still fails. The owner has not decided what to do about it. Do not change the 150% without that decision.
 
 Targets recorded for this overhead before: under 5% for 100 ghosts (the test's first comments) and under 100% after caching and batching; 189% was recorded under CI load. If a change to the ghost path reduces the overhead, the owner may lower the 150% toward 100%.
 
@@ -204,7 +204,7 @@ Owner decision of 2026-12-23 (Luciferase-8znoq.71): three bounds set when the te
 
 **Rule**: the bound is twice the median of the samples on the host of the weekly run, rounded up to one significant figure, and above the worst sample seen. A sample is what one JVM asserts on. Take at least ten.
 
-**Samples**: hellmini, `lab-mac-m`, 2026-12-23, 12 JVM runs for each test, one fork. The `processTimeouts` samples ran the three test methods of the first version of this table together; the memory samples ran that test alone (it reads less, 0.27 MB, when it follows the timing tests in one JVM). The queue samples were taken again after the migrator stopped logging every overflowing update. Runs of the simulation module's tagged tests as the weekly job runs them (`-Pperformance -Dtest.forks=4`) stayed under the bounds: WEEKLY_PLACEHOLDER
+**Samples**: hellmini, `lab-mac-m`, 2026-12-23, 12 JVM runs for each test, one fork. The `processTimeouts` samples ran the three test methods of the first version of this table together; the memory samples ran that test alone (it reads less, 0.27 MB, when it follows the timing tests in one JVM). The queue samples were taken again after the migrator stopped logging every overflowing update. Runs of the simulation module's tagged tests as the weekly job runs them (`-Pperformance -Dtest.forks=4`) were made before that change to the migrator: `processTimeouts()` was at worst 12.0 ms in seven of them, and the retained heap 0.20 MB in each of the three that used the present memory measure. The queue bound of 0.8 ms has not been checked under the weekly job's four forks: no such run has been made on hellmini since the change.
 
 | Test | Asserts on | Median | Worst | Bound (before) |
 |------|------------|--------|-------|----------------|
@@ -417,7 +417,7 @@ assertTrue(latch.await(45, TimeUnit.SECONDS), ...);
 
 ### Ghost Animation Overhead
 
-100 ghosts add about 190% to an animated frame of 100 owned entities on hellmini, against a 150% threshold: about 4 microseconds a frame (2 without ghosts, 6 with). See "2. VolumeAnimatorGhostTest" above.
+100 ghosts added about 190% to an animated frame of 100 owned entities on hellmini on 2026-12-23, against a 150% threshold: about 4 microseconds a frame (2 without ghosts, 6 with), before the ghost-path changes named below. See "2. VolumeAnimatorGhostTest" above.
 
 ### Network Simulation Timing
 
@@ -558,7 +558,7 @@ assertTrue(latch.await(60, TimeUnit.SECONDS), ...);
 
 ### VolumeAnimatorGhostTest Fails Under -Pperformance
 
-**Symptom**: `testNoPerformanceRegression` reports about 190% overhead against a 150% threshold
+**Symptom**: `testNoPerformanceRegression` reports more than 150% overhead (about 190% on hellmini on 2026-12-23)
 
 **Cause**: a ghost costs more to animate than an owned entity; see "2. VolumeAnimatorGhostTest" above
 

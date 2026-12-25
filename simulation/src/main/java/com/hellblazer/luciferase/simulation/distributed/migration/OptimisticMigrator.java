@@ -96,11 +96,12 @@ public interface OptimisticMigrator {
      * Updates are deferred until view stability confirmed (3 ticks).
      * After MIGRATING_IN → OWNED transition, queued updates are flushed.
      *
+     * A queue that already holds 100 events drops its oldest to make room.
+     *
      * @param entityId Entity receiving update
      * @param position Updated world position (x, y, z)
      * @param velocity Updated velocity vector (vx, vy, vz)
      * @throws NullPointerException if entityId is null or position/velocity missing
-     * A queue that already holds 100 events drops its oldest to make room.
      */
     void queueDeferredUpdate(UUID entityId, float[] position, float[] velocity);
 
