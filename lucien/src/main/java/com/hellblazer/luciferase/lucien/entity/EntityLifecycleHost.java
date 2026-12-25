@@ -126,6 +126,12 @@ public interface EntityLifecycleHost<Key extends SpatialKey<Key>, ID extends Ent
     /** Tell the ghost layer that the tree changed, as {@link #finalizeBulkLoading} does for a deferred batch. */
     void triggerGhostUpdateAfterAdaptation();
 
+    /**
+     * Publish this rank's distributed ghosts again, after writes that may have been published were taken back out. Does
+     * nothing when nothing has been published.
+     */
+    void republishGhosts();
+
     /** Run the auto-balancing check after a structural mutation; no-op when auto-balance is disabled. */
     void checkAutoBalance();
 

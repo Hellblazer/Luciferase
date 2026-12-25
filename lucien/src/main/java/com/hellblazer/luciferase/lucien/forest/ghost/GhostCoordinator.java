@@ -432,6 +432,14 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
         }
     }
 
+    /** {@link DistributedGhostManager#republish}, if distributed ghosts are set up. */
+    public void republishDistributedGhosts() {
+        var manager = distributedGhostManager;
+        if (manager != null) {
+            manager.republish();
+        }
+    }
+
     public void setDistributedGhostAutoSync(boolean enabled) {
         synchronized (syncSettingsMonitor) {
             autoSync = enabled;

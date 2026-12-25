@@ -142,6 +142,7 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
     // Publications are made one at a time, so the later one is the later boundary
     private final Object publishMonitor = new Object();
     private volatile boolean shutDown;
+    private volatile boolean hasPublished;
     // Guards what changes the fetched ghosts: the version applied of each rank, and how often each has been removed
     private final Object replaceMonitor = new Object();
     private final Map<Integer, Long> appliedVersions = new HashMap<>();
@@ -278,11 +279,28 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
                     boundary.addAll(createGhostsForBoundaryElement(key));
                 }
                 publishing.publish(boundary);
+                hasPublished = true;
             }
         } finally {
             if (boundaryLock != null) {
                 boundaryLock.unlock();
             }
+        }
+    }
+
+    /**
+     * {@link #publish} again, if anything has been published: what was published may hold writes that have since been
+     * taken back out of the index. A synchronization is owed when it fails.
+     */
+    void republish() {
+        if (!hasPublished) {
+            return;
+        }
+        try {
+            publish();
+        } catch (RuntimeException e) {
+            markSyncOwed();
+            throw e;
         }
     }
 
@@ -414,7 +432,7 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
         }
         var causes = new ArrayList<Throwable>();
         var unpublished = publishForSync(causes);
-        var outcome = unpublished != null ? unpublished : exchange(List.of(targetRank), timeout, causes);
+        var outcome = unpublished != null ? unpublished : exchange(askedOf(List.of(targetRank)), timeout, causes);
         if (!outcome.complete()) {
             markSyncOwed();
         }
@@ -514,36 +532,38 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
             markSyncOwed();
             return unpublished;
         }
-        if (knownRanks.isEmpty()) {
+        // All noted before any is asked: a rank removed while another is being asked was removed during this run
+        var asked = askedOf(knownRanks);
+        if (asked.isEmpty()) {
             log.debug("No known processes to synchronize with");
+            lastSyncTime = clock.currentTimeMillis();
             settledMarks.accumulateAndGet(owedAtStart, Math::max);
             return SyncOutcome.COMPLETE;
         }
 
-        log.info("Synchronizing with {} known processes", knownRanks.size());
+        log.info("Synchronizing with {} known processes", asked.size());
 
         // Fan out to all known remote processes concurrently (Luciferase-9m31), then wait on them together rather
         // than blocking on each rank's in turn.
-        var ranks = knownRanks.stream().filter(rank -> rank != currentRank).toList();
-        var outcome = exchange(ranks, timeout, causes);
+        var outcome = exchange(asked, timeout, causes);
 
         // An incomplete synchronization is owed, however recent the last complete one
         if (outcome.complete()) {
             lastSyncTime = clock.currentTimeMillis();
             settledMarks.accumulateAndGet(owedAtStart, Math::max);
-            log.info("Synchronization complete for {} processes", ranks.size());
+            log.info("Synchronization complete for {} processes", asked.size());
         } else {
             markSyncOwed();
         }
         return outcome;
     }
 
-    /** Send to, or fetch from, {@code ranks}, as the channel does it. */
-    private SyncOutcome exchange(List<Integer> ranks, Duration timeout, List<Throwable> causes) {
+    /** Send to, or fetch from, the ranks of {@code asked}, as the channel does it. */
+    private SyncOutcome exchange(Map<Integer, Asked> asked, Duration timeout, List<Throwable> causes) {
         if (ghostChannel instanceof PublishingGhostChannel<Key, ID, Content> publishing) {
-            return fetch(publishing, ranks, timeout, causes);
+            return fetch(publishing, asked, timeout, causes);
         }
-        return await(ranks.stream().map(this::queueAndFlush).toList(), timeout, causes);
+        return await(asked.keySet().stream().map(this::queueAndFlush).toList(), timeout, causes);
     }
 
     /**
@@ -551,12 +571,10 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
      * place of that rank's ghosts. A publication is put there by this thread after the wait, so a fetch that was given
      * up on changes nothing whenever it ends.
      */
-    private SyncOutcome fetch(PublishingGhostChannel<Key, ID, Content> publishing, List<Integer> ranks, Duration timeout,
-                              List<Throwable> causes) {
+    private SyncOutcome fetch(PublishingGhostChannel<Key, ID, Content> publishing, Map<Integer, Asked> asked,
+                              Duration timeout, List<Throwable> causes) {
         var calls = new LinkedHashMap<Integer, CompletableFuture<PublishingGhostChannel.Publication<Key, ID, Content>>>();
-        var asked = new HashMap<Integer, Asked>();
-        for (var rank : ranks) {
-            asked.put(rank, askedOf(rank));
+        for (var rank : asked.keySet()) {
             try {
                 calls.put(rank, publishing.fetch(rank));
             } catch (RuntimeException e) {
@@ -574,18 +592,19 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
                     log.warn("Ghost sync: rank {} did not answer within {}; fetch cancelled, its ghosts are kept",
                              rank, timeout);
                 }
-                tellCallback(rank, new CancellationException("fetch from rank " + rank + " cancelled"));
+                tellCallbackOfAsked(rank, asked.get(rank),
+                                    new CancellationException("fetch from rank " + rank + " cancelled"));
                 return;
             }
             try {
                 replaceGhosts(rank, asked.get(rank), call.join());
-                tellCallback(rank, null);
+                tellCallbackOfAsked(rank, asked.get(rank), null);
             } catch (RuntimeException e) {
                 var cause = unwrapped(e);
                 failed.add(rank);
                 causes.add(cause);
-                log.warn("Ghost sync: fetch from rank {} failed, its ghosts are kept: {}", rank, cause.getMessage());
-                tellCallback(rank, cause);
+                log.warn("Ghost sync: nothing was taken from rank {}: {}", rank, cause.getMessage());
+                tellCallbackOfAsked(rank, asked.get(rank), cause);
             }
         });
         Collections.sort(timedOut);
@@ -598,16 +617,26 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
     }
 
     /**
-     * Put a publication in place of the rank's ghosts, or refuse it and leave them as they are. One from a rank removed
-     * since it was asked for is dropped, and so is one that another synchronization has overtaken since then.
+     * Put a publication in place of the rank's ghosts, or refuse it and leave them as they are. A publication is
+     * dropped when the rank was removed, or this manager shut down, while it was being fetched, and when another
+     * synchronization has overtaken it. A dropped one is a success only if ghosts at least as new are held of the rank.
      *
-     * @throws IllegalStateException if the publication is refused
+     * @throws IllegalStateException if the publication is refused, or is dropped with nothing as new held
      */
     private void replaceGhosts(int rank, Asked asked, PublishingGhostChannel.Publication<Key, ID, Content> publication) {
         synchronized (replaceMonitor) {
-            if (shutDown || removals.getOrDefault(rank, 0L) != asked.removals()) {
-                log.debug("Rank {} was removed while it was being fetched: its publication is dropped", rank);
-                return;
+            var applied = appliedVersions.get(rank);
+            if (shutDown) {
+                throw new IllegalStateException(
+                "the publication of rank " + rank + " was dropped: the manager was shut down while it was fetched");
+            }
+            if (removals.getOrDefault(rank, 0L) != asked.removals()) {
+                // Added again, and fetched by another synchronization since
+                if (applied != null && applied >= publication.version()) {
+                    return;
+                }
+                throw new IllegalStateException(
+                "the publication of rank " + rank + " was dropped: the rank was removed while it was fetched");
             }
             for (var ghost : publication.ghosts()) {
                 if (ghost.getOwnerRank() != rank) {
@@ -622,7 +651,6 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
                 + " is older than version " + asked.version() + " already held. A rank that restarted with its clock "
                 + "behind stays stale until it is removed and added again, or its clock passes that version");
             }
-            var applied = appliedVersions.get(rank);
             if (applied != null && publication.version() < applied) {
                 log.debug("Another synchronization has taken version {} of rank {}: version {} is dropped", applied,
                           rank, publication.version());
@@ -633,10 +661,28 @@ public class DistributedGhostManager<Key extends SpatialKey<Key>, ID extends Ent
         }
     }
 
-    private Asked askedOf(int rank) {
+    /** What is so of each of {@code ranks} now. */
+    private Map<Integer, Asked> askedOf(Collection<Integer> ranks) {
         synchronized (replaceMonitor) {
-            return new Asked(removals.getOrDefault(rank, 0L), appliedVersions.get(rank));
+            var asked = new LinkedHashMap<Integer, Asked>();
+            for (var rank : ranks) {
+                asked.put(rank, new Asked(removals.getOrDefault(rank, 0L), appliedVersions.get(rank)));
+            }
+            return asked;
         }
+    }
+
+    /**
+     * {@link #tellCallback}, for a rank that was fetched from. Nothing is told of a rank removed since it was asked and
+     * not added again, nor after {@link #shutdown}: it is not a rank of this manager's to report healthy or failed.
+     */
+    private void tellCallbackOfAsked(int rank, Asked asked, Throwable failure) {
+        synchronized (replaceMonitor) {
+            if (shutDown || (removals.getOrDefault(rank, 0L) != asked.removals() && !knownRanks.contains(rank))) {
+                return;
+            }
+        }
+        tellCallback(rank, failure);
     }
 
     /** Wait for the calls, no longer than {@code timeout} in all. True if the wait was interrupted. */

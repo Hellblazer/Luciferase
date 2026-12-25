@@ -5,6 +5,9 @@
  */
 package com.hellblazer.luciferase.lucien.forest.ghost;
 
+import com.hellblazer.luciferase.common.time.TestClock;
+import com.hellblazer.luciferase.lucien.BulkOperationConfig;
+import com.hellblazer.luciferase.lucien.balancing.fault.GhostSyncCallback;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.ghost.PublishingGhostChannel.Publication;
@@ -12,6 +15,8 @@ import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.vecmath.Point3f;
 import java.time.Duration;
@@ -20,15 +25,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -194,8 +203,9 @@ class GhostPublicationTest {
     }
 
     @Test
-    void thePublicationOfARankRemovedWhileItWasAskedIsDropped() {
+    void thePublicationOfARankRemovedWhileItWasAskedIsDroppedAndNobodyIsReportedHealthy() {
         var manager = manager(1);
+        var callback = callbackOf(manager);
         channel.replies.put(1, () -> {
             manager.removeKnownProcess(1);
             return CompletableFuture.completedFuture(new Publication<>(1L, List.of(ghost(1, 11))));
@@ -203,8 +213,96 @@ class GhostPublicationTest {
 
         var outcome = manager.synchronizeWithAllProcesses(WAIT);
 
-        assertTrue(outcome.complete(), outcome::toString);
+        assertEquals(List.of(1), outcome.failed(), outcome::toString);
         assertEquals(Set.of(), ghostsOf(manager, 1));
+        assertEquals(List.of(), callback, "a removed rank is told of as neither healthy nor failed");
+        assertTrue(manager.synchronizeWithAllProcesses(WAIT).complete(), "the next one has nothing to ask it");
+        assertFalse(manager.isSyncOwed());
+    }
+
+    @Test
+    void aRankRemovedAndAddedAgainWhileItWasAskedIsAFailureAndStaysOwed() {
+        var manager = manager(1);
+        var callback = callbackOf(manager);
+        channel.replies.put(1, () -> {
+            manager.removeKnownProcess(1);
+            manager.addKnownProcess(1);
+            return CompletableFuture.completedFuture(new Publication<>(1L, List.of(ghost(1, 11))));
+        });
+
+        var outcome = manager.synchronizeWithAllProcesses(WAIT);
+
+        assertEquals(List.of(1), outcome.failed(), outcome::toString);
+        assertEquals(Set.of(), ghostsOf(manager, 1));
+        assertTrue(manager.isSyncOwed());
+        assertEquals(List.of("failure 1"), callback);
+        channel.answer(1, 2L, ghost(1, 12));
+        assertTrue(manager.synchronizeWithAllProcesses(WAIT).complete());
+        assertEquals(Set.of(12L), ghostsOf(manager, 1));
+    }
+
+    @Test
+    void aRankAddedAgainAndFetchedByAnotherSynchronizationIsASuccess() {
+        var manager = manager(1);
+        channel.replies.put(1, () -> {
+            manager.removeKnownProcess(1);
+            manager.addKnownProcess(1);
+            channel.answer(1, 10L, ghost(1, 10));
+            assertTrue(manager.synchronizeWithProcess(1, WAIT).complete());
+            return CompletableFuture.completedFuture(new Publication<>(9L, List.of(ghost(1, 9))));
+        });
+
+        var outcome = manager.synchronizeWithAllProcesses(WAIT);
+
+        assertTrue(outcome.complete(), outcome::toString);
+        assertEquals(Set.of(10L), ghostsOf(manager, 1));
+    }
+
+    @Test
+    void aRankRemovedWhileAnotherIsAskedIsNotPutBack() {
+        var manager = manager(1, 2);
+        channel.answer(2, 1L, ghost(2, 21));
+        channel.replies.put(1, () -> {
+            manager.removeKnownProcess(2);
+            return CompletableFuture.completedFuture(new Publication<>(1L, List.of(ghost(1, 11))));
+        });
+
+        var outcome = manager.synchronizeWithAllProcesses(WAIT);
+
+        assertEquals(List.of(2), outcome.failed(), outcome::toString);
+        assertEquals(Set.of(11L), ghostsOf(manager, 1));
+        assertEquals(Set.of(), ghostsOf(manager, 2));
+    }
+
+    @Test
+    void aShutdownWhileARankIsAskedIsAFailureAndNobodyIsReportedHealthy() {
+        var manager = manager(1);
+        var callback = callbackOf(manager);
+        channel.replies.put(1, () -> {
+            manager.shutdown();
+            return CompletableFuture.completedFuture(new Publication<>(1L, List.of(ghost(1, 11))));
+        });
+
+        var outcome = manager.synchronizeWithAllProcesses(WAIT);
+
+        assertEquals(List.of(1), outcome.failed(), outcome::toString);
+        assertEquals(0, manager.getGhostLayer().getNumGhostElements());
+        assertEquals(List.of(), callback);
+    }
+
+    @Test
+    void aSynchronizationWithNoRankToFetchFromCountsForTheSyncInterval() {
+        var clock = new TestClock(100_000L);
+        var manager = manager();
+        manager.setClock(clock);
+
+        manager.synchronizeIfDue();
+        manager.synchronizeIfDue();
+
+        assertEquals(1, channel.published.size(), "the second is not due: the index is not scanned again");
+        clock.advance(30_001L);
+        manager.synchronizeIfDue();
+        assertEquals(2, channel.published.size());
     }
 
     @Test
@@ -267,6 +365,42 @@ class GhostPublicationTest {
         assertEquals(6, channel.published.getLast().size(), "the next publication has what was written");
     }
 
+    @ParameterizedTest(name = "deferred subdivision {0}")
+    @ValueSource(booleans = { false, true })
+    void aRefusedBatchIsPublishedAgainWithoutIt(boolean deferred) {
+        // Deferred, the synchronization runs as part of storing the batch; otherwise after it, outside the write lock
+        var standing = new Point3f(10_000, 10_000, 10_000);
+        var batch = List.of(new Point3f(30_000, 10_000, 10_000), new Point3f(50_000, 10_000, 10_000));
+        var octree = boundaryOctree(Stream.concat(Stream.of(standing), batch.stream()).toList());
+        octree.configureBulkOperations(new BulkOperationConfig().withDeferredSubdivision(deferred));
+        octree.insert(standing, LEVEL, "standing");
+        octree.addDistributedProcess(1);
+        channel.replies.put(1, () -> CompletableFuture.failedFuture(new IllegalStateException("down")));
+
+        assertThrows(CompletionException.class,
+                     () -> octree.insertBatch(batch, List.of("batch", "batch"), LEVEL));
+
+        assertEquals(1, octree.entityCount());
+        assertTrue(channel.published.stream().anyMatch(published -> contents(published).contains("batch")),
+                   "the batch had been published before the synchronization failed");
+        assertEquals(List.of("standing"), contents(channel.published.getLast()));
+    }
+
+    /** An octree with distributed ghosts over {@link #channel}, in which entities at {@code positions} are boundary. */
+    private Octree<LongEntityID, String> boundaryOctree(List<Point3f> positions) {
+        var probe = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        positions.forEach(position -> probe.insert(position, LEVEL, "probe"));
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        octree.setGhostType(GhostType.FACES);
+        octree.setupDistributedGhosts(channel, ContentSerializer.STRING_SERIALIZER, LongEntityID.class, 0, 0L);
+        for (var key : probe.getSpatialKeys()) {
+            for (var neighbor : probe.getNeighborDetector().findFaceNeighbors(key)) {
+                octree.setElementOwner(neighbor, 1);
+            }
+        }
+        return octree;
+    }
+
     private static Thread.State parkedOrEnded(Thread thread) {
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         var state = thread.getState();
@@ -275,6 +409,23 @@ class GhostPublicationTest {
             state = thread.getState();
         }
         return state;
+    }
+
+    /** What the manager's sync callback is told from here on. */
+    private static List<String> callbackOf(DistributedGhostManager<MortonKey, LongEntityID, String> manager) {
+        var told = new CopyOnWriteArrayList<String>();
+        manager.registerSyncCallback(new GhostSyncCallback() {
+            @Override
+            public void onSyncSuccess(int rank) {
+                told.add("success " + rank);
+            }
+
+            @Override
+            public void onSyncFailure(int rank, Exception cause) {
+                told.add("failure " + rank);
+            }
+        });
+        return told;
     }
 
     private static List<String> contents(List<GhostElement<MortonKey, LongEntityID, String>> ghosts) {

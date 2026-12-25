@@ -2446,6 +2446,11 @@ implements SpatialIndex<Key, ID, Content>,
         }
 
         @Override
+        public void republishGhosts() {
+            AbstractSpatialIndex.this.ghost.republishDistributedGhosts();
+        }
+
+        @Override
         public void checkAutoBalance() {
             AbstractSpatialIndex.this.checkAutoBalance();
         }
