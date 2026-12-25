@@ -526,7 +526,7 @@ public class SFCArrayIndex<ID extends EntityID, Content> extends AbstractSpatial
         }
         if (cellLevel < level) {
             // A lookup at the level asked for names no cell of these: it looks at the box instead
-            markFoundByBounds(entityId, level);
+            markCoarsened(entityId, level);
         }
     }
 

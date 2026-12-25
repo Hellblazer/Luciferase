@@ -84,7 +84,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     // Entities whose position is in none of the cells that hold them: a spanning entity is stored by its bounds. A
     // search of the cells around a point does not reach them, so it has to look at them one by one.
     private final Set<ID> awayFromNodes = ConcurrentHashMap.newKeySet();
-    // The boxes of markFoundByBounds, a part of awayFromNodes, apart so that a lookup looks at no other entity, and by
+    // The boxes of markFoundByBounds and markCoarsened, so that a lookup looks at no other entity, and by
     // where they are so that it looks at the ones near its point
     private final BoxGrid<ID> foundByBounds = new BoxGrid<>();
     // The level each spanned entity was spanned at (getSpanLevel); goes with the entity's record
@@ -217,16 +217,30 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      * ends this, and so does its removal.
      */
     void markFoundByBounds(ID entityId, byte level) {
+        recordBox(entityId, level);
+        markAwayFromNodes(entityId);
+    }
+
+    /**
+     * Look up a box filed coarser than {@code level} by its bounds too: its cells cover it, so queries reach it
+     * through them and it is not away from the nodes, but a lookup at {@code level} or finer may name none of them.
+     * Ends as {@link #markFoundByBounds} does.
+     */
+    void markCoarsened(ID entityId, byte level) {
+        recordBox(entityId, level);
+        changed(entityId);
+    }
+
+    private void recordBox(ID entityId, byte level) {
         synchronized (awayFromNodes) {
             var entity = entities.get(entityId);
             if (entity != null) {
                 foundByBounds.put(entityId, level, entity.getBounds());
             }
         }
-        markAwayFromNodes(entityId);
     }
 
-    /** Whether any box is recorded with {@link #markFoundByBounds}. */
+    /** Whether any box is recorded with {@link #markFoundByBounds} or {@link #markCoarsened}. */
     boolean hasBoxesFoundByBounds() {
         return !foundByBounds.isEmpty();
     }

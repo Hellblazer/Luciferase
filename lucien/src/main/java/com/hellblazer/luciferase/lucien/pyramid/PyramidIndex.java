@@ -478,7 +478,7 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
             }
             if (cellLevel < level) {
                 // A lookup at the level asked for may reach none of these: it looks at the box instead
-                markFoundByBounds(entityId, level);
+                markCoarsened(entityId, level);
             }
             return;
         }

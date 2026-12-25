@@ -15,6 +15,7 @@ import com.hellblazer.luciferase.lucien.forest.ForestLoadBalancer;
 import com.hellblazer.luciferase.lucien.forest.TreeMetadata;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.prism.Prism;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidIndex;
 import com.hellblazer.luciferase.lucien.pyramid.PyramidKey;
 import com.hellblazer.luciferase.lucien.sfc.SFCArrayIndex;
@@ -814,6 +815,32 @@ class SpanningCapTest {
 
         var nodes = index.getEntitySpanCount(ID);
         assertTrue(nodes > 1 && nodes <= 1_000, () -> "cells: " + nodes);
+    }
+
+    /**
+     * Every query tests each entity that is away from its nodes one by one, and the occlusion cull leaves it out of its
+     * node tests, so a box that its coarser cells cover is not one of them.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Kind.class, names = { "SFC", "PYRAMID" })
+    void aBoxFiledInCoarserCellsIsNotAwayFromThem(Kind kind) {
+        // z well under x and y, so that the box is clear of the part between a pyramid index's roots
+        var low = new Point3f(1_000_000.5f, 1_000_000.5f, 5_000.5f);
+        var index = holding(kind, new EntityBounds(low, new Point3f(low.x + 6, low.y + 10, low.z + 12)));
+
+        assertTrue(levels(index, ID).stream().allMatch(level -> level < LEVEL), () -> "levels " + levels(index, ID));
+        assertFalse(index.getEntityManager().entitiesAwayFromNodes().contains(ID), "reached through its cells");
+    }
+
+    @Test
+    void aBoxFiledInCoarserPrismsIsNotAwayFromThem() {
+        var index = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1.0f, 21);
+        var box = new EntityBounds(new Point3f(0.5f, 0.2f, 0.5f), 0.01f);
+        index.insert(ID, new Point3f(0.5f, 0.2f, 0.5f), (byte) 10, "a", box);
+
+        assertTrue(index.getEntityLocations(ID).stream().allMatch(key -> key.getLevel() < 10), "filed coarser");
+        assertTrue(index.lookup(box.getMin(), (byte) 10).contains(ID), "a lookup at the level asked for");
+        assertFalse(index.getEntityManager().entitiesAwayFromNodes().contains(ID), "reached through its cells");
     }
 
     @ParameterizedTest

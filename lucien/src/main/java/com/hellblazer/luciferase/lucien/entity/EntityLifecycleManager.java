@@ -338,6 +338,14 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         core.entityManager().markFoundByBounds(entityId, level);
     }
 
+    /**
+     * Have the box of the entity, filed coarser than {@code level}, looked up by its bounds as well as in its cells.
+     * The cells cover it. For the index that files it.
+     */
+    public void markCoarsened(ID entityId, byte level) {
+        core.entityManager().markCoarsened(entityId, level);
+    }
+
     /** The level of the node that {@link #lookupAt} ends at. */
     private byte reachedLevel(Key key, Point3f position, byte level) {
         var node = core.spatialIndex().get(key);
