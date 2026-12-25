@@ -460,6 +460,29 @@ class GhostLifecycleStateMachineTest {
     }
 
     /**
+     * The expiry scan judges each ghost from the state it is holding and does not look it up again by id
+     * (Luciferase-8znoq.71): it runs on every tick, over every ghost.
+     */
+    @Test
+    void findExpiredJudgesEachGhostWithoutASecondLookup() {
+        var lookups = new AtomicInteger();
+        var machine = new GhostLifecycleStateMachine() {
+            @Override
+            public boolean isExpired(String entityId, long currentTime) {
+                lookups.incrementAndGet();
+                return super.isExpired(entityId, currentTime);
+            }
+        };
+        var bubble = UUID.randomUUID();
+        machine.onCreate("older-than-ttl", bubble, 1000L);
+        machine.onCreate("at-ttl", bubble, 1001L);
+        machine.onCreate("ahead-of-the-clock", bubble, 5000L);
+
+        assertEquals(List.of("older-than-ttl"), machine.findExpired(1501L));
+        assertEquals(0, lookups.get(), "the scan looked ghosts up again");
+    }
+
+    /**
      * The scan and the removal are two steps, and an update can land between them (Luciferase-8znoq.71): the ghost is
      * removed only if it is still expired when it is removed.
      */

@@ -72,6 +72,21 @@ class DeadReckoningEstimatorTest {
         }
     }
 
+    /** Counts how often a map hashes the id, which it does each time it reads or writes the entry by key. */
+    static class CountingEntityID extends TestEntityID {
+        private int hashes;
+
+        CountingEntityID(String id) {
+            super(id);
+        }
+
+        @Override
+        public int hashCode() {
+            hashes++;
+            return super.hashCode();
+        }
+    }
+
     // Simple GhostEntity for testing
     static class TestGhostEntity implements GhostEntity {
         private final TestEntityID id;
@@ -80,7 +95,11 @@ class DeadReckoningEstimatorTest {
         private final long timestamp;
 
         TestGhostEntity(String id, Point3f position, Vector3f velocity, long timestamp) {
-            this.id = new TestEntityID(id);
+            this(new TestEntityID(id), position, velocity, timestamp);
+        }
+
+        TestGhostEntity(TestEntityID id, Point3f position, Vector3f velocity, long timestamp) {
+            this.id = id;
             this.position = position;
             this.velocity = velocity;
             this.timestamp = timestamp;
@@ -850,5 +869,33 @@ class DeadReckoningEstimatorTest {
             assertFalse(thread.isAlive(), "thread did not finish");
         }
         assertEquals(java.util.List.of(), java.util.List.copyOf(failures));
+    }
+
+    /**
+     * A frame rewrites only the ghosts with a correction pending (Luciferase-8znoq.71): most have none, and this runs
+     * on every tick. Walking the entries hashes no key, so the hash count says which entries the frame rewrote.
+     */
+    @Test
+    void aFrameRewritesOnlyTheGhostsWithAPendingCorrection() {
+        var settled = new CountingEntityID("settled");
+        var correcting = new CountingEntityID("correcting");
+        var origin = new Point3f();
+        var atRest = new TestGhostEntity(settled, origin, new Vector3f(), 1000L);
+        estimator.onAuthoritativeUpdate(atRest, atRest.position());
+        var first = new TestGhostEntity(correcting, origin, new Vector3f(1, 0, 0), 1000L);
+        estimator.onAuthoritativeUpdate(first, first.position());
+        var moved = new TestGhostEntity(correcting, new Point3f(2, 0, 0), new Vector3f(1, 0, 0), 1100L);
+        estimator.onAuthoritativeUpdate(moved, moved.position());
+        assertFalse(estimator.hasActiveCorrection(settled));
+        assertTrue(estimator.hasActiveCorrection(correcting));
+        var drawnBefore = estimator.predict(moved, 1100L).x;
+
+        settled.hashes = 0;
+        correcting.hashes = 0;
+        estimator.advanceFrame();
+
+        assertEquals(0, settled.hashes, "the frame rewrote a ghost with nothing to correct");
+        assertTrue(correcting.hashes > 0, "the frame rewrote the ghost with a correction pending");
+        assertTrue(estimator.predict(moved, 1100L).x > drawnBefore, "the correction moved a step");
     }
 }
