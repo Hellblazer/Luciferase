@@ -645,6 +645,11 @@ public class PersistenceManager implements AutoCloseable {
                 suppressCompactionUntilBytes = writeAheadLog.retainedLogBytes();
             }
         } catch (IOException | RuntimeException e) {
+            // As for the flush: an unchecked exception against the closed log is only the manager shutting down
+            if (!(e instanceof IOException) && writeAheadLog.isClosed()) {
+                log.debug("Auto-compaction for node {} met the closed log", nodeId, e);
+                return;
+            }
             compactionRetryAtMs = clock.currentTimeMillis() + FailureLog.REPORT_INTERVAL_MS;
             compactionFailures.failed(e);
         }

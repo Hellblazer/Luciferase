@@ -25,6 +25,7 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.common.time.TestClock;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -83,6 +84,7 @@ class DynamicForestManagerFailureTest {
     private DynamicForestManager<MortonKey, LongEntityID, String> manager;
     private ListAppender<ILoggingEvent> logged;
     private ch.qos.logback.classic.Logger managerLogger;
+    private final TestClock clock = new TestClock(1_000L);
 
     @BeforeEach
     void setUp() {
@@ -98,7 +100,7 @@ class DynamicForestManagerFailureTest {
                                                      }
                                                      return super.getEntitiesWithPositions();
                                                  }
-                                             });
+                                             }, clock);
         managerLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(DynamicForestManager.class);
         logged = new ListAppender<>();
         logged.start();
@@ -273,5 +275,60 @@ class DynamicForestManagerFailureTest {
         assertEquals(1, loggedErrors("Split failed for tree " + one));
         assertEquals(1, loggedErrors("Split failed for tree " + two));
         assertEquals(1, loggedErrors("Merge failed into tree " + target));
+    }
+
+    @Test
+    void aSplitOrAMergeThatStaysIncompleteIsLoggedOnce() {
+        var one = addTree("one", 0);
+        var target = addTree("target", 200);
+        fill(one, 0, 10, 0);
+        fill(target, 10, 2, 200);
+        var twice = new LongEntityID(0);
+        forest.getTree(target).getSpatialIndex().insert(twice, new Point3f(250, 50, 50), (byte) 10, "also here");
+
+        for (var round = 0; round < 3; round++) {
+            assertFalse(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, one), target)));
+        }
+
+        assertEquals(1, loggedErrors("Entity " + twice + " stays in tree " + one), logged.list.toString());
+        assertEquals(1, loggedErrors("Source tree " + one + " is kept"), logged.list.toString());
+        assertEquals(1, loggedErrors("Merge into " + target + " incomplete"), logged.list.toString());
+
+        refused.add(new LongEntityID(10));                     // no new tree takes it, so the split cannot finish
+        for (var round = 0; round < 3; round++) {
+            assertFalse(manager.splitTree(forest.getTree(target)));
+        }
+
+        assertEquals(1, loggedErrors("Split of tree " + target + " incomplete"), logged.list.toString());
+    }
+
+    @Test
+    void aSplitOrAMergeThatWorksLetsTheNextFailureBeAnError() {
+        var stuck = addTree("stuck", 0);
+        var splits = addTree("splits", 200);
+        var source = addTree("source", 400);
+        var target = addTree("target", 600);
+        fill(stuck, 0, 10, 0);
+        fill(splits, 10, 10, 200);
+        fill(source, 20, 4, 400);
+        fill(target, 24, 4, 600);
+        broken.add(forest.getTree(stuck).getSpatialIndex());
+
+        assertFalse(manager.splitTree(forest.getTree(stuck)));
+        assertTrue(manager.splitTree(forest.getTree(splits)));
+        clock.advance(60_000);
+        assertFalse(manager.splitTree(forest.getTree(stuck)));
+
+        assertEquals(2, loggedErrors("Split failed for tree " + stuck), logged.list.toString());
+
+        var other = addTree("other", 800);
+        broken.add(forest.getTree(target).getSpatialIndex());
+        var failing = new DynamicForestManager.MergeGroup(List.of(other, target), other);
+        assertFalse(manager.mergeTrees(failing));
+        assertTrue(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(other, source), other)));
+        clock.advance(60_000);
+        assertFalse(manager.mergeTrees(failing));
+
+        assertEquals(2, loggedErrors("Merge failed into tree " + other), logged.list.toString());
     }
 }

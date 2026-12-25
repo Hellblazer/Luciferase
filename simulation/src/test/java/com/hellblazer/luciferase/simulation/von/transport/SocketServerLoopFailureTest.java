@@ -6,25 +6,31 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.hellblazer.luciferase.common.time.Clock;
+import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.slf4j.LoggerFactory;
 
+import java.lang.reflect.Field;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** An unchecked throw in one of the server's own loops is logged, not left to the thread's default handler. */
 @Timeout(60)
@@ -57,11 +63,9 @@ class SocketServerLoopFailureTest {
         log.list = new CopyOnWriteArrayList<>();
         log.start();
         logger.addAppender(log);
-        server = new SocketServer(ProcessAddress.localhost("server", 0), msg -> {}, 8, clock, 10_000);
+        server = new SocketServer(ProcessAddress.localhost("server", 0), msg -> {}, 1, clock, 10_000);      // one slot
         server.start();
-        var bound = SocketServer.class.getDeclaredField("serverSocket");
-        bound.setAccessible(true);
-        port = ((ServerSocket) bound.get(server)).getLocalPort();
+        port = ((ServerSocket) field("serverSocket").get(server)).getLocalPort();
     }
 
     @AfterEach
@@ -85,8 +89,7 @@ class SocketServerLoopFailureTest {
 
     @Test
     void anUncheckedFailureAcceptingIsLoggedAndAcceptingGoesOn() throws Exception {
-        var field = SocketServer.class.getDeclaredField("executor");
-        field.setAccessible(true);
+        var field = field("executor");
         var real = (ExecutorService) field.get(server);
         var failing = mock(ExecutorService.class);
         doThrow(new IllegalStateException("injected")).when(failing).execute(any());
@@ -105,6 +108,59 @@ class SocketServerLoopFailureTest {
                                         .filter(e -> e.getFormattedMessage().startsWith("Accepted connection"))
                                         .count() == 2);
         }
+    }
+
+    @Test
+    void aFailureThatPersistsInAcceptIsTriedOnceForEachBackOff() throws Exception {
+        var time = new TestClock(1_000L);
+        server.shutdown();
+        server = new SocketServer(ProcessAddress.localhost("server", 0), msg -> {}, 8, time, 10_000);
+        server.start();
+        var field = field("serverSocket");
+        var real = (ServerSocket) field.get(server);
+        var attempts = new AtomicInteger();
+        var failing = mock(ServerSocket.class);
+        when(failing.accept()).thenAnswer(invocation -> {
+            attempts.incrementAndGet();
+            throw new SocketException("injected");
+        });
+        field.set(server, failing);
+        try (var client = new Socket("127.0.0.1", real.getLocalPort())) {  // ends the accept under way
+            await().atMost(Duration.ofSeconds(10)).until(() -> attempts.get() == 1);
+            await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(10)).until(() -> attempts.get() == 1);
+
+            time.advance(SocketServer.ACCEPT_BACKOFF_MS);
+
+            await().atMost(Duration.ofSeconds(10)).until(() -> attempts.get() == 2);
+            await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(10)).until(() -> attempts.get() == 2);
+        } finally {
+            field.set(server, real);
+            time.advance(SocketServer.ACCEPT_BACKOFF_MS);
+        }
+    }
+
+    @Test
+    void anErrorThatEndsTheAcceptLoopIsLoggedAndTheServerNoLongerRuns() throws Exception {
+        var field = field("serverSocket");
+        var real = (ServerSocket) field.get(server);
+        var failing = mock(ServerSocket.class);
+        when(failing.accept()).thenThrow(new InternalError("injected"));
+        assertTrue(server.isRunning());
+        field.set(server, failing);
+        try (var client = new Socket("127.0.0.1", port)) {
+            await().dontCatchUncaughtExceptions()               // the loop throws the Error on, on its own thread
+                   .atMost(Duration.ofSeconds(10))
+                   .until(() -> !server.isRunning()
+                   && errors().stream().anyMatch(line -> line.startsWith("Accept loop ended by an Error")));
+        } finally {
+            field.set(server, real);
+        }
+    }
+
+    private static Field field(String name) throws NoSuchFieldException {
+        var field = SocketServer.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
     }
 
     private List<String> errors() {

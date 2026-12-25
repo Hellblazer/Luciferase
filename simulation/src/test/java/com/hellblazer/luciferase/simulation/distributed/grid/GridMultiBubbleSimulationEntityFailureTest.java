@@ -126,6 +126,13 @@ class GridMultiBubbleSimulationEntityFailureTest {
             behavior.stuck.add(two);
             sim.tick();
             assertNamed(errors(appender), one, one, two);
+
+            behavior.stuck.remove(two);
+            sim.tick();                              // two recovers while one stays stuck
+            clock.advance(60_000);
+            behavior.stuck.add(two);
+            sim.tick();
+            assertNamed(errors(appender), one, one, two, two);
         } finally {
             logger.detachAppender(appender);
         }

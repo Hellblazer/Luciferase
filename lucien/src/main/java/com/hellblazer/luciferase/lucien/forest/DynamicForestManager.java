@@ -975,9 +975,10 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             // The original tree goes only when nothing is left in it
             var remaining = source.entityCount();
             if (remaining > 0) {
-                log.error("Split of tree {} incomplete: {} entities stay in it, {} moved into {} new trees; "
-                          + "the original tree and the new trees are kept", treeId, remaining, migratedCount,
-                          newTreeIds.size());
+                incomplete(splitFailures, "split of tree " + treeId,
+                           "Split of tree " + treeId + " incomplete: " + remaining + " entities stay in it, "
+                           + migratedCount + " moved into " + newTreeIds.size()
+                           + " new trees; the original tree and the new trees are kept");
                 return false;
             }
             removeTree(treeId, null);
@@ -988,6 +989,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             
             log.info("Successfully split tree {} into {} new trees, migrated {} entities",
                     treeId, newTreeIds.size(), migratedCount);
+            splitFailures.succeeded();
+            moveFailures.succeeded();
             
             return true;
             
@@ -1122,7 +1125,9 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                 for (var sourceId : sourceIds) {
                     if (hasGone(present, sourceId) || hasGone(present, targetId)) {
                         complete = false;
-                        log.error("Tree {} is not merged into {}: one of them has left the forest", sourceId, targetId);
+                        incomplete(mergeFailures, "tree " + sourceId + " left out of " + targetId,
+                                   "Tree " + sourceId + " is not merged into " + targetId
+                                   + ": one of them has left the forest");
                         continue;
                     }
                     var source = forest.getTree(sourceId);
@@ -1149,20 +1154,25 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                     var takenBack = source != null && target != null && source.isSubdivided()
                                     ? takeBackCopies(source, target, moved) : 0;
                     migratedCount += moved.size() - takenBack;
-                    log.error("Source tree {} is kept: {} entities are still in it, {} were taken back out of {}", sourceId,
-                              source == null ? 0 : source.getSpatialIndex().entityCount(), takenBack, targetId);
+                    incomplete(mergeFailures, "source " + sourceId + " kept out of " + targetId,
+                               "Source tree " + sourceId + " is kept: "
+                               + (source == null ? 0 : source.getSpatialIndex().entityCount())
+                               + " entities are still in it, " + takenBack + " were taken back out of " + targetId);
                 }
             
                 // Update target tree statistics
                 getOrCreateStats(targetId).recordMerge(migratedCount);
             
                 if (!complete) {
-                    log.error("Merge into {} incomplete: {} entities moved; source trees that were not emptied are kept",
-                              targetId, migratedCount);
+                    incomplete(mergeFailures, "merge into " + targetId,
+                               "Merge into " + targetId + " incomplete: " + migratedCount
+                               + " entities moved; source trees that were not emptied are kept");
                     return false;
                 }
                 log.info("Successfully merged {} trees into {}, migrated {} entities",
                         sourceIds.size(), targetId, migratedCount);
+                mergeFailures.succeeded();
+                moveFailures.succeeded();
             
                 return true;
             }
@@ -1344,8 +1354,9 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                                TreeNode<Key, ID, Content> targetTree) {
         var target = targetTree.getSpatialIndex();
         if (target.containsEntity(entityId)) {
-            log.error("Entity {} stays in tree {}: tree {} already holds that ID", entityId, sourceTree.getTreeId(),
-                      targetTree.getTreeId());
+            moveFailures.failedWithout("entity " + entityId + " held elsewhere, in " + sourceTree.getTreeId(),
+                                       "Entity " + entityId + " stays in tree " + sourceTree.getTreeId() + ": tree "
+                                       + targetTree.getTreeId() + " already holds that ID");
             return false;
         }
         var copied = false;
@@ -1363,8 +1374,9 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         }
         // A target removed while it was being filled took the copy with it
         if (forest.getTree(targetTree.getTreeId()) != targetTree) {
-            log.error("Entity {} stays in tree {}: tree {} has left the forest", entityId, sourceTree.getTreeId(),
-                      targetTree.getTreeId());
+            moveFailures.failedWithout("entity " + entityId + " lost its target, in " + sourceTree.getTreeId(),
+                                       "Entity " + entityId + " stays in tree " + sourceTree.getTreeId() + ": tree "
+                                       + targetTree.getTreeId() + " has left the forest");
             return false;
         }
         forest.release(sourceTree, entityId, targetTree.getTreeId());
@@ -1472,7 +1484,14 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
     /** What a split or a merge that fails puts in the log, and how many have failed. */
     private final FailureLog splitFailures     = FailureLog.oncePerInterval("Split", log, this::nowMillis);
     private final FailureLog mergeFailures     = FailureLog.oncePerInterval("Merge", log, this::nowMillis);
+    private final FailureLog moveFailures      = FailureLog.oncePerInterval("Entity move", log, this::nowMillis);
     private final AtomicLong operationFailures = new AtomicLong();
+
+    /** A split or a merge that could not finish, with nothing thrown. It counts against the pass as an exception does. */
+    private void incomplete(FailureLog failures, String which, String line) {
+        operationFailures.incrementAndGet();
+        failures.failedWithout(which, line);
+    }
 
     private void performAutoManagement() {
         if (!autoManagementEnabled) {
@@ -1500,6 +1519,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             if (operationFailures.get() == failuresBefore) {
                 splitFailures.succeeded();
                 mergeFailures.succeeded();
+                moveFailures.succeeded();
             }
             autoManagementFailures.succeeded();
         } catch (Exception e) {

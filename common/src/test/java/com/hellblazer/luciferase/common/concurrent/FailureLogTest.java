@@ -105,4 +105,38 @@ class FailureLogTest {
 
         assertEquals(FailureLog.MAX_DISTINCT + 1, lines(Level.ERROR).size());
     }
+
+    @Test
+    void oneThingThatRecoversGetsAnErrorWhenItFailsAgainWhileAnotherStaysStuck() {
+        var failure = new IllegalStateException("closed");
+        failures.failed(failure, " for a");
+        failures.failed(failure, " for b");
+
+        failures.succeeded(" for b");
+        now.addAndGet(FailureLog.REPORT_INTERVAL_MS);
+        failures.failed(failure, " for a");
+        failures.failed(failure, " for b");
+
+        assertEquals(List.of("The thing failed for a", "The thing failed for b", "The thing failed for b"),
+                     lines(Level.ERROR));
+        assertEquals(List.of(), lines(Level.INFO), "a is still failing");
+    }
+
+    @Test
+    void aFailureWithoutAnExceptionIsBoundedByWhatItIs() {
+        failures.failedWithout("a", "a is stuck, run 1");
+        failures.failedWithout("a", "a is stuck, run 2");
+        failures.failedWithout("b", "b is stuck");
+        now.addAndGet(FailureLog.REPORT_INTERVAL_MS);
+        failures.failedWithout("a", "a is stuck, run 3");
+        assertEquals(List.of("a is stuck, run 1", "b is stuck"), lines(Level.ERROR));
+        assertEquals(List.of("The thing still failing: 2 more failures since the last report: a is stuck, run 3"),
+                     lines(Level.WARN));
+
+        failures.succeeded();
+        now.addAndGet(FailureLog.REPORT_INTERVAL_MS);
+        failures.failedWithout("a", "a is stuck, run 4");
+
+        assertEquals(List.of("a is stuck, run 1", "b is stuck", "a is stuck, run 4"), lines(Level.ERROR));
+    }
 }
