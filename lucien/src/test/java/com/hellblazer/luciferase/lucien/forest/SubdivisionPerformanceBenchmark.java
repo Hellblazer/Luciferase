@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Tag;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Performance benchmarks for tetrahedral forest subdivision operations.
@@ -385,18 +386,16 @@ public class SubdivisionPerformanceBenchmark {
             createAndSubdivideTetrahedralForest(entityCount, false);
         }
 
-        // Measurement - focus on the redistribution portion of subdivision
+        // Measurement - the adaptation that splits the populated root, which redistributes its entities
         for (int i = 0; i < MEASUREMENT_ITERATIONS; i++) {
             var forest = createTetrahedralForest();
             var root = populateForest(forest, entityCount);
 
-            // Measure just the checkAndAdapt call which includes redistribution
+            // The check only queues the split: time it until the split and its redistribution have finished
             long start = System.nanoTime();
-            forest.checkAndAdapt();
+            ForestTestUtil.adapt(forest);
             long end = System.nanoTime();
-
-            // Wait for async subdivision to complete
-            ForestTestUtil.awaitAdaptation(forest);
+            assertTrue(root.isSubdivided(), "the timed adaptation split the root of " + entityCount + " entities");
 
             totalTime += (end - start);
             forest.shutdown();
@@ -476,10 +475,9 @@ public class SubdivisionPerformanceBenchmark {
             var root = populateForest(forest, entityCount);
 
             long start = System.nanoTime();
-            forest.checkAndAdapt();
+            ForestTestUtil.adapt(forest);
             long end = System.nanoTime();
-
-            ForestTestUtil.awaitAdaptation(forest);
+            assertTrue(root.isSubdivided(), "the timed adaptation split the root of " + entityCount + " entities");
 
             totalTime += (end - start);
             forest.shutdown();
