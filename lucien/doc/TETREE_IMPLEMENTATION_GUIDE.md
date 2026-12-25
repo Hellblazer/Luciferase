@@ -106,7 +106,8 @@ Connectivity tables are not bijective. Several children can share a cube ID.
 
 ### 4. Negative coordinates
 
-Entities with a negative coordinate are rejected. Transform the input into the positive octant or use `Octree`.
+Entities with a negative position are rejected. A spanning entity's bounds may reach below zero; see
+[CORE_SPATIAL_INDEX_API.md](CORE_SPATIAL_INDEX_API.md). `Octree` rejects negative positions too.
 
 ## Testing and validation
 

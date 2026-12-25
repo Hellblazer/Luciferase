@@ -26,6 +26,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -77,20 +78,37 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     // Entities whose position is in none of the cells that hold them: a spanning entity is stored by its bounds. A
     // search of the cells around a point does not reach them, so it has to look at them one by one.
     private final Set<ID> awayFromNodes = ConcurrentHashMap.newKeySet();
+    // The boxes of markFoundByBounds, a part of awayFromNodes, apart so that a lookup looks at no other entity
+    private final Map<ID, Byte> boundsLevels = new ConcurrentHashMap<>();
+    // The level each spanned entity was spanned at (getSpanLevel); goes with the entity's record
+    private final Map<ID, Byte> spanLevels = new ConcurrentHashMap<>();
+
+    /** Refuses a position that the index this manager belongs to cannot hold; none for a manager on its own. */
+    private final Consumer<Point3f> positionValidator;
 
     /**
      * Create an entity manager with thread-safe storage
      */
     public EntityManager(EntityIDGenerator<ID> idGenerator) {
-        this.entities = new ConcurrentHashMap<>();
-        this.idGenerator = Objects.requireNonNull(idGenerator, "ID generator cannot be null");
-        this.entityDynamics = new ConcurrentHashMap<>();
+        this(idGenerator, new ConcurrentHashMap<>(), position -> { });
     }
 
     /**
      * Create an entity manager with custom storage implementation
      */
     public EntityManager(EntityIDGenerator<ID> idGenerator, Map<ID, Entity<Key, Content>> storageMap) {
+        this(idGenerator, storageMap, position -> { });
+    }
+
+    /**
+     * Create an entity manager for an index that cannot hold every position. {@code positionValidator} refuses such a
+     * position, with what it throws and before anything is written, from the direct writes of one
+     * ({@link #createOrUpdateEntity} and {@link #updateEntityPosition}): a node subdivision reads the position of every
+     * entity of the node, and would fail on it.
+     */
+    public EntityManager(EntityIDGenerator<ID> idGenerator, Map<ID, Entity<Key, Content>> storageMap,
+                         Consumer<Point3f> positionValidator) {
+        this.positionValidator = Objects.requireNonNull(positionValidator, "validator cannot be null");
         this.entities = Objects.requireNonNull(storageMap, "Storage map cannot be null");
         this.idGenerator = Objects.requireNonNull(idGenerator, "ID generator cannot be null");
         this.entityDynamics = new ConcurrentHashMap<>();
@@ -127,6 +145,8 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         synchronized (awayFromNodes) {
             entities.clear();
             awayFromNodes.clear();
+            boundsLevels.clear();
+            spanLevels.clear();
         }
         entityDynamics.clear();
         changed(null);
@@ -140,6 +160,40 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     public void markAwayFromNodes(ID entityId) {
         recordAway(entityId);
         changed(entityId);
+    }
+
+    /**
+     * {@link #markAwayFromNodes} for a box filed at {@code level} of which some part has no cell, so that a point of it
+     * is looked up by its bounds too ({@link #forEachFoundByBounds}). The index filing the entity again or moving it
+     * ends this, and so does its removal.
+     */
+    void markFoundByBounds(ID entityId, byte level) {
+        synchronized (awayFromNodes) {
+            if (entities.containsKey(entityId)) {
+                boundsLevels.put(entityId, level);
+            }
+        }
+        markAwayFromNodes(entityId);
+    }
+
+    /** Whether any box is recorded with {@link #markFoundByBounds}. */
+    boolean hasBoxesFoundByBounds() {
+        return !boundsLevels.isEmpty();
+    }
+
+    /** Each box of {@link #markFoundByBounds} with the level it was filed at. */
+    void forEachFoundByBounds(BiConsumer<? super ID, ? super Byte> action) {
+        boundsLevels.forEach(action);
+    }
+
+    /** Whether the spanning policy has taken up any entity. */
+    boolean hasSpanned() {
+        return !spanLevels.isEmpty();
+    }
+
+    /** Each entity the spanning policy took up, with the level it was spanned at. */
+    void forEachSpanned(BiConsumer<? super ID, ? super Byte> action) {
+        spanLevels.forEach(action);
     }
 
     /** Adds the record under the lock a removal takes, so a write that races one leaves no id without an entity. */
@@ -208,6 +262,24 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     public interface ListenerFailureHold extends AutoCloseable {
         @Override
         void close();
+
+        /**
+         * Close at the end of a block that threw {@code thrown}, or nothing for null: a failure held is added to it as
+         * suppressed, unless it is that very one, which try-with-resources refuses to suppress; with nothing thrown it
+         * is thrown.
+         */
+        default void closeAfter(Throwable thrown) {
+            try {
+                close();
+            } catch (RuntimeException | Error held) {
+                if (thrown == null) {
+                    throw held;
+                }
+                if (held != thrown) {
+                    thrown.addSuppressed(held);
+                }
+            }
+        }
     }
 
     private static final class Hold implements ListenerFailureHold {
@@ -283,6 +355,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
      */
     private Entity<Key, Content> writeEntity(ID entityId, Content content, Point3f position, EntityBounds bounds,
                                              boolean filed) {
+        if (!filed && position != null) {
+            positionValidator.accept(position);
+        }
         if (bounds != null) {
             anyBounds = true;
         }
@@ -306,6 +381,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             synchronized (entity) {
                 if (filed) {
                     awayFromNodes.remove(entityId);
+                    boundsLevels.remove(entityId);
                 } else if (!entity.getPosition().equals(position)) {
                     recordAway(entityId);
                 }
@@ -497,6 +573,8 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         synchronized (awayFromNodes) {
             removed = entities.remove(entityId);
             awayFromNodes.remove(entityId);
+            boundsLevels.remove(entityId);
+            spanLevels.remove(entityId);
         }
         changed(entityId);
         return removed;
@@ -513,6 +591,40 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             entity.removeLocation(spatialIndex);
             changed(entityId);
         }
+    }
+
+    /**
+     * The level the entity was spanned at, or -1 for one that was not. A tree that is not split that deep around it
+     * holds it coarser; a split spans it again, and a move to another tree takes the level along
+     * ({@link #getFilingLevel}).
+     */
+    public byte getSpanLevel(ID entityId) {
+        var level = spanLevels.get(entityId);
+        return level != null ? level : -1;
+    }
+
+    /** Record the level the entity was spanned at; -1 for one the spanning policy did not take up. */
+    void setSpanLevel(ID entityId, byte level) {
+        // Under the lock a removal takes, so that no id without an entity is left here
+        synchronized (awayFromNodes) {
+            if (level < 0) {
+                spanLevels.remove(entityId);
+            } else if (entities.containsKey(entityId)) {
+                spanLevels.put(entityId, level);
+            }
+        }
+    }
+
+    /**
+     * The deepest level to file the entity at when it moves: the one it was spanned at, else the coarsest it is held
+     * at, or the root for an entity in no node.
+     */
+    public byte getFilingLevel(ID entityId) {
+        var spanned = getSpanLevel(entityId);
+        if (spanned >= 0) {
+            return spanned;
+        }
+        return (byte) getEntityLocations(entityId).stream().mapToInt(SpatialKey::getLevel).min().orElse(0);
     }
 
     /**
@@ -576,11 +688,15 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         }
         // As in writeEntity: the record and the position change together, so that a direct write and an index move
         // cannot come between each other's two steps
+        if (away) {
+            positionValidator.accept(newPosition);
+        }
         synchronized (entity) {
             if (away) {
                 recordAway(entityId);
             } else {
                 awayFromNodes.remove(entityId);
+                boundsLevels.remove(entityId);
             }
             entity.setPosition(newPosition);
         }

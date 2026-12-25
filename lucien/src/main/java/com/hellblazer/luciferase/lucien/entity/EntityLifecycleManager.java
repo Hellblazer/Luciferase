@@ -89,6 +89,10 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     private final EntityLifecycleGeometry<Key, ID, Content>   callback;
     private final EntityLifecycleHost<Key, ID, Content>       host;
     private final Clock                                       clock;
+    // The entity whose next insert is of one spanned elsewhere, and at what level (see arrivingSpan); guarded by the
+    // write lock
+    private ID                                                arriving;
+    private byte                                              arrivingLevel;
 
     /**
      * Construct the entity-lifecycle manager. References are stored only — the constructor does not invoke any
@@ -243,11 +247,15 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
             var key = callback.calculateSpatialIndex(position, level);
             var found = lookupAt(key, position, level);
             var above = callback.heldAbove(key);
-            if (above.isEmpty()) {
+            var here = callback.atPositionFromRoot(position);
+            var boxes = boxesAt(key, position, level);
+            if (above.isEmpty() && boxes.isEmpty() && found.containsAll(here)) {
                 return found;
             }
             var all = new LinkedHashSet<ID>(found);
             all.addAll(above);
+            all.addAll(here);
+            all.addAll(boxes);
             return new ArrayList<>(all);
         } finally {
             core.lock().readLock().unlock();
@@ -273,6 +281,63 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         var found = new LinkedHashSet<ID>(node.getEntityIds());
         found.addAll(below);
         return new ArrayList<>(found);
+    }
+
+    /**
+     * The boxes that hold {@code position} and are found by their bounds. Those recorded with
+     * {@link #markFoundByBounds}, one with more cells than the limit or a PyramidIndex box that reaches between the two
+     * roots, answer at the levels a box in cells does: a level whose key at the point is the key of the level it was
+     * filed at, and, where nodes have parents, finer levels and a coarser one from which the lookup goes down to it.
+     * Where the location of the point stopped short of the level asked for, at a cell that no box is filed under, every
+     * spanned box is looked at so. The caller holds the lock.
+     */
+    private List<ID> boxesAt(Key key, Point3f position, byte level) {
+        var recorded = core.entityManager().hasBoxesFoundByBounds();
+        var stoppedShort = callback.stoppedShort(key, position, level) && core.entityManager().hasSpanned();
+        if (!recorded && !stoppedShort) {
+            return List.of();
+        }
+        var found = new ArrayList<ID>();
+        if (recorded) {
+            var hierarchy = callback.hasNodeHierarchy();
+            var reached = hierarchy ? reachedLevel(key, position, level) : level;
+            core.entityManager().forEachFoundByBounds((entityId, filed) -> {
+                var bounds = core.entityManager().getEntityBounds(entityId);
+                if (bounds != null && bounds.intersectsCube(position.x, position.y, position.z, 0) && (hierarchy ?
+                reached >= filed : key.equals(callback.calculateSpatialIndex(position, filed)))) {
+                    found.add(entityId);
+                }
+            });
+        }
+        if (stoppedShort) {
+            core.entityManager().forEachSpanned((entityId, spanned) -> {
+                var bounds = core.entityManager().getEntityBounds(entityId);
+                if (bounds != null && bounds.intersectsCube(position.x, position.y, position.z, 0) && key.equals(
+                callback.calculateSpatialIndex(position, spanned))) {
+                    found.add(entityId);
+                }
+            });
+        }
+        return found;
+    }
+
+    /**
+     * Have the box of the entity, filed at {@code level}, looked up by its bounds as well as in its cells: some part of
+     * it has no cell. For the index that files it.
+     */
+    public void markFoundByBounds(ID entityId, byte level) {
+        core.entityManager().markFoundByBounds(entityId, level);
+    }
+
+    /** The level of the node that {@link #lookupAt} ends at. */
+    private byte reachedLevel(Key key, Point3f position, byte level) {
+        var node = core.spatialIndex().get(key);
+        while (node != null && level < host.maxDepth() && (callback.hasChildren(key) || node.isEmpty())) {
+            key = callback.subdivisionChildOf(key, level, position);
+            level++;
+            node = core.spatialIndex().get(key);
+        }
+        return level;
     }
 
     // ===== Insertion =====
@@ -308,26 +373,21 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         core.lock().writeLock().lock();
         try {
             try (var held = core.entityManager().holdListenerFailures()) {
-                // Validate spatial constraints
-                callback.validateSpatialConstraints(position);
+                // Whatever can refuse the input runs before anything is written
+                callback.validateEntityPosition(position);
+                var key = callback.calculateSpatialIndex(position, level);
 
                 // Create or update entity
                 core.entityManager().fileEntity(entityId, content, position, bounds);
-
-                // If spanning is enabled and entity has bounds, check for spanning
-                if (host.spanningPolicy().isSpanningEnabled() && bounds != null) {
-                    // Use advanced spanning logic
-                    if (shouldSpanEntity(bounds, level)) {
-                        insertWithAdvancedSpanning(entityId, bounds, level);
-                        recordIfAwayFromNodes(entityId, position);
-                    } else {
-                        // Standard single-node insertion even with bounds
-                        insertAtPosition(entityId, position, level);
-                    }
-                } else {
-                    // Standard single-node insertion
-                    insertAtPosition(entityId, position, level);
+                // An insert forgets the level an entity under this ID was spanned at before; one that arrives spanned
+                // brings its own
+                var arrived = entityId.equals(arriving);
+                core.entityManager().setSpanLevel(entityId, arrived ? arrivingLevel : (byte) -1);
+                if (arrived) {
+                    arriving = null;
                 }
+
+                place(entityId, key, position, bounds, level);
 
                 core.spatialVersion().incrementAndGet();
             }
@@ -381,6 +441,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         if (positions.isEmpty()) {
             return Collections.emptyList();
         }
+        positions.forEach(callback::validateEntityPosition); // a refused position stores nothing of the batch
 
         var effectiveLevel = determineBatchInsertionLevel(positions, level);
         var startTime = clock.nanoTime();
@@ -536,10 +597,9 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                         var entityBounds = bounds.get(i);
                         var content = contents.get(i);
 
-                        // Calculate center position
-                        var center = new Point3f((entityBounds.getMinX() + entityBounds.getMaxX()) / 2,
-                                                 (entityBounds.getMinY() + entityBounds.getMaxY()) / 2,
-                                                 (entityBounds.getMinZ() + entityBounds.getMaxZ()) / 2);
+                        // The entity's position is the centre of its box, or where that has no cell the nearest
+                        // point that has one
+                        var center = callback.nearestPositionWithCell(entityBounds.getCenter());
 
                         try (var held = core.entityManager().holdListenerFailures()) {
                             // Generate ID and store entity
@@ -554,7 +614,8 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                             var nodeSize = callback.getCellSizeAtLevel(level);
                             if (host.spanningPolicy().shouldSpan(entitySize, nodeSize)) {
                                 callback.insertWithSpanning(entityId, entityBounds, level);
-                                recordIfAwayFromNodes(entityId, center);
+                                core.entityManager().setSpanLevel(entityId, level);
+                                holdAtPosition(entityId, callback.calculateSpatialIndex(center, level), center);
                             } else {
                                 insertAtPosition(entityId, center, level);
                             }
@@ -672,7 +733,12 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * Increments {@link SpatialIndexCore#spatialVersion()} under the write lock.
      */
     public void updateEntity(ID entityId, Point3f newPosition, byte level) {
-        updateEntity(entityId, newPosition, level, true);
+        updateEntity(entityId, newPosition, level, true, false);
+    }
+
+    /** Update, filing the entity in the cell the walk from the root leads to at its new position. */
+    public void updateEntityFromRoot(ID entityId, Point3f newPosition, byte deepest) {
+        updateEntity(entityId, newPosition, deepest, true, true);
     }
 
     /**
@@ -682,19 +748,19 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * deferral. Not deferrable again.
      */
     public void applyDeferredUpdate(ID entityId, Point3f newPosition, byte level) {
-        updateEntity(entityId, newPosition, level, false);
+        updateEntity(entityId, newPosition, level, false, false);
     }
 
-    private void updateEntity(ID entityId, Point3f newPosition, byte level, boolean fresh) {
+    private void updateEntity(ID entityId, Point3f newPosition, byte level, boolean fresh, boolean fromRoot) {
         core.lock().writeLock().lock();
         try {
             try (var held = core.entityManager().holdListenerFailures()) {
-                callback.validateSpatialConstraints(newPosition);
+                callback.validateEntityPosition(newPosition);
 
                 // RDR-008 P1: DSOC may defer this move behind a still-valid temporal bounding volume. Read the
                 // controller via the host at each call so a concurrent enableDSOC publication is observed.
                 var dsoc = host.dsocController();
-                if (fresh && dsoc != null && dsoc.tryDeferUpdate(entityId, newPosition, level)) {
+                if (fresh && dsoc != null && dsoc.tryDeferUpdate(entityId, newPosition, fromRoot ? (byte) 0 : level)) {
                     return; // Skip normal update
                 }
 
@@ -703,6 +769,9 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 if (oldPosition == null) {
                     throw new IllegalArgumentException("Entity not found: " + entityId);
                 }
+
+                // Before anything is written, so that a refused update leaves the entity where it was
+                var key = callback.calculateSpatialIndex(newPosition, level);
 
                 // Calculate movement delta
                 var delta = new Vector3f();
@@ -734,6 +803,12 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                     }
                 }
 
+                // A move to a level the caller chose spans at that level or not at all: the level spanned at before
+                // is kept only by a move that files from the root, and by a deferred move now applied
+                if (fresh && !fromRoot) {
+                    core.entityManager().setSpanLevel(entityId, (byte) -1);
+                }
+
                 // Remove from all current locations
                 var oldLocations = core.entityManager().getEntityLocations(entityId);
                 for (var spatialIndex : oldLocations) {
@@ -747,8 +822,14 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 }
                 core.entityManager().clearEntityLocations(entityId);
 
-                // Re-insert at new position
-                insertAtPosition(entityId, newPosition, level);
+                // Re-insert at the new position, spanning as an insert does. The way from the root is read here, with
+                // the entity out of the tree: taking it out may have removed the split nodes above it
+                if (fromRoot) {
+                    key = callback.keyFromRoot(newPosition, level);
+                }
+                // At the level asked for: a PyramidIndex key for it can be a tet of a shallower level
+                place(entityId, key, newPosition, core.entityManager().getEntityBounds(entityId),
+                      fromRoot ? key.getLevel() : level);
 
                 core.spatialVersion().incrementAndGet();
 
@@ -793,14 +874,78 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
 
     // ===== Internal helpers (verbatim port from the pre-extraction facade) =====
 
-    /** After a spanning insert: record an entity whose position is in none of the cells it was stored in. */
-    private void recordIfAwayFromNodes(ID entityId, Point3f position) {
-        for (var key : core.entityManager().getEntityLocations(entityId)) {
-            if (key.equals(callback.calculateSpatialIndex(position, key.getLevel()))) {
-                return;
+    /**
+     * File a recorded entity: in the cells of its bounds when the spanning policy says so or it was spanned before,
+     * else at {@code key}, the key of its position.
+     */
+    private void place(ID entityId, Key key, Point3f position, EntityBounds bounds, byte level) {
+        var spanned = bounds == null ? -1 : core.entityManager().getSpanLevel(entityId);
+        var spans = shouldSpanEntity(bounds, level);
+        if (spanned > level || (spanned == level && !spans)) {
+            // Filed coarser than it was spanned, or spanned under another policy: every cell of this level the box
+            // meets holds it as a spanning entity, so that no split passes it down by its position
+            callback.insertWithSpanning(entityId, bounds, level);
+        } else if (spans) {
+            insertWithAdvancedSpanning(entityId, bounds, level);
+            core.entityManager().setSpanLevel(entityId, level);
+        } else {
+            insertAtKey(entityId, key, position, level);
+            return;
+        }
+        holdAtPosition(entityId, key, position);
+        spanIntoSplitNodes(entityId);
+    }
+
+    /**
+     * After a spanning insert: an entity is always found at its position. {@code key} is the cell that locating the
+     * position names; on a face two cells share, the way from the root can lead to another, and it is held there as
+     * well.
+     */
+    private void holdAtPosition(ID entityId, Key key, Point3f position) {
+        var walked = callback.keyFromRoot(position, key.getLevel());
+        hold(entityId, key);
+        if (walked.getLevel() == key.getLevel() && !walked.equals(key)) {
+            hold(entityId, walked);
+        }
+    }
+
+    /**
+     * Store the entity in the node at {@code key} too, unless its box already put it there. Its box need not hold the
+     * position, the memory-efficient strategy files at the box's centre, and a box over the cap is in one node: the
+     * cells that hold such an entity may not be all its box covers, so the queries that go by boxes look at it directly.
+     */
+    private void hold(ID entityId, Key key) {
+        var node = core.spatialIndex().computeIfAbsent(key, k -> host.nodePool().acquire());
+        if (core.entityManager().getEntityLocations(entityId).contains(key)) {
+            return;
+        }
+        node.addSpanningEntity(entityId);
+        core.entityManager().addEntityLocation(entityId, key);
+        core.entityManager().markAwayFromNodes(entityId);
+    }
+
+    /** A node on the way that is already split, and no deeper than the entity was spanned at, passes it on. */
+    private void spanIntoSplitNodes(ID entityId) {
+        var spanned = core.entityManager().getSpanLevel(entityId);
+        for (var location : core.entityManager().getEntityLocations(entityId)) {
+            if (location.getLevel() < spanned && callback.hasChildren(location)) {
+                callback.spanIntoChildren(location);
             }
         }
-        core.entityManager().markAwayFromNodes(entityId);
+    }
+
+    /**
+     * The next insert of {@code entityId} is of an entity spanned at {@code level} elsewhere. To be called under the
+     * write lock, and cleared by {@link #clearArrivingSpan} before it is released.
+     */
+    public void arrivingSpan(ID entityId, byte level) {
+        arriving = entityId;
+        arrivingLevel = level;
+    }
+
+    /** See {@link #arrivingSpan}. */
+    public void clearArrivingSpan() {
+        arriving = null;
     }
 
     /**
@@ -969,6 +1114,11 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
     void insertWithMemoryEfficientSpanning(ID entityId, EntityBounds bounds, byte level, int maxSpanNodes) {
         // Use conservative spanning to minimize memory usage
         var center = bounds.getCenter();
+        if (callback.nearestPositionWithCell(center) != center) {
+            // The centre has no cell: file the cells of the box that exist, as the other strategies do
+            callback.insertWithSpanning(entityId, bounds, level);
+            return;
+        }
 
         // Start with center node
         insertAtPosition(entityId, center, level);

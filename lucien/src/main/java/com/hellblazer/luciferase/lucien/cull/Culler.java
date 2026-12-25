@@ -276,7 +276,9 @@ implements FrustumCullProvider<Key, ID, Content> {
     /** Find all entities within {@code maxDistance} of the plane (on either side). */
     public List<PlaneIntersection<ID, Content>> planeIntersectWithinDistance(Plane3D plane, float maxDistance) {
         return planeIntersectAll(plane, maxDistance).stream()
-                                                    .filter(i -> Math.abs(i.distanceFromPlane()) <= maxDistance)
+                                                    .filter(i -> i.intersectionType()
+                                                    == PlaneIntersection.IntersectionType.INTERSECTING
+                                                    || Math.abs(i.distanceFromPlane()) <= maxDistance)
                                                     .collect(Collectors.toList());
     }
 
@@ -625,7 +627,9 @@ implements FrustumCullProvider<Key, ID, Content> {
             intersectionType = PlaneIntersection.IntersectionType.NEGATIVE_SIDE;
             resultDistance = maxDistance;
         }
-        if (tolerance > 0 && Math.abs(resultDistance) > tolerance) {
+        // A box the plane crosses meets it however far its corners are from it
+        if (intersectionType != PlaneIntersection.IntersectionType.INTERSECTING && tolerance > 0
+        && Math.abs(resultDistance) > tolerance) {
             return null;
         }
         if (intersectionType == PlaneIntersection.IntersectionType.INTERSECTING) {

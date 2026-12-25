@@ -517,6 +517,7 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
                 }
             }
         }
+        spanIntoChildren(parentMorton, parentLevel, parentNode);
 
         // The forced path refines by one level only
         if (!forceGeometric) {
@@ -540,11 +541,21 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
 
     // insertAtPosition is now handled by AbstractSpatialIndex with proper subdivided node handling
 
+    @Override
+    protected Point3f nearestPositionWithCell(Point3f position) {
+        return Constants.nearestPositionWithCell(position);
+    }
+
     /**
      * Insert entity with spanning across multiple nodes
      */
     @Override
     protected void insertWithSpanning(ID entityId, EntityBounds bounds, byte level) {
+        if (exceedsSpanningCap(bounds, level, 1)) {
+            insertUnspanned(entityId, bounds, level);
+            return;
+        }
+
         // Find all nodes that the entity's bounds intersect
         var intersectingNodes = findIntersectingNodes(bounds, level);
         if (intersectingNodes.isEmpty()) {
@@ -691,6 +702,20 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         return new MortonKey(Constants.calculateMortonIndex(position, level), level);
     }
 
+    @Override
+    protected java.util.Collection<MortonKey> childrenMeeting(MortonKey key, byte level, EntityBounds bounds) {
+        var cube = (Spatial.Cube) getNodeBounds(key);
+        var inCell = within(bounds, new Point3f(cube.originX(), cube.originY(), cube.originZ()),
+                            new Point3f(cube.originX() + cube.extent(), cube.originY() + cube.extent(),
+                                        cube.originZ() + cube.extent()));
+        if (inCell == null) {
+            return List.of();
+        }
+        return findIntersectingNodes(inCell, (byte) (level + 1)).stream()
+                                                               .filter(cell -> key.equals(cell.parent()))
+                                                               .toList();
+    }
+
     /**
      * Find all nodes at the given level that intersect with the bounds
      */
@@ -700,14 +725,18 @@ public class Octree<ID extends EntityID, Content> extends AbstractSpatialIndex<M
         var cellSize = Constants.lengthAtLevel(level);
 
         // Calculate the range of grid cells that might intersect
-        // There are no cells below zero: a box that reaches there is filed in the cells of it that exist
-        var minX = Math.max(0, (int) Math.floor(bounds.getMinX() / cellSize));
-        var minY = Math.max(0, (int) Math.floor(bounds.getMinY() / cellSize));
-        var minZ = Math.max(0, (int) Math.floor(bounds.getMinZ() / cellSize));
+        // Only cells of the domain exist: a box that reaches past it is filed in the cells of it that do
+        var minX = Constants.firstCell(bounds.getMinX(), cellSize);
+        var minY = Constants.firstCell(bounds.getMinY(), cellSize);
+        var minZ = Constants.firstCell(bounds.getMinZ(), cellSize);
 
-        var maxX = (int) Math.floor(bounds.getMaxX() / cellSize);
-        var maxY = (int) Math.floor(bounds.getMaxY() / cellSize);
-        var maxZ = (int) Math.floor(bounds.getMaxZ() / cellSize);
+        var maxX = Constants.lastCell(bounds.getMaxX(), cellSize);
+        var maxY = Constants.lastCell(bounds.getMaxY(), cellSize);
+        var maxZ = Constants.lastCell(bounds.getMaxZ(), cellSize);
+
+        if (maxX < minX || maxY < minY || maxZ < minZ) {
+            return result;
+        }
 
         // Check each potential cell
         for (var x = minX; x <= maxX; x++) {

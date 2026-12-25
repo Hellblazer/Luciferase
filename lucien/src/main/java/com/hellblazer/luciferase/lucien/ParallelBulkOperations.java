@@ -143,6 +143,10 @@ implements AutoCloseable {
      * lock timeout: none of its regions storing or finishing. A region that has begun cannot be stopped and is waited
      * for without a timeout.
      *
+     * <p>Every position is checked before anything is stored. A batch holding one the index cannot take stores nothing,
+     * whatever its size: the result names all of its inputs as failed and carries the
+     * {@link IllegalArgumentException}.
+     *
      * <p>A region, or a small batch, that fails stores nothing ({@code insertBatch} takes out what it had stored), so
      * the inputs of {@link ParallelOperationResult#getFailedInputs()} are not in the index and can be inserted again.
      *
@@ -168,6 +172,19 @@ implements AutoCloseable {
         List<Exception> errors = Collections.synchronizedList(new ArrayList<>());
         List<ID> allInsertedIds = Collections.synchronizedList(new ArrayList<>());
         var failedInputs = new ArrayList<Integer>();
+
+        try {
+            positions.forEach(spatialIndex::validateEntityPosition);
+        } catch (IllegalArgumentException e) {
+            errors.add(e);
+            allInsertedIds.addAll(Collections.nCopies(positions.size(), null));
+            IntStream.range(0, positions.size()).forEach(failedInputs::add);
+            statistics.put("totalEntities", positions.size());
+            statistics.put("successfulInsertions", 0);
+            statistics.put("errors", 1);
+            timings.put("total", clock.currentTimeMillis() - startTime);
+            return new ParallelOperationResult<>(allInsertedIds, timings, statistics, errors, failedInputs);
+        }
 
         // For small datasets, use single-threaded batch insertion
         if (positions.size() < config.getThreadCount() * config.getTaskThreshold()) {
