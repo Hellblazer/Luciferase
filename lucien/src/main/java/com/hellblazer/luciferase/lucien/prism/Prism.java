@@ -61,11 +61,12 @@ public class Prism<ID extends com.hellblazer.luciferase.lucien.entity.EntityID, 
 
     /**
      * The most prisms one bounded entity is filed in. A prism index always files a box in every prism it reaches, so
-     * the spanning policy's limit alone (1000 by default) let a box a few cells wide take hundreds of entries. 16 is
-     * two cells along each axis and two prisms to a square, so a box is never filed coarser than the finest level whose
-     * cells are as wide as it, wherever it lies on the grid.
+     * the spanning policy's limit alone (1000 by default) let a box a few cells wide take hundreds of entries. Every
+     * query of a prism index walks all its nodes, so fewer and coarser ones cost less: 4 is two grid squares and two
+     * prisms to a square, and a box that meets more squares than two is filed coarser, up to the root prisms. Measured
+     * against 8 and 16, 4 has the cheapest inserts and the cheapest queries of small worlds, with the same answers.
      */
-    public static final int MOST_PRISMS_PER_BOX = 16;
+    public static final int MOST_PRISMS_PER_BOX = 4;
 
     private final float worldSize;
     private final int maxLevel;

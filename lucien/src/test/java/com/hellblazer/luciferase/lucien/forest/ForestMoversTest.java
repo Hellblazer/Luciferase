@@ -18,6 +18,7 @@ import javax.vecmath.Point3f;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -146,6 +147,18 @@ class ForestMoversTest {
             } finally {
                 queries.shutdown();
             }
+        }
+    }
+
+    @Test
+    void aHierarchicalQueryMadeDuringALevelChangeFindsTheEntityOnce() throws InterruptedException {
+        List<Function<HierarchicalForest<MortonKey, LongEntityID, String>, List<LongEntityID>>> queries = List.of(
+        forest -> forest.hierarchicalKNN(FROM, 1),
+        forest -> forest.hierarchicalQuery(FROM, 1, HierarchicalForest.QueryMode.ALL_LEVELS));
+        for (var query : queries) {
+            var mover = Way.LEVEL_CHANGE.set();
+            var forest = (HierarchicalForest<MortonKey, LongEntityID, String>) mover.forest();
+            MidMove.foundOnce(mover.source(), mover.move(), id -> query.apply(forest));
         }
     }
 

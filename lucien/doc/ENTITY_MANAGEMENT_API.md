@@ -109,7 +109,7 @@ The policy is given to the index at construction. Read `AbstractSpatialIndex` fo
 
 Spanning is off by default on `Octree`, `Tetree`, `SFCArrayIndex` and `PyramidIndex`: an entity with bounds is filed in
 the one cell of its position. `Prism` always spans. With spanning, one entity is filed in at most `getMaxSpanNodes()`
-cells, 1000 by default, and on `Prism` in at most 16 (`Prism.MOST_PRISMS_PER_BOX`); a box that reaches more is filed in
+cells, 1000 by default, and on `Prism` in at most 4 (`Prism.MOST_PRISMS_PER_BOX`); a box that reaches more is filed in
 the cells of a coarser level. Region, ray, plane and frustum queries find an entity by its box in either case. `lookup`
 reports it only from a cell it is filed in, and k-nearest-neighbour search measures to its position.
 

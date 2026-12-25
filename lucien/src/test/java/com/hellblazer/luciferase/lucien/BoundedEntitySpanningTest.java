@@ -38,7 +38,7 @@ class BoundedEntitySpanningTest {
     private static final float WORLD = 1 << 16;
 
     /** The most prisms one box is filed in. */
-    private static final int MOST_PRISMS = 16;
+    private static final int MOST_PRISMS = Prism.MOST_PRISMS_PER_BOX;
 
     enum Index {
         OCTREE(10), TETREE(10), SFC_ARRAY(10), PYRAMID(10), PRISM(5);
@@ -286,8 +286,9 @@ class BoundedEntitySpanningTest {
 
     /**
      * The prisms that list a box are the ones it reaches: every prism it shares a volume with, and none it does not
-     * touch, at the finest level, up to the one asked for, at which the grid squares the box meets hold no more than 16
-     * prisms. The oracle separates each prism from the box along the box's axes and the triangle's edge normals.
+     * touch, at the finest level, up to the one asked for, at which the grid squares the box meets hold no more than
+     * {@link #MOST_PRISMS} prisms. The oracle separates each prism from the box along the box's axes and the triangle's
+     * edge normals.
      */
     @Test
     void aBoxIsListedInThePrismsItReaches() {
@@ -353,9 +354,11 @@ class BoundedEntitySpanningTest {
         }
     }
 
-    /** Boxes a few hundredths of the world wide, filed far below them, take at most 16 prisms each. */
+    /**
+     * Boxes a few hundredths of the world wide, filed far below them, take at most {@link #MOST_PRISMS} prisms each.
+     */
     @Test
-    void aPrismBoxSpansNoMoreThanSixteenPrisms() {
+    void aPrismBoxSpansNoMoreThanTheMostPrisms() {
         var index = new Prism<LongEntityID, String>(new SequentialLongIDGenerator(), 1, 21);
         var random = new Random(0x5eed);
         var widest = 0;
@@ -442,7 +445,10 @@ class BoundedEntitySpanningTest {
         && b.getMinY() <= a.getMaxY() && a.getMinZ() <= b.getMaxZ() && b.getMinZ() <= a.getMaxZ();
     }
 
-    /** The finest level up to the one asked for at which the grid squares the box meets hold no more than 16 prisms. */
+    /**
+     * The finest level up to the one asked for at which the grid squares the box meets hold no more than
+     * {@link #MOST_PRISMS} prisms.
+     */
     private static byte filingLevel(float world, byte asked, float[] min, float[] max) {
         for (byte at = asked; at > 0; at--) {
             var size = world / (1 << at);

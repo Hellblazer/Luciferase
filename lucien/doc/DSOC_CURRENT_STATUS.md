@@ -80,15 +80,18 @@ Share of the hidden entity-frames DSOC culls, against the dense oracle (seed 0):
 
 | Scene | Octree | Tetree | Prism |
 | ----- | -----: | -----: | ----: |
-| slabs, arc camera | 70.0% (2631 of 3757) | 72.0% | 68.0% (2556 of 3757) |
-| walls, arc camera | 94.4% (10286 of 10899) | 95.0% | 93.8% (10228 of 10899) |
-| slabs, orbiting rolling camera | 45.1% (564 of 1250) | 47.0% | 46.2% (577 of 1250) |
-| camera inside | 39.3% (157 of 400) | 39.0% (156 of 400) | 39.3% (157 of 400) |
+| slabs, arc camera | 70.0% (2631 of 3757) | 72.0% | 68.5% (2574 of 3757) |
+| walls, arc camera | 94.4% (10286 of 10899) | 95.0% | 94.2% (10267 of 10899) |
+| slabs, orbiting rolling camera | 45.1% (564 of 1250) | 47.0% | 45.4% (567 of 1250) |
+| camera inside | 39.3% (157 of 400) | 39.0% (156 of 400) | 37.0% (148 of 400) |
 | near-plane slabs (near plane 0.001, every other slab across it), camera inside | 25.6% (20 of 78) | 25.6% | 25.6% (20 of 78) |
-| moving entities, deferred moves | 67.4% | 65.8% | 63.8% |
+| moving entities, deferred moves | 67.4% | 65.8% | 63.6% |
 
-The table is what `DsocOcclusionCorrectnessTest` printed on 2026-12-23. `Prism` now files a box in up to 16 prisms; the
-paragraphs below compare earlier figures with each other, as measured then.
+The table is what `DsocOcclusionCorrectnessTest` printed on 2026-12-23. `Prism` now files a box in at most 4 prisms
+(`Prism.MOST_PRISMS_PER_BOX`); the paragraphs below compare earlier figures with each other, as measured then. Three
+Octree figures are above the ones this document gave on 2026-12-22 (slabs 69.9%, walls 94.3%, moving 67.2%). They moved
+with commit `fd2089d5`, which sends an entity inserted on a split node to the node's children; it stayed on the parent
+before.
 
 Two things moved these figures since the figures at PR 412, and they are separate. The standard cull used to miss visible
 entities (below), which changed what is in the result and so the count of hidden entity-frames. And `Prism`'s walk was in

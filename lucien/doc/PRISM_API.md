@@ -156,10 +156,13 @@ Frustum queries are `frustumCullVisible(Frustum3D, Point3f)`, `frustumCullInside
 [Ray intersection](#ray-intersection).
 
 An entity with bounds is filed in every prism its box reaches (spanning is on), at the level asked for. One entity takes
-at most 16 prisms (`Prism.MOST_PRISMS_PER_BOX`), fewer if the policy's `getMaxSpanNodes()` is lower: a box reaching more
-is filed at the finest coarser level at which it does not. Sixteen is two cells along each axis and two prisms to a
-square, so under the default policy the limit never files a box coarser than the finest level whose cells are as wide as
-it. `lookup` at a point inside the box reports it at any level. The other indices, with spanning on, take up to
+at most 4 prisms (`Prism.MOST_PRISMS_PER_BOX`), fewer if the policy's `getMaxSpanNodes()` is lower: a box reaching more
+is filed at the finest coarser level at which it does not. Four is two grid squares and two prisms to a square, so a box
+that crosses a cell face along two axes is filed coarser, and a small box on a face that every level shares, such as one
+at the middle of the world, is filed in the root prisms. A query of a `Prism` walks every occupied prism and then tests
+boxes, so fewer and coarser prisms cost it less: measured against 8 and 16 on the benchmark below, 4 had the cheapest
+inserts, cheaper queries than 16 in a world of 1, and the same entities from every entity query. `lookup` at a point
+inside the box reports it at any level. The other indices, with spanning on, take up to
 `getMaxSpanNodes()` cells, 1000 by default.
 
 The cost of this was measured on the lab host hellmini (`lab-mac-m`) on 2026-12-23, `main` at `14acc1b8`, which filed a
