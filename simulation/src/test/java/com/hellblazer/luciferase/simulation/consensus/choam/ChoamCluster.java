@@ -85,9 +85,11 @@ import java.util.stream.IntStream;
  * its founders comes up long after the others: of four, a last one 3 s late was still taken in and one 6 s or more late
  * never, at a 10 ms gossip interval, as the Delos session measured it. So {@link Builder#build} does all the setup of
  * every member and {@link #startChoam} then starts them one right after another, and whatever starts a new chain waits
- * {@link #FIRST_START} for it. A first start that hangs is not repaired member by member: it is started again, all
- * founders at once, from empty stores, which here means a new cluster. A member that joins or restarts once the chain
- * exists is not affected.
+ * {@link #FIRST_START} for it. A first start that hangs fails the test, with the state of every node; nothing here
+ * starts it again. A member that joins or restarts once the chain exists is not affected.
+ * <p>
+ * A factory that throws closes what it made ({@link #startOrClose}), so that a failed start leaves no thread behind and
+ * {@code user.home} as it was.
  * <p>
  * The contexts use bias 3, which gives four rings and so a committee of four with a majority of three. The builder's
  * own default of bias 2 gives three rings and a committee of three, below the four that genesis needs.
@@ -98,8 +100,11 @@ final class ChoamCluster implements AutoCloseable {
 
     static final int    BIAS  = 3;
     static final double P_BYZ = 0.1;
-    /** How long a new chain may take to become active: a hang guard, not a performance bound. */
-    static final Duration FIRST_START = Duration.ofSeconds(60);
+    /**
+     * How long a new chain may take to become active: a hang guard, not a performance bound. It is under the tests' 60 s
+     * guards, so that a first start that hangs fails with the state of every node and not with the guard's interrupt.
+     */
+    static final Duration FIRST_START = Duration.ofSeconds(30);
 
     private static final Logger   log          = LoggerFactory.getLogger(ChoamCluster.class);
     private static final Duration FF_GOSSIP    = Duration.ofMillis(10);
@@ -181,7 +186,8 @@ final class ChoamCluster implements AutoCloseable {
                                                            .build()));
         }
 
-        private void feed(ViewChange change) {
+        /** Synchronized: a change may not be handed to CHOAM after a newer one that was checked while it waited. */
+        private synchronized void feed(ViewChange change) {
             received.add(change);
             if (!feedViews) {
                 return;
@@ -283,15 +289,50 @@ final class ChoamCluster implements AutoCloseable {
         this.feedViews = feedViews;
         // CHOAM's Session creates a directory in the user's home
         this.previousHome = System.setProperty("user.home", workDirectory.toString());
-        this.threadsBefore = ClusterThreads.ids();
-        var builder = new TestClusterBuilder().identities(identities, kerl).bias(bias).pByz(P_BYZ);
-        if (routers != null) {
-            builder.routers(routers);
+        try {
+            this.threadsBefore = ClusterThreads.ids();
+            var builder = new TestClusterBuilder().identities(identities, kerl).bias(bias).pByz(P_BYZ);
+            if (routers != null) {
+                builder.routers(routers);
+            }
+            this.fireflies = builder.build();
+        } catch (Throwable failure) {
+            restoreHome();
+            throw failure;
         }
-        this.fireflies = builder.build();
-        IntStream.range(0, cardinality)
-                 .forEach(
-                 i -> nodes.add(new Node(i, fireflies.member(i), fireflies.getViews().get(i), true, false)));
+        try {
+            IntStream.range(0, cardinality)
+                     .forEach(
+                     i -> nodes.add(new Node(i, fireflies.member(i), fireflies.getViews().get(i), true, false)));
+        } catch (Throwable failure) {
+            closeAfter(this, failure);
+            throw failure;
+        }
+    }
+
+    /** What a factory does with the thing it made before it hands it out. */
+    @FunctionalInterface
+    interface Start<T> {
+        void run(T made) throws InterruptedException;
+    }
+
+    /** Start what was made, and close it if that throws; a failure to close is suppressed in the failure to start. */
+    static <T extends AutoCloseable> T startOrClose(T made, Start<T> start) throws InterruptedException {
+        try {
+            start.run(made);
+        } catch (Throwable failure) {
+            closeAfter(made, failure);
+            throw failure;
+        }
+        return made;
+    }
+
+    static void closeAfter(AutoCloseable made, Throwable failure) {
+        try {
+            made.close();
+        } catch (Throwable closing) {
+            failure.addSuppressed(closing);
+        }
     }
 
     /** Builds a cluster; the defaults give new in-memory identities, in-process routers and fed view changes. */
@@ -304,6 +345,7 @@ final class ChoamCluster implements AutoCloseable {
         private       boolean                          feedViews = true;
         private       int                              bias      = BIAS;
         private       boolean                          blocksOnDisk = true;
+        private       Duration                         firstStart = FIRST_START;
 
         private Builder(Path workDirectory) {
             this.workDirectory = workDirectory;
@@ -333,6 +375,12 @@ final class ChoamCluster implements AutoCloseable {
         /** The bias of the views' contexts and of CHOAM's. */
         Builder bias(int bias) {
             this.bias = bias;
+            return this;
+        }
+
+        /** How long {@link #start} waits for the chain: shorter only for a test of a start that fails. */
+        Builder firstStart(Duration firstStart) {
+            this.firstStart = firstStart;
             return this;
         }
 
@@ -370,11 +418,11 @@ final class ChoamCluster implements AutoCloseable {
 
         /** Build the cluster, start the views and CHOAM, and wait until every node is active. */
         ChoamCluster start() throws InterruptedException {
-            var cluster = build();
-            cluster.startViews();
-            cluster.startChoam();
-            cluster.requireActive(FIRST_START);
-            return cluster;
+            return startOrClose(build(), cluster -> {
+                cluster.startViews();
+                cluster.startChoam();
+                cluster.requireActive(firstStart);
+            });
         }
     }
 
@@ -384,7 +432,8 @@ final class ChoamCluster implements AutoCloseable {
         return new Builder(workDirectory);
     }
 
-    private static SecureRandom entropy(int seed) {
+    /** Seeded randomness: the same seed gives the same keys. */
+    static SecureRandom entropy(int seed) {
         try {
             var entropy = SecureRandom.getInstance("SHA1PRNG");
             entropy.setSeed(new byte[] { (byte) seed, 6, 6 });
@@ -646,22 +695,27 @@ final class ChoamCluster implements AutoCloseable {
         return blocks.toFile();
     }
 
-    /**
-     * Close a stopped node's block store. CHOAM does not, and a store in a file holds the file and a thread that writes
-     * to it. CHOAM gives no way to the store underneath, so this goes through {@code MVBlockStore}'s map of blocks. A
-     * Delos that changes that field leaves the store open until the test JVM ends, and says so here.
-     */
+    /** Close a stopped node's block store. CHOAM does not, and a store in a file holds the file and a writer thread. */
     private void closeBlockStore(Node node) {
-        if (!blocksOnDisk) {
-            return;
+        if (blocksOnDisk) {
+            closeStore(node.choam.getBlockStore(), node.member.getId());
         }
+    }
+
+    /**
+     * Close the store under a CHOAM block store. CHOAM gives no way to it, so this goes through {@code MVBlockStore}'s
+     * map of blocks.
+     *
+     * @throws IllegalStateException if it cannot be reached or closed, as on a Delos that changes that field
+     */
+    static void closeStore(Object blockStore, Digest member) {
         try {
             var field = MVBlockStore.class.getDeclaredField("blocks");
             field.setAccessible(true);
-            var blocks = field.get(node.choam.getBlockStore());
+            var blocks = field.get(blockStore);
             ((AutoCloseable) blocks.getClass().getMethod("getStore").invoke(blocks)).close();
         } catch (Exception e) {
-            log.warn("Cannot close the block store of: {}", node.member.getId(), e);
+            throw new IllegalStateException("Cannot close the block store of: " + member, e);
         }
     }
 
@@ -675,10 +729,11 @@ final class ChoamCluster implements AutoCloseable {
 
     /**
      * Stop every node, wait until what the cluster runs has ended, and only then close the block stores. A member's
-     * identity on disk is closed only after this.
+     * identity on disk is closed only after this. An interrupt that is pending, as after a test's timeout, does not cut
+     * the waiting short; it is pending again on return.
      *
-     * @throws IllegalStateException naming the schedulers and threads that are still running after ten seconds; the
-     *                               block stores are then left open
+     * @throws IllegalStateException naming the schedulers and threads that are still running after ten seconds, the
+     *                               block stores then being left open; or naming a block store that cannot be closed
      */
     @Override
     public void close() {
@@ -686,6 +741,7 @@ final class ChoamCluster implements AutoCloseable {
             return;
         }
         closed = true;
+        var interrupted = Thread.interrupted();
         try {
             nodes.forEach(n -> n.choam.stop());
             fireflies.close();
@@ -697,11 +753,37 @@ final class ChoamCluster implements AutoCloseable {
                 throw new IllegalStateException("Still running %s after every node was stopped, block stores left open:%n%s".formatted(
                 ENDS_WITHIN, String.join(System.lineSeparator(), running)));
             }
-            nodes.forEach(this::closeBlockStore);
+            closeBlockStores();
         } finally {
-            if (previousHome != null) {
-                System.setProperty("user.home", previousHome);
+            restoreHome();
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
+        }
+    }
+
+    /** Close every store that can be closed, then report those that cannot. */
+    private void closeBlockStores() {
+        IllegalStateException failed = null;
+        for (var node : nodes) {
+            try {
+                closeBlockStore(node);
+            } catch (IllegalStateException e) {
+                if (failed == null) {
+                    failed = e;
+                } else {
+                    failed.addSuppressed(e);
+                }
+            }
+        }
+        if (failed != null) {
+            throw failed;
+        }
+    }
+
+    private void restoreHome() {
+        if (previousHome != null) {
+            System.setProperty("user.home", previousHome);
         }
     }
 

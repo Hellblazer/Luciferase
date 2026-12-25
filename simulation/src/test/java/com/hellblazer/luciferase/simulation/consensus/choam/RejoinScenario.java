@@ -16,7 +16,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
-import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
 
@@ -51,25 +50,31 @@ final class RejoinScenario implements AutoCloseable {
     private       DiskIdentity reloaded;
     private       long         next = 1;
     private       long         checkpointAtStop;
+    private       long         anchorHeight = -1;
 
     private RejoinScenario(Path dir, ChoamSettings settings) {
         identityFiles = dir.resolve("identity");
-        disk = DiskIdentity.create(identityFiles, new SecureRandom());
-        id = disk.member().getId();
-        cluster = ChoamCluster.builder(dir).members(MEMBERS).settings(settings).diskMember(disk).build();
-        index = cluster.nodeOf(id).index();
+        disk = DiskIdentity.create(identityFiles, ChoamCluster.entropy(101));
+        try {
+            id = disk.member().getId();
+            cluster = ChoamCluster.builder(dir).members(MEMBERS).settings(settings).diskMember(disk).build();
+            index = cluster.nodeOf(id).index();
+        } catch (Throwable failure) {
+            ChoamCluster.closeAfter(disk, failure);
+            throw failure;
+        }
     }
 
     /**
-     * All five run CHOAM; the member is stopped later with {@link #stopMember()}. Stopping a running member on Delos
-     * 0.5.1 can stop the whole group, when a view is being assembled with it.
+     * All five run CHOAM; the member is stopped later with {@link #stopMember()}. On Delos 0.5.1 stopping a running
+     * member could stop the whole group, when a view was being assembled with it; that has not been measured again.
      */
     static RejoinScenario running(Path dir, ChoamSettings settings) throws InterruptedException {
-        var scenario = new RejoinScenario(dir, settings);
-        scenario.cluster.startViews();
-        scenario.cluster.startChoam();
-        scenario.cluster.requireActive(ChoamCluster.FIRST_START);
-        return scenario;
+        return ChoamCluster.startOrClose(new RejoinScenario(dir, settings), scenario -> {
+            scenario.cluster.startViews();
+            scenario.cluster.startChoam();
+            scenario.cluster.requireActive(ChoamCluster.FIRST_START);
+        });
     }
 
     /**
@@ -77,12 +82,12 @@ final class RejoinScenario implements AutoCloseable {
      * held a consensus key.
      */
     static RejoinScenario awayFromTheStart(Path dir, ChoamSettings settings) throws InterruptedException {
-        var scenario = new RejoinScenario(dir, settings);
-        scenario.cluster.startViews();
-        scenario.stopMember();
-        scenario.cluster.startChoam();
-        scenario.cluster.requireActive(ChoamCluster.FIRST_START);
-        return scenario;
+        return ChoamCluster.startOrClose(new RejoinScenario(dir, settings), scenario -> {
+            scenario.cluster.startViews();
+            scenario.stopMember();
+            scenario.cluster.startChoam();
+            scenario.cluster.requireActive(ChoamCluster.FIRST_START);
+        });
     }
 
     ChoamCluster cluster() {
@@ -157,7 +162,7 @@ final class RejoinScenario implements AutoCloseable {
 
     /** Start the member from its files, with an empty block store, synchronizing from the chosen block. */
     ChoamCluster.Node restart(Anchor anchor) throws InterruptedException {
-        reloaded = DiskIdentity.load(identityFiles, new SecureRandom());
+        reloaded = DiskIdentity.load(identityFiles, ChoamCluster.entropy(102));
         return cluster.restart(index, reloaded.member(), false, node -> queue(node, anchor));
     }
 
@@ -177,6 +182,12 @@ final class RejoinScenario implements AutoCloseable {
         if (!node.choam().blockChainState().addPending(block)) {
             throw new AssertionError("The anchor was not queued");
         }
+        anchorHeight = at;
+    }
+
+    /** The height of the block queued as the returning member's anchor, -1 if none was. */
+    long anchorHeight() {
+        return anchorHeight;
     }
 
     @Override
