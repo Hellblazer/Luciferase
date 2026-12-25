@@ -237,7 +237,7 @@ the other, and the warning is logged.
 The queries that find a box over the limit far from the cells that hold it are `entitiesInRegion`,
 `findCollisionsInRegion`, `findCollisions`, `findAllCollisions`, `planeIntersectAll`, `planeIntersectWithinDistance`,
 `planeIntersectPositiveSide`, `planeIntersectNegativeSide`, `rayIntersectAll`, `rayIntersectFirst`,
-`rayIntersectWithin`, `frustumCullVisible(frustum, cameraPosition)` and `frustumCullIntersecting`.
+`rayIntersectWithin`, both forms of `frustumCullVisible` and `frustumCullIntersecting`.
 
 `lookup(point, level)` also returns it for a point inside its bounds, at the levels a box in cells answers at: a level
 whose key at the point is the key of the level the box was filed at (that level itself, and on a `PyramidIndex` any
@@ -251,8 +251,8 @@ spread thinly, 290 B for crowded ones, where the map of ids they replace took ab
 
 `bounding(volume)` answers with nodes, and a box over the limit has only the one at its position (and its centre's):
 `bounding(volume)` returns only those nodes, and `getEntitySpanCount`, `getEntityLocations` and `nodeCount` report
-them. `frustumCullVisible(frustum)` tests each entity's position and not its box, and `kNearestNeighbors` measures to
-the position, as they do for every entity.
+them. `frustumCullVisible(frustum)` tests the box of an entity that has one, and `kNearestNeighbors` measures to the
+position, as it does for every entity.
 
 A `PyramidIndex` spans a box over the leaves of its two root pyramids, and its cells miss a point of the box in two
 ways. The roots leave out the points whose z lies between x and y; a box that reaches there is looked at by its bounds
