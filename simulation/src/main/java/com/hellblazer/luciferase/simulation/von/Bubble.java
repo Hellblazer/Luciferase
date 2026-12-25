@@ -422,6 +422,13 @@ public class Bubble extends EnhancedBubble implements Node {
     }
 
     /**
+     * @return whether {@link #close()} has begun: a migrated bubble is closed.
+     */
+    public boolean isClosed() {
+        return closed.get();
+    }
+
+    /**
      * Close this bubble and release resources.
      * <p>
      * Unregisters message handler. Note: broadcastLeave() is handled by
@@ -663,8 +670,8 @@ public class Bubble extends EnhancedBubble implements Node {
     /**
      * Send JOIN response with exponential backoff retry.
      * <p>
-     * Retry intervals: 50ms, 100ms, 200ms, 400ms, 800ms
-     * After max retries (5), performs compensation (removes neighbor).
+     * Five attempts, with 50ms, 100ms, 200ms and 400ms between them.
+     * After the fifth fails, performs compensation (removes neighbor).
      *
      * @param joinerId      UUID of the joining node
      * @param response      JoinResponse message

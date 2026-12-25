@@ -6,6 +6,9 @@
 package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.lucien.SpatialIndex;
+import com.hellblazer.luciferase.lucien.collision.SphereShape;
+import com.hellblazer.luciferase.lucien.entity.EntityBounds;
+import com.hellblazer.luciferase.lucien.entity.EntitySpanningPolicy;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -72,6 +75,200 @@ class ForestLoadBalancerMigrationTest {
                 assertEquals(LEVEL, key.getLevel(),
                              "migrated entity must keep its source level " + LEVEL + ", not be coarsened to 0");
             }
+        }
+    }
+
+    @Test
+    void anEntityTheSourceReachesFromItsRootIsReachedInTheTarget() {
+        var gen = new SequentialLongIDGenerator();
+        var source = new Octree<LongEntityID, String>(gen, 4, (byte) 21);
+        var target = new Octree<LongEntityID, String>(gen);
+        source.insert(new LongEntityID(0), new Point3f(100, 100, 100), (byte) 0, "e0");
+        for (int i = 1; i <= 12; i++) {
+            source.insert(new LongEntityID(i), new Point3f(100 + (1 << (8 + i)), 100, 100), (byte) 0, "e" + i);
+        }
+        var probe = new LongEntityID(0);
+        var at = new Point3f(100, 100, 100);
+        assertTrue(source.getEntityLocations(probe).iterator().next().getLevel() > 2, "fixture: the probe is deep");
+        var trees = new HashMap<Integer, SpatialIndex<MortonKey, LongEntityID, String>>();
+        trees.put(0, source);
+        trees.put(1, target);
+        var plan = new ForestLoadBalancer.MigrationPlan<>(0, 1, java.util.Set.of(probe), 0.5);
+
+        new ForestLoadBalancer<MortonKey, LongEntityID, String>().executeMigration(plan, trees,
+                                                                                  (id, pt) -> pt.set(at));
+
+        assertTrue(target.lookup(at, (byte) 0).contains(probe), "lookup from the root");
+    }
+
+    /** An Octree that refuses inserts. */
+    private static final class RefusingOctree extends Octree<LongEntityID, String> {
+        private RefusingOctree() {
+            super(new SequentialLongIDGenerator());
+        }
+
+        @Override
+        public void insert(LongEntityID entityId, Point3f position, byte level, String content) {
+            throw new IllegalStateException("forced " + entityId);
+        }
+    }
+
+    private static void migrateFirst(Fixture f, SpatialIndex<MortonKey, LongEntityID, String> target) {
+        f.trees().put(1, target);
+        var plan = new ForestLoadBalancer.MigrationPlan<>(0, 1, java.util.Set.of(new LongEntityID(0)), 0.5);
+        f.balancer().executeMigration(plan, f.trees(), (id, pt) -> pt.set(f.positions().get(id)));
+    }
+
+    @Test
+    void anEntityTheTargetRefusesStaysInItsSource() {
+        var f = fixture(2);
+        var target = new RefusingOctree();
+
+        migrateFirst(f, target);
+
+        assertEquals("e0", f.source().getEntity(new LongEntityID(0)));
+        assertEquals(2, f.source().entityCount());
+        assertEquals(0, target.entityCount());
+    }
+
+    /** An index finishes an insert whose change listener fails, and then throws: that move is completed. */
+    @Test
+    void anEntityWhoseTargetListenerFailsIsInTheTargetAlone() {
+        var f = fixture(2);
+        f.target().getEntityManager().addChangeListener(changed -> {
+            throw new IllegalStateException("listener");
+        });
+        var rebuilt = new AtomicInteger();
+        var plan = new ForestLoadBalancer.MigrationPlan<>(0, 1, java.util.Set.of(new LongEntityID(0)), 0.5);
+
+        f.balancer().executeMigration(plan, f.trees(), (id, pt) -> pt.set(f.positions().get(id)),
+                                      rebuilt::incrementAndGet);
+
+        assertEquals("e0", f.target().getEntity(new LongEntityID(0)));
+        assertFalse(f.source().containsEntity(new LongEntityID(0)));
+        assertEquals(1, f.source().entityCount());
+        assertEquals(1, rebuilt.get());
+    }
+
+    /**
+     * Memory-efficient spanning files a large entity at its centre and then spans it: a failure of the second step
+     * leaves it in one node, and the move has not been made.
+     */
+    @Test
+    void anEntityTheTargetFiledOnlyPartOfStaysInItsSource() {
+        var f = fixture(2);
+        var id = new LongEntityID(0);
+        f.source().getEntityManager().setEntityBounds(id, new EntityBounds(f.positions().get(id), 4000));
+        var reached = new AtomicInteger();
+        var target = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 21,
+                                                      EntitySpanningPolicy.memoryOptimized()) {
+            @Override
+            protected void insertWithSpanning(LongEntityID entityId, EntityBounds bounds, byte level) {
+                reached.set(getEntityLocations(entityId).size());
+                throw new IllegalStateException("forced " + entityId);
+            }
+        };
+
+        migrateFirst(f, target);
+
+        assertEquals(1, reached.get(), "precondition: filed at the centre before the spanning write");
+        assertEquals("e0", f.source().getEntity(id));
+        assertFalse(target.containsEntity(id), "nothing left of it");
+    }
+
+    @Test
+    void anEntityWhoseIdTheTargetHoldsStaysInItsSource() {
+        var f = fixture(2);
+        f.target().insert(new LongEntityID(0), new Point3f(500, 500, 500), LEVEL, "another");
+
+        migrateFirst(f, f.target());
+
+        assertEquals("e0", f.source().getEntity(new LongEntityID(0)));
+        assertEquals("another", f.target().getEntity(new LongEntityID(0)));
+    }
+
+    /** An Octree whose spanning insert fails, after the entity's record has been written. */
+    private static final class UnfilingOctree extends Octree<LongEntityID, String> {
+        private UnfilingOctree() {
+            super(new SequentialLongIDGenerator(), 10, (byte) 21, EntitySpanningPolicy.withSpanning());
+        }
+
+        @Override
+        protected void insertWithSpanning(LongEntityID entityId, EntityBounds bounds, byte level) {
+            throw new IllegalStateException("forced " + entityId);
+        }
+    }
+
+    @Test
+    void anEntityTheTargetFilesInNoNodeStaysInItsSource() {
+        var f = fixture(2);
+        var id = new LongEntityID(0);
+        f.source().getEntityManager().setEntityBounds(id, new EntityBounds(f.positions().get(id), 500));
+        var target = new UnfilingOctree();
+
+        migrateFirst(f, target);
+
+        assertEquals("e0", f.source().getEntity(id));
+        assertFalse(f.source().getEntityLocations(id).isEmpty());
+        assertFalse(target.containsEntity(id), "no record left");
+    }
+
+    @Test
+    void anEntityWhoseBoxReachesBelowZeroMovesIntoASpanningTree() {
+        var f = fixture(2);
+        var id = new LongEntityID(0);
+        var bounds = new EntityBounds(new Point3f(-35, -35, -35), new Point3f(3000, 3000, 3000));
+        f.source().getEntityManager().setEntityBounds(id, bounds);
+        var target = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 10, (byte) 21,
+                                                      EntitySpanningPolicy.withSpanning());
+
+        migrateFirst(f, target);
+
+        assertFalse(target.getEntityLocations(id).isEmpty(), "in a node");
+        assertFalse(f.source().containsEntity(id));
+    }
+
+    @Test
+    void anEntityTakesItsCollisionShapeWithIt() {
+        var f = fixture(2);
+        var id = new LongEntityID(0);
+        var shape = new SphereShape(new Point3f(f.positions().get(id)), 3);
+        f.source().setCollisionShape(id, shape);
+        // Bounds given after the shape replace the shape's box, and go with the entity as they are
+        var bounds = new EntityBounds(f.positions().get(id), 7);
+        f.source().getEntityManager().setEntityBounds(id, bounds);
+
+        migrateFirst(f, f.target());
+
+        assertSame(shape, f.target().getCollisionShape(id));
+        assertEquals(bounds, f.target().getEntityBounds(id));
+    }
+
+    @Test
+    void aSourceListenerThatFailsDoesNotSkipTheGhostRebuild() {
+        for (Throwable failure : java.util.List.<Throwable>of(new IllegalStateException("listener"),
+                                                             new AssertionError("listener"))) {
+            var f = fixture(2);
+            var id = new LongEntityID(0);
+            f.source().getEntityManager().addChangeListener(changed -> {
+                if (failure instanceof Error error) {
+                    throw error;
+                }
+                throw (RuntimeException) failure;
+            });
+            var rebuilt = new AtomicInteger();
+            var plan = new ForestLoadBalancer.MigrationPlan<>(0, 1, java.util.Set.of(id), 0.5);
+
+            try {
+                f.balancer().executeMigration(plan, f.trees(), (e, pt) -> pt.set(f.positions().get(e)),
+                                              rebuilt::incrementAndGet);
+            } catch (AssertionError expected) {
+                assertSame(failure, expected);
+            }
+
+            assertTrue(f.target().containsEntity(id), "moved: " + failure);
+            assertFalse(f.source().containsEntity(id));
+            assertEquals(1, rebuilt.get(), "ghosts rebuilt after " + failure);
         }
     }
 
@@ -165,5 +362,67 @@ class ForestLoadBalancerMigrationTest {
         var hookRuns = new AtomicInteger();
         f.balancer().executeMigration(plan, f.trees(), (id, pt) -> { }, hookRuns::incrementAndGet);
         assertEquals(0, hookRuns.get(), "hook must not run when no entity actually migrated");
+    }
+
+    /** Spanned at a fixed level with nothing split above it, moved to a tree whose policy spans nothing. */
+    @Test
+    void aSpanTheRootDoesNotReachStaysASpanInTheTarget() {
+        var gen = new SequentialLongIDGenerator();
+        var source = new Octree<LongEntityID, String>(gen, 10, (byte) 21, EntitySpanningPolicy.withSpanning());
+        var target = new Octree<LongEntityID, String>(gen, 10, (byte) 21, new EntitySpanningPolicy());
+        var id = new LongEntityID(1);
+        var position = new Point3f(20_000, 100, 100);
+        byte level = 10;
+        source.insert(id, position, level, "spanning", new EntityBounds(position, 3000f));
+        var spanned = source.getEntityLocations(id);
+        assertTrue(spanned.size() > 1, "fixture: spans");
+        assertFalse(source.isReachedFromRoot(id), "fixture: nothing is split above it");
+        var trees = new HashMap<Integer, SpatialIndex<MortonKey, LongEntityID, String>>();
+        trees.put(0, source);
+        trees.put(1, target);
+
+        new ForestLoadBalancer<MortonKey, LongEntityID, String>().executeMigration(
+        new ForestLoadBalancer.MigrationPlan<>(0, 1, java.util.Set.of(id), 0.5), trees,
+        (moved, out) -> out.set(position));
+
+        assertEquals(spanned, target.getEntityLocations(id), "the cells it spanned");
+        assertEquals(level, target.getEntityManager().getSpanLevel(id), "and still recorded as spanned there");
+    }
+
+    /** The balancer holds on to nothing of an entity it has moved. */
+    @Test
+    void theContentOfARemovedEntityIsNotHeldByTheBalancer() throws InterruptedException {
+        var gen = new SequentialLongIDGenerator();
+        var source = new Octree<LongEntityID, String>(gen, 10, (byte) 21, EntitySpanningPolicy.withSpanning());
+        var target = new Octree<LongEntityID, String>(gen, 10, (byte) 21, EntitySpanningPolicy.withSpanning());
+        var trees = new HashMap<Integer, SpatialIndex<MortonKey, LongEntityID, String>>();
+        trees.put(0, source);
+        trees.put(1, target);
+        var contents = new java.util.ArrayList<java.lang.ref.WeakReference<String>>();
+        var ids = new java.util.HashSet<LongEntityID>();
+        for (int i = 0; i < 50; i++) {
+            var id = new LongEntityID(i);
+            var content = new String("content " + i);
+            contents.add(new java.lang.ref.WeakReference<>(content));
+            ids.add(id);
+            var at = 10_000 * (i + 1);
+            source.insert(id, new Point3f(at, 100, 100), LEVEL, content,
+                          new EntityBounds(new Point3f(at - 3000, 50, 50), new Point3f(at + 3000, 150, 150)));
+        }
+        var balancer = new ForestLoadBalancer<MortonKey, LongEntityID, String>();
+        balancer.executeMigration(new ForestLoadBalancer.MigrationPlan<>(0, 1, ids, 0.5), trees,
+                                  (id, out) -> out.set(10_000 * (id.getValue() + 1), 100, 100));
+        assertEquals(50, target.entityCount(), "fixture: moved");
+
+        ids.forEach(target::removeEntity);
+
+        var deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+        while (contents.stream().anyMatch(content -> content.get() != null) && System.nanoTime() < deadline) {
+            System.gc();
+            Thread.sleep(10);
+        }
+        assertEquals(0, contents.stream().filter(content -> content.get() != null).count(), "contents still held");
+        // Used after the collections, so that the balancer is not itself collected with what it holds
+        assertNotNull(balancer.createMigrationPlans(trees));
     }
 }

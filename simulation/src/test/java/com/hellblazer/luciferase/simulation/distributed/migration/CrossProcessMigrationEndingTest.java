@@ -42,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -221,6 +222,40 @@ class CrossProcessMigrationEndingTest {
         assertTrue(later.future().join().success(), "the real outcome was recorded");
     }
 
+    /**
+     * Prime-Mover's controller, stopped while it evaluates an event, throws a {@code NullPointerException} on the
+     * event's own thread once the event returns, where no caller can catch it.
+     */
+    @Test
+    void stopUnderARunningMigrationThrowsNothingOnTheEventsThread() throws Exception {
+        migration.setStopWaitForTesting(0);
+        var inAdd = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var eventThread = new AtomicReference<Thread>();
+        b.onAdd = () -> {
+            eventThread.set(Thread.currentThread());
+            block(inAdd, release);
+        };
+        var uncaught = new CopyOnWriteArrayList<Throwable>();
+        var previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> uncaught.add(thrown));
+        try {
+            var future = migration.migrate(UUID.randomUUID(), ENTITY, a, b);
+            assertTrue(inAdd.await(60, TimeUnit.SECONDS));
+            try {
+                migration.stop();
+                assertUnknown(future, MigrationResult.OUTCOME_UNKNOWN_STOPPED);
+            } finally {
+                release.countDown();
+            }
+            assertTrue(eventThread.get().join(java.time.Duration.ofSeconds(60)), "the event ran to its end");
+
+            assertEquals(List.of(), uncaught);
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous);
+        }
+    }
+
     @Test
     void aRepeatOfAnOrphanedMigrationThatIsStillRunningIsNotLeftWaiting() throws Exception {
         var inAdd = new CountDownLatch(1);
@@ -263,6 +298,20 @@ class CrossProcessMigrationEndingTest {
 
         migration.setEntityStarterForTesting(entity -> entity.startMigration());
         assertTrue(await(migration.migrate(id, ENTITY, a, b)).success());
+    }
+
+    /** The controller does not count an event that threw; stop() stops it all the same. */
+    @Test
+    void stopStopsTheControllerAfterAMigrationThrew() throws Exception {
+        b.onAdd = () -> {
+            throw new Error("injected");
+        };
+        var future = migration.migrate(UUID.randomUUID(), ENTITY, a, b);
+        future.handle((result, failure) -> null).get(60, TimeUnit.SECONDS);
+
+        migration.stop();
+
+        assertFalse(migration.isControllerRunningForTesting());
     }
 
     // ---- an answer never contradicts where the entity ends up ----
@@ -575,6 +624,30 @@ class CrossProcessMigrationEndingTest {
         assertEquals(1, metrics.getAlreadyMigrating());
         assertEquals(0, metrics.getFailedMigrations());
         assertEquals(0, metrics.getOutcomeUnknownMigrations());
+    }
+
+    /**
+     * The lock wait is a wait. The retries it replaced were posted after {@code Kronos.sleep} from a private method,
+     * which ran them at once: a migration that met a held lock was refused without waiting at all.
+     */
+    @Test
+    void aMigrationWaitsForAHeldEntityLockAndGoesOnWhenItIsFreed() throws Exception {
+        migration.stop();
+        // a wait of 60 s: only a lock never freed, or a wait that is none, ends in a refusal
+        migration = new CrossProcessMigration(store, metrics, new MigrationConfig(100L, 300L, 1_000_000_000L, 60));
+        migration.setClock(clock);
+        var lockFor = CrossProcessMigration.class.getDeclaredMethod("getLockForEntity", String.class);
+        lockFor.setAccessible(true);
+        var lock = (ReentrantLock) lockFor.invoke(migration, ENTITY);
+        CompletableFuture<MigrationResult> result;
+        try (var hold = migration.tryHold(ENTITY)) {
+            assertNotNull(hold);
+            result = migration.migrate(ENTITY, a, b);
+            poll(() -> lock.hasQueuedThreads() || result.isDone());
+            assertFalse(result.isDone(), "the migration was refused while the lock was only just taken");
+        }
+
+        assertTrue(await(result).success());
     }
 
     // ---- the narrow windows ----

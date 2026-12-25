@@ -259,35 +259,30 @@ class PredatorPreyGridBehaviourTest {
      */
     @Test
     void aChaseAcrossBubblesRunsAsItDoesInOne() {
-        int ticks = 400;
-        var result = OracleHarness.compare("a chase across bubbles", CHURNING, ticks);
-        assertTrue(result.crossLeafObservations() > 1000, "entities sensed across faces: " + result);
-        int carried = 0, throughCollapse = 0;
-        try (var sim = new PredatorPreyGridSimulation(CHURNING)) {
-            var owner = new HashMap<String, UUID>();
-            var bubbleOf = new HashMap<String, UUID>();
-            int collapses = 0;
-            for (int t = 0; t <= ticks; t++) {
-                boolean collapsed = sim.collapsesSucceeded() > collapses;
-                collapses = sim.collapsesSucceeded();
-                var live = new HashSet<UUID>();
-                sim.grid().getAllBubbles().forEach(b -> live.add(b.id()));
-                for (var bubble : sim.grid().getAllBubbles()) {
-                    for (var r : bubble.getAllEntityRecords()) {
-                        var was = owner.put(r.id(), bubble.id());
-                        if (was != null && !was.equals(bubble.id()) && r.memory().target() != null) {
-                            carried++;
-                            // Its old bubble is gone with the collapse that just ran.
-                            if (collapsed && !live.contains(was)) {
-                                throughCollapse++;
-                            }
+        // Counted: hunters that changed bubble with a target in mind, and those of them whose old bubble went in a collapse.
+        var carried = new int[2];
+        var owner = new HashMap<String, UUID>();
+        var collapses = new int[1];
+        var result = OracleHarness.compare("a chase across bubbles", CHURNING, 400, sim -> {
+            boolean collapsed = sim.collapsesSucceeded() > collapses[0];
+            collapses[0] = sim.collapsesSucceeded();
+            var live = new HashSet<UUID>();
+            sim.grid().getAllBubbles().forEach(b -> live.add(b.id()));
+            for (var bubble : sim.grid().getAllBubbles()) {
+                for (var r : bubble.getAllEntityRecords()) {
+                    var was = owner.put(r.id(), bubble.id());
+                    if (was != null && !was.equals(bubble.id()) && r.memory().target() != null) {
+                        carried[0]++;
+                        // Its old bubble is gone with the collapse that just ran.
+                        if (collapsed && !live.contains(was)) {
+                            carried[1]++;
                         }
                     }
                 }
-                sim.tick();
             }
-        }
-        assertTrue(carried >= 30, "hunters changed bubble with a target in mind: " + carried);
-        assertTrue(throughCollapse >= 3, "collapses moved hunters that had a target in mind: " + throughCollapse);
+        });
+        assertTrue(result.crossLeafObservations() > 1000, "entities sensed across faces: " + result);
+        assertTrue(carried[0] >= 30, "hunters changed bubble with a target in mind: " + carried[0]);
+        assertTrue(carried[1] >= 3, "collapses moved hunters that had a target in mind: " + carried[1]);
     }
 }

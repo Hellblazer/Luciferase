@@ -151,7 +151,7 @@ class ESVOOpenCLRendererBuilderTreeTest {
     private record View(int readerHits, int agreed, int kernelOnly, float worstPoint, float worstDistance, int normalMismatches,
                         int normalTies, int overflowed) {}
 
-    private static View compare(ESVOOpenCLRenderer renderer, ESVOTraversal.Tree tree, int depth, int size) throws ReflectiveOperationException {
+    private static View compare(ESVOOpenCLRenderer renderer, ESVOTraversal.Tree tree, int depth, int pixels) throws ReflectiveOperationException {
         var image = renderer.getOutputImage();
         var rays = raysOf(renderer);
         var results = renderer.getResultBufferForTesting();
@@ -159,7 +159,7 @@ class ESVOOpenCLRendererBuilderTreeTest {
         int readerHits = 0, agreed = 0, kernelOnly = 0, mismatches = 0, ties = 0;
         float worstPoint = 0, worstDistance = 0;
         float span = 8.0f;
-        for (int i = 0; i < size * size; i++) {
+        for (int i = 0; i < pixels; i++) {
             int b = i * 8;
             var ray = new ESVORay(rays.get(b), rays.get(b + 1), rays.get(b + 2), rays.get(b + 3) * span, rays.get(b + 4) * span,
                                   rays.get(b + 5) * span);
@@ -207,7 +207,7 @@ class ESVOOpenCLRendererBuilderTreeTest {
                 renderer.uploadData(data);
                 for (var eye : cameras) {
                     renderer.renderFrame(eye, new Vector3f(0.5f, 0.5f, 0.5f), 40.0f);
-                    var view = compare(renderer, tree, scene.depth(), size);
+                    var view = compare(renderer, tree, scene.depth(), size * size);
                     System.out.printf("OPENCL_BUILDER_PARITY %s depth %d nodes %d far pointers %d eye %s: reader hits %d, kernel agreed %d, "
                                       + "kernel-only %d, worst point %.2e, worst distance %.2e, normal mismatches %d (ties %d), overflowed %d%n",
                                       scene.name(), scene.depth(), data.getNodeCount(), data.getFarPointers().length, eye,
@@ -245,6 +245,25 @@ class ESVOOpenCLRendererBuilderTreeTest {
         assertTrue(failures.isEmpty(), String.join("; ", failures));
     }
 
+    /** A frame whose pixel count is no multiple of the work group size is dispatched one work item per pixel. */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
+    void aFrameOfAnOddSizeIsCastWhole() throws Exception {
+        if (!ESVOOpenCLRenderer.isOpenCLAvailable()) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "no OpenCL device");
+        }
+        var data = build(8, 24, 5);
+        try (var renderer = new ESVOOpenCLRenderer(61, 37)) {
+            renderer.initialize();
+            renderer.uploadData(data);
+            renderer.renderFrame(new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(0.5f, 0.5f, 0.5f), 40.0f);
+            var view = compare(renderer, ESVOTraversal.Tree.of(data), 5, 61 * 37);
+
+            assertTrue(view.readerHits() > 100, "only " + view.readerHits() + " reader hits");
+            assertTrue(view.agreed() == view.readerHits() && view.kernelOnly() == 0, view.toString());
+        }
+    }
+
     /** A tree of no node: nothing to hit, and the renderer says so instead of failing. */
     @Test
     @EnabledIfEnvironmentVariable(named = "RUN_GPU_TESTS", matches = "true", disabledReason = "needs an OpenCL device; set RUN_GPU_TESTS=true")
@@ -257,7 +276,7 @@ class ESVOOpenCLRendererBuilderTreeTest {
             renderer.initialize();
             renderer.uploadData(data);
             renderer.renderFrame(new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(0.5f, 0.5f, 0.5f), 40.0f);
-            var view = compare(renderer, ESVOTraversal.Tree.of(data), 1, 32);
+            var view = compare(renderer, ESVOTraversal.Tree.of(data), 1, 32 * 32);
             assertEquals(0, view.readerHits(), "the reader hits nothing in an empty tree");
             assertEquals(0, view.kernelOnly(), "the kernel hits nothing in an empty tree");
         }
@@ -283,7 +302,7 @@ class ESVOOpenCLRendererBuilderTreeTest {
             renderer.initialize();
             renderer.uploadData(data);
             renderer.renderFrame(new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(0.5f, 0.5f, 0.5f), 40.0f);
-            var view = compare(renderer, ESVOTraversal.Tree.of(data), 1, 32);
+            var view = compare(renderer, ESVOTraversal.Tree.of(data), 1, 32 * 32);
             assertEquals(0, view.readerHits(), "the reader hits nothing in a root with no children");
             assertEquals(0, view.kernelOnly(), "the kernel hits nothing either");
         }
@@ -302,7 +321,7 @@ class ESVOOpenCLRendererBuilderTreeTest {
             renderer.initialize();
             renderer.uploadData(data);
             renderer.renderFrame(new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(0.5f, 0.5f, 0.5f), 40.0f);
-            var view = compare(renderer, ESVOTraversal.Tree.of(data), 1, 64);
+            var view = compare(renderer, ESVOTraversal.Tree.of(data), 1, 64 * 64);
             assertTrue(view.readerHits() > 100, "the reader hits the octant on " + view.readerHits() + " rays");
             assertEquals(view.readerHits(), view.agreed(), "the kernel lights the pixels the reader hits");
             assertEquals(0, view.kernelOnly(), "the kernel lights nothing else");
@@ -332,7 +351,7 @@ class ESVOOpenCLRendererBuilderTreeTest {
             renderer.initialize();
             renderer.uploadData(data);
             renderer.renderFrame(new Vector3f(c, c, -0.6f), new Vector3f(c, c, c), 40.0f);
-            var view = compare(renderer, ESVOTraversal.Tree.of(data), 12, 129);
+            var view = compare(renderer, ESVOTraversal.Tree.of(data), 12, 129 * 129);
             System.out.printf("OPENCL_BUILDER_PARITY deserialized sparse deep tree: reader hits %d, kernel agreed %d, kernel-only %d%n",
                               view.readerHits(), view.agreed(), view.kernelOnly());
             assertTrue(view.readerHits() >= 9, "the reader hits the plate on " + view.readerHits() + " rays");
@@ -374,7 +393,7 @@ class ESVOOpenCLRendererBuilderTreeTest {
             assertTrue(edge.getMessage().contains("lead to no node"), edge.getMessage());
 
             renderer.renderFrame(new Vector3f(1.25f, 1.15f, 1.05f), new Vector3f(0.5f, 0.5f, 0.5f), 40.0f);
-            var view = compare(renderer, ESVOTraversal.Tree.of(good), 5, 32);
+            var view = compare(renderer, ESVOTraversal.Tree.of(good), 5, 32 * 32);
             assertTrue(view.readerHits() > 100 && view.agreed() == view.readerHits(), "the tree uploaded before the refusals is still the one drawn");
         }
     }

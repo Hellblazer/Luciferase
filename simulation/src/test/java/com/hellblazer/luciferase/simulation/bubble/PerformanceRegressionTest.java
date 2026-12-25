@@ -295,30 +295,36 @@ class PerformanceRegressionTest {
         log.info("✓ Entity retention validated");
     }
 
+    /**
+     * The four timed scenarios run one after another on one migrator and leave exactly the counts they should. Their
+     * wall-clock targets are the tagged tests above.
+     */
     @Test
-    @DisplayName("Summary: All performance targets met")
+    @DisplayName("Summary: the timed scenarios leave the expected migrator totals")
     void testPerformanceSummary() {
-        log.info("=".repeat(60));
-        log.info("Phase 7E Performance Summary");
-        log.info("=".repeat(60));
-        
-        var results = new String[] {
-            "✓ 100 migrations: <10ms",
-            "✓ 1000 queue operations: <50ms",
-            "✓ 100 complete migrations: <100ms",
-            "✓ View stability blocking: operational",
-            "✓ Deferred queue max: 100 enforced",
-            "✓ FSM listener coordination: working",
-            "✓ Concurrent migrations: <100ms",
-            "✓ Entity retention: 100%"
-        };
+        var impl = (OptimisticMigratorImpl) migrator;
 
-        for (var result : results) {
-            log.info(result);
+        for (int i = 0; i < 100; i++) {
+            migrator.initiateOptimisticMigration(UUID.randomUUID(), bubbles[i % 4].id());
         }
-        
-        log.info("=".repeat(60));
-        log.info("All Phase 7E targets achieved ✓");
-        log.info("=".repeat(60));
+        var busy = UUID.randomUUID();
+        migrator.initiateOptimisticMigration(busy, bubbles[0].id());
+        for (int i = 0; i < 1000; i++) {
+            migrator.queueDeferredUpdate(busy, new float[]{1, 2, 3}, new float[]{0, 0, 0});
+        }
+        for (int i = 0; i < 100; i++) {
+            var entity = UUID.randomUUID();
+            migrator.initiateOptimisticMigration(entity, bubbles[i % 4].id());
+            migrator.queueDeferredUpdate(entity, new float[]{1, 2, 3}, new float[]{0, 0, 0});
+            migrator.flushDeferredUpdates(entity);
+            assertEquals(0, migrator.getDeferredQueueSize(entity), "a flushed entity has no queue left");
+        }
+
+        assertEquals(201, impl.getTotalMigrationsInitiated());
+        assertEquals(1100, impl.getTotalDeferredEventsQueued());
+        assertEquals(100, impl.getTotalMigrationsCompleted());
+        assertEquals(100, impl.getTotalDeferredEventsFlushed());
+        assertEquals(100, migrator.getDeferredQueueSize(busy), "Queue limited to 100");
+        assertEquals(1, migrator.getPendingDeferredCount(), "only the unflushed entity still has updates");
     }
 }

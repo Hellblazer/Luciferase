@@ -108,7 +108,6 @@
                          repeated here. -->
                     <excludedGroups>${test.excluded.groups}</excludedGroups>
                     <excludes>
-                        <exclude>${ci.slow.test.excludes}</exclude>
                         <!-- This <excludes> replaces the root list, so the nested-class exclusion
                              is stated again (see the root pom); check_ci_coverage.py fails when a
                              module's effective excludes lack it. -->
@@ -118,30 +117,4 @@
             </plugin>
         </plugins>
     </build>
-
-    <profiles>
-        <profile>
-            <id>ci-build</id>
-            <activation>
-                <property>
-                    <name>env.CI</name>
-                    <value>true</value>
-                </property>
-            </activation>
-            <properties>
-                <ci.slow.test.excludes></ci.slow.test.excludes>
-            </properties>
-        </profile>
-        <profile>
-            <id>local-build</id>
-            <activation>
-                <property>
-                    <name>!env.CI</name>
-                </property>
-            </activation>
-            <properties>
-                <ci.slow.test.excludes></ci.slow.test.excludes>
-            </properties>
-        </profile>
-    </profiles>
 </project>

@@ -392,3 +392,15 @@ Right-sized: a CRITICAL data-loss correctness fix (Phase 1) plus a bounded-WAL d
   `EntityMigrationStateMachine.isValidTransition` (DEPARTED case); tracked as **`Luciferase-gg28h`**.
   **Constraint imposed on P2.3 (`0ejd2`) compaction:** the prune watermark must be conservative enough that
   recently-departed, still-adjacent entities are not pruned.
+- 2026-12-23: **amended after PR #448 (owner's decision of that date).** Three statements in this document
+  describe the code as it was and no longer hold as written. (1) "`closeClean()` is immediately followed by
+  `truncate()`" and "structurally always truncation-backed": `closeClean()` now checkpoints and calls
+  `WriteAheadLog.truncateKeepingOpenDepartures()`, which truncates only when no departure is open and
+  otherwise keeps the open `ENTITY_DEPARTURE` records for the next start to replay. Gate O1's conclusion
+  stands for a different reason: recovery replays the whole retained log and no checkpoint bounds replay, so
+  a checkpoint with records kept behind it skips nothing. Do not re-add a replay bound keyed on the
+  checkpoint. (2) A migration's terminal record is `MIGRATION_COMMIT` or the new `MIGRATION_ABORT`, which a
+  rolled-back migration writes; either closes its departures for replay and for compaction. A commit is
+  written once per migration in a list form; the single-entity form is still read. (3) When a failed commit
+  record cannot be cut out of the log, `closeClean()` writes no checkpoint and does no compaction. The body
+  text above is left as the record of the original design.

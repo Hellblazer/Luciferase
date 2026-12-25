@@ -72,6 +72,12 @@ public List<PlaneIntersection<ID, Content>> planeIntersectNegativeSide(Plane3D p
 public List<PlaneIntersection<ID, Content>> planeIntersectWithinDistance(Plane3D plane, float maxDistance)
 ```
 
+The tolerance and distance no longer drop a box the plane crosses: `planeIntersectAll` and
+`planeIntersectWithinDistance` return it whenever they look at the entity. They look at the entities in the nodes the
+plane meets and at those marked away from their nodes, so a box that was never spanned (the default policy does not
+span) is missed when the plane misses its node (see CORE_SPATIAL_INDEX_API.md, "The limit on spanned cells"). Its
+`distanceFromPlane` is that of its nearest corner.
+
 Example:
 
 ```java

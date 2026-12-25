@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.sparse.gpu;
 
+import com.hellblazer.luciferase.resource.ProgramSource;
 import com.hellblazer.luciferase.resource.compute.ComputeKernel;
 import com.hellblazer.luciferase.resource.compute.opencl.OpenCLContext;
 import org.lwjgl.PointerBuffer;
@@ -118,14 +119,16 @@ public class EnhancedOpenCLKernel implements AutoCloseable {
      * <p><b>Common Build Options:</b>
      * <ul>
      *   <li><b>-D SYMBOL=value</b>: Define preprocessor symbol</li>
-     *   <li><b>-O2</b>: Optimization level 2</li>
      *   <li><b>-cl-fast-relaxed-math</b>: Enable fast math optimizations</li>
      *   <li><b>-cl-mad-enable</b>: Enable multiply-add optimizations</li>
+     *   <li><b>-cl-opt-disable</b>: Turn optimization off; it is on by default</li>
      * </ul>
+     *
+     * <p>OpenCL has no {@code -O} levels: Apple's compiler fails a build that passes {@code -O2}.
      *
      * <p><b>Example:</b>
      * <pre>{@code
-     * String buildOptions = "-D MAX_TRAVERSAL_DEPTH=16 -D WORKGROUP_SIZE=64 -O2";
+     * String buildOptions = "-D MAX_TRAVERSAL_DEPTH=16 -D WORKGROUP_SIZE=64 -cl-mad-enable";
      * kernel.compile(kernelSource, "rayTrace", buildOptions);
      * }</pre>
      *
@@ -178,10 +181,14 @@ public class EnhancedOpenCLKernel implements AutoCloseable {
      */
     private void compileInternal(String source, String entryPoint, String buildOptions)
             throws ComputeKernel.KernelCompilationException {
+        // OpenCL reads a source of length 0 as NUL-terminated, past the end of the empty buffer
+        if (source == null || source.isEmpty()) {
+            throw new ComputeKernel.KernelCompilationException("Kernel source is empty: " + name);
+        }
         try (var stack = stackPush()) {
-            // Create program from source
+            // Create program from source: the length is passed in bytes, and a source with a NUL is refused
             var errcode = stack.mallocInt(1);
-            program = clCreateProgramWithSource(context, source, errcode);
+            program = ProgramSource.createCLProgram(context, source, errcode);
             checkCLError(errcode.get(0), "Failed to create OpenCL program");
 
             // Build program with options

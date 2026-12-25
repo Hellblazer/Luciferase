@@ -22,10 +22,10 @@ package com.hellblazer.luciferase.lucien;
  *
  * @author hal.hildebrand
  */
-public class BulkOperationConfig {
+public class BulkOperationConfig implements Cloneable {
 
-    private boolean                           deferSubdivision         = true;
-    private boolean                           preSortByMorton          = true;
+    private boolean                           deferSubdivision         = false;
+    private boolean                           preSortByMorton          = false;
     private boolean                           enableParallel           = false;
     private int                               batchSize                = 1000;
     private int                               parallelThreshold        = 10000;
@@ -36,13 +36,34 @@ public class BulkOperationConfig {
     private boolean                           useDynamicLevelSelection = false;
     private boolean                           useAdaptiveSubdivision   = false;
 
+    /** A configuration with these settings, changed independently of this one. */
+    public BulkOperationConfig copy() {
+        try {
+            var copy = (BulkOperationConfig) clone();
+            if (stackBuilderConfig != null) {
+                copy.stackBuilderConfig = stackBuilderConfig.copy();
+            }
+            return copy;
+        } catch (CloneNotSupportedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     /**
-     * Create a default configuration optimized for performance.
+     * A configuration for large batch loads: deferred subdivision, pre-sorting, batches of 5000, and spatial keys
+     * computed in parallel for batches of 50,000 and more. It builds the index that inserting the entities one by one
+     * builds. The stack builder's settings are filled in but the builder is off, and the level is the one the caller
+     * gives: a caller that wants either behaviour turns it on with {@link #withStackBasedBuilder} or
+     * {@link #withDynamicLevelSelection}, and gets a different index.
      */
     public static BulkOperationConfig highPerformance() {
-        return new BulkOperationConfig().withDeferredSubdivision(true).withPreSortByMorton(true).withParallelProcessing(
-        true).withBatchSize(5000).withStackBasedBuilder(true).withStackBuilderThreshold(10000).withStackBuilderConfig(
-        StackBasedTreeBuilder.highPerformanceConfig()).withDynamicLevelSelection(true).withAdaptiveSubdivision(true);
+        return new BulkOperationConfig().withDeferredSubdivision(true)
+                                        .withPreSortByMorton(true)
+                                        .withParallelProcessing(true)
+                                        .withParallelThreshold(50_000)
+                                        .withBatchSize(5000)
+                                        .withStackBuilderThreshold(10000)
+                                        .withStackBuilderConfig(StackBasedTreeBuilder.highPerformanceConfig());
     }
 
     /**
@@ -100,8 +121,8 @@ public class BulkOperationConfig {
     }
 
     /**
-     * Whether to defer node subdivision until after all bulk insertions are complete. This is meant to avoid repeated tree
-     * restructuring; the gain has not been measured.
+     * Whether to defer node subdivision until after all bulk insertions are complete. The index built is the one that
+     * inserting one by one builds. Off by default: it has not been measured to load faster.
      */
     public boolean isDeferSubdivision() {
         return deferSubdivision;
@@ -116,8 +137,8 @@ public class BulkOperationConfig {
     }
 
     /**
-     * Whether to pre-sort entities by Morton code before insertion. This improves cache locality and reduces tree
-     * traversal.
+     * Whether to pre-sort entities by their spatial key before insertion. The index built is the same in either order,
+     * and the ids are returned in the order the positions were given.
      */
     public boolean isPreSortByMorton() {
         return preSortByMorton;
@@ -126,24 +147,29 @@ public class BulkOperationConfig {
     // Fluent API for configuration
 
     /**
-     * Whether to use adaptive subdivision thresholds based on tree depth. Prevents excessive subdivision at deep
-     * levels.
+     * Whether a node's split threshold grows with its depth (the index's maximum, doubled for each level deeper than
+     * 10, at most 1000 unless the maximum is higher), so that deep, small cells are not split for a handful of
+     * entities. It holds for every
+     * split the index decides once the configuration is set, and turns on the stack builder's setting of the same name,
+     * which also places entities two levels below the one asked for. Off by default.
      */
     public boolean isUseAdaptiveSubdivision() {
         return useAdaptiveSubdivision;
     }
 
     /**
-     * Whether to use dynamic level selection based on data distribution. This can significantly improve performance for
-     * randomly distributed data.
+     * Whether to use dynamic level selection based on data distribution. A batch larger than the batch size is then
+     * stored at the level selected, not at the level asked for, so the index differs from the one that inserting one by
+     * one at the level asked for builds.
      */
     public boolean isUseDynamicLevelSelection() {
         return useDynamicLevelSelection;
     }
 
     /**
-     * Whether to use stack-based tree building for large bulk operations. This can significantly improve cache locality
-     * and reduce memory allocation overhead.
+     * Whether to build batches at or above {@link #getStackBuilderThreshold} with the stack-based builder. Off in every
+     * preset: the builder has its own rules for when a node splits, so the index differs from the one that inserting
+     * one by one builds.
      */
     public boolean isUseStackBasedBuilder() {
         return useStackBasedBuilder;
