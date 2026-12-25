@@ -27,7 +27,9 @@ The vertices run from the low corner to the high one, so `v0 <= v1 <= v2 <= v3` 
 
 ### Containment
 
-`containsPoint` is exact: it takes the sign of each face's determinant, in double arithmetic when the sign is certain and in `BigDecimal` otherwise. It partitions: each point of the closed box is held by exactly one of the six, and each point of a tetrahedron by exactly one of its eight children. A point on a shared face, edge or vertex is decided as if it were moved by an infinitesimal step, the same for every tetrahedron of the box: towards increasing coordinates, except in a coordinate where it lies on the box's high face, and by far more in x than in y, and in y than in z.
+`containsPoint` asks whether the point is in the sub-box from `v0` to `v3`, then whether its coordinates, each as a share of the sub-box's extent on that axis, are in the order of the tetrahedron's three steps. That works because a Bey child of one of the six is again one of the six of an octant. It partitions: each point of the closed box is held by exactly one of the six, and each point of a tetrahedron by exactly one of its eight children. A point on a shared face, edge or vertex is decided as if it were moved by an infinitesimal step, the same for every tetrahedron of the box: towards increasing coordinates, except in a coordinate where it lies on the box's high face, and by far more in x than in y, and in y than in z. The constructor refuses four vertices that do not step up from `v0` to `v3` one axis at a time.
+
+The answer is exact. The arithmetic is double when the point's differences from the sub-box's low corner and the sub-box's extents are exact in double, and `BigDecimal` when one is not, which takes two values more than 53 bits apart (1e-30 in a box that starts at -1048576). The limit is in `subdivide()`: a midpoint that needs more than 53 bits is rounded, after about 29 halvings of a box whose corners are of like size, or at once when they are very far apart. The tetrahedra of one level still partition the box, but a point next to a face may then be held by a child of the tetrahedron across it.
 
 ## Subdivision
 
@@ -172,6 +174,7 @@ Counts are test methods in each file, taken 2026-12-23. This is not a pass count
 | Test class | Methods | Covers |
 |------------|---------|--------|
 | `TetrahedralBoundsPartitionTest` | 4 | the six tetrahedra of a box and their children partition it |
+| `TetrahedralBoundsContainmentTest` | 10 | `containsPoint` against the determinant oracle (`ExactTetrahedronOracle`) and, inside grid cells, against `Tet.contains12DOP` |
 | `TetrahedralSubdivisionForestTest` | 30 | bounds, both split paths, redistribution, cascade |
 | `AdaptiveForestSubdivisionTest` | 11 | no entity is lost to a split |
 | `AdaptiveForestRootRegionTest` | 4 | the region a root tree covers, with and without bounds of its own |
