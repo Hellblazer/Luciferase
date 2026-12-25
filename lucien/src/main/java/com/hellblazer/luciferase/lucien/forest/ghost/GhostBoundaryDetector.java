@@ -122,8 +122,8 @@ public class GhostBoundaryDetector<Key extends SpatialKey<Key>, ID extends Entit
 
         log.info("Creating ghost layer with type: {}", ghostLayer.getGhostType());
 
-        // Clear previous ghost data
-        ghostLayer.clear();
+        // Clear previous ghost data. What another rank published and was fetched stays until a fetch replaces it
+        ghostLayer.clearAllButReplaced();
         boundaryElements.clear();
         processedElements.clear();
 
@@ -327,17 +327,26 @@ public class GhostBoundaryDetector<Key extends SpatialKey<Key>, ID extends Entit
         }
 
         boundaryElements.clear();
-
-        var spatialKeys = spatialIndex.getSpatialKeys();
-        log.debug("Identifying boundary elements from {} total elements", spatialKeys.size());
-
-        for (var key : spatialKeys) {
-            if (isPartitionBoundary(key)) {
-                boundaryElements.add(key);
-            }
-        }
+        boundaryElements.addAll(scanBoundary());
 
         log.debug("Identified {} partition-boundary elements", boundaryElements.size());
+    }
+
+    /**
+     * The partition-boundary elements as the index is now, found without reading or changing what the last
+     * {@link #createGhostLayer} found.
+     */
+    Set<Key> scanBoundary() {
+        var found = new HashSet<Key>();
+        if (neighborDetector == null || spatialIndex == null) {
+            return found;
+        }
+        for (var key : spatialIndex.getSpatialKeys()) {
+            if (isPartitionBoundary(key)) {
+                found.add(key);
+            }
+        }
+        return found;
     }
 
     /**

@@ -163,9 +163,11 @@ public class CrossPartitionBalancePhase<Key extends SpatialKey<Key>, ID extends 
      * and again in each later round until it reports itself complete, so that the ranks' ghosts can be brought up to
      * date before the next balance-check. Defaults to a no-op.
      *
-     * <p>A complete outcome says only what the hook's transport says. Over {@code GrpcGhostChannel} today a flush sends
-     * the keys of the queued ghosts as a ghost request and drops the reply, so no ghost content moves in either
-     * direction: no ghost layer is refreshed, and a stale ghost can still hide a violation.
+     * <p>A complete outcome says only what the hook's transport says. Over a
+     * {@link com.hellblazer.luciferase.lucien.forest.ghost.PublishingGhostChannel}, {@code GrpcGhostChannel} among
+     * them, this partition's ghosts of each rank are what that rank had published when it was asked. A rank publishes
+     * when it synchronizes, so a rank that has not synchronized since it subdivided is seen as it was before, and a
+     * stale ghost can then still hide a violation.
      *
      * @param ghostResync the re-sync action (must not be null)
      */

@@ -4160,6 +4160,15 @@ implements SpatialIndex<Key, ID, Content>,
     public void synchronizeDistributedGhosts() {
         ghost.synchronizeDistributedGhosts();
     }
+
+    /**
+     * Publish this rank's boundary for the other ranks to fetch, without fetching theirs: what a deployment does on
+     * every rank before the first synchronization. Does nothing unless distributed ghosts are set up over a channel
+     * that publishes; see {@link com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager#publish}.
+     */
+    public void publishDistributedGhosts() {
+        ghost.publishDistributedGhosts();
+    }
     
     /**
      * Enable or disable automatic distributed ghost synchronization, enabled unless set. The setting is kept: one made

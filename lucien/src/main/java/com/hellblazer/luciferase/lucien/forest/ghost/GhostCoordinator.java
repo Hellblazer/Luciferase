@@ -368,7 +368,8 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
             // than rebuild a detached detector, so the rank cannot be silently lost.
             this.currentRank = currentRank;
             ghostBoundaryDetector.setCurrentRank(currentRank);
-            var manager = new DistributedGhostManager<>(facade, ghostChannel, ghostBoundaryDetector);
+            var manager = new DistributedGhostManager<>(facade, ghostChannel, ghostBoundaryDetector,
+                                                        core.lock().readLock());
             manager.setClock(clock);
             synchronized (syncSettingsMonitor) {
                 if (syncTimeout != null) {
@@ -421,6 +422,13 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
     public void synchronizeDistributedGhosts() {
         if (distributedGhostManager != null) {
             distributedGhostManager.synchronizeOrThrow();
+        }
+    }
+
+    /** {@link DistributedGhostManager#publish}, if distributed ghosts are set up. */
+    public void publishDistributedGhosts() {
+        if (distributedGhostManager != null) {
+            distributedGhostManager.publish();
         }
     }
 
