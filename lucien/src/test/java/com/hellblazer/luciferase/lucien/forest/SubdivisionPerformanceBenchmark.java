@@ -32,6 +32,9 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Tag;
 
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 /**
  * Performance benchmarks for tetrahedral forest subdivision operations.
  *
@@ -383,18 +386,16 @@ public class SubdivisionPerformanceBenchmark {
             createAndSubdivideTetrahedralForest(entityCount, false);
         }
 
-        // Measurement - focus on the redistribution portion of subdivision
+        // Measurement - the adaptation that splits the populated root, which redistributes its entities
         for (int i = 0; i < MEASUREMENT_ITERATIONS; i++) {
             var forest = createTetrahedralForest();
             var root = populateForest(forest, entityCount);
 
-            // Measure just the checkAndAdapt call which includes redistribution
+            // The check only queues the split: time it until the split and its redistribution have finished
             long start = System.nanoTime();
-            forest.checkAndAdapt();
+            ForestTestUtil.adapt(forest);
             long end = System.nanoTime();
-
-            // Wait for async subdivision to complete
-            ForestTestUtil.awaitAdaptation(forest);
+            assertTrue(root.isSubdivided(), "the timed adaptation split the root of " + entityCount + " entities");
 
             totalTime += (end - start);
             forest.shutdown();
@@ -474,10 +475,9 @@ public class SubdivisionPerformanceBenchmark {
             var root = populateForest(forest, entityCount);
 
             long start = System.nanoTime();
-            forest.checkAndAdapt();
+            ForestTestUtil.adapt(forest);
             long end = System.nanoTime();
-
-            ForestTestUtil.awaitAdaptation(forest);
+            assertTrue(root.isSubdivided(), "the timed adaptation split the root of " + entityCount + " entities");
 
             totalTime += (end - start);
             forest.shutdown();
@@ -561,18 +561,27 @@ public class SubdivisionPerformanceBenchmark {
         var rootId = forest.addTree((com.hellblazer.luciferase.lucien.AbstractSpatialIndex) spatialIndex, metadata);
 
         // Add entities
+        var manager = new ForestEntityManager<>(forest, idGenerator);
         for (int i = 0; i < entityCount; i++) {
-            var entityId = idGenerator.generateID();
             var position = new Point3f(
                 RANDOM.nextFloat() * POSITION_RANGE + MIN_POSITION,
                 RANDOM.nextFloat() * POSITION_RANGE + MIN_POSITION,
                 RANDOM.nextFloat() * POSITION_RANGE + MIN_POSITION
             );
-            spatialIndex.insert(entityId, position, (byte) 0, "Entity-" + i);
-            forest.trackEntityInsertion(rootId, entityId, position);
+            insert(manager, rootId, position, "Entity-" + i);
         }
 
         return forest.getTree(rootId);
+    }
+
+    /**
+     * Insert through the forest, as a caller of a splitting forest must: the index of a split tree takes no writes.
+     * The manager counts the entity against the tree it goes into, so that the next adaptation check can split it.
+     */
+    private void insert(ForestEntityManager<MortonKey, LongEntityID, String> manager, String treeId, Point3f position,
+                        String content) {
+        assertNotNull(manager.insertInto(treeId, idGenerator.generateID(), content, position, null),
+                      "the forest took no entity for tree " + treeId);
     }
 
     private AdaptiveForest<MortonKey, LongEntityID, String> createAndSubdivideTetrahedralForest(int entityCount, boolean cascade) {
@@ -584,19 +593,16 @@ public class SubdivisionPerformanceBenchmark {
         if (cascade && root.isSubdivided() && !root.getChildTreeIds().isEmpty()) {
             // Trigger second-level subdivision on first child
             var firstChildId = root.getChildTreeIds().get(0);
-            var firstChild = forest.getTree(firstChildId);
-            var childIndex = firstChild.getSpatialIndex();
 
             // Add more entities to trigger cascade
+            var manager = new ForestEntityManager<>(forest, idGenerator);
             for (int i = 0; i < entityCount; i++) {
-                var entityId = idGenerator.generateID();
                 var position = new Point3f(
                     RANDOM.nextFloat() * 100.0f + 50.0f,
                     RANDOM.nextFloat() * 100.0f + 50.0f,
                     RANDOM.nextFloat() * 100.0f + 50.0f
                 );
-                childIndex.insert(entityId, position, (byte) 0, "Child-" + i);
-                forest.trackEntityInsertion(firstChildId, entityId, position);
+                insert(manager, firstChildId, position, "Child-" + i);
             }
 
             ForestTestUtil.adapt(forest);
@@ -625,17 +631,15 @@ public class SubdivisionPerformanceBenchmark {
             var currentLevelTrees = forest.getTreesAtLevel(level);
             if (currentLevelTrees.isEmpty()) break;
 
+            var manager = new ForestEntityManager<>(forest, idGenerator);
             for (var tree : currentLevelTrees) {
-                var index = tree.getSpatialIndex();
                 for (int i = 0; i < 50; i++) {
-                    var entityId = idGenerator.generateID();
                     var position = new Point3f(
                         RANDOM.nextFloat() * 100.0f,
                         RANDOM.nextFloat() * 100.0f,
                         RANDOM.nextFloat() * 100.0f
                     );
-                    index.insert(entityId, position, (byte) 0, "L" + level + "-" + i);
-                    forest.trackEntityInsertion(tree.getTreeId(), entityId, position);
+                    insert(manager, tree.getTreeId(), position, "L" + level + "-" + i);
                 }
             }
 
@@ -656,17 +660,15 @@ public class SubdivisionPerformanceBenchmark {
             var currentLevelTrees = forest.getTreesAtLevel(level);
             if (currentLevelTrees.isEmpty()) break;
 
+            var manager = new ForestEntityManager<>(forest, idGenerator);
             for (var tree : currentLevelTrees) {
-                var index = tree.getSpatialIndex();
                 for (int i = 0; i < 50; i++) {
-                    var entityId = idGenerator.generateID();
                     var position = new Point3f(
                         RANDOM.nextFloat() * 100.0f,
                         RANDOM.nextFloat() * 100.0f,
                         RANDOM.nextFloat() * 100.0f
                     );
-                    index.insert(entityId, position, (byte) 0, "L" + level + "-" + i);
-                    forest.trackEntityInsertion(tree.getTreeId(), entityId, position);
+                    insert(manager, tree.getTreeId(), position, "L" + level + "-" + i);
                 }
             }
 
