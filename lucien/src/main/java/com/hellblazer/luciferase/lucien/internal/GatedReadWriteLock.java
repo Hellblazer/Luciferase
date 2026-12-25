@@ -270,8 +270,10 @@ public final class GatedReadWriteLock extends ReentrantReadWriteLock {
     private void refuse() {
         var reason = gate.refusal();
         if (reason != null) {
-            throw new IllegalStateException("this index takes no more writes: " + reason
-                                            + ". Its entities can still be read; write through the forest");
+            // A retired index is finished with; a split one takes writes again once its tree is a leaf
+            var how = gate.retired() != null ? "this index takes no more writes: "
+                                             : "this index takes no writes while its tree is split: ";
+            throw new IllegalStateException(how + reason + ". Its entities can still be read; write through the forest");
         }
     }
 

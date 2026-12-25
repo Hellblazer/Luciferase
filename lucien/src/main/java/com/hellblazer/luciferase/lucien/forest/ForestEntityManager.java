@@ -516,10 +516,18 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             if (gates == null) {
                 return Step.await(spatialIndex);
             }
+            // A split tree takes no write. What it holds stays, with its record, until the tree is a leaf again
+            var closed = TreeGates.refusal(spatialIndex) != null;
+            if (closed && spatialIndex.containsEntity(entityId)) {
+                log.warn("Entity {} stays in tree {}, which takes no writes while it is split", entityId,
+                         location.getTreeId());
+                return Step.done(false);
+            }
             entityLocations.remove(entityId);
             boolean removed;
             try {
-                removed = spatialIndex.removeEntity(entityId);
+                // A record of an entity a split tree no longer holds is stale: it goes, and nothing is written
+                removed = !closed && spatialIndex.removeEntity(entityId);
             } finally {
                 forest.entityReleased(location.getTreeId(), entityId);
             }

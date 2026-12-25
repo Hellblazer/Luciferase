@@ -113,15 +113,20 @@ A write to one of those trees waits. What it does afterwards depends on who make
   recorded. A balancer move whose source or target has left the forest, or whose target has been split, is not made:
   the entity stays in its source and the call logs why. A level move whose source tree has gone does nothing; one whose
   target has gone takes another tree of the level. One level move of an entity runs at a time: a second one made while
-  it does, from another thread or from a listener, skips that entity.
+  it does, from another thread or from a listener, skips that entity. A skipped move is made up at the next
+  `updateViewerPosition`, and not before.
 - A write made straight to an index whose tree has been removed, merged away or split by `DynamicForestManager` throws
   `IllegalStateException` naming which, whether it waited for that or came after it. The index can still be read. An
-  index held by trees of several forests takes writes until the last of them has let it go, and takes them again once a
-  forest holds it (`addTree`).
+  index held by trees of several forests takes writes until the last of them has let it go (unless one of them splits its
+  tree, below), and takes them again once a forest holds it (`addTree`). A manager no longer routes to an index that has
+  left its forest: `insertInto` the old tree returns null, as does `insert` into a forest with no tree left.
+- A forest that is discarded without removing its trees keeps its hold on their indexes. Such an index, used again in
+  another forest, is not retired when it is removed there.
 - A write made straight to the index of a tree that an `AdaptiveForest` has split throws `IllegalStateException` too,
   until the children have merged back or all been removed and the tree is a leaf again. The manager and the forest route
   a write to a leaf. Code of your own that writes to every tree's index, a `removeEntity` over all trees included, has to
-  skip split trees (`TreeNode.isSubdivided()`).
+  skip split trees (`TreeNode.isSubdivided()`). The index is closed for every forest that shares it: the split moves the
+  entities out, and the other forests' trees refuse writes too.
 
 Writes and reads that do not wait:
 
@@ -136,7 +141,9 @@ Writes and reads that do not wait:
 Code that the library calls while it is in the middle of something cannot wait without risking a deadlock. That is a
 listener told from inside a write, a split, a merge or a removal (`TreeAdded` in a split, `TreesMerged`, `TreeRemoved`
 and an index's change listeners; `TreeSubdivided` and the ghost updates come after the gates are let go), the assignment
-strategy inside a `ForestEntityManager` write, and a visitor of a traversal, which holds the index's lock. A call on a
+strategy inside a `ForestEntityManager` write, a visitor of a traversal, which holds the index's lock, and what a split
+or a merge runs while it holds its trees: the forest's index factory, and a `DynamicForestManager`'s split strategy and
+tree supplier. A call on a
 forest from such code that would have to wait is refused: a `ForestEntityManager` write and
 `HierarchicalForest.insertAtLevel` throw `IllegalStateException` ("a tree this write needs is in use, and this thread
 must not wait for it"), `Forest.removeTree` and `DynamicForestManager.removeTree`, `splitTree` and `mergeTrees` return
@@ -144,10 +151,13 @@ false, and `ForestLoadBalancer` and a level move leave the entity where it is.
 
 What still waits, and can deadlock:
 
-- a write made straight to an index, its batch methods included, from a listener, a visitor or a strategy;
+- a write made straight to an index, its batch methods included, from any of that code;
+- a DSOC cull run from a listener, of an index with deferred moves to apply: applying them is a write, so it waits;
 - a call on a forest from a visitor of a traversal of a tree of another forest: that thread holds only the index's lock,
   which this forest does not see;
-- a listener, visitor or strategy that has another thread write to a tree it is called from, and waits for it.
+- a `ForestLoadBalancer` move made from a visitor of a tree that is not in the map the balancer is given, whose lock it
+  does not see;
+- any of that code having another thread write to a tree the library holds while it runs, and waiting for it.
 
 Gate waits have no timeout and cannot be interrupted. A split or a merge takes its gates all or none, and tries longer
 for the others on each round that fails, up to 640 ms; writes to a tree it has taken stand still for that long, and

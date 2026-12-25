@@ -90,9 +90,10 @@ import com.hellblazer.luciferase.common.time.Clock;
  * tree of any forest holds the index, its tree having been removed, merged away or split by a manager, every write to it
  * throws {@link IllegalStateException}, which says how the tree left; reads go on, and the index takes writes again once
  * a forest holds it. So does a write to the index of a tree that an adaptive forest has split, until the tree is a leaf
- * again.</p>
+ * again; that closes the index for every forest that shares it. A forest discarded without removing its trees keeps its
+ * hold on their indexes, so such an index, used again in another forest, is not retired when removed there.</p>
  * <p>A write made straight to an index from code the library calls in the middle of a write, a split or a traversal (a
- * listener, a visitor) can deadlock: it waits, whatever its thread holds.</p>
+ * listener, a visitor, an index factory) can deadlock: it waits, whatever its thread holds.</p>
  *
  * @param <ID>      The type of EntityID used
  * @param <Content> The type of content stored

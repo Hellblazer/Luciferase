@@ -34,6 +34,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The write gate of an index is the library's own. This class is in none of its packages, so it sees what a user of the
@@ -56,6 +57,15 @@ class WriteGateIsInternalTest {
     @Test
     void aClassOutsideTheLibraryIsGivenNoAccessToTheGate() {
         assertThrows(IllegalCallerException.class, () -> GateAccess.forLibrary(MethodHandles.lookup()));
+    }
+
+    /** Any class on the class path can borrow a library class's private access, but not its own lookup. */
+    @Test
+    void aLookupBorrowedFromALibraryClassIsGivenNoAccess() throws IllegalAccessException {
+        var borrowed = MethodHandles.privateLookupIn(Octree.class, MethodHandles.lookup());
+        assertTrue(borrowed.hasFullPrivilegeAccess(), "the privilege check alone lets it in");
+
+        assertThrows(IllegalCallerException.class, () -> GateAccess.forLibrary(borrowed));
     }
 
     /** A lookup moved into a library class, or a public one, is not that class's own. */

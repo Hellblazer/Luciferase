@@ -47,7 +47,10 @@ public final class GateAccess {
      */
     public static GateAccess forLibrary(MethodHandles.Lookup caller) {
         var from = caller.lookupClass().getPackageName();
-        if (!caller.hasFullPrivilegeAccess() || !(from.equals(LIBRARY) || from.startsWith(LIBRARY + "."))) {
+        // ORIGINAL: made by lookup() in that class, not borrowed with privateLookupIn or moved with in
+        var own = (caller.lookupModes() & MethodHandles.Lookup.ORIGINAL) != 0;
+        if (!own || !caller.hasFullPrivilegeAccess()
+        || !(from.equals(LIBRARY) || from.startsWith(LIBRARY + "."))) {
             throw new IllegalCallerException("the write gate of an index is internal to the library");
         }
         return INSTANCE;

@@ -237,6 +237,14 @@ final class TreeGates implements AutoCloseable {
         gatesOf(List.of(index)).forEach(GatedReadWriteLock.Gate::unsplit);
     }
 
+    /** Why a write made through this index would be refused to this thread, or null. The caller holds its gate. */
+    static String refusal(SpatialIndex<?, ?, ?> index) {
+        for (var gate : gatesOf(List.of(index))) {
+            return gate.refusal();
+        }
+        return null;
+    }
+
     /** Why nothing may be moved out of this index, or null when it may be. The caller holds its gate. */
     static String gone(SpatialIndex<?, ?, ?> index) {
         for (var gate : gatesOf(List.of(index))) {

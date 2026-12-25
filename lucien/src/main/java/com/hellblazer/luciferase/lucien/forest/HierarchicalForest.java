@@ -399,7 +399,7 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     /**
      * Update viewer position for LOD calculations. With distance-based levels, entities move to the level their distance
      * now asks for. One level move of an entity runs at a time: an update made while another is moving an entity skips
-     * it, without waiting.
+     * it, without waiting; the skipped move is made up at the next update, and not before.
      */
     public void updateViewerPosition(Point3f position) {
         this.viewerPosition = new Point3f(position);

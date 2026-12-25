@@ -105,7 +105,7 @@ class ForestRefusalLockTest extends ForestLockFixture {
         assertInstanceOf(ExecutionException.class, thrown.getCause());
         var cause = thrown.getCause().getCause();
         assertInstanceOf(IllegalStateException.class, cause);
-        assertTrue(cause.getMessage().contains("split"), cause.getMessage());
+        assertTrue(cause.getMessage().contains("takes no writes while its tree is split"), cause.getMessage());
         assertTrue(holders(id).isEmpty(), "not written anywhere");
         assertThrows(IllegalStateException.class,
                      () -> index.insert(id, new Point3f(100, 100, 100), (byte) 10, "direct"));
@@ -147,6 +147,37 @@ class ForestRefusalLockTest extends ForestLockFixture {
 
         assertTrue(to.containsEntity(moving), "moved into the former parent");
         assertFalse(from.containsEntity(moving));
+    }
+
+    /** A record can name a split tree only when its entity was taken out of the index behind the manager's back. */
+    @Test
+    void removingAnEntityASplitTreeNoLongerHoldsReturnsFalseAndDropsTheRecord() {
+        create(5, 1, true, false);
+        var r = root("r", 0, 0, 0, 1024);
+        var id = eight(r).get(0);
+        assertTrue(index(r).removeEntity(id));
+        analyse();
+        assertTrue(forest.getTree(r).isSubdivided(), "split");
+
+        assertFalse(manager.remove(id));
+
+        assertNull(manager.getEntityLocation(id));
+    }
+
+    @Test
+    void aRemovalASplitTreeRefusesReturnsFalseAndKeepsTheRecord() {
+        create(5, 1, true, false);
+        var r = root("r", 0, 0, 0, 1024);
+        var id = eight(r).get(0);
+        var parent = index(r);
+        assertTrue(parent.removeEntity(id));
+        analyse();
+        holding(gate(parent).writeLock(), () -> parent.insert(id, INSIDE, (byte) 10, "left behind"));
+
+        assertFalse(manager.remove(id));
+
+        assertNotNull(manager.getEntityLocation(id));
+        assertTrue(parent.containsEntity(id));
     }
 
     @Test
