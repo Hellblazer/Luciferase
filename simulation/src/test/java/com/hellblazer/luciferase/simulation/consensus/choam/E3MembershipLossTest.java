@@ -7,16 +7,17 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
+import com.hellblazer.delos.membership.Member;
 import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.nio.file.Path;
-import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.LongStream;
 
 import static com.hellblazer.luciferase.simulation.consensus.choam.RejoinScenario.height;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -24,8 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * RDR-025 phase 1, E3: four members falling to two. The case of four falling to three depends on timing and is counted
- * by {@code OutcomeMeasurementTest}.
+ * RDR-025 phase 1, E3: four members falling to three or two. Whether three go on after one is stopped under load, with
+ * short epochs, depends on timing and is counted by {@code OutcomeMeasurementTest}; here three go on after one is stopped
+ * between loads, and a fourth comes back.
  *
  * @author hal.hildebrand
  */
@@ -39,7 +41,7 @@ class E3MembershipLossTest {
     void aSplitOfTwoAndTwoDecidesNothingAndGoesOnWithTheSameLogOnceHealed(@WorkDirectory Path dir) throws Exception {
         var routers = new PartitionableRouters();
         try (var cluster = ChoamCluster.builder(dir).routers(routers).start()) {
-            load(cluster, 10);
+            load(cluster, 0, 10);
             var first = cluster.node(0);
             var second = cluster.node(2);
 
@@ -56,21 +58,63 @@ class E3MembershipLossTest {
         }
     }
 
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void threeOfFourGoOnAndTheFourthBackWithItsIdentityHasTheSameLog(@WorkDirectory Path dir) throws Exception {
+        threeGoOnAndAFourthComesBack(dir, false);
+    }
+
+    /**
+     * Also the control for {@link #twoNewIdentitiesAreNotAdmittedInPlaceOfTwoLost}: with one member lost and not two, the
+     * same two observations, a join asked for and the newcomer in the view, both come out true.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void threeOfFourGoOnAndANewIdentityInTheFourthsPlaceHasTheSameLog(@WorkDirectory Path dir) throws Exception {
+        threeGoOnAndAFourthComesBack(dir, true);
+    }
+
+    private void threeGoOnAndAFourthComesBack(Path dir, boolean newIdentity) throws Exception {
+        try (var cluster = ChoamCluster.builder(dir).start()) {
+            var victim = cluster.node(3);
+            load(cluster, 0, 10);
+            cluster.stop(victim.index());
+            assertTrue(cluster.awaitViews(WAIT), "not removed: " + cluster.states());
+            load(cluster, 10, 10);
+            var member = newIdentity ? cluster.newIdentity() : victim.member();
+
+            // watched from here, so that the join the member made when the cluster formed is not counted
+            try (var fireflies = new LogWatch("com.hellblazer.delos.fireflies")) {
+                var returned = cluster.restart(victim.index(), member, false);
+
+                assertTrue(asked(fireflies, member), "no join was asked for by " + member.getId());
+                assertTrue(cluster.awaitViews(WAIT), "not admitted: " + cluster.states());
+                assertTrue(admits(cluster.node(0), member), "not in the view: " + cluster.states());
+                var txn = cluster.firstDecided(cluster.node(0), WAIT);
+                assertTrue(txn >= 0, "nothing was decided with the fourth back: " + cluster.states());
+                assertTrue(cluster.awaitApplied(cluster.nodes(), List.of(txn), WAIT), cluster.states());
+                assertTrue(cluster.awaitSameState(cluster.nodes(), WAIT), "the logs differ: " + cluster.states());
+                assertTrue(returned.ledger().contains(0L),
+                           "the fourth lacks what was decided before: " + cluster.states());
+            }
+        }
+    }
+
     /** The two that stay are too few to decide, and too few to give a returning member a state to start from. */
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void onDelos051TwoOfFourBackWithEmptyStoresAndTheirIdentitiesDoNotGoOn(@WorkDirectory Path dir) throws Exception {
+    void twoOfFourBackWithEmptyStoresAndTheirIdentitiesDoNotGoOn(@WorkDirectory Path dir) throws Exception {
         var files = List.of(dir.resolve("first"), dir.resolve("second"));
         var disks = new ArrayList<DiskIdentity>();
         var reloaded = new ArrayList<DiskIdentity>();
-        files.forEach(f -> disks.add(DiskIdentity.create(f, new SecureRandom())));
+        files.forEach(f -> disks.add(DiskIdentity.create(f, ChoamCluster.entropy(111 + disks.size()))));
         var builder = ChoamCluster.builder(dir);
         disks.forEach(builder::diskMember);
         try (var cluster = builder.start()) {
             var gone = disks.stream().map(d -> cluster.nodeOf(d.member().getId()).index()).toList();
             var ids = disks.stream().map(d -> d.member().getId()).toList();
             var survivor = cluster.nodes().stream().filter(n -> !gone.contains(n.index())).findFirst().orElseThrow();
-            load(cluster, 10);
+            load(cluster, 0, 10);
 
             gone.forEach(cluster::stop);
             disks.forEach(DiskIdentity::close);
@@ -80,7 +124,7 @@ class E3MembershipLossTest {
 
             var returned = new ArrayList<ChoamCluster.Node>();
             for (int i = 0; i < 2; i++) {
-                reloaded.add(DiskIdentity.load(files.get(i), new SecureRandom()));
+                reloaded.add(DiskIdentity.load(files.get(i), ChoamCluster.entropy(113 + i)));
                 assertEquals(ids.get(i), reloaded.getLast().member().getId(), "the identity on disk");
                 returned.add(cluster.restart(gone.get(i), reloaded.getLast().member(), false));
             }
@@ -98,9 +142,10 @@ class E3MembershipLossTest {
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void onDelos051TwoNewIdentitiesAreNotAdmittedInPlaceOfTwoLost(@WorkDirectory Path dir) throws Exception {
-        try (var cluster = ChoamCluster.builder(dir).start()) {
-            load(cluster, 10);
+    void twoNewIdentitiesAreNotAdmittedInPlaceOfTwoLost(@WorkDirectory Path dir) throws Exception {
+        try (var fireflies = new LogWatch("com.hellblazer.delos.fireflies");
+             var cluster = ChoamCluster.builder(dir).start()) {
+            load(cluster, 0, 10);
             var survivor = cluster.node(0);
             cluster.stop(2);
             cluster.stop(3);
@@ -110,21 +155,29 @@ class E3MembershipLossTest {
             cluster.rejoin(2, newcomers.get(0), false).choam().start();
             cluster.rejoin(3, newcomers.get(1), false).choam().start();
 
-            var admitted = Utils.waitForCondition(10_000, 100, () -> {
-                var members = ChoamCluster.members(survivor.view().getContext());
-                return newcomers.stream().anyMatch(n -> members.contains(n.getId()));
-            });
+            for (var newcomer : newcomers) {
+                assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20, () -> asked(fireflies, newcomer)),
+                           "no join was asked for by " + newcomer.getId());
+            }
+            var admitted = Utils.waitForCondition(10_000, 100,
+                                                  () -> newcomers.stream().anyMatch(n -> admits(survivor, n)));
             assertFalse(admitted, "a new identity was admitted to the view");
             assertEquals(-1, cluster.firstDecided(survivor, NONE), cluster.states());
         }
     }
 
-    private void load(ChoamCluster cluster, int count) {
-        var ids = new ArrayList<Long>();
-        for (long id = 0; id < count; id++) {
-            ids.add(id);
-        }
-        assertTrue(cluster.submitUntilApplied(cluster.nodes(), cluster.nodes(), ids, WAIT),
+    /** Whether a running member has had a request from this member to join the view. */
+    private static boolean asked(LogWatch fireflies, Member member) {
+        return !fireflies.containing("join() called from: " + member.getId()).isEmpty();
+    }
+
+    private static boolean admits(ChoamCluster.Node by, Member member) {
+        return ChoamCluster.members(by.view().getContext()).contains(member.getId());
+    }
+
+    private void load(ChoamCluster cluster, long from, int count) {
+        var ids = LongStream.range(from, from + count).boxed().toList();
+        assertTrue(cluster.submitUntilApplied(cluster.running(), cluster.running(), ids, WAIT),
                    "not applied: " + cluster.states());
     }
 }
