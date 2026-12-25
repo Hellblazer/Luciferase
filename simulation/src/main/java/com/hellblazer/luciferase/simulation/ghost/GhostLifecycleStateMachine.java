@@ -444,9 +444,8 @@ public class GhostLifecycleStateMachine {
         var expired = new ArrayList<String>();
 
         for (var entry : states.entrySet()) {
-            var entityId = entry.getKey();
-            if (isExpired(entityId, currentTime)) {
-                expired.add(entityId);
+            if (isExpired(entry.getValue(), currentTime)) {
+                expired.add(entry.getKey());
             }
         }
 
