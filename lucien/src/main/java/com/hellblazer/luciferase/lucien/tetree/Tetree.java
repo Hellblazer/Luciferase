@@ -55,8 +55,9 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
     // Neighbor finder instance (lazily initialized)
     private TetreeNeighborFinder neighborFinder;
 
-    // Ray traversal instance (lazily initialized)
-    
+    // The descent behind the ray queries
+    private final TetreeSFCRayTraversal<ID, Content> rayTraversal = new TetreeSFCRayTraversal<>(this);
+
     // Performance optimization flags
     private boolean useLazyEvaluation = false;
     private boolean autoLazyForBulk = false;
@@ -1551,9 +1552,61 @@ extends AbstractSpatialIndex<TetreeKey<? extends TetreeKey<?>>, ID, Content> {
                                      isRootCube(nodeIndex) ? null : TYPE_ORDER[tet.type()]);
     }
 
+    /**
+     * A distance at which the ray has not yet come near any cell in {@code cell}, at any depth, or Float.MAX_VALUE when
+     * it comes near none of them: the bound {@link TetreeSFCRayTraversal} prunes by.
+     */
+    float getRaySubtreeEntryDistance(Tet cell, Ray3D ray) {
+        var edge = cell.length();
+        // three slacks: see CullGeometry.rayEntry
+        return CullGeometry.rayEntry(ray, cell.x(), cell.y(), cell.z(), cell.x() + edge, cell.y() + edge,
+                                     cell.z() + edge, TYPE_ORDER[cell.type()], 3);
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The nodes whose cells the ray meets are found by descent ({@link TetreeSFCRayTraversal}). A node holding a
+     * bounded entity is also tested on the union of its entities' bounds, which may reach anywhere, so those are found
+     * from the bounded entities. The cost of that is linear in the cells that hold bounded entities.
+     */
     @Override
     public Stream<TetreeKey<? extends TetreeKey<?>>> getRayTraversalOrder(Ray3D ray) {
-        return super.getRayTraversalOrder(ray);
+        var near = new ArrayList<RayReach<TetreeKey<? extends TetreeKey<?>>>>();
+        // a node with a box is tested on its cell and its union; any other on its cell alone, as the descent finds it
+        var boxed = new HashSet<>(nodesThatMayHoldBoxes());
+        for (var key : boxed) {
+            addIfNear(near, key, getRayReachDistance(key, ray), ray);
+        }
+        // with every node a candidate already, the descent has nothing to add
+        if (boxed.isEmpty() || boxed.size() < spatialIndex.size()) {
+            rayTraversal.forEachNodeNear(ray, ray.maxDistance(), boxed::contains,
+                                         (key, cellEntry) -> addIfNear(near, key, cellEntry, ray));
+        }
+        // key order first: the sort by distance is stable, so ties are in key order
+        near.sort((a, b) -> a.key().compareTo(b.key()));
+        return nearestFirst(near);
+    }
+
+    /** The keys of the nodes that may hold a bounded entity; all of them when that many cells hold one. */
+    private Collection<TetreeKey<? extends TetreeKey<?>>> nodesThatMayHoldBoxes() {
+        var ids = entityManager.entitiesGivenBounds();
+        long cells = 0;
+        for (var id : ids) {
+            cells += entityManager.getEntitySpanCount(id);
+        }
+        if (cells > 0 && cells >= spatialIndex.size()) {
+            return spatialIndex.keySet();
+        }
+        var keys = new ArrayList<TetreeKey<? extends TetreeKey<?>>>();
+        for (var id : ids) {
+            for (var key : entityManager.getEntityLocations(id)) {
+                if (spatialIndex.containsKey(key)) {
+                    keys.add(key);
+                }
+            }
+        }
+        return keys;
     }
 
     /**

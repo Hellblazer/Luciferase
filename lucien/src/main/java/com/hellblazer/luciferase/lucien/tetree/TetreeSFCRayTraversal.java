@@ -24,11 +24,21 @@ import javax.vecmath.Point3f;
 import javax.vecmath.Point3i;
 import javax.vecmath.Vector3f;
 import java.util.*;
+import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
- * Optimized ray traversal for Tetree using space-filling curve properties. Replaces brute-force traversal with
- * efficient neighbor-based algorithm. Based on t8code's ray traversal approach.
+ * The nodes of a Tetree a ray comes near, found by a top-down descent of the tetrahedral hierarchy. The descent starts
+ * at the 48 level 1 cells of the six root trees and follows Bey children, which lie inside their parent. It leaves a
+ * cell, with everything below it, when the ray does not come near the cell ({@link Tetree#getRaySubtreeEntryDistance})
+ * or when the index has no key below it. A node's ancestors need not be nodes. The keys below a cell are, on each level,
+ * one contiguous range of the key order, so whether any node is below a cell is one lookup per occupied level. The
+ * level 0 node, the root cube, has its own key and is tested on its own.
+ *
+ * <p>A node is reported by the tree's node test ({@link Tetree#getRayNodeIntersectionDistance}), whatever path led to
+ * it. The descent knows nothing of entity bounds: {@link Tetree#getRayTraversalOrder} adds the nodes whose boxes reach
+ * out of their cells.
  *
  * @author hal.hildebrand
  */
@@ -42,31 +52,85 @@ public class TetreeSFCRayTraversal<ID extends EntityID, Content> {
     }
 
     /**
-     * Traverse the tetree along a ray using SFC properties for efficiency. Returns tetrahedra indices in the order they
-     * are intersected by the ray.
+     * The nodes whose cell, grown by the point-hit radius, the ray meets, in the order the ray enters them; nodes
+     * entered at the same distance are in key order. Entity bounds and the ray's length are not taken into account.
      *
      * @param ray The ray to traverse
      * @return Stream of tetrahedral indices in traversal order
      */
     public Stream<TetreeKey<? extends TetreeKey<?>>> traverseRay(Ray3D ray) {
-        // For sparse trees, we need to check actual nodes in the tree
-        // Since nodes can exist at different levels, we need to check all existing nodes
+        var hits = new ArrayList<Hit>();
+        forEachNodeNear(ray, Float.POSITIVE_INFINITY, key -> false,
+                        (key, distance) -> hits.add(new Hit(key, distance)));
+        hits.sort((a, b) -> {
+            var byDistance = Float.compare(a.distance(), b.distance());
+            return byDistance != 0 ? byDistance : a.key().compareTo(b.key());
+        });
+        return hits.stream().map(Hit::key);
+    }
 
-        // Get all non-empty nodes from the tree
-        var allNodes = tree.getSortedSpatialIndices();
+    /**
+     * Report each node whose cell the ray meets, once, with the distance at which it enters the cell, unordered. Cells
+     * entered beyond {@code maxDistance} are left out, and the nodes {@code skip} accepts are not tested.
+     */
+    void forEachNodeNear(Ray3D ray, float maxDistance, Predicate<TetreeKey<? extends TetreeKey<?>>> skip,
+                         BiConsumer<TetreeKey<? extends TetreeKey<?>>, Float> report) {
+        var keys = tree.getSortedSpatialIndices();
+        var levels = TetreeKey.occupiedLevels(keys);
+        if (!levels.isEmpty() && levels.getFirst() == 0) {
+            test(keys.first(), ray, maxDistance, skip, report);
+            levels = levels.subList(1, levels.size());
+        }
+        if (levels.isEmpty()) {
+            return;
+        }
+        for (var cell : Tetree.childCells(new Tet(0, 0, 0, (byte) 0, (byte) 0))) {
+            descend(cell, levels, keys, ray, maxDistance, skip, report);
+        }
+    }
 
-        // Filter to only nodes that the ray intersects
-        List<TetreeKey<? extends TetreeKey<?>>> intersectedNodes = new ArrayList<>();
-
-        for (TetreeKey<? extends TetreeKey<?>> nodeIndex : allNodes) {
-            // the tree's own node test, which takes the level 0 node as the root cube
-            if (tree.doesRayIntersectNode(nodeIndex, ray)) {
-                intersectedNodes.add(nodeIndex);
+    /**
+     * Report the nodes among {@code cell} and the cells below it that the ray meets. {@code levels} are the levels, none
+     * shallower than the cell's, on which there may be a node in the cell.
+     */
+    private void descend(Tet cell, List<Byte> levels, NavigableSet<TetreeKey<? extends TetreeKey<?>>> keys, Ray3D ray,
+                         float maxDistance, Predicate<TetreeKey<? extends TetreeKey<?>>> skip,
+                         BiConsumer<TetreeKey<? extends TetreeKey<?>>, Float> report) {
+        var bound = tree.getRaySubtreeEntryDistance(cell, ray);
+        if (bound == Float.MAX_VALUE || bound > maxDistance) {
+            return;
+        }
+        var cellKey = cell.tmIndex();
+        var below = new ArrayList<Byte>(levels.size());
+        for (byte level : levels) {
+            // the keys below a cell on one level are contiguous: the cell's key is their common prefix
+            var found = keys.ceiling(cellKey.firstDescendantAtLevel(level));
+            if (found == null || found.compareTo(cellKey.lastDescendantAtLevel(level)) > 0) {
+                continue;
+            }
+            if (level == cell.l()) {
+                test(found, ray, maxDistance, skip, report);
+            } else {
+                below.add(level);
             }
         }
+        if (!below.isEmpty()) {
+            for (int i = 0; i < TetreeConnectivity.CHILDREN_PER_TET; i++) {
+                descend(cell.child(i), below, keys, ray, maxDistance, skip, report);
+            }
+        }
+    }
 
-        // Sort by distance along ray
-        return sortByRayDistance(intersectedNodes, ray).stream();
+    private void test(TetreeKey<? extends TetreeKey<?>> key, Ray3D ray, float maxDistance,
+                      Predicate<TetreeKey<? extends TetreeKey<?>>> skip,
+                      BiConsumer<TetreeKey<? extends TetreeKey<?>>, Float> report) {
+        if (skip.test(key)) {
+            return;
+        }
+        var distance = tree.getRayNodeIntersectionDistance(key, ray);
+        if (distance < Float.MAX_VALUE && distance <= maxDistance) {
+            report.accept(key, distance);
+        }
     }
 
     /**
@@ -370,21 +434,6 @@ public class TetreeSFCRayTraversal<ID extends EntityID, Content> {
         return tree.hasNode(tet.tmIndex());
     }
 
-    /**
-     * Sort tetrahedra by distance along ray for correct traversal order.
-     */
-    private List<TetreeKey<? extends TetreeKey<?>>> sortByRayDistance(List<TetreeKey<? extends TetreeKey<?>>> indices,
-                                                                   Ray3D ray) {
-        Map<TetreeKey<? extends TetreeKey<?>>, Float> distances = new HashMap<>();
-
-        for (TetreeKey<? extends TetreeKey<?>> index : indices) {
-            // by where the ray enters the node: rayIntersectFirst stops at the first node entered beyond its best hit
-            distances.put(index, tree.getRayNodeIntersectionDistance(index, ray));
-        }
-
-        // Sort by distance
-        indices.sort(Comparator.comparing(distances::get));
-
-        return indices;
+    private record Hit(TetreeKey<? extends TetreeKey<?>> key, float distance) {
     }
 }

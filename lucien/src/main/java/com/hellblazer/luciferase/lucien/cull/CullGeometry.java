@@ -97,6 +97,16 @@ extends com.hellblazer.luciferase.lucien.SpatialIndexGeometry<ID>,
      */
     static float rayEntry(Ray3D ray, float minX, float minY, float minZ, float maxX, float maxY, float maxZ,
                           int[] order) {
+        return rayEntry(ray, minX, minY, minZ, maxX, maxY, maxZ, order, 1);
+    }
+
+    /**
+     * As {@link #rayEntry(Ray3D, float, float, float, float, float, float, int[])}, with the ordering planes moved
+     * out by {@code orderSlacks} times their usual slack. A cell's grown region can poke out of the grown region of a
+     * cell that holds it, at a sharp corner, by up to two slacks; a bound over everything inside a cell takes three.
+     */
+    static float rayEntry(Ray3D ray, float minX, float minY, float minZ, float maxX, float maxY, float maxZ,
+                          int[] order, int orderSlacks) {
         var origin = ray.origin();
         var direction = ray.direction();
         double enter = 0;
@@ -145,7 +155,7 @@ extends com.hellblazer.luciferase.lucien.SpatialIndexGeometry<ID>,
             double[] offset = { origin.x - (double) minX, origin.y - (double) minY, origin.z - (double) minZ };
             double[] step = { direction.x, direction.y, direction.z };
             // a point within the radius of the tetrahedron is within sqrt(2) radii of each ordering
-            var slack = 1.5 * (POINT_HIT_RADIUS + 4 * Math.ulp(Math.max(maxX, Math.max(maxY, maxZ))));
+            var slack = orderSlacks * 1.5 * (POINT_HIT_RADIUS + 4 * Math.ulp(Math.max(maxX, Math.max(maxY, maxZ))));
             for (int i = 0; i < 2; i++) {
                 var value = offset[order[i]] - offset[order[i + 1]] + slack;
                 var rate = step[order[i]] - step[order[i + 1]];

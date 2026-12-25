@@ -277,8 +277,15 @@ class QueryReachTest {
         nodes = (int) index.nodes().count();
         counts.reset();
         index.rayIntersectAll(ray);
-        assertEquals(nodes, counts.boxTests.get(), "a box in the index: each node's cell tested once");
-        assertEquals(nodes, counts.unions.get(), "and its union read once");
+        if (kind == Index.TETREE) {
+            // it descends: it looks at the nodes the ray meets and at those holding a box, not at the rest
+            var tests = counts.boxTests.get();
+            assertTrue(tests > 0 && tests < nodes / 10, "cell tests " + tests + " of " + nodes + " nodes");
+            assertEquals(1, counts.unions.get(), "the union of the one node holding a box, read once");
+        } else {
+            assertEquals(nodes, counts.boxTests.get(), "a box in the index: each node's cell tested once");
+            assertEquals(nodes, counts.unions.get(), "and its union read once");
+        }
     }
 
     /**
