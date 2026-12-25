@@ -107,7 +107,14 @@ final class ChoamCluster implements AutoCloseable {
     static final Duration FIRST_START = Duration.ofSeconds(30);
 
     private static final Logger   log          = LoggerFactory.getLogger(ChoamCluster.class);
-    private static final Duration FF_GOSSIP    = Duration.ofMillis(10);
+    /** The Fireflies gossip interval the measurements were made with. */
+    static final         Duration DEFAULT_VIEWS = Duration.ofMillis(10);
+    /**
+     * A shorter Fireflies gossip interval, for a test that waits for a member to be removed or admitted and measures
+     * nothing. Fireflies counts those waits in its own gossip rounds (200 after a member is shunned, 100 after a join,
+     * in 0.5.2), so the same rounds pass in less time. A measurement keeps the default.
+     */
+    static final Duration QUICK_VIEWS = Duration.ofMillis(5);
     private static final Duration ENDS_WITHIN  = Duration.ofSeconds(10);
     private static final Digest   GENESIS_VIEW = DigestAlgorithm.DEFAULT.getOrigin().prefix("phase-1".hashCode());
 
@@ -269,6 +276,7 @@ final class ChoamCluster implements AutoCloseable {
     private final int                            cardinality;
     private final boolean                        feedViews;
     private final boolean                        blocksOnDisk;
+    private       Duration                       viewGossip = DEFAULT_VIEWS;
     private final TestClusterBuilder.TestCluster fireflies;
     private final int                            bias;
     private final List<Node>                     nodes = new ArrayList<>();
@@ -346,6 +354,7 @@ final class ChoamCluster implements AutoCloseable {
         private       int                              bias      = BIAS;
         private       boolean                          blocksOnDisk = true;
         private       Duration                         firstStart = FIRST_START;
+        private       Duration                         viewGossip = DEFAULT_VIEWS;
 
         private Builder(Path workDirectory) {
             this.workDirectory = workDirectory;
@@ -384,6 +393,12 @@ final class ChoamCluster implements AutoCloseable {
             return this;
         }
 
+        /** The Fireflies gossip interval, see {@link ChoamCluster#QUICK_VIEWS}. */
+        Builder viewGossip(Duration viewGossip) {
+            this.viewGossip = viewGossip;
+            return this;
+        }
+
         /** Keep each block store, and with it the consensus keys, in memory. */
         Builder inMemoryBlockStores() {
             this.blocksOnDisk = false;
@@ -413,6 +428,7 @@ final class ChoamCluster implements AutoCloseable {
             var cluster = new ChoamCluster(workDirectory, settings, identities, kerl, routers, feedViews, bias,
                                            blocksOnDisk);
             cluster.spares = stereotomy;
+            cluster.viewGossip = viewGossip;
             return cluster;
         }
 
@@ -450,7 +466,7 @@ final class ChoamCluster implements AutoCloseable {
 
     /** Start the Fireflies views and wait until every node has been told of the full view. */
     void startViews() throws InterruptedException {
-        fireflies.bootstrapAndStart(FF_GOSSIP, 30);
+        fireflies.bootstrapAndStart(viewGossip, 30);
         require(awaitViews(Duration.ofSeconds(30)), "The nodes were not given the full view");
     }
 
@@ -548,7 +564,7 @@ final class ChoamCluster implements AutoCloseable {
         var view = fireflies.replaceMember(index, member);
         var node = new Node(index, member, view, generateGenesis, keepStores);
         nodes.set(index, node);
-        fireflies.join(index, FF_GOSSIP);
+        fireflies.join(index, viewGossip);
         return node;
     }
 

@@ -131,7 +131,7 @@ class OutcomeMeasurementTest {
             var joins = run % 2 == 0;
             var trial = run / 2 + 1;
             try (var choam = new LogWatch("com.hellblazer.delos.choam");
-                 var scenario = RejoinScenario.awayFromTheStart(dir.resolve("run-" + run),
+                 var scenario = RejoinScenario.leftBeforeTheStart(dir.resolve("run-" + run),
                                                                 ChoamSettings.standard().withEpochs(20, 2))) {
                 var survivor = scenario.survivor();
                 var cluster = scenario.cluster();

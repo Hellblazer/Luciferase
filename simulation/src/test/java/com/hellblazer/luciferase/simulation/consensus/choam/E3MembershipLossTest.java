@@ -75,7 +75,7 @@ class E3MembershipLossTest {
     }
 
     private void threeGoOnAndAFourthComesBack(Path dir, boolean newIdentity) throws Exception {
-        try (var cluster = ChoamCluster.builder(dir).start()) {
+        try (var cluster = ChoamCluster.builder(dir).viewGossip(ChoamCluster.QUICK_VIEWS).start()) {
             var victim = cluster.node(3);
             load(cluster, 0, 10);
             cluster.stop(victim.index());
@@ -110,7 +110,7 @@ class E3MembershipLossTest {
         var disks = new ArrayList<DiskIdentity>();
         var reloaded = new ArrayList<DiskIdentity>();
         files.forEach(f -> disks.add(DiskIdentity.create(f, ChoamCluster.entropy(111 + disks.size()))));
-        var builder = ChoamCluster.builder(dir);
+        var builder = ChoamCluster.builder(dir).viewGossip(ChoamCluster.QUICK_VIEWS);
         disks.forEach(builder::diskMember);
         try (var cluster = builder.start()) {
             var gone = disks.stream().map(d -> cluster.nodeOf(d.member().getId()).index()).toList();
@@ -146,7 +146,7 @@ class E3MembershipLossTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void twoNewIdentitiesAreNotAdmittedInPlaceOfTwoLost(@WorkDirectory Path dir) throws Exception {
         try (var fireflies = new LogWatch("com.hellblazer.delos.fireflies");
-             var cluster = ChoamCluster.builder(dir).start()) {
+             var cluster = ChoamCluster.builder(dir).viewGossip(ChoamCluster.QUICK_VIEWS).start()) {
             load(cluster, 0, 10);
             var survivor = cluster.node(0);
             cluster.stop(2);

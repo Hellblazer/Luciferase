@@ -10,6 +10,7 @@ import org.junit.jupiter.api.extension.ExtensionContext.Namespace;
 import org.junit.jupiter.api.extension.ExtensionContext.Store.CloseableResource;
 import org.junit.jupiter.api.extension.ParameterContext;
 import org.junit.jupiter.api.extension.ParameterResolver;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.lang.annotation.ElementType;
@@ -48,8 +49,16 @@ import java.util.ArrayList;
         public Object resolveParameter(ParameterContext parameter, ExtensionContext context) {
             try {
                 var directory = Files.createTempDirectory("choam-");
-                context.getStore(Namespace.create(WorkDirectory.class))
-                       .put(directory, (CloseableResource) () -> delete(directory));
+                var test = context.getRequiredTestClass().getSimpleName() + "." + context.getRequiredTestMethod()
+                                                                                        .getName();
+                var begun = System.nanoTime();
+                context.getStore(Namespace.create(WorkDirectory.class)).put(directory, (CloseableResource) () -> {
+                    // the one record of a method's time in CI, where surefire prints only class times
+                    LoggerFactory.getLogger(WorkDirectory.class)
+                                 .info("{} {} took {} ms", test, context.getDisplayName(),
+                                       (System.nanoTime() - begun) / 1_000_000);
+                    delete(directory);
+                });
                 return directory;
             } catch (IOException e) {
                 throw new IllegalStateException("Cannot make a work directory", e);

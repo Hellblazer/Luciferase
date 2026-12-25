@@ -222,25 +222,25 @@ public class TestClusterBuilder {
          * @return true if cluster stabilized successfully
          */
         public boolean bootstrapAndStart(Duration gossipDuration, int timeoutSeconds) throws InterruptedException {
-            // Create seeds from first member
-            var seeds = members.values()
-                               .stream()
-                               .map(m -> new Seed(m.getIdentifier().getIdentifier(), "0"))
-                               .limit(1)
-                               .toList();
+            // A member stopped before this is left out; it can join later with replaceMember and join
+            var starting = IntStream.range(0, views.size()).filter(i -> !stopped.contains(i)).boxed().toList();
+            var first = starting.getFirst();
+
+            // Create seeds from the first member that starts
+            var seeds = List.of(new Seed(getMember(first).getIdentifier().getIdentifier(), "0"));
 
             // Bootstrap first node (seed node)
             var countdown = new AtomicReference<>(new CountDownLatch(1));
-            views.get(0).start(() -> countdown.get().countDown(), gossipDuration, Collections.emptyList());
+            views.get(first).start(() -> countdown.get().countDown(), gossipDuration, Collections.emptyList());
 
             if (!countdown.get().await(timeoutSeconds, TimeUnit.SECONDS)) {
                 return false;  // Kernel did not bootstrap
             }
 
             // Start remaining views with seed
-            countdown.set(new CountDownLatch(views.size() - 1));
-            views.subList(1, views.size())
-                 .forEach(v -> v.start(() -> countdown.get().countDown(), gossipDuration, seeds));
+            countdown.set(new CountDownLatch(starting.size() - 1));
+            starting.subList(1, starting.size())
+                    .forEach(i -> views.get(i).start(() -> countdown.get().countDown(), gossipDuration, seeds));
 
             if (!countdown.get().await(timeoutSeconds, TimeUnit.SECONDS)) {
                 return false;  // Views did not start
@@ -248,7 +248,7 @@ public class TestClusterBuilder {
 
             // Wait for full stabilization
             return Utils.waitForCondition(timeoutSeconds * 1000, 100, () ->
-                views.stream().allMatch(view -> view.getContext().activeCount() == cardinality)
+                starting.stream().allMatch(i -> views.get(i).getContext().activeCount() == starting.size())
             );
         }
 

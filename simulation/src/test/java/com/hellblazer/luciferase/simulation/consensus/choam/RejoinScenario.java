@@ -51,13 +51,24 @@ final class RejoinScenario implements AutoCloseable {
     private       long         next = 1;
     private       long         checkpointAtStop;
     private       long         anchorHeight = -1;
+    private final long         made         = System.nanoTime();
 
-    private RejoinScenario(Path dir, ChoamSettings settings) {
+    /** Where the time goes, for the runs where only the log can be read: milliseconds since the scenario was made. */
+    void phase(String done) {
+        log.info("Rejoin scenario: {} after {} ms", done, (System.nanoTime() - made) / 1_000_000);
+    }
+
+    private RejoinScenario(Path dir, ChoamSettings settings, Duration viewGossip) {
         identityFiles = dir.resolve("identity");
         disk = DiskIdentity.create(identityFiles, ChoamCluster.entropy(101));
         try {
             id = disk.member().getId();
-            cluster = ChoamCluster.builder(dir).members(MEMBERS).settings(settings).diskMember(disk).build();
+            cluster = ChoamCluster.builder(dir)
+                                  .members(MEMBERS)
+                                  .settings(settings)
+                                  .viewGossip(viewGossip)
+                                  .diskMember(disk)
+                                  .build();
             index = cluster.nodeOf(id).index();
         } catch (Throwable failure) {
             ChoamCluster.closeAfter(disk, failure);
@@ -70,7 +81,7 @@ final class RejoinScenario implements AutoCloseable {
      * member could stop the whole group, when a view was being assembled with it; that has not been measured again.
      */
     static RejoinScenario running(Path dir, ChoamSettings settings) throws InterruptedException {
-        return ChoamCluster.startOrClose(new RejoinScenario(dir, settings), scenario -> {
+        return ChoamCluster.startOrClose(new RejoinScenario(dir, settings, ChoamCluster.DEFAULT_VIEWS), scenario -> {
             scenario.cluster.startViews();
             scenario.cluster.startChoam();
             scenario.cluster.requireActive(ChoamCluster.FIRST_START);
@@ -78,15 +89,32 @@ final class RejoinScenario implements AutoCloseable {
     }
 
     /**
-     * The member leaves the view before any CHOAM starts, so the other four form the group without it and it has never
-     * held a consensus key.
+     * The member joins the view and leaves it before any CHOAM starts, so the other four form the group without it and it
+     * has never held a consensus key. The measurements were made this way.
      */
-    static RejoinScenario awayFromTheStart(Path dir, ChoamSettings settings) throws InterruptedException {
-        return ChoamCluster.startOrClose(new RejoinScenario(dir, settings), scenario -> {
+    static RejoinScenario leftBeforeTheStart(Path dir, ChoamSettings settings) throws InterruptedException {
+        return ChoamCluster.startOrClose(new RejoinScenario(dir, settings, ChoamCluster.DEFAULT_VIEWS), scenario -> {
             scenario.cluster.startViews();
             scenario.stopMember();
             scenario.cluster.startChoam();
             scenario.cluster.requireActive(ChoamCluster.FIRST_START);
+        });
+    }
+
+    /**
+     * The member never starts its view: the other four form the view and the group without it, and it joins both for the
+     * first time when it is restarted. CHOAM sees what it sees in {@link #leftBeforeTheStart}, a member it has never had
+     * a key from, and there is no removal to wait for. Its views gossip quickly, see {@link ChoamCluster#QUICK_VIEWS}.
+     */
+    static RejoinScenario absentFromTheStart(Path dir, ChoamSettings settings) throws InterruptedException {
+        return ChoamCluster.startOrClose(new RejoinScenario(dir, settings, ChoamCluster.QUICK_VIEWS), scenario -> {
+            scenario.phase("cluster built");
+            scenario.leave();
+            scenario.cluster.startViews();
+            scenario.phase("views formed without the member");
+            scenario.cluster.startChoam();
+            scenario.cluster.requireActive(ChoamCluster.FIRST_START);
+            scenario.phase("CHOAM active");
         });
     }
 
@@ -131,12 +159,17 @@ final class RejoinScenario implements AutoCloseable {
     /** Stop the member and wait until the others have been told it left. */
     void stopMember() {
         checkpointAtStop = checkpointHeight();
-        cluster.stop(index);
-        disk.close();
-        disk = null;
+        leave();
         if (!cluster.awaitViews(WAIT)) {
             throw new AssertionError("The stopped member was not removed: " + cluster.states());
         }
+    }
+
+    /** Stop the member's node and let go of its identity, which it is loaded from again. */
+    private void leave() {
+        cluster.stop(index);
+        disk.close();
+        disk = null;
     }
 
     /** The survivor's latest checkpoint block when the member was stopped, and now. */
@@ -162,8 +195,11 @@ final class RejoinScenario implements AutoCloseable {
 
     /** Start the member from its files, with an empty block store, synchronizing from the chosen block. */
     ChoamCluster.Node restart(Anchor anchor) throws InterruptedException {
+        phase("restart asked");
         reloaded = DiskIdentity.load(identityFiles, ChoamCluster.entropy(102));
-        return cluster.restart(index, reloaded.member(), false, node -> queue(node, anchor));
+        var node = cluster.restart(index, reloaded.member(), false, n -> queue(n, anchor));
+        phase("member started");
+        return node;
     }
 
     private void queue(ChoamCluster.Node node, Anchor anchor) {

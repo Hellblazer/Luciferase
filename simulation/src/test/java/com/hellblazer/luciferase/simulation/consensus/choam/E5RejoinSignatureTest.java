@@ -93,7 +93,7 @@ class E5RejoinSignatureTest {
         try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", OPENED, "Epoch: {} is as far");
              var creator = new LogWatch("com.hellblazer.delos.ethereal.Creator");
              var producer = new LogWatch("com.hellblazer.delos.choam.Producer");
-             var cluster = ChoamCluster.builder(dir).members(5).settings(LONG_VIEWS).start()) {
+             var cluster = seats(dir, LONG_VIEWS).start()) {
             var seats = Seats.of(cluster);
             var victim = seats.first();
             var survivor = seats.outside();
@@ -146,7 +146,7 @@ class E5RejoinSignatureTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedInTheEpochTheOthersAreInCountsTowardsTheQuorum(@WorkDirectory Path dir) throws Exception {
         try (var ethereal = LogWatch.only("com.hellblazer.delos.ethereal.Ethereal", "Epoch: {} is as far");
-             var cluster = ChoamCluster.builder(dir).members(5).settings(LONG_EPOCHS).start()) {
+             var cluster = seats(dir, LONG_EPOCHS).start()) {
             var seats = Seats.of(cluster);
             var victim = seats.first();
             var survivor = seats.outside();
@@ -173,7 +173,7 @@ class E5RejoinSignatureTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedWithEmptyStoresFollowsTheChainAndTakesNoSubmissionInTheViewItJoinedIn(@WorkDirectory Path dir)
     throws Exception {
-        try (var cluster = ChoamCluster.builder(dir).members(5).settings(LONG_VIEWS).start()) {
+        try (var cluster = seats(dir, LONG_VIEWS).start()) {
             var seats = Seats.of(cluster);
             var victim = seats.first();
             var survivor = seats.outside();
@@ -203,7 +203,7 @@ class E5RejoinSignatureTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRestartedWithEmptyStoresTakesSubmissionsOnceALaterViewHasBegun(@WorkDirectory Path dir)
     throws Exception {
-        try (var cluster = ChoamCluster.builder(dir).members(5).settings(SHORT_VIEWS).start()) {
+        try (var cluster = seats(dir, SHORT_VIEWS).start()) {
             var seats = Seats.of(cluster);
             var victim = seats.first();
             load(cluster, seats.outside());
@@ -217,6 +217,11 @@ class E5RejoinSignatureTest {
             assertTrue(cluster.awaitApplied(cluster.running(), List.of(txn), WAIT), cluster.states());
             assertNotShutDown(node, true);
         }
+    }
+
+    /** A committee of four among five members, with views that gossip quickly, see {@link ChoamCluster#QUICK_VIEWS}. */
+    private static ChoamCluster.Builder seats(Path dir, ChoamSettings settings) {
+        return ChoamCluster.builder(dir).members(5).settings(settings).viewGossip(ChoamCluster.QUICK_VIEWS);
     }
 
     /**

@@ -49,7 +49,7 @@ class A4RejoinTest {
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberAwayFromTheStartRestoresTheCheckpointAtBlockOneAndCatchesUp(@WorkDirectory Path dir) throws Exception {
-        try (var scenario = RejoinScenario.awayFromTheStart(dir, ChoamSettings.standard())) {
+        try (var scenario = RejoinScenario.absentFromTheStart(dir, ChoamSettings.standard())) {
             scenario.load(8);
 
             var node = scenario.restart(NATURAL);
@@ -69,8 +69,9 @@ class A4RejoinTest {
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberThatAnchorsOnACheckpointBlockCatchesUp(@WorkDirectory Path dir) throws Exception {
         try (var restored = new LogWatch("com.hellblazer.delos.choam.CHOAM");
-             var scenario = RejoinScenario.awayFromTheStart(dir, CHECKPOINTING)) {
+             var scenario = RejoinScenario.absentFromTheStart(dir, CHECKPOINTING)) {
             scenario.awaitCheckpointAbove(1);
+            scenario.phase("second checkpoint");
 
             var node = scenario.restart(ON_CHECKPOINT);
 
@@ -82,7 +83,9 @@ class A4RejoinTest {
                        "no checkpoint was restored: " + node.choam().logState());
             assertEquals(List.of(scenario.anchorHeight()), node.ledger().restoredHeights(),
                          "it restored the checkpoint queued as its anchor");
+            scenario.phase("anchor restored");
             assertCaughtUp(scenario, node);
+            scenario.phase("caught up");
         }
     }
 
