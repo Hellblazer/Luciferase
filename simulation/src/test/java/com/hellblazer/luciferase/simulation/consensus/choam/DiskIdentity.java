@@ -36,6 +36,7 @@ import java.sql.Statement;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
@@ -67,18 +68,22 @@ final class DiskIdentity implements AutoCloseable {
         this.member = member;
     }
 
-    /** The KERL as its users see it, recording every call made after the identity was closed. */
+    /** The KERL as its users see it, counting the calls and recording every one made after the identity was closed. */
     private static final class Watched {
         private final KERL.AppendKERL kerl;
         private final AtomicBoolean   closed     = new AtomicBoolean();
+        private final AtomicLong      calls      = new AtomicLong();
         private final List<String>    afterClose = new CopyOnWriteArrayList<>();
 
         private Watched(KERL.AppendKERL database) {
             this.kerl = (KERL.AppendKERL) Proxy.newProxyInstance(KERL.AppendKERL.class.getClassLoader(),
                                                                  new Class<?>[] { KERL.AppendKERL.class },
                                                                  (proxy, method, args) -> {
-                if (closed.get() && method.getDeclaringClass() != Object.class) {
-                    afterClose.add(method.getName() + " by thread #" + Thread.currentThread().threadId());
+                if (method.getDeclaringClass() != Object.class) {
+                    calls.incrementAndGet();
+                    if (closed.get()) {
+                        afterClose.add(method.getName() + " by thread #" + Thread.currentThread().threadId());
+                    }
                 }
                 try {
                     return method.invoke(database, args);
@@ -87,6 +92,11 @@ final class DiskIdentity implements AutoCloseable {
                 }
             });
         }
+    }
+
+    /** How many calls have been made on the KERL. */
+    long calls() {
+        return watched.calls.get();
     }
 
     /** The calls made on the KERL after {@link #close()}, each of which reached a shut down database. */

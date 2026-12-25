@@ -114,7 +114,9 @@ class ChoamClusterTest {
         var disk = DiskIdentity.load(files, ChoamCluster.entropy(124));
         var before = ClusterThreads.ids();
         List<ClusterThreads.Live> alive;
+        var callsBefore = disk.calls();
         try (disk; var cluster = ChoamCluster.builder(dir).diskMember(disk).start()) {
+            assertTrue(disk.calls() > callsBefore, "the cluster calls this KERL, so a late call could reach it");
             assertTrue(cluster.submitUntilApplied(cluster.running(), cluster.nodes(), List.of(1L), WAIT),
                        cluster.states());
             assertFalse(ClusterThreads.delosStartedSince(before).isEmpty(),
