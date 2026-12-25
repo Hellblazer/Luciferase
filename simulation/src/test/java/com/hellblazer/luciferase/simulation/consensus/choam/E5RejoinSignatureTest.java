@@ -45,10 +45,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * A member that restarts with empty stores, which is how RDR-025's "Restart" has a node join a running cluster, follows
  * the chain at once but takes no submission in the view it joined in.
  * <p>
- * Neither is the Delos bug Delos-7mht, in which a member that resumes a view the others have already replaced takes that
- * for a failure and shuts its consensus down for good (0.5.2; fixed in Delos PR 142, not released). Each test here reads
- * the restarted member's failure future and {@code active()} at its end: no failure has been reported. {@code active()}
- * is false for a member that is still synchronizing, which is not a shutdown.
+ * What these tests see is not the Delos bug Delos-7mht, in which a member that resumes a view the others are replacing
+ * takes that for a failure and shuts its consensus down for good (0.5.2; fixed in Delos PR 142, not released). Each test
+ * here reads the restarted member's failure future and {@code active()} at its end: no failure has been reported.
+ * {@code active()} is false for a member that is still synchronizing, which is not a shutdown, and true for one that is
+ * too far behind to count. The tests that restart from stores do so while the others are still in the view the member
+ * left, so they do not set up that bug's case and say nothing about whether 0.5.2 has it.
  *
  * @author hal.hildebrand
  */
