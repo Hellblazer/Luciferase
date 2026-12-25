@@ -56,8 +56,9 @@ import java.util.stream.Collectors;
  * to another tree does not wait, and neither does a read. A read made while a tree is being split or merged may see it
  * half done: an entity is in the old tree, the new one or both.
  * <p>
- * A write made from within another write, a split or a merge, by a listener, cannot wait without risking a deadlock:
- * where it would have to, it throws {@link IllegalStateException} instead.
+ * A write made by a thread that holds the gate of any tree, of this forest or another, as one made from within another
+ * write, a split or a merge does, or by a thread that holds the index lock of one of this forest's trees, cannot wait
+ * without risking a deadlock: where it would have to, it throws {@link IllegalStateException} instead.
  *
  * @param <Key>     The spatial key type (e.g., MortonKey, TetreeKey)
  * @param <ID>      The entity ID type
@@ -271,15 +272,15 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     // Lock for thread-safe operations. Ordered after the trees' gates: see TreeGates
     private final ReentrantReadWriteLock lock;
     
+    /** How many trees that have gone a write looks past before it is refused. */
+    private static final int MOST_TREES_GONE = 8;
+
     /**
      * Create a forest entity manager with default round-robin assignment strategy.
      *
      * @param forest      the forest to manage
      * @param idGenerator the entity ID generator
      */
-    /** How many trees that have gone a write looks past before it is refused. */
-    private static final int MOST_TREES_GONE = 8;
-
     public ForestEntityManager(Forest<Key, ID, Content> forest, EntityIDGenerator<ID> idGenerator) {
         this(forest, idGenerator, new RoundRobinStrategy<>());
     }
@@ -358,8 +359,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * @param bounds   optional entity bounds
      * @return the tree ID where the entity was inserted, or null if insertion failed
      * @throws IllegalStateException if a tree it needs is held by a split, a merge or a removal and the calling thread
-     *                               must not wait for it: it is inside a write of this manager, or holds the gate or the
-     *                               lock of one of the forest's trees
+     *                               must not wait for it: it is inside a write of a manager, holds the gate of any tree,
+     *                               of this forest or another, or holds the lock of one of this forest's trees
      */
     public String insert(ID entityId, Content content, Point3f position, EntityBounds bounds) {
         var mayWait = mayWait();
@@ -677,26 +678,35 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
             }
             if (step.busy != null) {
                 if (!mayWait || forest.mustNotWait()) {
-                    throw new IllegalStateException("a tree is being split or merged, and a write made from within "
-                                                    + "another write, a split or a merge cannot wait for it");
+                    throw new IllegalStateException("a tree this write needs is in use, and this thread must not wait "
+                                                    + "for it: " + TreeGates.WHY_NOT_WAIT);
                 }
-                TreeGates.await(step.busy);
+                if (step.alone) {
+                    TreeGates.awaitAlone(step.busy);
+                } else {
+                    TreeGates.await(step.busy);
+                }
             }
         }
     }
 
     /** What one attempt at a write came to: its result, a tree to wait for, or neither, to try again at once. */
-    private record Step<T>(boolean done, T result, SpatialIndex<?, ?, ?> busy) {
+    private record Step<T>(boolean done, T result, SpatialIndex<?, ?, ?> busy, boolean alone) {
         private static <T> Step<T> done(T result) {
-            return new Step<>(true, result, null);
+            return new Step<>(true, result, null, false);
         }
 
         private static <T> Step<T> await(SpatialIndex<?, ?, ?> busy) {
-            return new Step<>(false, null, busy);
+            return new Step<>(false, null, busy, false);
+        }
+
+        /** Wait until the gate is free to be held exclusively. */
+        private static <T> Step<T> awaitAlone(SpatialIndex<?, ?, ?> busy) {
+            return new Step<>(false, null, busy, true);
         }
 
         private static <T> Step<T> again() {
-            return new Step<>(false, null, null);
+            return new Step<>(false, null, null, false);
         }
     }
     
@@ -945,6 +955,9 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     private Step<Throwable> clearStep(List<String> emptied) {
         var trees = forest.getAllTrees();
         var indexes = new ArrayList<SpatialIndex<Key, ID, Content>>(trees.size());
+        // A split tree holds nothing as a rule. One that does is held exclusively, since its index takes writes only
+        // from the holder of its gate
+        var stranded = new ArrayList<SpatialIndex<Key, ID, Content>>();
         for (var tree : trees) {
             var index = tree.getSpatialIndex();
             try (var probe = TreeGates.tryShared(List.of(index))) {
@@ -952,11 +965,21 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                     return Step.await(index);
                 }
             }
-            indexes.add(index);
+            if (tree.isSubdivided() && index.entityCount() > 0) {
+                try (var probe = TreeGates.exclusive(List.of(index), false)) {
+                    if (probe == null) {
+                        return Step.awaitAlone(index);
+                    }
+                }
+                stranded.add(index);
+            } else {
+                indexes.add(index);
+            }
         }
-        try (var gates = TreeGates.tryShared(indexes)) {
+        try (var alone = TreeGates.exclusive(stranded, false); var gates = TreeGates.tryShared(indexes)) {
             // A split finished since the trees were listed has put entities into trees not listed
-            if (gates == null || !new HashSet<>(forest.getAllTrees()).equals(new HashSet<>(trees))) {
+            if (alone == null || gates == null
+                || !new HashSet<>(forest.getAllTrees()).equals(new HashSet<>(trees))) {
                 return Step.again();
             }
             Throwable failure = null;
@@ -964,7 +987,9 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 var index = tree.getSpatialIndex();
                 var held = new ArrayList<>(index.getEntitiesWithPositions().keySet());
                 try {
-                    index.clear();
+                    if (!tree.isSubdivided() || !held.isEmpty()) {
+                        index.clear();
+                    }
                 } catch (RuntimeException | Error e) {
                     failure = gather(failure, e);
                 }

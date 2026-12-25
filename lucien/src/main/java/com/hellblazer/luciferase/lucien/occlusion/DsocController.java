@@ -16,6 +16,7 @@
  */
 package com.hellblazer.luciferase.lucien.occlusion;
 
+import com.hellblazer.luciferase.lucien.internal.GatedReadWriteLock;
 import com.hellblazer.luciferase.lucien.internal.TimingClocks;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.FrameManager;
@@ -480,15 +481,28 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
     private final java.util.concurrent.atomic.AtomicBoolean unknownLockLogged = new java.util.concurrent.atomic.AtomicBoolean();
 
     /**
+     * Take the write lock to apply deferred moves, after {@link #mayTakeWriteLock}. The wait for it may outlast the
+     * tree of the index, which then takes no writes.
+     *
+     * @return false, holding nothing, when the index takes none any more
+     */
+    private boolean lockForMoves() {
+        if (core.lock() instanceof GatedReadWriteLock gated) {
+            return gated.lockWriteUnlessRefused();
+        }
+        core.lock().writeLock().lock();
+        return true;
+    }
+
+    /**
      * Whether this thread can take the index's write lock: it cannot while it holds the read lock (a read lock cannot
      * be upgraded, the thread would wait for itself) or once the index's tree has left its forest, and it is not known
      * to be able to when the lock is not a
      * {@link java.util.concurrent.locks.ReentrantReadWriteLock}, whose hold count says so.
      */
     private boolean mayTakeWriteLock() {
-        // An index whose tree has left its forest takes no writes: a cull of it reads it as it stands
-        if (core.lock() instanceof com.hellblazer.luciferase.lucien.internal.GatedReadWriteLock gated
-        && gated.gate().retired() != null) {
+        // An index that takes no writes, its tree gone or split, is culled as it stands
+        if (core.lock() instanceof GatedReadWriteLock gated && gated.gate().refusal() != null) {
             return false;
         }
         if (core.lock() instanceof java.util.concurrent.locks.ReentrantReadWriteLock rw) {
@@ -512,7 +526,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             return;
         }
         var write = core.lock().writeLock();
-        write.lock();
+        if (!lockForMoves()) {
+            return;
+        }
         try {
             applyLocked(new ArrayList<>(ids));
         } finally {
@@ -566,7 +582,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             return;
         }
         var write = core.lock().writeLock();
-        write.lock();
+        if (!lockForMoves()) {
+            return;
+        }
         try {
             if (!deferredMoves.isEmpty()) {
                 applyLocked(new ArrayList<>(deferredMoves.keySet()));
@@ -597,7 +615,9 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
             return;
         }
         var write = core.lock().writeLock();
-        write.lock();
+        if (!lockForMoves()) {
+            return;
+        }
         try {
             var ids = new ArrayList<ID>();
             for (var id : deferredMoves.keySet()) {

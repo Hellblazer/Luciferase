@@ -1492,8 +1492,15 @@ implements SpatialIndex<Key, ID, Content>,
      * write under, never from inside a write to this index, and hold it no longer than needed. While holding it, do not
      * wait for another thread that writes to this index; the parallel batch methods run on the calling thread then.
      * <p>
-     * Once the index's tree has left its forest, every write to the index throws {@link IllegalStateException}, which
-     * says how the tree left; reads go on, and the index takes writes again once a forest holds it.
+     * A thread that holds any index's gate is not made to wait by a forest: a forest call that would have to is refused
+     * instead. What can still deadlock: a write made straight to another index, which waits for that index's gate; a
+     * forest call made while holding the index lock of a tree of another forest; and waiting for a thread that writes to
+     * a tree this one holds.
+     * <p>
+     * Once no tree of any forest holds the index, its tree having been removed, merged away or split by a manager, every
+     * write to it throws {@link IllegalStateException}, which says how the tree left; reads go on, and the index takes
+     * writes again once a forest holds it. So does a write to the index of a tree that an adaptive forest has split,
+     * unless the writer holds the gate exclusively, until the tree is a leaf again.
      */
     public final ReentrantReadWriteLock writeGate() {
         return ((GatedReadWriteLock) lock).gate();

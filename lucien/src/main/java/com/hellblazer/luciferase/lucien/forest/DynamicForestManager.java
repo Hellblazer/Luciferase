@@ -72,9 +72,10 @@ import java.util.stream.Collectors;
  *   <li>A split, a merge and a removal hold the write gates of the trees they work on
  *       ({@link com.hellblazer.luciferase.lucien.AbstractSpatialIndex#writeGate()}) from their first check to their
  *       last move: a write to one of those trees, and another split, merge or removal of it, waits until the call has
- *       finished; reads go on, and may see an entity in two trees while it moves. A call made by a thread that holds a
- *       tree's gate or index lock, or is inside an entity manager's write, does not wait: where it would have to, it
- *       returns false. The index of a tree the call takes away takes no more writes. Listeners told while a call is
+ *       finished; reads go on, and may see an entity in two trees while it moves. A call made by a thread that holds the
+ *       gate of any tree, or the index lock of one of the forest's, or is inside an entity manager's write, does not
+ *       wait: where it would have to, it returns false. The index of a tree the call takes away takes no more writes,
+ *       unless another forest holds it. Listeners told while a call is
  *       under way must not wait for another thread that writes to its trees</li>
  *   <li>Thread-safe concurrent operations</li>
  *   <li>Pluggable split/merge strategies</li>
@@ -571,8 +572,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             }
             try (var gates = TreeGates.exclusive(indexes, !forest.mustNotWait())) {
                 if (gates == null) {
-                    log.warn("Tree {} is not removed: it or its target is in use, and a call from within a write, a "
-                             + "split or a merge cannot wait", treeId);
+                    log.warn("Tree {} is not removed: it or its target is in use, and this thread must not wait for "
+                             + "them: {}", treeId, TreeGates.WHY_NOT_WAIT);
                     return false;
                 }
                 if (tree.isSubdivided()) {
@@ -909,8 +910,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
         }
         try (var gates = TreeGates.exclusive(List.of(tree.getSpatialIndex()), !forest.mustNotWait())) {
             if (gates == null) {
-                log.warn("Tree {} is not split: it is in use, and a call from within a write, a split or a merge "
-                         + "cannot wait for it", treeId);
+                log.warn("Tree {} is not split: it is in use, and this thread must not wait for it: {}", treeId,
+                         TreeGates.WHY_NOT_WAIT);
                 return false;
             }
             // Another split, a merge or a removal may have got there while this waited
@@ -1097,8 +1098,8 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             // Held from the check to the last move
             try (var gates = TreeGates.exclusive(indexes, !forest.mustNotWait())) {
                 if (gates == null) {
-                    log.warn("Trees {} are not merged into {}: one of them is in use, and a call from within a write, "
-                             + "a split or a merge cannot wait for it", sourceIds, targetId);
+                    log.warn("Trees {} are not merged into {}: one of them is in use, and this thread must not wait "
+                             + "for it: {}", sourceIds, targetId, TreeGates.WHY_NOT_WAIT);
                     return false;
                 }
                 var reason = refusal(members);

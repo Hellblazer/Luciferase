@@ -33,14 +33,20 @@ import java.util.concurrent.locks.Lock;
  * it has finished, and reads go on. A write that takes more than one step, such as a managed insert or a move between
  * two trees, holds its trees <em>shared</em>, so that nothing splits or merges them under it.
  * <p>
- * Order: tree gates, then a {@link ForestEntityManager}'s lock, then an index's own lock. A thread that holds any of
- * the three {@link #mustNotWait must not wait} for a gate: a manager write, a split, a merge, a removal and a balancer
- * move only try for one then. A write made straight to an index waits for its gate whatever the thread holds.
+ * Order: tree gates, then a {@link ForestEntityManager}'s lock, then an index's own lock. A thread that
+ * {@link #mustNotWait must not wait} is one that holds the gate of any index, is inside a manager write, or holds the
+ * lock of one of this forest's indexes: its manager writes, hierarchical inserts, splits, merges, removals and balancer
+ * moves only try for a gate. A write made straight to an index waits for its gate whatever the thread holds, and can
+ * deadlock.
  * <p>
  * Several gates are taken all or none. An index that is not an {@link AbstractSpatialIndex} has no gate, and nothing
  * here holds it.
  */
 final class TreeGates implements AutoCloseable {
+
+    /** Why a thread must not wait for a gate, as a refusal says it. */
+    static final String WHY_NOT_WAIT =
+    "it holds a write gate or one of the forest's index locks, or is inside an entity manager's write";
 
     /** A first timed attempt at a gate, and the longest one: each round of a wait that fails doubles the attempt. */
     private static final long FIRST_ATTEMPT_MILLIS  = 10;
@@ -164,6 +170,14 @@ final class TreeGates implements AutoCloseable {
         }
     }
 
+    /** Wait until nobody holds this index, shared or exclusively. The caller holds no gate. */
+    static void awaitAlone(SpatialIndex<?, ?, ?> index) {
+        for (var gate : gatesOf(List.of(index))) {
+            gate.writeLock().lock();
+            gate.writeLock().unlock();
+        }
+    }
+
     /** Mark the start of a manager write on this thread, which holds that manager's lock until {@link #wrote}. */
     static void writing() {
         MANAGER_WRITES.get()[0]++;
@@ -174,37 +188,47 @@ final class TreeGates implements AutoCloseable {
     }
 
     /**
-     * Whether this thread must not wait for a gate: it is inside a manager write, or holds the gate or the lock of one
-     * of these indexes. Whoever holds the gate it would wait for may be waiting for what this thread holds.
+     * Whether this thread must not wait for a gate: it is inside a manager write, holds the gate of any index, of this
+     * forest or another, or holds the lock of one of these indexes. Whoever holds the gate it would wait for may be
+     * waiting for what this thread holds.
      */
     static boolean mustNotWait(Collection<? extends SpatialIndex<?, ?, ?>> indexes) {
-        if (MANAGER_WRITES.get()[0] > 0) {
+        if (MANAGER_WRITES.get()[0] > 0 || GatedReadWriteLock.gateHeldByThisThread()) {
             return true;
         }
         for (var gate : gatesOf(indexes)) {
-            if (gate.getReadHoldCount() > 0 || gate.isWriteLockedByCurrentThread() || gate.indexLockHeld()) {
+            if (gate.indexLockHeld()) {
                 return true;
             }
         }
         return false;
     }
 
+    /** A tree of a forest holds this index. */
+    static void hold(SpatialIndex<?, ?, ?> index) {
+        gatesOf(List.of(index)).forEach(GatedReadWriteLock.Gate::hold);
+    }
+
     /**
-     * Retire an index whose tree has left the forest: writes to it throw from now on. The caller holds its gate
-     * exclusively.
+     * A tree that held this index has left its forest; with the last one gone, writes to it throw. The caller holds its
+     * gate exclusively.
      */
+    static void release(SpatialIndex<?, ?, ?> index, String reason) {
+        gatesOf(List.of(index)).forEach(gate -> gate.release(reason));
+    }
+
+    /** Say better why an index that no tree holds any more takes no writes. */
     static void retire(SpatialIndex<?, ?, ?> index, String reason) {
         gatesOf(List.of(index)).forEach(gate -> gate.retire(reason));
     }
 
-    /** An index is in a forest again. */
-    static void revive(SpatialIndex<?, ?, ?> index) {
-        gatesOf(List.of(index)).forEach(GatedReadWriteLock.Gate::revive);
+    /** The tree of an index has been split: until it is a leaf again, only the holder of its gate writes to it. */
+    static void split(SpatialIndex<?, ?, ?> index, String reason) {
+        gatesOf(List.of(index)).forEach(gate -> gate.split(reason));
     }
 
-    /** Say whether the tree of an index is split, which keeps a balancer from moving entities into it. */
-    static void split(SpatialIndex<?, ?, ?> index, boolean split) {
-        gatesOf(List.of(index)).forEach(gate -> gate.split(split));
+    static void unsplit(SpatialIndex<?, ?, ?> index) {
+        gatesOf(List.of(index)).forEach(GatedReadWriteLock.Gate::unsplit);
     }
 
     /** Why nothing may be moved out of this index, or null when it may be. The caller holds its gate. */
@@ -218,7 +242,7 @@ final class TreeGates implements AutoCloseable {
     /** Why nothing may be moved into this index, or null when it may be. The caller holds its gate. */
     static String closedTo(SpatialIndex<?, ?, ?> index) {
         for (var gate : gatesOf(List.of(index))) {
-            return gate.retired() != null ? gate.retired() : gate.isSplit() ? "its tree is split" : null;
+            return gate.closedToMoves();
         }
         return null;
     }

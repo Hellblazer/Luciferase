@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -158,8 +159,9 @@ class ForestSplitMergeLockTest extends ForestLockFixture {
 
         analyse();
 
-        // It ran once the split had moved the entity to a child, so it found nothing to remove, and says so
-        assertFalse(finished(write));
+        // It waited, and by then the tree was split, which takes no writes
+        var thrown = assertThrows(AssertionError.class, () -> finished(write));
+        assertInstanceOf(IllegalStateException.class, thrown.getCause().getCause());
         assertHeldOnceInALeaf(victim[0]);
     }
 

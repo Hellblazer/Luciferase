@@ -143,7 +143,7 @@ A `DynamicForestManager` run on the forest picks candidates with its own strateg
 
 Split guards use `AtomicBoolean`. Fields that are read across threads are `volatile`. Child and listener lists are `CopyOnWriteArrayList`, and parent links are `AtomicReference`. `TreeNode.expandGlobalBounds` uses a `synchronized (this)` block.
 
-A split or a merge holds the write gates of its trees (`AbstractSpatialIndex.writeGate()`): writes to them wait until it has finished or, where waiting could deadlock, are refused; writes to other trees and reads go on. [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md) has the rules, including what a listener may not do. Subdivisions run on the forest's own thread, and its periodic analysis runs there every ten seconds. `setAdaptationEnabled(false)` stops the periodic analysis, but not the checks that `trackEntityInsertion` and `checkAndAdapt()` make.
+A split or a merge holds the write gates of its trees (`AbstractSpatialIndex.writeGate()`): writes to them wait until it has finished or, where waiting could deadlock, are refused (a write made straight to the index of a tree that has been split or removed is refused afterwards too); writes to other trees and reads go on. [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md) has the rules, including what a listener may not do. Subdivisions run on the forest's own thread, and its periodic analysis runs there every ten seconds. `setAdaptationEnabled(false)` stops the periodic analysis, but not the checks that `trackEntityInsertion` and `checkAndAdapt()` make.
 
 ## Known limitations
 

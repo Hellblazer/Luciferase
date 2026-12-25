@@ -96,7 +96,7 @@ class GatedReadWriteLockTest {
             lock.gate().writeLock().unlock();
         }
 
-        lock.gate().revive();
+        lock.gate().hold();
         lock.writeLock().lock();
         lock.writeLock().unlock();
     }
@@ -105,5 +105,34 @@ class GatedReadWriteLockTest {
         var future = new FutureTask<>(task);
         new Thread(future).start();
         return future.get(10, TimeUnit.SECONDS);
+    }
+
+    /** However a gate is taken, the thread counts as holding one until it has let it go. */
+    @Test
+    void everyWayOfTakingAGateIsCounted() throws InterruptedException {
+        var lock = new GatedReadWriteLock();
+        for (var side : new java.util.concurrent.locks.Lock[] { lock.gate().readLock(), lock.gate().writeLock() }) {
+            assertFalse(GatedReadWriteLock.gateHeldByThisThread());
+            side.lock();
+            assertHeldUntilReleased(side);
+            side.lockInterruptibly();
+            assertHeldUntilReleased(side);
+            assertTrue(side.tryLock());
+            assertHeldUntilReleased(side);
+            assertTrue(side.tryLock(1, java.util.concurrent.TimeUnit.SECONDS));
+            assertHeldUntilReleased(side);
+        }
+        // the index's own write lock holds the gate with it
+        var write = lock.writeLock();
+        write.lock();
+        assertHeldUntilReleased(write);
+        assertTrue(lock.lockWriteUnlessRefused());
+        assertHeldUntilReleased(write);
+    }
+
+    private static void assertHeldUntilReleased(java.util.concurrent.locks.Lock held) {
+        assertTrue(GatedReadWriteLock.gateHeldByThisThread());
+        held.unlock();
+        assertFalse(GatedReadWriteLock.gateHeldByThisThread());
     }
 }

@@ -200,6 +200,66 @@ class DsocDeferredMoveTest {
         assertEquals(1, setup.controller.deferredMoveCount());
     }
 
+    /** The three places that apply a deferred move, each of which may wait for the index's write lock. */
+    enum Waiter {
+        /** What a cull does before it reads with DSOC off. */
+        APPLY_ALL,
+        /** A temporal bounding volume that has run out. */
+        NEXT_FRAME,
+        /** A cull that finds the entity visible where the deferred move takes it. */
+        CULL
+    }
+
+    static Stream<org.junit.jupiter.params.provider.Arguments> kindsAndWaiters() {
+        return Stream.of(DsocOcclusionScene.KINDS).flatMap(
+        k -> Stream.of(Waiter.values()).map(w -> org.junit.jupiter.params.provider.Arguments.of(k, w)));
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("kindsAndWaiters")
+    @org.junit.jupiter.api.Timeout(value = 60, threadMode = org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD)
+    void aQueryThatWaitedWhileItsTreeWasRemovedReturnsAndAppliesNothing(DsocOcclusionScene.Kind kind, Waiter waiter)
+    throws Exception {
+        var setup = new Setup(kind, true);
+        setup.hideWithTbv();
+        setup.defer(waiter == Waiter.CULL ? setup.visibleSpot : setup.hiddenSpot2);
+        Runnable query = switch (waiter) {
+            case APPLY_ALL -> setup.index::applyDeferredMoves;
+            case NEXT_FRAME -> setup.index::nextFrame;
+            case CULL -> () -> setup.index.frustumCullVisible(setup.scene.frustum, setup.scene.eye);
+        };
+        if (waiter == Waiter.CULL) {
+            setup.index.nextFrame();
+        }
+
+        removeWhileWaitedFor(setup.index, query);
+
+        assertEquals(1, setup.controller.deferredMoveCount(), "nothing was applied");
+    }
+
+    private static <K extends SpatialKey<K>> void removeWhileWaitedFor(AbstractSpatialIndex<K, LongEntityID, String> index,
+                                                                       Runnable query) throws Exception {
+        var forest = new Forest<K, LongEntityID, String>(ForestConfig.defaultConfig());
+        var id = forest.addTree(index);
+        var task = new java.util.concurrent.FutureTask<Void>(query, null);
+        var gate = index.writeGate().writeLock();
+        gate.lock();
+        try {
+            var thread = new Thread(task);
+            thread.setDaemon(true);
+            thread.start();
+            var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+            while (!index.writeGate().hasQueuedThreads()) {
+                assertTrue(System.nanoTime() < deadline, "the query never came to apply its move");
+                Thread.onSpinWait();
+            }
+            assertTrue(forest.removeTree(id));
+        } finally {
+            gate.unlock();
+        }
+        task.get(10, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
     private static <K extends SpatialKey<K>> void removeFromAForest(AbstractSpatialIndex<K, LongEntityID, String> index) {
         var forest = new Forest<K, LongEntityID, String>(ForestConfig.defaultConfig());
         assertTrue(forest.removeTree(forest.addTree(index)));

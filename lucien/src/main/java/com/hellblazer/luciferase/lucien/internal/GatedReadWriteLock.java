@@ -28,14 +28,21 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * The gate comes before the lock: a thread that holds this lock's write lock must not then ask for the gate's write
  * lock, and a caller with a lock of its own that it writes under takes the gate before that lock.
  * <p>
- * An index whose tree has left its forest is <em>retired</em>: taking its write lock, by any of the four ways, throws
- * {@link IllegalStateException} with the reason, so that a write which waited through a merge or a removal does not land
- * in an index nothing reads any more. The read lock is untouched. The one thread that holds the gate's write lock can
- * still write, since it is the one taking the tree away.
+ * An index whose tree has left every forest that held it is <em>retired</em>, and the index of a split tree is
+ * <em>closed</em> until the tree is a leaf again. Taking the write lock of either, by any of the four ways, throws
+ * {@link IllegalStateException} with the reason, so that a write which waited through a split, a merge or a removal does
+ * not land in an index nothing reads any more. The read lock is untouched. The one thread that holds the gate's write
+ * lock can still write, since it is the one reshaping the tree.
+ * <p>
+ * Each thread counts the gates it holds, of every index, so that {@link #gateHeldByThisThread} can tell a thread that
+ * must not wait for another gate.
  */
 public final class GatedReadWriteLock extends ReentrantReadWriteLock {
 
     private static final long serialVersionUID = 1L;
+
+    /** How many holds this thread has on gates, of any index, whichever way it took them. */
+    private static final ThreadLocal<int[]> GATE_HOLDS = ThreadLocal.withInitial(() -> new int[1]);
 
     private final Gate           gate  = new Gate();
     private final GatedWriteLock write = new GatedWriteLock(this);
@@ -50,6 +57,33 @@ public final class GatedReadWriteLock extends ReentrantReadWriteLock {
         return write;
     }
 
+    /** Whether this thread holds the gate of any index, to read or to write. */
+    public static boolean gateHeldByThisThread() {
+        return GATE_HOLDS.get()[0] > 0;
+    }
+
+    /**
+     * Take the write lock, unless the index takes no write from this thread, which {@link Gate#refusal} then says.
+     *
+     * @return false, holding nothing, when the write is refused
+     */
+    public boolean lockWriteUnlessRefused() {
+        gate.readLock().lock();
+        var locked = false;
+        try {
+            if (gate.refusal() != null) {
+                return false;
+            }
+            write.lockGated();
+            locked = true;
+            return true;
+        } finally {
+            if (!locked) {
+                gate.readLock().unlock();
+            }
+        }
+    }
+
     /**
      * The gate of one index, with what the forest has to know of it once it holds it. Whoever changes these holds the
      * gate's write lock, or has an index nothing else has yet, so a thread that reads them while it holds the gate sees
@@ -58,35 +92,76 @@ public final class GatedReadWriteLock extends ReentrantReadWriteLock {
     public final class Gate extends ReentrantReadWriteLock {
         private static final long serialVersionUID = 1L;
 
-        private volatile String  retired;
-        private volatile boolean split;
+        private final    ReadLock  counted = new CountedReadLock(this);
+        private final    WriteLock counting = new CountedWriteLock(this);
+        private volatile String    retired;
+        private volatile String    split;
+        /** The trees, of every forest, that hold this index. Guarded by this gate's monitor. */
+        private          int       holders;
 
         private Gate() {
         }
 
-        /** Refuse writes from now on. */
-        public void retire(String reason) {
-            retired = reason;
+        @Override
+        public ReadLock readLock() {
+            return counted;
         }
 
-        /** A tree holds this index again: it takes writes. */
-        public void revive() {
-            retired = null;
-            split = false;
+        @Override
+        public WriteLock writeLock() {
+            return counting;
         }
 
-        /** Why this index takes no writes, or null when it takes them. */
+        /** A tree of a forest holds this index. The first one opens it: it takes writes. */
+        public synchronized void hold() {
+            if (holders++ == 0) {
+                retired = null;
+                split = null;
+            }
+        }
+
+        /** A tree that held this index has gone. With the last one gone, refuse writes, for this reason. */
+        public synchronized void release(String reason) {
+            holders--;
+            retire(reason);
+        }
+
+        /** Refuse writes, for this reason, if no tree holds this index. */
+        public synchronized void retire(String reason) {
+            if (holders <= 0) {
+                holders = 0;
+                retired = reason;
+            }
+        }
+
+        /** Why this index is retired, or null when a tree holds it or none ever has. */
         public String retired() {
             return retired;
         }
 
-        /** Whether the tree of this index is split: it takes writes, but nothing is moved into it. */
-        public boolean isSplit() {
-            return split;
+        /** The tree of this index has been split: refuse writes, for this reason, until {@link #unsplit}. */
+        public void split(String reason) {
+            split = reason;
         }
 
-        public void split(boolean split) {
-            this.split = split;
+        /** The tree of this index is a leaf again. */
+        public void unsplit() {
+            split = null;
+        }
+
+        /** Why this thread may not write to the index, or null when it may. */
+        public String refusal() {
+            if (isWriteLockedByCurrentThread()) {
+                return null;
+            }
+            var reason = retired;
+            return reason != null ? reason : split;
+        }
+
+        /** Why nothing may be moved into this index, whoever holds the gate, or null when it may be. */
+        public String closedToMoves() {
+            var reason = retired;
+            return reason != null ? reason : split;
         }
 
         /** Whether this thread holds the index's own lock, to read or to write. */
@@ -96,10 +171,98 @@ public final class GatedReadWriteLock extends ReentrantReadWriteLock {
         }
     }
 
+    private static final class CountedReadLock extends ReentrantReadWriteLock.ReadLock {
+        private static final long serialVersionUID = 1L;
+
+        private CountedReadLock(ReentrantReadWriteLock lock) {
+            super(lock);
+        }
+
+        @Override
+        public void lock() {
+            super.lock();
+            GATE_HOLDS.get()[0]++;
+        }
+
+        @Override
+        public void lockInterruptibly() throws InterruptedException {
+            super.lockInterruptibly();
+            GATE_HOLDS.get()[0]++;
+        }
+
+        @Override
+        public boolean tryLock() {
+            var locked = super.tryLock();
+            if (locked) {
+                GATE_HOLDS.get()[0]++;
+            }
+            return locked;
+        }
+
+        @Override
+        public boolean tryLock(long timeout, TimeUnit unit) throws InterruptedException {
+            var locked = super.tryLock(timeout, unit);
+            if (locked) {
+                GATE_HOLDS.get()[0]++;
+            }
+            return locked;
+        }
+
+        @Override
+        public void unlock() {
+            super.unlock();
+            GATE_HOLDS.get()[0]--;
+        }
+    }
+
+    private static final class CountedWriteLock extends ReentrantReadWriteLock.WriteLock {
+        private static final long serialVersionUID = 1L;
+
+        private CountedWriteLock(ReentrantReadWriteLock lock) {
+            super(lock);
+        }
+
+        @Override
+        public void lock() {
+            super.lock();
+            GATE_HOLDS.get()[0]++;
+        }
+
+        @Override
+        public void lockInterruptibly() throws InterruptedException {
+            super.lockInterruptibly();
+            GATE_HOLDS.get()[0]++;
+        }
+
+        @Override
+        public boolean tryLock() {
+            var locked = super.tryLock();
+            if (locked) {
+                GATE_HOLDS.get()[0]++;
+            }
+            return locked;
+        }
+
+        @Override
+        public boolean tryLock(long timeout, TimeUnit unit) throws InterruptedException {
+            var locked = super.tryLock(timeout, unit);
+            if (locked) {
+                GATE_HOLDS.get()[0]++;
+            }
+            return locked;
+        }
+
+        @Override
+        public void unlock() {
+            super.unlock();
+            GATE_HOLDS.get()[0]--;
+        }
+    }
+
     /** Called with the gate held shared, which is what keeps the answer true until the gate is let go. */
-    private void refuseIfRetired() {
-        var reason = gate.retired();
-        if (reason != null && !gate.isWriteLockedByCurrentThread()) {
+    private void refuse() {
+        var reason = gate.refusal();
+        if (reason != null) {
             throw new IllegalStateException("this index takes no more writes: " + reason
                                             + ". Its entities can still be read; write through the forest");
         }
@@ -117,7 +280,7 @@ public final class GatedReadWriteLock extends ReentrantReadWriteLock {
             gate.readLock().lock();
             var locked = false;
             try {
-                refuseIfRetired();
+                refuse();
                 super.lock();
                 locked = true;
             } finally {
@@ -132,7 +295,7 @@ public final class GatedReadWriteLock extends ReentrantReadWriteLock {
             gate.readLock().lockInterruptibly();
             var locked = false;
             try {
-                refuseIfRetired();
+                refuse();
                 super.lockInterruptibly();
                 locked = true;
             } finally {
@@ -149,7 +312,7 @@ public final class GatedReadWriteLock extends ReentrantReadWriteLock {
             }
             var locked = false;
             try {
-                refuseIfRetired();
+                refuse();
                 locked = super.tryLock();
                 return locked;
             } finally {
@@ -167,7 +330,7 @@ public final class GatedReadWriteLock extends ReentrantReadWriteLock {
             }
             var locked = false;
             try {
-                refuseIfRetired();
+                refuse();
                 locked = super.tryLock(timeout, unit);
                 return locked;
             } finally {
@@ -181,6 +344,11 @@ public final class GatedReadWriteLock extends ReentrantReadWriteLock {
         public void unlock() {
             super.unlock();
             gate.readLock().unlock();
+        }
+
+        /** The write lock alone: the caller holds the gate. */
+        private void lockGated() {
+            super.lock();
         }
     }
 }

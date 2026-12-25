@@ -185,6 +185,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     private final EntityIDGenerator<ID> idGenerator;
     private final List<HierarchyLevel<Key, ID, Content>> levels;
     private final Map<ID, Integer> entityLevels;
+    /** The entities a level move is under way for. */
+    private final Set<ID> moving = ConcurrentHashMap.newKeySet();
     private final Map<String, Integer> treeLevels;
     private volatile Point3f viewerPosition = new Point3f(0, 0, 0);
     
@@ -319,8 +321,9 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
      * Insert entity at appropriate level based on importance or distance. The insert waits for a split, a merge or a
      * removal that holds the chosen tree, and chooses again if the tree has gone by then.
      *
-     * @throws IllegalStateException if it would have to wait and the calling thread must not: it holds the gate or the
-     *                               lock of one of the forest's trees, or is inside an entity manager's write
+     * @throws IllegalStateException if it would have to wait and the calling thread must not: it holds the gate of any
+     *                               tree, of this forest or another, or the lock of one of this forest's trees, or is
+     *                               inside an entity manager's write
      */
     public void insertAtLevel(ID entityId, Content content, Point3f position, 
                             int preferredLevel, Object metadata) {
@@ -352,8 +355,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
                 }
             }
             if (mustNotWait()) {
-                throw new IllegalStateException("tree " + targetTreeId + " is being written to by a split, a merge or a "
-                                                + "removal, and a write made from within another cannot wait for it");
+                throw new IllegalStateException("tree " + targetTreeId + " is in use, and this thread must not wait "
+                                                + "for it: " + TreeGates.WHY_NOT_WAIT);
             }
             TreeGates.await(index);
         }
@@ -394,7 +397,9 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
     }
     
     /**
-     * Update viewer position for LOD calculations
+     * Update viewer position for LOD calculations. With distance-based levels, entities move to the level their distance
+     * now asks for. One level move of an entity runs at a time: an update made while another is moving an entity skips
+     * it, without waiting.
      */
     public void updateViewerPosition(Point3f position) {
         this.viewerPosition = new Point3f(position);
@@ -482,6 +487,24 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
      * and out of the other. A call that cannot have them both leaves the entity where it is and logs why.
      */
     private void moveEntityToLevel(ID entityId, int fromLevel, int toLevel) {
+        // One move of an entity at a time. A second one is skipped, not waited for: it may be made from within the first
+        if (!moving.add(entityId)) {
+            log.debug("Entity {} is already being moved between levels", entityId);
+            return;
+        }
+        try {
+            // An entity filed at another level since this move was decided is not moved
+            var filed = entityLevels.get(entityId);
+            if (filed != null && filed == fromLevel) {
+                moveClaimed(entityId, fromLevel, toLevel);
+            }
+        } finally {
+            moving.remove(entityId);
+        }
+    }
+
+    /** The move of an entity this thread has claimed in {@link #moving}. */
+    private void moveClaimed(ID entityId, int fromLevel, int toLevel) {
         log.debug("Moving entity {} from level {} to level {}", entityId, fromLevel, toLevel);
         
         var fromLevelData = levels.get(fromLevel);
@@ -507,8 +530,8 @@ public class HierarchicalForest<Key extends SpatialKey<Key>, ID extends EntityID
             var target = targetTree.getSpatialIndex();
             try (var gates = TreeGates.shared(List.of(source, target), !mustNotWait())) {
                 if (gates == null) {
-                    log.warn("Entity {} stays at level {}: a tree of the move is being split, merged or removed, and "
-                             + "this call cannot wait for it", entityId, fromLevel);
+                    log.warn("Entity {} stays at level {}: a tree of the move is in use, and this thread must not wait "
+                             + "for it: {}", entityId, fromLevel, TreeGates.WHY_NOT_WAIT);
                     return;
                 }
                 if (getTree(sourceTreeId) != sourceTree || getTree(targetTreeId) != targetTree) {

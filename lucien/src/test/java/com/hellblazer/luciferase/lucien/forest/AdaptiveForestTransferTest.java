@@ -280,6 +280,9 @@ class AdaptiveForestTransferTest {
 
     private void take(List<LongEntityID> fillers) {
         for (var tree : forest.getAllTrees()) {
+            if (tree.isSubdivided()) {
+                continue; // holds nothing, and takes no writes
+            }
             for (var id : fillers) {
                 if (tree.getSpatialIndex().removeEntity(id)) {
                     forest.trackEntityRemoval(tree.getTreeId(), id);
