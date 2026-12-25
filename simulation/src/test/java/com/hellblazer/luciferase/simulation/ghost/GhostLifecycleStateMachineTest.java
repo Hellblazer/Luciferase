@@ -21,13 +21,18 @@ import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.common.time.TestClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
+import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.hellblazer.luciferase.simulation.ghost.GhostLifecycleStateMachine.State;
 import static org.junit.jupiter.api.Assertions.*;
@@ -451,6 +456,136 @@ class GhostLifecycleStateMachineTest {
         @Override
         public void onGhostExpired(String entityId) {
             expireCount.incrementAndGet();
+        }
+    }
+
+    /**
+     * The scan and the removal are two steps, and an update can land between them (Luciferase-8znoq.71): the ghost is
+     * removed only if it is still expired when it is removed.
+     */
+    @Test
+    @Timeout(60)
+    void aGhostUpdatedBetweenTheExpiryScanAndTheRemovalIsKept() throws InterruptedException {
+        var scanned = new CountDownLatch(1);
+        var updated = new CountDownLatch(1);
+        var machine = new GhostLifecycleStateMachine() {
+            @Override
+            public List<String> findExpired(long currentTime) {
+                var expired = super.findExpired(currentTime);
+                scanned.countDown();
+                try {
+                    assertTrue(updated.await(10, TimeUnit.SECONDS), "the update never ran");
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+                return expired;
+            }
+        };
+        var bubble = UUID.randomUUID();
+        machine.onCreate("updated", bubble, 1000L);
+        machine.onCreate("silent", bubble, 1000L);
+        var removed = new AtomicReference<List<String>>();
+        var expiry = Thread.ofPlatform().daemon().start(() -> removed.set(machine.expireStaleGhostsReturningIds(2000L)));
+
+        assertTrue(scanned.await(10, TimeUnit.SECONDS), "the scan never ran");
+        machine.onUpdate("updated", 2000L);
+        updated.countDown();
+        assertTrue(expiry.join(Duration.ofSeconds(10)), "the expiry did not finish");
+
+        assertEquals(List.of("silent"), removed.get());
+        assertNotNull(machine.getLifecycleState("updated"), "an updated ghost was removed");
+        assertNull(machine.getLifecycleState("silent"));
+    }
+
+    /** The expiry check and the removal are one step: an update cannot land between them (Luciferase-8znoq.71). */
+    @Test
+    @Timeout(60)
+    void anUpdateThatReturnsBeforeTheRemovalIsDecidedKeepsTheGhost() throws InterruptedException {
+        var deciding = new Gate();
+        var scanned = new AtomicBoolean();
+        var machine = new GhostLifecycleStateMachine() {
+            @Override
+            public List<String> findExpired(long currentTime) {
+                var expired = super.findExpired(currentTime);
+                scanned.set(true);
+                return expired;
+            }
+
+            @Override
+            boolean isExpired(GhostLifecycleState state, long currentTime) {
+                var expired = super.isExpired(state, currentTime);
+                if (scanned.compareAndSet(true, false)) {   // the check made to remove, not the scan's
+                    deciding.pass();
+                }
+                return expired;
+            }
+        };
+        machine.onCreate("ghost", UUID.randomUUID(), 1000L);
+        var expiry = Thread.ofPlatform().daemon().start(() -> machine.expireStaleGhostsReturningIds(2000L));
+        deciding.awaitArrival();
+        var updater = Thread.ofPlatform().daemon().start(() -> machine.onUpdate("ghost", 2000L));
+        var held = GhostStateManagerExpiryRaceTest.awaitDoneOrBlockedBy(updater, expiry);
+        deciding.open();
+        assertTrue(expiry.join(Duration.ofSeconds(10)), "the expiry did not finish");
+        assertTrue(updater.join(Duration.ofSeconds(10)), "the update did not finish");
+
+        assertTrue(held || machine.getLifecycleState("ghost") != null,
+                   "an update that returned before the removal was lost");
+    }
+
+    /** An expiry cannot take a ghost between the read and the write of a create-or-update (Luciferase-8znoq.71). */
+    @Test
+    @Timeout(60)
+    void anExpiryDuringACreateOrUpdateDoesNotReportTheGhostItKeeps() throws InterruptedException {
+        var merging = new Gate();
+        var armed = new AtomicBoolean();
+        var machine = new GhostLifecycleStateMachine() {
+            @Override
+            GhostLifecycleState refreshed(GhostLifecycleState existing, String entityId, UUID sourceBubbleId,
+                                          long timestamp) {
+                var next = super.refreshed(existing, entityId, sourceBubbleId, timestamp);
+                if (armed.compareAndSet(true, false)) {
+                    merging.pass();
+                }
+                return next;
+            }
+        };
+        var bubble = UUID.randomUUID();
+        machine.onCreate("ghost", bubble, 1000L);
+        armed.set(true);
+        var updater = Thread.ofPlatform().daemon().start(() -> machine.onCreateOrUpdate("ghost", bubble, 2000L));
+        merging.awaitArrival();
+        var removed = new AtomicReference<List<String>>();
+        var expiry = Thread.ofPlatform().daemon().start(() -> removed.set(machine.expireStaleGhostsReturningIds(2000L)));
+        GhostStateManagerExpiryRaceTest.awaitDoneOrBlockedBy(expiry, updater);
+        merging.open();
+        assertTrue(updater.join(Duration.ofSeconds(10)), "the update did not finish");
+        assertTrue(expiry.join(Duration.ofSeconds(10)), "the expiry did not finish");
+
+        assertEquals(List.of(), removed.get(), "the expiry reported a ghost that was being refreshed");
+        assertEquals(2000L, machine.getLifecycleState("ghost").lastUpdateAt());
+    }
+
+    /** Holds the thread that passes through it until the test opens it. */
+    private static final class Gate {
+        private final CountDownLatch arrived = new CountDownLatch(1);
+        private final CountDownLatch opened  = new CountDownLatch(1);
+
+        void pass() {
+            arrived.countDown();
+            try {
+                assertTrue(opened.await(30, TimeUnit.SECONDS), "never opened");
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        }
+
+        void awaitArrival() throws InterruptedException {
+            assertTrue(arrived.await(10, TimeUnit.SECONDS), "no thread reached the gate");
+        }
+
+        void open() {
+            opened.countDown();
         }
     }
 }

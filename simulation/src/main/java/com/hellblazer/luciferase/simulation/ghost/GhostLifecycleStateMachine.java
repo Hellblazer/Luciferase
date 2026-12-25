@@ -263,6 +263,41 @@ public class GhostLifecycleStateMachine {
     }
 
     /**
+     * Refresh a ghost, registering it first if it is unknown, as one step: an expiry cannot remove it in between, as it
+     * can between {@link #getState} and {@link #onUpdate}.
+     *
+     * @param entityId       Entity identifier
+     * @param sourceBubbleId Source bubble, used if the ghost is new
+     * @param timestamp      Update timestamp (milliseconds)
+     */
+    void onCreateOrUpdate(String entityId, UUID sourceBubbleId, long timestamp) {
+        Objects.requireNonNull(entityId, "entityId must not be null");
+        Objects.requireNonNull(sourceBubbleId, "sourceBubbleId must not be null");
+
+        var created = new boolean[1];
+        states.compute(entityId, (id, existing) -> {
+            created[0] = existing == null;
+            return refreshed(existing, id, sourceBubbleId, timestamp);
+        });
+
+        if (metrics != null) {
+            if (created[0]) {
+                metrics.onGhostCreated(entityId);
+            }
+            metrics.onGhostUpdated(entityId);
+        }
+    }
+
+    /** The record an update leaves: {@code existing} is null for a ghost not yet known, which comes out ACTIVE. */
+    GhostLifecycleState refreshed(GhostLifecycleState existing, String entityId, UUID sourceBubbleId, long timestamp) {
+        if (existing == null) {
+            return new GhostLifecycleState(entityId, State.ACTIVE, timestamp, timestamp, sourceBubbleId);
+        }
+        var state = existing.state == State.CREATED ? State.ACTIVE : existing.state;
+        return new GhostLifecycleState(entityId, state, existing.createdAt, timestamp, existing.sourceBubbleId);
+    }
+
+    /**
      * Get the authoritative computed state for a ghost.
      * <p>
      * The stored record only holds CREATED or ACTIVE (the last transition driven by an explicit
@@ -373,10 +408,10 @@ public class GhostLifecycleStateMachine {
      */
     public boolean isExpired(String entityId, long currentTime) {
         var state = states.get(entityId);
-        if (state == null) {
-            return false;
-        }
+        return state != null && isExpired(state, currentTime);
+    }
 
+    boolean isExpired(GhostLifecycleState state, long currentTime) {
         long timeSinceUpdate = currentTime - state.lastUpdateAt;
 
         // Handle clock skew: if time went backward, ghost is not expired
@@ -437,7 +472,8 @@ public class GhostLifecycleStateMachine {
 
     /**
      * Expire and remove all stale ghosts beyond TTL, returning the IDs that were
-     * actually removed.
+     * actually removed. Each ghost is removed only if it is still expired at the moment of removal, so an update
+     * that arrives after the scan keeps it.
      * <p>
      * Callers that maintain a parallel ghost map (e.g. GhostStateManager) can use the
      * returned list to target their own removals directly instead of rescanning their
@@ -452,8 +488,7 @@ public class GhostLifecycleStateMachine {
         var removedIds = new ArrayList<String>(expired.size());
 
         for (var entityId : expired) {
-            var removed = states.remove(entityId);
-            if (removed != null) {
+            if (removeIfStillExpired(entityId, currentTime)) {
                 removedIds.add(entityId);
                 log.debug("Ghost expired and removed: {} at time {}", LogText.bounded(String.valueOf(entityId)), currentTime);
 
@@ -464,6 +499,16 @@ public class GhostLifecycleStateMachine {
         }
 
         return removedIds;
+    }
+
+    /** Decides and removes in one step, so that {@link #onUpdate} or {@link #onCreate} cannot land between the two. */
+    private boolean removeIfStillExpired(String entityId, long currentTime) {
+        var removed = new boolean[1];
+        states.computeIfPresent(entityId, (id, state) -> {
+            removed[0] = isExpired(state, currentTime);
+            return removed[0] ? null : state;
+        });
+        return removed[0];
     }
 
     /**

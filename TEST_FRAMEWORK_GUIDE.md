@@ -130,6 +130,8 @@ void testNoPerformanceRegression() {
 
 The bound is a wall-clock one, so it runs under `-Pperformance` only (Luciferase-8znoq.56). The other tests in the class run in the default build and in CI. An earlier `@DisabledIfEnvironmentVariable` on this method added nothing to the tag and was removed (Luciferase-8znoq.61, commit `172b5a80`).
 
+The test as it stands adds its ghosts at simulation time 0 and its warm-up ticks them past their 500 ms lifetime, so the "with 100 ghosts" loop holds no live ghost and the test does not measure ghost cost (Luciferase-8znoq.71; PR #479 carries the measurement with live ghosts).
+
 **Threshold Values**:
 - Current acceptance: 150% overhead (temporary, will be optimized)
 - Target for Phase 7B.5+: <100% overhead
@@ -212,6 +214,27 @@ assertThat(stats.avgLatencyMs()).isLessThan(5.0);    // Replaces former <1ms p99
 - Since Luciferase-8znoq.56 the latency bounds run under `-Pperformance` only: `testGhostLatencyUnder100ms` is tagged, and the bounds of `testLatencyTrackingEndToEnd` moved to the tagged `testLatencyTrackingEndToEndWithinBounds`. The sample count and metric recording checks of `testLatencyTrackingEndToEnd` still run everywhere
 - If avg bounds ever flake under `-Pperformance` (would require sustained contention across most samples, not a single hiccup): re-diagnose before relaxing, since that pattern looks like a real regression
 - Root-cause alternative: Clock injection (`InstrumentedGhostChannel.setClock`) would make latency deterministic; covered by the Clock-injection sweep (Luciferase-mt7hi)
+
+#### 5. Bounds measured on the weekly run's host (simulation module)
+
+Owner decision of 2026-12-23 (Luciferase-8znoq.71): three bounds set when the tests were written, and failing on hellmini, were set again from measurements there.
+
+**Rule**: the bound is twice the median of the samples on the host of the weekly run, rounded up to one significant figure, and above the worst sample seen. A sample is what one JVM asserts on. Take at least ten.
+
+**Samples**: hellmini, `lab-mac-m`, 2026-12-23, 12 JVM runs for each test, one fork. The `processTimeouts` samples ran `testPerformance1000QueueOps`, `testTimeoutPerformanceScalingCheck` and `benchmarkMemoryUsage` together; the memory samples ran that test alone (it reads less, 0.27 MB, when it follows the timing tests in one JVM). The queue samples were taken again after the migrator stopped logging every overflowing update. Runs of the simulation module's tagged tests as the weekly job runs them (`-Pperformance -Dtest.forks=4`) were made before that change to the migrator: `processTimeouts()` was at worst 12.0 ms in seven of them, and the retained heap 0.20 MB in each of the three that used the present memory measure. The queue bound of 0.8 ms has not been checked under the weekly job's four forks: no such run has been made on hellmini since the change.
+
+| Test | Asserts on | Median | Worst | Bound (before) |
+|------|------------|--------|-------|----------------|
+| `PerformanceRegressionTest.testPerformance1000QueueOps` | median of 11 timed passes of 1,000 queue operations | 0.36 ms | 0.37 ms | 0.8 ms (50 ms) |
+| `EntityMigrationTimeoutIntegrationTest.testTimeoutPerformanceScalingCheck` | median `processTimeouts()` of 11 timed passes, 400 rollbacks each | 8.9 ms | 9.3 ms | 20 ms (50 ms) |
+| `PerformanceBenchmark.benchmarkMemoryUsage` | retained heap growth over 1,000 driven ticks, 500 entities | 0.42 MB | 0.42 MB | 0.9 MB (50 MB) |
+
+**What changed in the measurements**:
+- The two timing tests took one pass in a cold JVM. They now run 5 untimed passes first and assert on the median of 11.
+- The memory test read used heap 100 ms after `System.gc()` while the simulation was still ticking, so it counted whatever had been allocated since the collection (2 to 77 MB across the weekly runs of 2026-12-20 to 22). It now drives the ticks with `GridMultiBubbleSimulation.tick()` and, with nothing running, sums the reachable objects in the JVM's class histogram, which collects first.
+- Used heap after a full collection is not that sum. It also holds the dead space the collection leaves uncompacted (`jdk.internal.vm.FillerElement`), which read 0.44 MB of growth in one JVM and 0.70 MB in the next. The histogram lists the filler too, so the test leaves it out; five JVMs then agreed within 2 KB.
+
+The queue figure was 26 ms until `OptimisticMigratorImpl` stopped logging two warnings for each update that overflowed a queue; it now logs when an overflow episode starts, a count at most once a minute, and when it ends. The `processTimeouts` figure is mostly console logging (one line for each rollback), so a change to the log configuration moves it.
 
 ---
 
