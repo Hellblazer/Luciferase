@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package com.hellblazer.luciferase.lucien;
 
+import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.entity.EntityIDGenerator;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.octree.Octree;
@@ -10,17 +11,29 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.vecmath.Point3f;
+import java.util.Collections;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.AbstractExecutorService;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RunnableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.UnaryOperator;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -116,8 +129,8 @@ class ParallelBulkInsertRetryTest {
         index.configureParallelOperations(config(3_000).withBatchSize(COUNT));
         var caller = Thread.currentThread();
         var returned = new AtomicBoolean();
-        // Let the region that holds the write lock go on once the call is past its timeout: it is waiting without
-        // one, or it has returned
+        // Let the region that holds the write lock go on once the call is past its timeout: it is waiting for a region
+        // that has begun, or it has returned
         var releaser = daemon(() -> {
             while (!returned.get() && !waitingForABegunRegion(caller)) {
                 Thread.yield();
@@ -139,22 +152,56 @@ class ParallelBulkInsertRetryTest {
     }
 
     /**
-     * Regions take the lock in turn, so most of them wait behind their siblings far longer than the lock timeout. While
-     * the call is getting somewhere none of them is given up.
+     * Regions take the lock in turn, so most of them wait behind their siblings, however long those take. While a region
+     * is storing, none is given up. The executor keeps the tasks: the caller's first wait starts another region than the
+     * one awaited, which does not end until three waits have timed out.
      */
     @Test
-    void aRegionWaitingBehindItsSiblingsIsNotGivenUp() throws InterruptedException {
+    void aRegionWaitingBehindItsSiblingsIsNotGivenUp() throws Exception {
+        var begun = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
         var index = index(() -> {
-            var id = nextId();
-            if (id.getValue() % 50 == 1) {
-                sleep(600); // each region of 50 takes longer to store than the timeout
+            begun.countDown();
+            await(release);
+            return nextId();
+        }, 5_000);
+        index.configureParallelOperations(config(5_000).withBatchSize(50).withWorkStealing(false));
+        var tasks = new CopyOnWriteArrayList<FutureTask<?>>();
+        var waits = new AtomicInteger();
+        replacePool(index, pool -> new ForwardingExecutor(pool) {
+            @Override
+            protected <T> RunnableFuture<T> newTaskFor(Callable<T> callable) {
+                return new FutureTask<T>(callable) {
+                    @Override
+                    public T get(long timeout, TimeUnit unit)
+                    throws InterruptedException, ExecutionException, TimeoutException {
+                        var wait = waits.incrementAndGet();
+                        if (wait == 1) {
+                            var awaited = this;
+                            pool.execute(tasks.stream().filter(task -> task != awaited).findFirst().orElseThrow());
+                            await(begun);
+                        }
+                        if (wait <= 3) {
+                            throw new TimeoutException("scripted");
+                        }
+                        if (wait == 4) {
+                            release.countDown();
+                            tasks.forEach(pool::execute); // a task that is running or has run does not run again
+                        }
+                        return get();
+                    }
+                };
             }
-            return id;
-        }, 500);
-        index.configureParallelOperations(config(500).withBatchSize(50));
+
+            @Override
+            public void execute(Runnable task) {
+                tasks.add((FutureTask<?>) task);
+            }
+        });
 
         var result = index.insertBatchParallel(positions(), contents(), LEVEL);
 
+        assertTrue(waits.get() >= 4, "the waits timed out");
         assertEquals(List.of(), result.getFailedInputs());
         assertEquals(List.of(), result.getErrors());
         drain(index);
@@ -192,7 +239,8 @@ class ParallelBulkInsertRetryTest {
 
     /**
      * An interrupt while the caller waits for a region that is storing does not end the wait, and is left for the
-     * caller. The interrupt comes in the timed wait, or in the untimed one that follows it.
+     * caller. The interrupt comes while the region may still be given up, or in the wait that follows, for a region that
+     * has begun.
      */
     @ParameterizedTest
     @ValueSource(booleans = { false, true })
@@ -290,47 +338,496 @@ class ParallelBulkInsertRetryTest {
         assertEquals(COUNT, index.entityCount(), "each input once");
     }
 
-    /** Puts an executor in the pool's place that reconfigures the index as soon as it has taken one task. */
-    private static void closeAfterTheFirstTask(Octree<LongEntityID, String> index) throws Exception {
+    /**
+     * A change listener that takes a lock the caller holds can never return: the region storing waits for the caller,
+     * which waits for the region. The call gives that region up, and the others, and says why; the region takes out
+     * what it stored once the caller lets the lock go.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void aRegionWaitingForALockTheCallerHoldsIsGivenUp(boolean reentrantLock) throws Exception {
+        var monitor = new Object();
+        var lock = new ReentrantLock();
+        var begun = new CountDownLatch(1);
+        var index = index(this::nextId, 100);
+        index.configureParallelOperations(config(100).withWorkStealing(false));
+        submitAfterARegionHasBegun(index, begun);
+        index.getEntityManager().addChangeListener(id -> {
+            begun.countDown();
+            if (reentrantLock) {
+                lock.lock();
+                lock.unlock();
+            } else {
+                synchronized (monitor) {
+                    Thread.onSpinWait();
+                }
+            }
+        });
+
+        ParallelBulkOperations.ParallelOperationResult<LongEntityID> result;
+        if (reentrantLock) {
+            lock.lock();
+            try {
+                result = index.insertBatchParallel(positions(), contents(), LEVEL);
+            } finally {
+                lock.unlock();
+            }
+        } else {
+            synchronized (monitor) {
+                result = index.insertBatchParallel(positions(), contents(), LEVEL);
+            }
+        }
+
+        assertEquals(IntStream.range(0, COUNT).boxed().toList(), result.getFailedInputs());
+        assertTrue(result.getErrors().stream().anyMatch(e -> e.getMessage().contains("the calling thread holds")),
+                   "says why: " + result.getErrors());
+        drain(index);
+        assertEquals(0, index.entityCount(), "the region given up has taken out what it stored");
+        assertEquals(0, index.nodes().count());
+        retryNulls(index, result.getInsertedIds());
+        assertEquals(COUNT, index.entityCount(), "each input once");
+    }
+
+    /** The same when the lock is met while a batch that failed in its ghost update is being taken out. */
+    @Test
+    void aRollbackWaitingForALockTheCallerHoldsIsGivenUp() throws Exception {
+        var monitor = new Object();
+        var begun = new CountDownLatch(1);
+        var index = new Octree<LongEntityID, String>(this::nextId) {
+            @Override
+            protected void triggerGhostUpdateAfterBulkInsert() {
+                throw new IllegalStateException("forced");
+            }
+        };
+        index.configureParallelOperations(config(100).withBatchSize(COUNT).withWorkStealing(false)); // one region
+        submitAfterARegionHasBegun(index, begun);
+        var manager = index.getEntityManager();
+        manager.addChangeListener(id -> {
+            begun.countDown();
+            if (!manager.containsEntity(id)) {
+                synchronized (monitor) {
+                    Thread.onSpinWait();
+                }
+            }
+        });
+
+        ParallelBulkOperations.ParallelOperationResult<LongEntityID> result;
+        synchronized (monitor) {
+            result = index.insertBatchParallel(positions(), contents(), LEVEL);
+        }
+
+        assertEquals(COUNT, result.getFailedInputs().size());
+        drain(index);
+        assertEquals(0, index.entityCount());
+    }
+
+    /**
+     * The lock a region waits for is held by a thread that waits for the caller: the caller is waited for all the same,
+     * through the owners in turn.
+     */
+    @Test
+    void aRegionWaitingThroughAnotherThreadForTheCallerIsGivenUp() throws Exception {
+        var monitor = new Object();
+        var lock = new ReentrantLock();
+        var lockHeld = new CountDownLatch(1);
+        var begun = new CountDownLatch(1);
+        var index = index(this::nextId, 100);
+        index.configureParallelOperations(config(100).withWorkStealing(false));
+        submitAfterARegionHasBegun(index, begun);
+        index.getEntityManager().addChangeListener(id -> {
+            begun.countDown();
+            lock.lock();
+            lock.unlock();
+        });
+        var between = new Thread(() -> {
+            lock.lock();
+            try {
+                lockHeld.countDown();
+                synchronized (monitor) {
+                    Thread.onSpinWait();
+                }
+            } finally {
+                lock.unlock();
+            }
+        });
+        between.setDaemon(true);
+
+        var done = new FutureTask<ParallelBulkOperations.ParallelOperationResult<LongEntityID>>(() -> {
+            synchronized (monitor) {
+                between.start();
+                await(lockHeld);
+                while (between.getState() != Thread.State.BLOCKED) {
+                    Thread.yield();
+                }
+                return index.insertBatchParallel(positions(), contents(), LEVEL);
+            }
+        });
+        daemon(done);
+        var result = done.get(30, TimeUnit.SECONDS);
+        join(between);
+
+        assertEquals(COUNT, result.getFailedInputs().size());
+        drain(index);
+        assertEquals(0, index.entityCount());
+    }
+
+    /** A region the caller is already waiting for, as one that has begun, comes to need a lock the caller holds. */
+    @Test
+    void aBegunRegionThatComesToNeedTheCallersLockIsGivenUp() throws Exception {
+        var lock = new ReentrantLock();
+        var begun = new CountDownLatch(1);
+        var caller = new AtomicReference<Thread>();
+        var index = index(this::nextId, 100);
+        index.configureParallelOperations(config(100).withThreadCount(1).withWorkStealing(false));
+        submitAfterARegionHasBegun(index, begun);
+        var waited = new AtomicBoolean();
+        var seenWaiting = new AtomicBoolean();
+        index.getEntityManager().addChangeListener(id -> {
+            begun.countDown();
+            // The first call takes the lock only once the caller waits for this region as for one that has begun
+            if (waited.compareAndSet(false, true)) {
+                var clock = Clock.system();
+                for (var deadline = clock.nanoTime() + 20_000_000_000L; clock.nanoTime() < deadline; ) {
+                    if (waitingForABegunRegion(caller.get())) {
+                        seenWaiting.set(true);
+                        break;
+                    }
+                    Thread.yield();
+                }
+            }
+            lock.lock();
+            lock.unlock();
+        });
+
+        var done = new FutureTask<ParallelBulkOperations.ParallelOperationResult<LongEntityID>>(() -> {
+            caller.set(Thread.currentThread());
+            lock.lock();
+            try {
+                // All at one point, so one region: the one that begins is the one the caller waits for
+                var point = Collections.nCopies(COUNT, new Point3f(100, 100, 100));
+                return index.insertBatchParallel(point, contents(), LEVEL);
+            } finally {
+                lock.unlock();
+            }
+        });
+        daemon(done);
+        var result = done.get(30, TimeUnit.SECONDS);
+
+        assertTrue(seenWaiting.get(), "the region came to need the lock while the caller waited for it as begun");
+        assertEquals(COUNT, result.getFailedInputs().size());
+        drain(index);
+        assertEquals(0, index.entityCount());
+    }
+
+    /** A ghost update that waits for the caller is met like a change listener that does: the region takes itself out. */
+    @Test
+    void aGhostUpdateWaitingForALockTheCallerHoldsIsGivenUp() throws Exception {
+        var monitor = new Object();
+        var index = new Octree<LongEntityID, String>(this::nextId) {
+            @Override
+            protected void triggerGhostUpdateAfterBulkInsert() {
+                synchronized (monitor) {
+                    Thread.onSpinWait();
+                }
+            }
+        };
+        index.configureParallelOperations(config(100));
+
+        var done = new FutureTask<ParallelBulkOperations.ParallelOperationResult<LongEntityID>>(() -> {
+            synchronized (monitor) {
+                return index.insertBatchParallel(positions(), contents(), LEVEL);
+            }
+        });
+        daemon(done);
+        var result = done.get(30, TimeUnit.SECONDS);
+
+        assertEquals(COUNT, result.getFailedInputs().size());
+        drain(index);
+        assertEquals(0, index.entityCount(), "the region given up has taken out what it stored");
+        assertEquals(0, index.nodes().count());
+    }
+
+    /** An Error from a listener is recorded against the inputs, however the batch is stored. */
+    @ParameterizedTest
+    @ValueSource(ints = { 8, 1_000 })
+    void anErrorFromAListenerIsReportedInTheResult(int taskThreshold) throws InterruptedException {
+        var index = index(this::nextId, 5_000);
+        index.configureParallelOperations(config(5_000).withTaskThreshold(taskThreshold));
+        index.getEntityManager().addChangeListener(id -> {
+            throw new AssertionError("from a listener");
+        });
+
+        var result = index.insertBatchParallel(positions(), contents(), LEVEL);
+
+        assertEquals(COUNT, result.getFailedInputs().size());
+        assertFalse(result.getErrors().isEmpty());
+        drain(index);
+        assertEquals(0, index.entityCount());
+    }
+
+    /** A region blocked on a lock that another thread holds will go on, and is waited for. */
+    @Test
+    void aRegionWaitingForAnotherThreadsLockIsWaitedFor() throws Exception {
+        var monitor = new Object();
+        var held = new CountDownLatch(1);
+        var isBlocked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var blocked = new AtomicReference<Thread>();
+        var index = index(this::nextId, 5_000);
+        index.configureParallelOperations(config(5_000).withBatchSize(COUNT).withWorkStealing(false)); // one region
+        var timeouts = new AtomicInteger(3);
+        replacePool(index, pool -> new ForwardingExecutor(pool) {
+            @Override
+            protected <T> RunnableFuture<T> newTaskFor(Callable<T> callable) {
+                // each wait ends with the region blocked
+                return timingOut(callable, timeouts, () -> await(isBlocked), release);
+            }
+        });
+        index.getEntityManager().addChangeListener(id -> {
+            blocked.compareAndSet(null, Thread.currentThread());
+            synchronized (monitor) {
+                Thread.onSpinWait();
+            }
+        });
+        var holder = daemon(() -> {
+            synchronized (monitor) {
+                held.countDown();
+                while (blocked.get() == null || blocked.get().getState() != Thread.State.BLOCKED) {
+                    Thread.yield();
+                }
+                isBlocked.countDown();
+                await(release);
+            }
+        });
+        await(held);
+
+        var result = index.insertBatchParallel(positions(), contents(), LEVEL);
+        join(holder);
+
+        assertTrue(timeouts.get() <= 0, "the waits timed out");
+        assertEquals(List.of(), result.getFailedInputs());
+        drain(index);
+        assertEquals(COUNT, index.entityCount(), "each input once");
+    }
+
+    /**
+     * A region that ended while the awaited one was waiting is progress, though nothing is storing when the wait times
+     * out. The executor keeps the tasks and runs them from inside the caller's timed waits, so the order is forced and no
+     * time passes: the first wait runs one other region and times out, the next runs the rest.
+     */
+    @Test
+    void aRegionIsNotGivenUpWhenAnotherEndedDuringItsWait() throws Exception {
+        var index = index(this::nextId, 5_000);
+        index.configureParallelOperations(config(5_000).withWorkStealing(false));
+        var tasks = new CopyOnWriteArrayList<FutureTask<?>>();
+        var waits = new AtomicInteger();
+        replacePool(index, pool -> new ForwardingExecutor(pool) {
+            @Override
+            protected <T> RunnableFuture<T> newTaskFor(Callable<T> callable) {
+                return new FutureTask<T>(callable) {
+                    @Override
+                    public T get(long timeout, TimeUnit unit)
+                    throws InterruptedException, ExecutionException, TimeoutException {
+                        if (waits.incrementAndGet() == 1) {
+                            var awaited = this;
+                            tasks.stream().filter(task -> task != awaited).findFirst().orElseThrow().run();
+                            throw new TimeoutException("scripted");
+                        }
+                        tasks.forEach(FutureTask::run); // a task that has run does not run again
+                        return get();
+                    }
+                };
+            }
+
+            @Override
+            public void execute(Runnable task) {
+                tasks.add((FutureTask<?>) task);
+            }
+        });
+
+        var result = index.insertBatchParallel(positions(), contents(), LEVEL);
+
+        assertEquals(List.of(), result.getFailedInputs());
+        assertTrue(tasks.size() > 1, "several regions");
+        assertEquals(COUNT, index.entityCount(), "each input once");
+    }
+
+    /**
+     * A region claims itself and stores under one hold of the write lock. From the moment a region first lets go of the
+     * lock, the lock here is as if another thread had it: whoever gets it next steps back until the test opens the gate.
+     * A region that had let go between claiming and storing would now be waiting at the gate, and the call, which waits
+     * for a region that has claimed itself without a timeout, with it. The executor hands the other regions to the pool
+     * only once the first has let go, so how long anything takes does not change what is stored.
+     */
+    @Test
+    void aClaimedRegionDoesNotWaitForTheLockAgain() throws Exception {
+        var index = index(this::nextId, 100);
+        index.configureParallelOperations(config(100).withWorkStealing(false));
+        var released = new CountDownLatch(1);
+        var gate = new CountDownLatch(1);
+        var waitedOut = new AtomicBoolean();
+        var lock = new ReentrantReadWriteLock() {
+            private final WriteLock write = new WriteLock(this) {
+                @Override
+                public void lock() {
+                    super.lock();
+                    if (released.getCount() == 0 && getHoldCount() == 1) {
+                        super.unlock();
+                        try {
+                            // a hang guard: the test opens the gate as soon as the call returns
+                            if (!gate.await(20, TimeUnit.SECONDS)) {
+                                waitedOut.set(true);
+                            }
+                        } catch (InterruptedException e) {
+                            throw new AssertionError(e);
+                        }
+                        super.lock();
+                    }
+                }
+
+                @Override
+                public void unlock() {
+                    if (getHoldCount() == 1) {
+                        released.countDown(); // while still held, so every later holder sees it
+                    }
+                    super.unlock();
+                }
+            };
+
+            @Override
+            public WriteLock writeLock() {
+                return write;
+            }
+        };
+        var field = AbstractSpatialIndex.class.getDeclaredField("lock");
+        field.setAccessible(true);
+        field.set(index, lock); // the lock a region waits for; the insert itself keeps the index's own
+        replacePool(index, pool -> new ForwardingExecutor(pool) {
+            private boolean first = true;
+
+            @Override
+            public synchronized void execute(Runnable task) {
+                super.execute(task);
+                if (first) {
+                    first = false;
+                    await(released);
+                }
+            }
+        });
+
+        ParallelBulkOperations.ParallelOperationResult<LongEntityID> result;
+        try {
+            result = index.insertBatchParallel(positions(), contents(), LEVEL);
+        } finally {
+            gate.countDown();
+        }
+
+        assertFalse(waitedOut.get(), "the call waited for a region that was waiting for the lock");
+        assertEquals(COUNT - 25, result.getFailedInputs().size(), "one region of eight stored, the others given up");
+        drain(index);
+        assertEquals(25, index.entityCount(), "what is not reported as failed is stored");
+    }
+
+    /**
+     * Holds the submission of the first region until {@code begun} opens, so the caller's waits start when a region is
+     * already storing: how long a thread takes to start does not change which region that is.
+     */
+    private static void submitAfterARegionHasBegun(Octree<LongEntityID, String> index, CountDownLatch begun)
+    throws Exception {
+        replacePool(index, pool -> new ForwardingExecutor(pool) {
+            private boolean first = true;
+
+            @Override
+            public synchronized void execute(Runnable task) {
+                super.execute(task);
+                if (first) {
+                    first = false;
+                    await(begun);
+                }
+            }
+        });
+    }
+
+    /** Hands everything to {@code pool}; a test changes what it wants of it. */
+    private static class ForwardingExecutor extends AbstractExecutorService {
+        private final ExecutorService pool;
+
+        ForwardingExecutor(ExecutorService pool) {
+            this.pool = pool;
+        }
+
+        @Override
+        public void execute(Runnable task) {
+            pool.execute(task);
+        }
+
+        @Override
+        public void shutdown() {
+            pool.shutdown();
+        }
+
+        @Override
+        public List<Runnable> shutdownNow() {
+            return pool.shutdownNow();
+        }
+
+        @Override
+        public boolean isShutdown() {
+            return pool.isShutdown();
+        }
+
+        @Override
+        public boolean isTerminated() {
+            return pool.isTerminated();
+        }
+
+        @Override
+        public boolean awaitTermination(long timeout, TimeUnit unit) throws InterruptedException {
+            return pool.awaitTermination(timeout, unit);
+        }
+    }
+
+    /**
+     * A task whose first {@code timeouts} timed waits time out at once; the next one opens {@code release} and waits
+     * without a timeout. Every timed wait runs {@code before} first.
+     */
+    private static <T> FutureTask<T> timingOut(Callable<T> callable, AtomicInteger timeouts, Runnable before,
+                                               CountDownLatch release) {
+        return new FutureTask<T>(callable) {
+            @Override
+            public T get(long timeout, TimeUnit unit)
+            throws InterruptedException, ExecutionException, TimeoutException {
+                before.run();
+                if (timeouts.getAndDecrement() > 0) {
+                    throw new TimeoutException("scripted");
+                }
+                release.countDown();
+                return get();
+            }
+        };
+    }
+
+    /** Replaces the fixed pool of the index's parallel operations. */
+    private static void replacePool(Octree<LongEntityID, String> index, UnaryOperator<ExecutorService> replacement)
+    throws Exception {
         var field = ParallelBulkOperations.class.getDeclaredField("fixedThreadPool");
         field.setAccessible(true);
         var operations = index.parallelOperations;
-        var pool = (ExecutorService) field.get(operations);
-        field.set(operations, new AbstractExecutorService() {
+        field.set(operations, replacement.apply((ExecutorService) field.get(operations)));
+    }
+
+    /** Puts an executor in the pool's place that reconfigures the index as soon as it has taken one task. */
+    private static void closeAfterTheFirstTask(Octree<LongEntityID, String> index) throws Exception {
+        replacePool(index, pool -> new ForwardingExecutor(pool) {
             private boolean taken;
 
             @Override
             public synchronized void execute(Runnable task) {
-                pool.execute(task);
+                super.execute(task);
                 if (!taken) {
                     taken = true;
                     index.configureParallelOperations(config(5_000));
                 }
-            }
-
-            @Override
-            public void shutdown() {
-                pool.shutdown();
-            }
-
-            @Override
-            public List<Runnable> shutdownNow() {
-                return pool.shutdownNow();
-            }
-
-            @Override
-            public boolean isShutdown() {
-                return pool.isShutdown();
-            }
-
-            @Override
-            public boolean isTerminated() {
-                return pool.isTerminated();
-            }
-
-            @Override
-            public boolean awaitTermination(long timeout, TimeUnit unit) throws InterruptedException {
-                return pool.awaitTermination(timeout, unit);
             }
         });
     }
@@ -343,14 +840,6 @@ class ParallelBulkInsertRetryTest {
     private static void await(CountDownLatch latch) {
         try {
             assertTrue(latch.await(30, TimeUnit.SECONDS), "latch");
-        } catch (InterruptedException e) {
-            throw new AssertionError(e);
-        }
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
         } catch (InterruptedException e) {
             throw new AssertionError(e);
         }
@@ -373,11 +862,12 @@ class ParallelBulkInsertRetryTest {
 
     /** In the timed wait for a region. */
     private static boolean waitingForARegion(Thread caller) {
-        return caller.getState() == Thread.State.TIMED_WAITING && in(caller, "awaitRegion");
+        return caller.getState() == Thread.State.TIMED_WAITING && in(caller, "awaitRegion")
+        && !in(caller, "awaitBegunRegion");
     }
 
     private static boolean waitingForABegunRegion(Thread caller) {
-        return caller.getState() == Thread.State.WAITING && in(caller, "awaitBegunRegion");
+        return caller.getState() == Thread.State.TIMED_WAITING && in(caller, "awaitBegunRegion");
     }
 
     private static boolean in(Thread thread, String method) {

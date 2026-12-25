@@ -84,6 +84,12 @@ final class BoxGrid<ID> {
         return Collections.unmodifiableSet(boxes.keySet());
     }
 
+    /** The level the box of {@code id} is recorded at, or -1 if none is. */
+    byte level(ID id) {
+        var box = boxes.get(id);
+        return box == null ? -1 : box.level();
+    }
+
     /** Record the box, or record it anew. */
     void put(ID id, byte level, EntityBounds bounds) {
         var stamp = lock.writeLock();

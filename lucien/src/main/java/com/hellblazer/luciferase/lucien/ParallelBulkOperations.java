@@ -18,16 +18,19 @@ package com.hellblazer.luciferase.lucien;
 
 import java.lang.invoke.MethodHandles;
 import com.hellblazer.luciferase.lucien.internal.GateAccess;
+import com.hellblazer.luciferase.lucien.internal.StandingBatch;
 import com.hellblazer.luciferase.common.time.Clock;
 import com.hellblazer.luciferase.lucien.entity.EntityID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import java.lang.management.ManagementFactory;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -146,7 +149,7 @@ implements AutoCloseable {
      * long it takes: the lock timeout does not apply to it. A larger batch is split into regions stored on the pool. A
      * region that has not begun to store is given up, and stores nothing, when the call has made no progress for the
      * lock timeout: none of its regions storing or finishing. A region that has begun cannot be stopped and is waited
-     * for without a timeout.
+     * for however long it takes, unless it is waiting for this thread (below).
      *
      * <p>Every position is checked before anything is stored. A batch holding one the index cannot take stores nothing,
      * whatever its size: the result names all of its inputs as failed and carries the
@@ -154,14 +157,22 @@ implements AutoCloseable {
      *
      * <p>A region, or a small batch, that fails stores nothing ({@code insertBatch} takes out what it had stored), so
      * the inputs of {@link ParallelOperationResult#getFailedInputs()} are not in the index and can be inserted again.
+     * A small batch whose tree left its forest or was split after it was stored stands (see
+     * {@link SpatialIndex#insertBatch}): none of its inputs is named as failed, and a failure other than the index's
+     * refusal is still in {@link ParallelOperationResult#getErrors()}.
      *
      * <p>An interrupt of the caller gives up every region that has not begun; those that have begun are still waited
      * for, and the thread's interrupt status is left set. The method declares {@link InterruptedException} but does
      * not throw it: the result says what was stored.
      *
-     * <p>For a batch split into regions, change listeners run on the pool's threads. A caller that holds a monitor
-     * which a change listener also takes will hang: the region that is storing waits for the monitor, and the call
-     * waits for the region.
+     * <p>For a batch split into regions, change listeners and the ghost update run on the pool's threads. One that takes
+     * a monitor, or an exclusive {@code java.util.concurrent} lock, that the calling thread holds cannot go on while the
+     * call waits for it. The call finds this within the lock timeout, gives up that region and the ones not begun, and
+     * reports their inputs as failed with an error saying why; regions already stored stay. The stuck region takes out
+     * what it stored once the caller releases the lock, before it releases the index's lock, so until then the caller
+     * must not read or write the index. Not found, and still a hang: a lock with no single owner (a read lock, a
+     * semaphore, a latch), anything involving a virtual thread, which the JVM's thread management does not report, and
+     * a listener or ghost update that waits for the caller by other means.
      */
     public ParallelOperationResult<ID> insertBatchParallel(List<Point3f> positions, List<Content> contents, byte level)
     throws InterruptedException {
@@ -204,10 +215,20 @@ implements AutoCloseable {
                 statistics.put("threadsUsed", 1);
                 statistics.put("successfulInsertions", ids.size());
                 statistics.put("errors", 0);
-            } catch (Exception e) {
-                errors.add(e);
-                allInsertedIds.addAll(Collections.nCopies(positions.size(), null));
-                IntStream.range(0, positions.size()).forEach(failedInputs::add);
+            } catch (Throwable e) {
+                // An Error too, as a split batch's regions record it
+                errors.add(e instanceof Exception exception ? exception : new RuntimeException("The batch failed", e));
+                var standing = StandingBatch.of(e);
+                if (standing != null) {
+                    // It failed with its entities stored in a tree that takes no more writes: they are not to be
+                    // inserted again
+                    @SuppressWarnings("unchecked")
+                    var ids = (List<ID>) standing.ids();
+                    allInsertedIds.addAll(ids);
+                } else {
+                    allInsertedIds.addAll(Collections.nCopies(positions.size(), null));
+                    IntStream.range(0, positions.size()).forEach(failedInputs::add);
+                }
             }
             timings.put("total", clock.currentTimeMillis() - startTime);
             return new ParallelOperationResult<>(allInsertedIds, timings, statistics, errors, failedInputs);
@@ -267,12 +288,15 @@ implements AutoCloseable {
             spatialIndex.lock.writeLock().lock();
             try {
                 for (ID id : entityIds) {
+                    var held = spatialIndex.containsEntity(id);
                     try {
-                        if (spatialIndex.removeEntity(id)) {
-                            removed++;
-                        }
+                        spatialIndex.removeEntity(id);
                     } catch (Exception e) {
                         // skip individual failures, preserving the prior best-effort contract
+                    }
+                    // A listener may throw with the entity already removed
+                    if (held && !spatialIndex.containsEntity(id)) {
+                        removed++;
                     }
                 }
             } finally {
@@ -360,8 +384,8 @@ implements AutoCloseable {
 
     /** Whether this thread holds the index's write gate, shared or exclusive. A lock it holds it took the gate for. */
     private boolean holdsWriteGate() {
-        var gate = GATES.gate(spatialIndex);
-        return gate.getReadHoldCount() > 0 || gate.isWriteLockedByCurrentThread();
+        var gate = GATES.gate(spatialIndex); // null for a lock with no gate, which a test can put in the index
+        return gate != null && (gate.getReadHoldCount() > 0 || gate.isWriteLockedByCurrentThread());
     }
 
     /**
@@ -429,7 +453,8 @@ implements AutoCloseable {
     /**
      * Insert partitions in parallel with region-based locking. A region that has not begun to store is given up when
      * the call makes no progress for the lock timeout, and stores nothing; one that has begun cannot be stopped and is
-     * waited for. Either way, what the caller is told about a region does not change after the call returns.
+     * waited for, unless it waits for a lock the caller holds: it is then given up, and takes out what it stored.
+     * Either way, what the caller is told about a region holds once the index's lock can be had again.
      */
     private void insertPartitionsParallel(
     Map<Key, List<BulkOperationProcessor.SfcEntity<Key, Content>>> partitionedEntities, byte level,
@@ -438,16 +463,15 @@ implements AutoCloseable {
         ExecutorService executor = getExecutor();
 
         var regions = List.copyOf(partitionedEntities.entrySet());
-        // Set once for each region, by its task when it begins to store or by the caller when it gives the region up
-        var claims = Stream.generate(AtomicBoolean::new).limit(regions.size()).toList();
-        var progress = new Progress(new AtomicInteger(), new AtomicInteger());
+        var states = Stream.generate(Region::new).limit(regions.size()).toList();
+        var progress = new Progress(new AtomicReference<>(), new AtomicInteger(), new AtomicBoolean());
         var futures = IntStream.range(0, regions.size()).parallel().<Future<List<ID>>>mapToObj(region -> {
             var regionId = regions.get(region).getKey();
             List<BulkOperationProcessor.SfcEntity<Key, Content>> entities = regions.get(region).getValue();
-            var claim = claims.get(region);
+            var state = states.get(region);
 
             try {
-                return executor.submit(() -> insertUnlessGivenUp(claim, progress, regionId, entities, level));
+                return executor.submit(() -> insertUnlessGivenUp(state, progress, regionId, entities, level));
             } catch (RejectedExecutionException e) {
                 // The pool was shut down under this call: this region stores nothing, those submitted still do
                 return CompletableFuture.failedFuture(e);
@@ -462,13 +486,13 @@ implements AutoCloseable {
         for (int region = 0; region < futures.size(); region++) {
             var entities = regions.get(region).getValue();
             try {
-                List<ID> regionIds = awaitRegion(futures.get(region), claims.get(region), progress);
+                List<ID> regionIds = awaitRegion(futures.get(region), states.get(region), progress);
                 // A region has inputs, so none of their ids means that the index does not track them
                 untracked |= regionIds.isEmpty();
                 for (int i = 0; i < regionIds.size(); i++) {
                     byInput.set(entities.get(i).originalIndex, regionIds.get(i));
                 }
-            } catch (ExecutionException | TimeoutException | InterruptedException e) {
+            } catch (ExecutionException | TimeoutException | InterruptedException | HeldLockException e) {
                 if (e instanceof InterruptedException) {
                     Thread.currentThread().interrupt(); // the regions not yet begun are given up in turn
                 }
@@ -479,6 +503,9 @@ implements AutoCloseable {
                     case TimeoutException t -> "did not begin, and no region stored or finished in "
                     + config.getLockTimeoutMs() + " ms (it was given up and stores nothing)";
                     case InterruptedException i -> "was given up when the caller was interrupted (it stores nothing)";
+                    case HeldLockException h -> "was given up: a region was waiting for a lock that the calling thread "
+                    + "holds, which a change listener or ghost update takes (it stores nothing; release that lock "
+                    + "before reading or writing the index)";
                     default -> "failed (it stores nothing)";
                 };
                 log.error(message, e);
@@ -497,15 +524,23 @@ implements AutoCloseable {
      * The ids of a region, once it is known whether it is stored: see {@link #insertPartitionsParallel}. A region that
      * has not begun is waited for as long as the call makes progress.
      */
-    private List<ID> awaitRegion(Future<List<ID>> future, AtomicBoolean claim, Progress progress)
-    throws ExecutionException, TimeoutException, InterruptedException {
+    private List<ID> awaitRegion(Future<List<ID>> future, Region region, Progress progress)
+    throws ExecutionException, TimeoutException, InterruptedException, HeldLockException {
+        var claim = region.claim();
         while (true) {
             var ended = progress.ended().get();
+            // While this thread holds what a stuck region waits for, no other region can get the index's lock
+            if (progress.stuck().get() && (region.abandoned().get() || claim.compareAndSet(false, true))) {
+                throw new HeldLockException();
+            }
             try {
                 return future.get(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
             } catch (TimeoutException e) {
+                if (abandonStuckRegion(progress)) {
+                    continue;
+                }
                 // Another region storing now, or one that ended during the wait: this one is waiting its turn
-                if (!claim.get() && (progress.storing().get() > 0 || progress.ended().get() != ended)) {
+                if (!claim.get() && (progress.storer().get() != null || progress.ended().get() != ended)) {
                     continue;
                 }
                 if (claim.compareAndSet(false, true)) {
@@ -517,19 +552,28 @@ implements AutoCloseable {
                 }
                 Thread.currentThread().interrupt();
             }
-            return awaitBegunRegion(future);
+            return awaitBegunRegion(future, region, progress);
         }
     }
 
-    /** Waits for a region that is storing. An interrupt does not end the wait; it is left set for the caller. */
-    private List<ID> awaitBegunRegion(Future<List<ID>> future) throws ExecutionException {
+    /**
+     * Waits for a region that is storing, unless it can never finish while this thread waits. An interrupt does not end
+     * the wait; it is left set for the caller.
+     */
+    private List<ID> awaitBegunRegion(Future<List<ID>> future, Region region, Progress progress)
+    throws ExecutionException, HeldLockException {
         var interrupted = false;
         try {
             while (true) {
                 try {
-                    return future.get();
+                    return future.get(config.getLockTimeoutMs(), TimeUnit.MILLISECONDS);
                 } catch (InterruptedException e) {
                     interrupted = true;
+                } catch (TimeoutException e) {
+                    abandonStuckRegion(progress);
+                    if (region.abandoned().get()) {
+                        throw new HeldLockException();
+                    }
                 }
             }
         } finally {
@@ -539,22 +583,66 @@ implements AutoCloseable {
         }
     }
 
-    private List<ID> insertUnlessGivenUp(AtomicBoolean claim, Progress progress, Key regionId,
+    /**
+     * Gives up the region now storing if it waits for a lock that this thread holds, so that neither could go on. The
+     * region takes out what it stored before it lets go of the index's lock.
+     */
+    private boolean abandonStuckRegion(Progress progress) {
+        var storer = progress.storer().get();
+        if (storer == null || !waitsForThisThread(storer.thread())
+        || !storer.region().settled().compareAndSet(false, true)) {
+            return false;
+        }
+        storer.region().abandoned().set(true);
+        progress.stuck().set(true);
+        return true;
+    }
+
+    /**
+     * Whether {@code thread} is blocked, directly or through the owners in turn, on a monitor or an exclusive lock of
+     * the {@code java.util.concurrent} kind that the calling thread owns. A timed wait does not count, since it ends.
+     * The JVM does not report this of virtual threads.
+     */
+    private static boolean waitsForThisThread(Thread thread) {
+        var threads = ManagementFactory.getThreadMXBean();
+        var self = Thread.currentThread().threadId();
+        var seen = new HashSet<Long>();
+        for (var id = thread.threadId(); seen.add(id); ) {
+            var info = threads.getThreadInfo(id);
+            if (info == null
+            || (info.getThreadState() != Thread.State.BLOCKED && info.getThreadState() != Thread.State.WAITING)) {
+                return false;
+            }
+            var owner = info.getLockOwnerId();
+            if (owner == self) {
+                return true;
+            }
+            if (owner <= 0) {
+                return false;
+            }
+            id = owner;
+        }
+        return false;
+    }
+
+    private List<ID> insertUnlessGivenUp(Region region, Progress progress, Key regionId,
                                          List<BulkOperationProcessor.SfcEntity<Key, Content>> entities, byte level) {
         // The write lock is what a region waits for, so it claims itself only once it holds it: until then the caller
         // can give it up. It keeps the lock through the insert, so a region that has claimed itself waits for no one.
         var writeLock = spatialIndex.lock.writeLock();
         writeLock.lock();
         try {
-            if (!claim.compareAndSet(false, true)) {
+            if (!region.claim().compareAndSet(false, true)) {
                 return List.of();
             }
-            progress.storing().incrementAndGet();
+            progress.storer().set(new Storer(Thread.currentThread(), region));
+            spatialIndex.regionSettled = region.settled();
             try {
                 return insertRegionEntities(regionId, entities, level);
             } finally {
+                spatialIndex.regionSettled = null;
                 progress.ended().incrementAndGet();
-                progress.storing().decrementAndGet();
+                progress.storer().set(null);
             }
         } finally {
             writeLock.unlock();
@@ -600,8 +688,28 @@ implements AutoCloseable {
         return bulkProcessor.preprocessBatchParallel(positions, contents, level, true, config.getTaskThreshold());
     }
 
-    /** The regions of one call that are storing now, and how many have ended, stored or failed. */
-    private record Progress(AtomicInteger storing, AtomicInteger ended) {
+    /**
+     * The region of one call that is storing now, or null; how many have ended, stored or failed; and whether one is
+     * waiting for a lock that the caller holds.
+     */
+    private record Progress(AtomicReference<Storer> storer, AtomicInteger ended, AtomicBoolean stuck) {
+    }
+
+    /**
+     * One region of a call. {@code claim} is set once, by its task when it begins to store or by the caller when it
+     * gives the region up. {@code settled} is set once, by its task when it keeps what it stored or by the caller when
+     * it gives the stuck region up, which {@code abandoned} then records.
+     */
+    private record Region(AtomicBoolean claim, AtomicBoolean settled, AtomicBoolean abandoned) {
+        Region() {
+            this(new AtomicBoolean(), new AtomicBoolean(), new AtomicBoolean());
+        }
+    }
+
+    private record Storer(Thread thread, Region region) {
+    }
+
+    private static final class HeldLockException extends Exception {
     }
 
     /**

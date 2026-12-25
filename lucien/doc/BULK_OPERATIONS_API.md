@@ -44,20 +44,47 @@ if (result.hasErrors()) {
 ```
 
 An `insertBatch` or `insertBatchWithSpanning` that throws stores nothing: it takes out what it had stored, and so does
-each region of a parallel insert. `insertAll` does not. `getFailedInputs()` lists the positions in the input of the entities that were not inserted, whether or not the
-index tracks ids. None of them is in the index, so they can be inserted again.
+each region of a parallel insert. `Tetree`'s loaders (`insertBatchParallel(List<EntityData>)`,
+`insertBatchWithPrecomputation`, `insertBatchParallelThreshold` and `insertLocalityAware`) store nothing either, and an
+id the index held before the call is restored to what it was, with its velocity history and any deferred DSOC move.
+A single insert that the index rejects, for its box for example, restores a held id the
+same way. The rollback is visible to change listeners, which are
+told of the entities as they are added and again as they are removed; a listener that throws again does not stop it.
+
+These batches and loaders update the ghost layer after they have stored, and an update that fails takes the batch out.
+One case differs. The update runs once the write lock is let go, so the tree of the index can leave its forest, or be
+split, in between. The index then takes no write to remove the batch with, and **the batch stands**: if the update
+failed only because the index refused it, the failure is logged and the call returns as for a success; any other
+failure is thrown, with the batch still stored. Whether the refusal should reach the caller as an exception instead is
+an open question for the owner. This happens to a call made directly, or to a parallel insert small enough to be one
+batch; a region of a larger one holds the gate until it is done.
+
+`insertAll` takes the caller's ids and does not roll back the list: the entries before the failing one stay stored, and
+the failing one is not stored, or keeps what it was before. Inserting the same list again completes it.
+
+What a change listener throws during a single insert, an update, a removal, a node split or a rebalance is thrown once
+that change is made, so it does not leave a node half split. The listener is still called as each record changes.
+
+For a parallel insert, `getFailedInputs()` lists the positions in the input of the entities that were not inserted,
+whether or not the index tracks ids. None of them is in the index, or will be, so they can be inserted again.
 
 A parallel insert of fewer than `threadCount * taskThreshold` inputs is one `insertBatch` call on the calling thread,
 which waits for the index's lock however long it takes. The lock timeout (`ParallelConfig.withLockTimeout`) does not
 apply to it. A larger batch is split into regions. A region that has not begun to store is given up, and stores nothing,
 when the call has made no progress for the lock timeout, that is, none of its regions stored or finished. A region that
-has begun is waited for without a timeout.
+has begun is waited for however long it takes, unless it is waiting for the caller (below).
 
 An interrupt of the caller gives up the regions that have not begun, waits for those that have, and leaves the thread's
 interrupt status set. `insertBatchParallel` declares `InterruptedException` but does not throw it.
 
-For a batch split into regions, change listeners run on the pool's threads, so a caller that holds a monitor which a
-change listener also takes will hang.
+For a batch split into regions, change listeners and the ghost update (`triggerGhostUpdateAfterBulkInsert`) run on the
+pool's threads. One that takes a monitor, or an exclusive `java.util.concurrent` lock, that the calling thread holds
+cannot go on while the call waits for it. The call finds this within the lock timeout, gives up that region and the ones
+not begun, and returns with their inputs failed and an error saying why; regions already stored stay. The stuck region
+removes what it stored once the caller releases the lock, before it releases the index's lock, so until then the caller
+must not read or write the index. It is not found, and the call hangs, when the lock has no single owner (a read lock, a
+semaphore, a latch), when a virtual thread is involved, which the JVM's thread management does not report, or when the
+listener or the ghost update waits for the caller by other means.
 
 ## Configuration
 
