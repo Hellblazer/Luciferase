@@ -561,6 +561,12 @@ public class RegionStreamer implements AutoCloseable {
             } catch (Exception e) {
                 log.error("Error in streaming cycle: {}", e.getMessage(), e);
                 // Continue loop - don't crash on single cycle error
+            } catch (Error e) {
+                log.error("Streaming loop ended by an Error, the streamer has stopped", e);
+                if (Thread.currentThread() == streamingThread) {
+                    streaming.set(false);
+                }
+                throw e;
             }
         }
         log.debug("Streaming loop terminated");

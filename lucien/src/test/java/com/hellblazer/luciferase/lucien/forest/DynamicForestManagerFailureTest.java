@@ -25,6 +25,8 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.common.time.TestClock;
+import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,6 +37,9 @@ import javax.vecmath.Point3f;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RunnableScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -46,7 +51,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class DynamicForestManagerFailureTest {
 
     /** An Octree whose insert throws for the entities in {@link #refused}, unless this index is in {@link #immune}. */
-    static final class RefusingOctree extends Octree<LongEntityID, String> {
+    static class RefusingOctree extends Octree<LongEntityID, String> {
         private final Set<LongEntityID> refused;
         private final Set<Object> immune;
 
@@ -75,11 +80,14 @@ class DynamicForestManagerFailureTest {
 
     private final Set<LongEntityID> refused = ConcurrentHashMap.newKeySet();
     private final Set<Object> immune = ConcurrentHashMap.newKeySet();
+    /** Indexes that cannot be read. */
+    private final Set<Object> broken = ConcurrentHashMap.newKeySet();
     private Forest<MortonKey, LongEntityID, String> forest;
     private ForestEntityManager<MortonKey, LongEntityID, String> entityManager;
     private DynamicForestManager<MortonKey, LongEntityID, String> manager;
     private ListAppender<ILoggingEvent> logged;
     private ch.qos.logback.classic.Logger managerLogger;
+    private final TestClock clock = new TestClock(1_000L);
 
     @BeforeEach
     void setUp() {
@@ -87,7 +95,15 @@ class DynamicForestManagerFailureTest {
         var idGenerator = new SequentialLongIDGenerator();
         entityManager = new ForestEntityManager<>(forest, idGenerator);
         manager = new DynamicForestManager<>(forest, entityManager,
-                                             () -> new RefusingOctree(idGenerator, refused, immune));
+                                             () -> new RefusingOctree(idGenerator, refused, immune) {
+                                                 @Override
+                                                 public Map<LongEntityID, Point3f> getEntitiesWithPositions() {
+                                                     if (broken.contains(this)) {
+                                                         throw new IllegalStateException("cannot be read");
+                                                     }
+                                                     return super.getEntitiesWithPositions();
+                                                 }
+                                             }, clock);
         managerLogger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(DynamicForestManager.class);
         logged = new ListAppender<>();
         logged.start();
@@ -240,5 +256,165 @@ class DynamicForestManagerFailureTest {
         assertEquals(source, locationOf(12));
         assertEquals("e12", entityManager.getEntityContent(moving));
         assertEquals(10, entityManager.getEntityCount());
+    }
+
+    @Test
+    void aSplitOrAMergeThatKeepsFailingIsLoggedOnceForEachTree() {
+        var one = addTree("one", 0);
+        var two = addTree("two", 200);
+        var target = addTree("target", 400);
+        fill(one, 0, 10, 0);
+        fill(two, 10, 10, 200);
+        fill(target, 20, 2, 400);
+        broken.add(forest.getTree(one).getSpatialIndex());
+        broken.add(forest.getTree(two).getSpatialIndex());
+
+        for (var round = 0; round < 2; round++) {
+            assertFalse(manager.splitTree(forest.getTree(one)));
+            assertFalse(manager.splitTree(forest.getTree(two)));
+            assertFalse(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, one), target)));
+        }
+
+        assertEquals(1, loggedErrors("Split failed for tree " + one));
+        assertEquals(1, loggedErrors("Split failed for tree " + two));
+        assertEquals(1, loggedErrors("Merge failed into tree " + target));
+    }
+
+    @Test
+    void aSplitOrAMergeThatStaysIncompleteIsLoggedOnce() {
+        var one = addTree("one", 0);
+        var target = addTree("target", 200);
+        fill(one, 0, 10, 0);
+        fill(target, 10, 2, 200);
+        var twice = new LongEntityID(0);
+        forest.getTree(target).getSpatialIndex().insert(twice, new Point3f(250, 50, 50), (byte) 10, "also here");
+
+        for (var round = 0; round < 3; round++) {
+            assertFalse(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, one), target)));
+        }
+
+        assertEquals(1, loggedErrors("Entity " + twice + " stays in tree " + one), logged.list.toString());
+        assertEquals(1, loggedErrors("Source tree " + one + " is kept"), logged.list.toString());
+        assertEquals(1, loggedErrors("Merge into " + target + " incomplete"), logged.list.toString());
+
+        refused.add(new LongEntityID(10));                     // no new tree takes it, so the split cannot finish
+        for (var round = 0; round < 3; round++) {
+            assertFalse(manager.splitTree(forest.getTree(target)));
+        }
+
+        assertEquals(1, loggedErrors("Split of tree " + target + " incomplete"), logged.list.toString());
+    }
+
+    @Test
+    void aSplitOrAMergeThatWorksLetsTheNextFailureBeAnError() {
+        var stuck = addTree("stuck", 0);
+        var splits = addTree("splits", 200);
+        var source = addTree("source", 400);
+        var target = addTree("target", 600);
+        fill(stuck, 0, 10, 0);
+        fill(splits, 10, 10, 200);
+        fill(source, 20, 4, 400);
+        fill(target, 24, 4, 600);
+        broken.add(forest.getTree(stuck).getSpatialIndex());
+
+        assertFalse(manager.splitTree(forest.getTree(stuck)));
+        assertTrue(manager.splitTree(forest.getTree(splits)));
+        clock.advance(60_000);
+        assertFalse(manager.splitTree(forest.getTree(stuck)));
+
+        assertEquals(2, loggedErrors("Split failed for tree " + stuck), logged.list.toString());
+
+        var other = addTree("other", 800);
+        broken.add(forest.getTree(target).getSpatialIndex());
+        var failing = new DynamicForestManager.MergeGroup(List.of(other, target), other);
+        assertFalse(manager.mergeTrees(failing));
+        assertTrue(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(other, source), other)));
+        clock.advance(60_000);
+        assertFalse(manager.mergeTrees(failing));
+
+        assertEquals(2, loggedErrors("Merge failed into tree " + other), logged.list.toString());
+    }
+
+    /** A pass whose split cannot finish is a failed pass, so the next one does not log the same split again. */
+    @Test
+    void aSplitThatStaysIncompleteFromPassToPassIsLoggedOnce() throws ReflectiveOperationException {
+        var original = addTree("original", 0);
+        fill(original, 0, 20, 0);
+        refused.add(new LongEntityID(7));
+        immune.add(forest.getTree(original).getSpatialIndex());
+        splitOnly(original);
+        manager.setMergeStrategy(trees -> List.of());
+        var pass = autoManagementPass();
+
+        pass.run();
+        clock.advance(60_000);
+        pass.run();
+
+        assertEquals(17, forest.getTreeCount(), "each pass tried the split");
+        assertEquals(1, loggedErrors("Split of tree " + original + " incomplete"), logged.list.toString());
+    }
+
+    /** A split, a merge or a pass that works each makes the next refusal of the same move an ERROR again. */
+    @Test
+    void aSplitAMergeOrAPassThatWorksLetsTheNextRefusedMoveBeAnError() throws ReflectiveOperationException {
+        var stuck = addTree("stuck", 0);
+        var holder = addTree("holder", 200);
+        var splits = addTree("splits", 400);
+        var source = addTree("source", 600);
+        var target = addTree("target", 800);
+        fill(stuck, 0, 10, 0);
+        fill(holder, 10, 2, 200);
+        fill(splits, 20, 10, 400);
+        fill(source, 30, 4, 600);
+        fill(target, 34, 4, 800);
+        var twice = new LongEntityID(0);
+        forest.getTree(holder).getSpatialIndex().insert(twice, new Point3f(250, 50, 50), (byte) 10, "also here");
+        var refusal = new DynamicForestManager.MergeGroup(List.of(holder, stuck), holder);
+        var line = "Entity " + twice + " stays in tree " + stuck;
+        splitOnly("no tree");                       // a pass finds nothing to split or merge
+        manager.setMergeStrategy(trees -> List.of());
+        var pass = autoManagementPass();
+
+        assertFalse(manager.mergeTrees(refusal));
+        assertTrue(manager.splitTree(forest.getTree(splits)));
+        clock.advance(60_000);
+        assertFalse(manager.mergeTrees(refusal));
+        assertEquals(2, loggedErrors(line), "after a split: " + logged.list);
+
+        assertTrue(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, source), target)));
+        clock.advance(60_000);
+        assertFalse(manager.mergeTrees(refusal));
+        assertEquals(3, loggedErrors(line), "after a merge: " + logged.list);
+
+        pass.run();
+        clock.advance(60_000);
+        assertFalse(manager.mergeTrees(refusal));
+        assertEquals(4, loggedErrors(line), "after a pass: " + logged.list);
+    }
+
+    /** Offer the named tree for splitting, however few entities it holds, and no other. */
+    private void splitOnly(String treeId) {
+        var octants = new DynamicForestManager.EntityCountSplitStrategy<MortonKey, LongEntityID, String>(1);
+        manager.setSplitStrategy(new DynamicForestManager.SplitStrategy<>() {
+            @Override
+            public boolean shouldSplit(TreeNode<MortonKey, LongEntityID, String> tree) {
+                return tree.getTreeId().equals(treeId);
+            }
+
+            @Override
+            public List<DynamicForestManager.SplitSpecification> createSplits(
+            TreeNode<MortonKey, LongEntityID, String> tree) {
+                return octants.createSplits(tree);
+            }
+        });
+    }
+
+    /** The task auto-management hands its scheduler, to be run here by hand. */
+    private Runnable autoManagementPass() throws ReflectiveOperationException {
+        manager.enableAutoManagement(TimeUnit.HOURS.toMillis(1));
+        var field = DynamicForestManager.class.getDeclaredField("scheduler");
+        field.setAccessible(true);
+        var scheduler = (ScheduledThreadPoolExecutor) field.get(manager);
+        return (RunnableScheduledFuture<?>) scheduler.getQueue().peek();
     }
 }

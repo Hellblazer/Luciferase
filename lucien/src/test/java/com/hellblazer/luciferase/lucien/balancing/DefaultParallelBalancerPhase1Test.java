@@ -25,6 +25,7 @@ import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ForestConfig;
 import com.hellblazer.luciferase.lucien.forest.TreeNode;
 import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
+import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager.SyncOutcome;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostLayer;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
@@ -44,13 +45,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 /**
- * TDD tests for F4.1.3 Local Balance Integration (Phase 1).
- *
- * <p>These tests define the expected behavior for integrating TreeBalancer with
- * ParallelBalancer's localBalance() phase and ghost layer tracking.
- *
- * <p><b>TDD RED PHASE</b>: These tests are written FIRST and should FAIL until
- * implementation is complete.
+ * Tests for F4.1.3 Local Balance Integration (Phase 1): TreeBalancer under ParallelBalancer's localBalance() phase,
+ * and ghost layer tracking.
  *
  * <h2>Test Coverage</h2>
  * <ul>
@@ -523,7 +519,7 @@ public class DefaultParallelBalancerPhase1Test {
         }
 
         @Override
-        public void synchronizeWithAllProcesses() {
+        public SyncOutcome synchronizeWithAllProcesses(java.time.Duration timeout) {
             exchangeCalled = true;
 
             // Simulate receiving ghosts from exchange
@@ -534,6 +530,7 @@ public class DefaultParallelBalancerPhase1Test {
             var ghost = new GhostElement<>(key, entityId, "ghost-content", position, 0, 0L);
 
             receivedGhosts.add(ghost);
+            return SyncOutcome.COMPLETE;
         }
 
         public List<GhostElement<MortonKey, LongEntityID, String>> getReceivedGhosts() {

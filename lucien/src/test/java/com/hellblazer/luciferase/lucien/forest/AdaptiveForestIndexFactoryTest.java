@@ -460,12 +460,14 @@ class AdaptiveForestIndexFactoryTest {
         assertSame(oom, assertThrows(OutOfMemoryError.class, () -> forest.mergeRefusal(List.of(rootId, other))));
     }
 
-    /** What catches it is the adaptation thread's own report of an error, at each attempt. */
+    /** What catches it is the adaptation thread's own report of an error. Each pass tries again; it is logged once. */
     @Test
     void anOutOfMemoryErrorFromCreateIsNotTakenForARefusal() {
         autoSubdivision = true;
+        var attempts = new AtomicInteger();
         AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, factory(
         (source, kind) -> {
+            attempts.incrementAndGet();
             throw new OutOfMemoryError("thrown by the test");
         }, source -> true));
         var rootId = add(forest, markedOctree("alpha"), 0, 1024);
@@ -475,13 +477,39 @@ class AdaptiveForestIndexFactoryTest {
             forest.performDensityAnalysis();
             forest.performDensityAnalysis();
 
-            assertEquals(2, errors.messages().size(), errors.messages().toString());
+            assertEquals(2, attempts.get(), "the failed adaptation is tried again");
+            assertEquals(1, errors.messages().size(), errors.messages().toString());
             errors.messagesWithCauses()
                   .forEach(message -> assertTrue(message.startsWith("Adaptation failed") && message.endsWith(
                   "thrown by the test"), message));
         }
         assertEquals(1, forest.getTreeCount());
         assertFalse(forest.getTree(rootId).isSubdivided());
+    }
+
+    @Test
+    void anAdaptationThatKeepsFailingIsLoggedOnceForEachTree() {
+        autoSubdivision = true;
+        AdaptiveForest<MortonKey, LongEntityID, String> forest = create(SubdivisionStrategy.OCTANT, 5, 0, factory(
+        (source, kind) -> {
+            throw new OutOfMemoryError("thrown by the test");
+        }, source -> true));
+        var one = add(forest, markedOctree("alpha"), 0, 1024);
+        var two = add(forest, markedOctree("alpha"), 2048, 3072);
+        fill(forest, one, 24, 1, 1000);
+        fill(forest, two, 24, 2049, 3000);
+
+        try (var errors = new LoggedErrors()) {
+            forest.performDensityAnalysis();
+            forest.performDensityAnalysis();
+
+            var messages = errors.messages();
+            assertEquals(2, messages.size(), messages.toString());
+            for (var tree : List.of(one, two)) {
+                assertTrue(messages.stream().anyMatch(message -> message.endsWith(" for tree " + tree)),
+                           messages.toString());
+            }
+        }
     }
 
     /** The manager's merges ask the forest the same, again and again. */

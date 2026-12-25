@@ -56,6 +56,9 @@ class PhaseA2FaultTolerantDistributedForestTest {
         tracker = new InFlightOperationTracker();
 
         org.mockito.Mockito.when(mockGhostManager.getGhostLayer()).thenReturn(mockGhostLayer);
+        org.mockito.Mockito.when(mockGhostManager.synchronizeWithAllProcesses(
+            org.mockito.ArgumentMatchers.any(java.time.Duration.class)))
+                           .thenReturn(DistributedGhostManager.SyncOutcome.COMPLETE);
     }
 
     @AfterEach
@@ -1243,7 +1246,10 @@ class PhaseA2FaultTolerantDistributedForestTest {
         assertFalse(balancer.isPaused(), "Balancer should not be paused after resume");
 
         // Verify balance can run again
+        // It runs, and says so: three partitions and no refinement exchange is a failure, where a skipped balance
+        // is a success. (It used to report success here without comparing anything across a partition boundary.)
         var result2 = balancer.balance(testForest);
-        assertTrue(result2.successful(), "Balance should succeed after resume");
+        assertFalse(result2.successful(), "a balance that runs after resume is not a skipped one");
+        assertTrue(result2.message().contains("no refinement exchange is configured"), result2.message());
     }
 }
