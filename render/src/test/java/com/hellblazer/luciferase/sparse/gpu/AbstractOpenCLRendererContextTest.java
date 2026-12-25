@@ -127,6 +127,23 @@ class AbstractOpenCLRendererContextTest {
         assertFalse(renderer.isInitialized());
     }
 
+    /** An {@code Error} (an allocation that runs out of memory, an assertion) is a failed initialisation too. */
+    @Test
+    void anErrorDuringInitializeDisposesTheRenderer() {
+        context.acquire(); // another user
+        var renderer = new ContextOnlyRenderer(context);
+        renderer.compileError = new AssertionError("out of memory (scripted)");
+
+        var thrown = assertThrows(AssertionError.class, renderer::initialize);
+
+        assertSame(renderer.compileError, thrown, "the Error reaches the caller as it is");
+        assertTrue(renderer.isDisposed());
+        assertEquals(1, context.getRefCount(), "the renderer's reference is released, the other user's is not");
+        renderer.compileError = null;
+        assertThrows(IllegalStateException.class, renderer::initialize);
+        assertEquals(1, context.getRefCount());
+    }
+
     private long warnings() {
         return contextLog.list.stream().filter(e -> e.getLevel() == Level.WARN).count();
     }
@@ -136,6 +153,7 @@ class AbstractOpenCLRendererContextTest {
     extends AbstractOpenCLRenderer<SparseVoxelNode, SparseVoxelData<SparseVoxelNode>> {
 
         boolean  failCompile;
+        Error    compileError;
         Runnable duringDispose = () -> {
         };
 
@@ -145,6 +163,9 @@ class AbstractOpenCLRendererContextTest {
 
         @Override
         void compileKernel() {
+            if (compileError != null) {
+                throw compileError;
+            }
             if (failCompile) {
                 throw new IllegalStateException("kernel does not build (scripted)");
             }
