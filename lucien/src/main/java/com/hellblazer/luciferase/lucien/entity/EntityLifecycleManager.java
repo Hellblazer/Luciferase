@@ -498,7 +498,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                                        insertedIds);
                 });
                 return mode == BulkMode.NONE ? Ghosts.ADAPTATION_AND_BULK : Ghosts.BULK;
-            }, () -> removeFailedBatch(insertedIds), () -> stack[0] ? stackBuilt : insertedIds);
+            }, () -> removeFailedBatch(insertedIds), () -> standing(stack[0] ? stackBuilt : insertedIds, insertedIds));
 
             if (stack[0]) {
                 return stackBuilt;
@@ -535,9 +535,9 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * The ghost updates run after the write lock is let go, so the tree of the index can leave its forest, or be split,
      * in between. The index then takes no more writes, and what was stored cannot be taken back: the batch stands. When
      * the update failed only because the index refused it, the failure is logged and the call returns. Any other failure
-     * is thrown, with a {@link StandingBatch} of {@code stored} suppressed in it.
+     * is thrown, with the {@link StandingBatch} that {@code standing} gives suppressed in it.
      */
-    private void storeAllOrNothing(Supplier<Ghosts> store, Runnable undo, Supplier<List<ID>> stored) {
+    private void storeAllOrNothing(Supplier<Ghosts> store, Runnable undo, Supplier<StandingBatch> standing) {
         AtomicBoolean region = null;
         var ghosts = Ghosts.TOLD;
         core.lock().writeLock().lock();
@@ -577,7 +577,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                              + "batch stands, without its ghost update", thrown);
                     return;
                 }
-                thrown.addSuppressed(new StandingBatch(stored.get()));
+                thrown.addSuppressed(standing.get());
             }
             throw thrown;
         }
@@ -599,6 +599,11 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
         } finally {
             lock.writeLock().unlock();
         }
+    }
+
+    /** What stands of a batch: the ids its caller would have had, of the {@code stored} the index now holds. */
+    private StandingBatch standing(List<ID> returned, List<ID> stored) {
+        return new StandingBatch(returned, stored.size(), core.lock());
     }
 
     private static IllegalStateException givenUp() {
@@ -656,7 +661,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 insert(data.id(), data.position(), data.level(), data.content(), data.bounds());
             }
             return Ghosts.BULK;
-        }, () -> undoBatch(ids, held), () -> ids);
+        }, () -> undoBatch(ids, held), () -> standing(ids, ids));
         return ids;
     }
 
@@ -834,7 +839,7 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
                 case DEFERRED -> Ghosts.TOLD;
                 case CALLERS -> Ghosts.BULK;
             };
-        }, () -> removeFailedBatch(insertedIds), () -> insertedIds);
+        }, () -> removeFailedBatch(insertedIds), () -> standing(insertedIds, insertedIds));
 
         var elapsedTime = clock.nanoTime() - startTime;
 

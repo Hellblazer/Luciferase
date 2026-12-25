@@ -17,10 +17,12 @@
 package com.hellblazer.luciferase.lucien.internal;
 
 import java.util.List;
+import java.util.concurrent.locks.ReadWriteLock;
 
 /**
  * Suppressed in what a batch insert throws when the batch is stored all the same: the tree of its index left its forest,
- * or was split, after the batch was stored, so it could not be taken out again. It carries the ids of what stands.
+ * or was split, after the batch was stored, so it could not be taken out again. It carries what stands, and the lock of
+ * the index it stands in: a failure can pass through a batch of another index, as one a change listener inserts.
  * <p>
  * <b>Not API.</b> This class is internal to the library, and may change or go in any release.
  *
@@ -30,18 +32,27 @@ public final class StandingBatch extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 
-    private final transient List<?> ids;
+    private final           int           stored;
+    private final transient List<?>       ids;
+    private final transient ReadWriteLock lock;
 
-    public StandingBatch(List<?> ids) {
-        super("The batch stands: " + ids.size() + " entities are stored in a tree that takes no more writes", null, false,
-              false);
+    /**
+     * @param ids    the ids the batch would have returned: none when its index does not track them
+     * @param stored how many entities the batch stored
+     * @param lock   the lock of the index they are stored in
+     */
+    public StandingBatch(List<?> ids, int stored, ReadWriteLock lock) {
+        super("The batch stands: " + stored + " entities are stored in a tree that takes no more writes"
+              + (ids.size() == stored ? "" : "; their ids are not tracked"), null, false, false);
         this.ids = List.copyOf(ids);
+        this.stored = stored;
+        this.lock = lock;
     }
 
-    /** The batch that stands in {@code thrown}, or null. */
-    public static StandingBatch of(Throwable thrown) {
+    /** The batch that stands in the index of {@code lock} according to {@code thrown}, or null. */
+    public static StandingBatch of(Throwable thrown, ReadWriteLock lock) {
         for (var suppressed : thrown.getSuppressed()) {
-            if (suppressed instanceof StandingBatch standing) {
+            if (suppressed instanceof StandingBatch standing && standing.lock == lock) {
                 return standing;
             }
         }
@@ -50,5 +61,9 @@ public final class StandingBatch extends RuntimeException {
 
     public List<?> ids() {
         return ids;
+    }
+
+    public int stored() {
+        return stored;
     }
 }

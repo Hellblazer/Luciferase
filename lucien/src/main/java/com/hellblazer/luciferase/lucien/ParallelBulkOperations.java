@@ -218,7 +218,7 @@ implements AutoCloseable {
             } catch (Throwable e) {
                 // An Error too, as a split batch's regions record it
                 errors.add(e instanceof Exception exception ? exception : new RuntimeException("The batch failed", e));
-                var standing = StandingBatch.of(e);
+                var standing = StandingBatch.of(e, spatialIndex.lock);
                 if (standing != null) {
                     // It failed with its entities stored in a tree that takes no more writes: they are not to be
                     // inserted again

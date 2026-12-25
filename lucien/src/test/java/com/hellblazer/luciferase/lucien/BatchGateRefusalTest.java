@@ -28,9 +28,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import javax.vecmath.Point3f;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -224,9 +226,10 @@ class BatchGateRefusalTest {
 
             var thrown = assertThrows(IllegalStateException.class, () -> index.store(batch));
 
-            var standing = StandingBatch.of(thrown);
+            var standing = StandingBatch.of(thrown, index.lock);
             assertNotNull(standing, thrown.toString());
             assertEquals(BATCH, standing.ids().size());
+            assertEquals(BATCH, standing.stored());
             assertEquals(BATCH, index.entityCount());
         }
     }
@@ -247,5 +250,55 @@ class BatchGateRefusalTest {
         assertEquals(index.getEntityManager().getAllEntityIds(), Set.copyOf(result.getInsertedIds()));
         assertEquals(BATCH, result.getInsertedIds().size());
         assertEquals(1, result.getErrors().size(), "the failure is still reported");
+    }
+
+    /** A stack-built batch that does not track ids has none to give, and says how many it stored all the same. */
+    @Test
+    void aStandingStackBuiltBatchThatTracksNoIdsSaysHowManyItStored() {
+        var index = new Hooked();
+        var forest = forestOf(index);
+        var bulk = BulkOperationConfig.highPerformance().withStackBasedBuilder(true).withStackBuilderThreshold(1);
+        bulk.getStackBuilderConfig().withTrackInsertedIds(false);
+        index.configureBulkOperations(bulk);
+        index.beforeGhostUpdate = () -> {
+            leave(forest);
+            throw new AssertionError("forced");
+        };
+
+        var thrown = assertThrows(AssertionError.class, () -> index.store(Batch.PLAIN));
+
+        var standing = StandingBatch.of(thrown, index.lock);
+        assertEquals(List.of(), standing.ids());
+        assertEquals(BATCH, standing.stored());
+        assertTrue(standing.getMessage().contains(BATCH + " entities are stored"), standing.getMessage());
+        assertEquals(BATCH, index.entityCount());
+    }
+
+    /**
+     * What a listener's batch into another index left standing there is not this index's: its own batch is taken out, and
+     * all of its inputs are reported as failed.
+     */
+    @Test
+    void aBatchStandingInAnotherIndexIsNotReportedAsThisOnes() throws InterruptedException {
+        var other = new Hooked();
+        var forest = forestOf(other);
+        other.beforeGhostUpdate = () -> {
+            leave(forest);
+            throw new AssertionError("forced");
+        };
+        var index = new Hooked();
+        var told = new AtomicBoolean();
+        index.getEntityManager().addChangeListener(id -> {
+            if (told.compareAndSet(false, true)) {
+                other.store(Batch.PLAIN);
+            }
+        });
+
+        var result = index.insertBatchParallel(positions(), positions().stream().map(p -> "c").toList(), LEVEL);
+
+        assertEquals(BATCH, other.entityCount(), "the other index's batch stands");
+        assertEquals(0, index.entityCount());
+        assertEquals(IntStream.range(0, BATCH).boxed().toList(), result.getFailedInputs().stream().sorted().toList());
+        assertEquals(Collections.nCopies(BATCH, null), result.getInsertedIds());
     }
 }

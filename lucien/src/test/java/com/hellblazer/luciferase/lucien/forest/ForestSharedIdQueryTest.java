@@ -107,6 +107,24 @@ class ForestSharedIdQueryTest {
         assertEquals(List.of(shared, middle), hierarchy.hierarchicalKNN(point, 5));
     }
 
+    /** The nearer copy seen first, in the level asked first, is not replaced by a farther one seen after it. */
+    @Test
+    void aHierarchicalNearestQueryKeepsTheNearerCopyItSawFirst() {
+        var hierarchy = new HierarchicalForest<MortonKey, LongEntityID, String>(new SequentialLongIDGenerator());
+        var upper = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        var lower = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
+        hierarchy.addTree(upper, atLevel(0));
+        hierarchy.addTree(lower, atLevel(1));
+        var point = new Point3f(1_000, 1_000, 1_000);
+        var shared = upper.insert(new Point3f(1_010, 1_000, 1_000), LEVEL, "near");
+        assertEquals(shared, lower.insert(new Point3f(9_000, 1_000, 1_000), LEVEL, "far"),
+                     "both trees number from the same start");
+        var middle = lower.insert(new Point3f(1_500, 1_000, 1_000), LEVEL, "middle");
+
+        assertEquals(List.of(shared, middle), hierarchy.hierarchicalKNN(point, 2));
+        assertEquals(List.of(shared, middle), hierarchy.hierarchicalKNN(point, 5));
+    }
+
     @Test
     void aSortedFrustumCullAnswersWithASharedIdOnceAtItsNearerEntity() {
         var a = tree();
