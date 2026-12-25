@@ -542,13 +542,11 @@ public class GhostStateManager {
         if (bounds == null) {
             return position;  // no bounds, nothing to clamp to
         }
-        // Check if already within bounds
-        if (bounds.contains(position)) {
+        // Containment and clamping are both in RDGCS, so convert once
+        var rdgPos = bounds.toRDG(position);
+        if (bounds.contains(rdgPos)) {
             return position;
         }
-
-        // Convert to RDGCS for clamping
-        var rdgPos = bounds.toRDG(position);
         var rdgMin = bounds.rdgMin();
         var rdgMax = bounds.rdgMax();
 
