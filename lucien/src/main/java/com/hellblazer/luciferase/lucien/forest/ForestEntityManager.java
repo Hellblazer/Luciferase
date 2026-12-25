@@ -277,6 +277,9 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * @param forest      the forest to manage
      * @param idGenerator the entity ID generator
      */
+    /** How many trees that have gone a write looks past before it is refused. */
+    private static final int MOST_TREES_GONE = 8;
+
     public ForestEntityManager(Forest<Key, ID, Content> forest, EntityIDGenerator<ID> idGenerator) {
         this(forest, idGenerator, new RoundRobinStrategy<>());
     }
@@ -354,11 +357,15 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * @param position the entity position
      * @param bounds   optional entity bounds
      * @return the tree ID where the entity was inserted, or null if insertion failed
+     * @throws IllegalStateException if a tree it needs is held by a split, a merge or a removal and the calling thread
+     *                               must not wait for it: it is inside a write of this manager, or holds the gate or the
+     *                               lock of one of the forest's trees
      */
     public String insert(ID entityId, Content content, Point3f position, EntityBounds bounds) {
         var mayWait = mayWait();
         var chosen = new String[1];
-        // The strategy is asked once, and again only when the tree it chose has gone while this waited for it
+        var missed = new HashSet<String>();
+        // The strategy is asked once, and again only when the tree it chose has gone since
         return writing(mayWait, () -> {
             // Check if entity already exists
             if (entityLocations.containsKey(entityId)) {
@@ -375,7 +382,7 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 return Step.done(null);
             }
 
-            return insertStep(chosen[0], entityId, content, position, bounds);
+            return insertStep(chosen[0], entityId, content, position, bounds, missed);
         });
     }
 
@@ -396,15 +403,22 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * @param bounds   optional entity bounds
      * @return the ID of the tree that took the entity, or null if the entity already exists or the tree is not in the
      *         forest, which a tree merged away while this waited for the merge is not
+     * @throws IllegalStateException if the tree is held by a split, a merge or a removal and the calling thread must not
+     *                               wait for it, as for {@link #insert}
      */
     public String insertInto(String namedTreeId, ID entityId, Content content, Point3f position, EntityBounds bounds) {
         var mayWait = mayWait();
-        return writing(mayWait, () -> insertStep(namedTreeId, entityId, content, position, bounds));
+        return writing(mayWait, () -> insertStep(namedTreeId, entityId, content, position, bounds, null));
     }
 
-    /** One attempt at an insert by tree name. The caller holds the write lock. */
+    /**
+     * One attempt at an insert by tree name. The caller holds the write lock.
+     *
+     * @param missed for an insert whose tree the strategy chose, the trees found gone so far; null for an insert by
+     *               name, which is refused when the tree it names is gone
+     */
     private Step<String> insertStep(String namedTreeId, ID entityId, Content content, Point3f position,
-                                    EntityBounds bounds) {
+                                    EntityBounds bounds, Set<String> missed) {
         var treeId = forest.leafFor(namedTreeId, position);
         if (entityLocations.containsKey(entityId)) {
             log.warn("Entity {} already exists in tree {}", entityId, entityLocations.get(entityId).getTreeId());
@@ -413,6 +427,9 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
 
         var treeNode = forest.getTree(treeId);
         if (treeNode == null) {
+            if (missed != null && lookAgain(missed, treeId)) {
+                return Step.again();
+            }
             log.error("Tree {} not found in forest", treeId);
             return Step.done(null);
         }
@@ -469,6 +486,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      *
      * @param entityId the entity ID to remove
      * @return true if the entity was removed, false if not found
+     * @throws IllegalStateException if the entity's tree is held by a split, a merge or a removal and the calling thread
+     *                               must not wait for it, as for {@link #insert}
      */
     public boolean remove(ID entityId) {
         var mayWait = mayWait();
@@ -529,15 +548,18 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * @param entityId    the entity ID
      * @param newPosition the new position
      * @return true if the update was successful, false if entity not found
-     * @throws IllegalStateException if the tree to migrate to already holds an entity with this ID; nothing is changed
+     * @throws IllegalStateException if the tree to migrate to already holds an entity with this ID, or if the entity's
+     *                               tree or the one to migrate to is held by a split, a merge or a removal and the calling
+     *                               thread must not wait for it, as for {@link #insert}; nothing is changed
      */
     public boolean updatePosition(ID entityId, Point3f newPosition) {
         var mayWait = mayWait();
-        return writing(mayWait, () -> updateStep(entityId, newPosition));
+        var missed = new HashSet<String>();
+        return writing(mayWait, () -> updateStep(entityId, newPosition, missed));
     }
 
     /** One attempt at an update. The caller holds the write lock. */
-    private Step<Boolean> updateStep(ID entityId, Point3f newPosition) {
+    private Step<Boolean> updateStep(ID entityId, Point3f newPosition, Set<String> missed) {
         var location = entityLocations.get(entityId);
         if (location == null) {
             log.debug("Entity {} not found in forest", entityId);
@@ -547,6 +569,10 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         var currentTreeId = location.getTreeId();
         var currentTree = forest.getTree(currentTreeId);
         if (currentTree == null) {
+            // A split or a merge that finished since the location was read has moved the entity on
+            if (lookAgain(missed, currentTreeId)) {
+                return Step.again();
+            }
             log.error("Tree {} not found for entity {}", currentTreeId, entityId);
             return Step.done(false);
         }
@@ -564,6 +590,9 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 // Migrate to new tree
                 var newTree = forest.getTree(newTreeId);
                 if (newTree == null) {
+                    if (lookAgain(missed, newTreeId)) {
+                        return Step.again();
+                    }
                     log.error("Target tree {} not found for migration", newTreeId);
                     return Step.done(false);
                 }
@@ -611,6 +640,15 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
     }
 
     /**
+     * Whether to make another attempt at a write that found a tree gone between the choice of it and the look at it:
+     * once for each tree, and for no more than {@value #MOST_TREES_GONE} trees, so that a strategy which names a tree
+     * that was never there is refused.
+     */
+    private static boolean lookAgain(Set<String> missed, String treeId) {
+        return missed.size() < MOST_TREES_GONE && missed.add(treeId);
+    }
+
+    /**
      * Whether a write starting now may wait for a split or a merge. Not from within a write of this manager: the split
      * or merge may be waiting for the lock that write holds.
      */
@@ -626,16 +664,19 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
         while (true) {
             Step<T> step;
             lock.writeLock().lock();
+            // Nothing under this lock waits for a gate: a strategy that removes a tree from here only tries for it
+            TreeGates.writing();
             try {
                 step = write.get();
             } finally {
+                TreeGates.wrote();
                 lock.writeLock().unlock();
             }
             if (step.done) {
                 return step.result;
             }
             if (step.busy != null) {
-                if (!mayWait || forest.holdsAGate()) {
+                if (!mayWait || forest.mustNotWait()) {
                     throw new IllegalStateException("a tree is being split or merged, and a write made from within "
                                                     + "another write, a split or a merge cannot wait for it");
                 }
@@ -880,6 +921,9 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * the forest forgets them, and they are no longer counted in density tracking. A change listener that fails does not
      * stop this: every tree is cleared, and then the failure is thrown, an {@code Error} before an exception, the others
      * suppressed under it.
+     *
+     * @throws IllegalStateException if a tree is held by a split, a merge or a removal and the calling thread must not
+     *                               wait for it, as for {@link #insert}; nothing is cleared
      */
     public void clear() {
         var mayWait = mayWait();

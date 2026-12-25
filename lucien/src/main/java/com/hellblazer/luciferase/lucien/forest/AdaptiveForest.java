@@ -59,8 +59,9 @@ import java.util.stream.Collectors;
  *
  * A split or a merge holds the write gates of its trees ({@link AbstractSpatialIndex#writeGate()}) from before it
  * reads them until the entities have moved and, for a merge, the old trees are gone: a write to one of them waits, and
- * reads go on. A listener told of an event while that is so must not wait for another thread that writes to those
- * trees.
+ * reads go on. A write made straight to the index of a tree that has been merged away then throws
+ * {@link IllegalStateException}. A listener told of an event while the gates are held ({@code TreeAdded} in a split,
+ * {@code TreesMerged}, {@code TreeRemoved}) must not wait for another thread that writes to those trees.
  * 
  * The indexes of the trees a split or a merge creates come from the forest's {@link ForestIndexFactory}; give one to
  * the constructor for trees whose index is a class of your own.
@@ -523,17 +524,16 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
      * this and emits.
      */
     private boolean removeTreeInternal(String treeId) {
-        var tree = getTree(treeId);
-        if (!super.removeTree(treeId)) {
-            return false; // not there, or split: what is tracked of it stays
-        }
+        return super.removeTree(treeId); // not there, or split: what is tracked of it stays
+    }
+
+    @Override
+    void retracted(TreeNode<Key, ID, Content> tree) {
+        var treeId = tree.getTreeId();
         densityRegions.remove(treeId);
         reportedSplitRefusals.remove(treeId);
         reportedMergeRefusals.removeIf(pair -> pair.contains(treeId));
-        if (tree != null) {
-            leaveParent(tree);
-        }
-        return true;
+        leaveParent(tree);
     }
 
     /** Take a removed tree off its parent's list. A parent left with no children is a leaf again. */
@@ -914,7 +914,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
         }
 
         // No other thread writes to the tree, or to the trees made from it, until the split is over
-        try (var gates = TreeGates.exclusive(List.of(treeNode.getSpatialIndex()), !holdsAGate())) {
+        try (var gates = TreeGates.exclusive(List.of(treeNode.getSpatialIndex()), !mustNotWait())) {
             // This thread is writing to the tree, or the tree went while this waited: the next analysis looks again
             if (gates == null || getTree(treeId) != treeNode) {
                 return;
@@ -1074,7 +1074,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
                     var indexes = new ArrayList<AbstractSpatialIndex<Key, ID, Content>>(children.size() + 1);
                     indexes.add(parent.getSpatialIndex());
                     children.forEach(child -> indexes.add(child.getSpatialIndex()));
-                    try (var gates = TreeGates.exclusive(indexes, !holdsAGate())) {
+                    try (var gates = TreeGates.exclusive(indexes, !mustNotWait())) {
                         // What was seen may have changed while this waited for the trees
                         if (gates != null && getTree(parent.getTreeId()) == parent
                         && children.equals(siblingSet(parent)) && isUnderused(parent, children)) {
@@ -1185,6 +1185,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             emitEvent(merged);
         } finally {
             childIds.forEach(this::removeTreeInternal);
+            children.forEach(child -> retired(child, "was merged back into tree " + parentId));
             gates.close();
             triggerGhostUpdatesAfterRepartitioning(parent.getSpatialIndex());
         }
@@ -2323,16 +2324,14 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
     @SuppressWarnings("unchecked")
     private boolean mergeTrees(TreeNode<Key, ID, Content> tree1, TreeNode<Key, ID, Content> tree2) {
         try (var gates = TreeGates.exclusive(List.of(tree1.getSpatialIndex(), tree2.getSpatialIndex()),
-                                             !holdsAGate())) {
-            // Either may have gone, been split or taken entities while this waited for them
-            var pair = List.of(tree1, tree2);
-            if (gates == null || pair.stream()
-                                     .anyMatch(tree -> getTree(tree.getTreeId()) != tree || tree.isSubdivided()
-                                                       || tree.getParentTreeId() != null)) {
+                                             !mustNotWait())) {
+            if (gates == null) {
                 return false;
             }
-            // Settings do not change, but what the two hold can have
-            var shared = sharedEntityRefusal(pair);
+            // Either may have gone, been split or taken entities while this waited for them: the plan of the merge
+            // refuses a tree that has gone or been split, its size is taken as the two hold it now, and whether they
+            // share an entity is asked here, as settings do not change but what the two hold can have
+            var shared = sharedEntityRefusal(List.of(tree1, tree2));
             if (shared != null) {
                 if (reportedMergeRefusals.add(Set.of(tree1.getTreeId(), tree2.getTreeId()))) {
                     log.error("Trees {} and {} are not merged: {}", tree1.getTreeId(), tree2.getTreeId(),
@@ -2431,6 +2430,7 @@ public class AdaptiveForest<Key extends SpatialKey<Key>, ID extends EntityID, Co
             // would double-announce (TreesMerged + 2x TreeRemoved) and confuse removal-tracking listeners.
             removeTreeInternal(tree1.getTreeId());
             removeTreeInternal(tree2.getTreeId());
+            sources.forEach(source -> retired(source, "was merged into tree " + mergedId));
 
             // Trigger ghost updates after forest repartitioning, with this merge's own trees let go
             gates.close();

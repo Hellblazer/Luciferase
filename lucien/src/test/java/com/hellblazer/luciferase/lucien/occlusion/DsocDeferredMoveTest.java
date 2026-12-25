@@ -16,7 +16,10 @@
  */
 package com.hellblazer.luciferase.lucien.occlusion;
 
+import com.hellblazer.luciferase.lucien.SpatialKey;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
+import com.hellblazer.luciferase.lucien.forest.Forest;
+import com.hellblazer.luciferase.lucien.forest.ForestConfig;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -180,6 +183,26 @@ class DsocDeferredMoveTest {
         index.nextFrame();
         assertTrue(ids(controller.frustumCullVisibleWithDSOC(scene.frustum, scene.eye)).contains(e),
                    kind + ": and it stays in the result");
+    }
+
+    // ---- an index whose tree has left its forest is read and not written ----------------------------------------
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("kinds")
+    void aPendingMoveStaysPendingOnceTheIndexHasLeftItsForest(DsocOcclusionScene.Kind kind) throws Exception {
+        var setup = new Setup(kind, true);
+        setup.hideWithTbv();
+        setup.defer(setup.hiddenSpot2);
+        removeFromAForest(setup.index);
+
+        setup.controller.applyAllDeferred(); // what a cull does before it reads
+
+        assertEquals(1, setup.controller.deferredMoveCount());
+    }
+
+    private static <K extends SpatialKey<K>> void removeFromAForest(AbstractSpatialIndex<K, LongEntityID, String> index) {
+        var forest = new Forest<K, LongEntityID, String>(ForestConfig.defaultConfig());
+        assertTrue(forest.removeTree(forest.addTree(index)));
     }
 
     // ---- B1: a pending move belongs to the entity as it was -----------------------------------------------------

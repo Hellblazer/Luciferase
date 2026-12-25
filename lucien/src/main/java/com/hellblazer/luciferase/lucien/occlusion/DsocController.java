@@ -481,10 +481,16 @@ public final class DsocController<Key extends SpatialKey<Key>, ID extends Entity
 
     /**
      * Whether this thread can take the index's write lock: it cannot while it holds the read lock (a read lock cannot
-     * be upgraded, the thread would wait for itself), and it is not known to be able to when the lock is not a
+     * be upgraded, the thread would wait for itself) or once the index's tree has left its forest, and it is not known
+     * to be able to when the lock is not a
      * {@link java.util.concurrent.locks.ReentrantReadWriteLock}, whose hold count says so.
      */
     private boolean mayTakeWriteLock() {
+        // An index whose tree has left its forest takes no writes: a cull of it reads it as it stands
+        if (core.lock() instanceof com.hellblazer.luciferase.lucien.internal.GatedReadWriteLock gated
+        && gated.gate().retired() != null) {
+            return false;
+        }
         if (core.lock() instanceof java.util.concurrent.locks.ReentrantReadWriteLock rw) {
             return rw.getReadHoldCount() == 0;
         }

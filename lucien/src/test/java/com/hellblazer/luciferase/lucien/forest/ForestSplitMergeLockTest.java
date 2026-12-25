@@ -2,12 +2,9 @@ package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
-import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.octree.MortonKey;
 import com.hellblazer.luciferase.lucien.octree.Octree;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 
 import javax.vecmath.Point3f;
@@ -17,13 +14,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BiConsumer;
-import java.util.function.Supplier;
 
 import static com.hellblazer.luciferase.lucien.forest.ForestTestUtil.awaitAdaptation;
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -40,47 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * there. The write has either finished or is waiting for a lock before the split or merge goes on, so what happens does
  * not depend on timing.
  */
-@Timeout(60)
-class ForestSplitMergeLockTest {
-
-    private final SequentialLongIDGenerator idGenerator = new SequentialLongIDGenerator();
-
-    private Hooked                                               forest;
-    private ForestEntityManager<MortonKey, LongEntityID, String> manager;
-    private DynamicForestManager<MortonKey, LongEntityID, String> dynamic;
-    /** Where the assignment strategy puts a new entity; null takes the next tree in turn. */
-    private volatile Supplier<String>                            choose;
-    /** Where a move asked for next goes; null keeps the entity in its tree. */
-    private volatile String                                      moveTo;
-
-    private static final class Hooked extends AdaptiveForest<MortonKey, LongEntityID, String> {
-        /** Run once, with the next entity a split or merge copies. */
-        private volatile BiConsumer<String, LongEntityID> hook;
-
-        private Hooked(AdaptationConfig config, SequentialLongIDGenerator idGenerator) {
-            super(ForestConfig.defaultConfig(), config, idGenerator, "split-merge-lock");
-        }
-
-        @Override
-        void entityCopied(String treeId, LongEntityID entityId, Point3f position) {
-            super.entityCopied(treeId, entityId, position);
-            var once = hook;
-            if (once != null && !"elsewhere".equals(Thread.currentThread().getName())) {
-                hook = null;
-                once.accept(treeId, entityId);
-            }
-        }
-    }
-
-    @AfterEach
-    void shutdown() {
-        if (dynamic != null) {
-            dynamic.shutdown();
-        }
-        if (forest != null) {
-            forest.shutdown();
-        }
-    }
+class ForestSplitMergeLockTest extends ForestLockFixture {
 
     // ----- splits -----
 
@@ -631,183 +584,5 @@ class ForestSplitMergeLockTest {
             }));
             forest.shutdown();
         }
-    }
-
-    // ----- fixtures -----
-
-    private void move(LongEntityID id, Random random, Map<LongEntityID, Point3f> live) {
-        var at = anywhere(random);
-        assertTrue(manager.updatePosition(id, at), "moved " + id);
-        live.put(id, at);
-    }
-
-    private void awaitASplit() {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while (forest.getSubdivisionCount() == 0) {
-            assertTrue(System.nanoTime() < deadline, "the analysis never split the forest");
-            Thread.onSpinWait();
-        }
-    }
-
-    private void create(int max, int min, boolean subdivide, boolean merge) {
-        var config = AdaptiveForest.AdaptationConfig.builder()
-                                                    .subdivisionStrategy(
-                                                    AdaptiveForest.AdaptationConfig.SubdivisionStrategy.OCTANT)
-                                                    .maxEntitiesPerTree(max)
-                                                    .minEntitiesPerTree(min)
-                                                    .enableAutoSubdivision(subdivide)
-                                                    .enableAutoMerging(merge)
-                                                    .build();
-        forest = new Hooked(config, idGenerator);
-        var turns = new ForestEntityManager.RoundRobinStrategy<MortonKey, LongEntityID, String>();
-        manager = new ForestEntityManager<>(forest, idGenerator, new ForestEntityManager.TreeAssignmentStrategy<>() {
-            @Override
-            public String selectTree(LongEntityID id, Point3f position, EntityBounds bounds,
-                                     Forest<MortonKey, LongEntityID, String> in) {
-                var chosen = choose;
-                return chosen == null ? turns.selectTree(id, position, bounds, in) : chosen.get();
-            }
-
-            @Override
-            public String shouldMigrate(LongEntityID id, String current, Point3f position,
-                                        Forest<MortonKey, LongEntityID, String> in) {
-                return moveTo;
-            }
-        });
-    }
-
-    private void dynamic() {
-        dynamic = new DynamicForestManager<>(forest, manager, () -> new Octree<>(idGenerator));
-    }
-
-    private String root(String name, float x, float y, float z, float edge) {
-        var bounds = new CubicBounds(new EntityBounds(new Point3f(x, y, z), new Point3f(x + edge, y + edge, z + edge)));
-        return forest.addTree(new Octree<>(idGenerator), TreeMetadata.builder()
-                                                                     .name(name)
-                                                                     .treeType(TreeMetadata.TreeType.OCTREE)
-                                                                     .property("initialBounds", bounds)
-                                                                     .build());
-    }
-
-    private LongEntityID put(String treeId, float x, float y, float z) {
-        var id = idGenerator.generateID();
-        assertNotNull(manager.insertInto(treeId, id, "m", new Point3f(x, y, z), null));
-        return id;
-    }
-
-    /** One entity in each octant of a root of edge 1024 at the origin, or of the one next to it along x. */
-    private List<LongEntityID> eight(String treeId) {
-        var origin = forest.getTree(treeId).getTreeBounds().toAABB().getMin();
-        var ids = new ArrayList<LongEntityID>();
-        for (var i = 0; i < 8; i++) {
-            ids.add(put(treeId, origin.x + (i & 1) * 512 + 100, origin.y + ((i >> 1) & 1) * 512 + 100,
-                        origin.z + ((i >> 2) & 1) * 512 + 100));
-        }
-        return ids;
-    }
-
-    /** A root that has been split into octants and then emptied enough for the set to be merged back. */
-    private String splitAndThinned() {
-        create(20, 10, true, true);
-        var r = root("r", 0, 0, 0, 1024);
-        var ids = new ArrayList<LongEntityID>();
-        for (var k = 0; k < 3; k++) {
-            for (var i = 0; i < 8; i++) {
-                ids.add(put(r, (i & 1) * 512 + 100 + k * 9, ((i >> 1) & 1) * 512 + 100,
-                            ((i >> 2) & 1) * 512 + 100));
-            }
-        }
-        analyse();
-        assertTrue(forest.getTree(r).isSubdivided(), "split");
-        ids.subList(0, 18).forEach(manager::remove);
-        return r;
-    }
-
-    private String childHolding(String treeId, LongEntityID entityId) {
-        return forest.getTree(treeId)
-                     .getChildTreeIds()
-                     .stream()
-                     .filter(child -> forest.getTree(child).getSpatialIndex().containsEntity(entityId))
-                     .findFirst()
-                     .orElseThrow();
-    }
-
-    private static Point3f anywhere(Random random) {
-        return new Point3f(random.nextFloat() * 1000, random.nextFloat() * 1000, random.nextFloat() * 1000);
-    }
-
-    private void analyse() {
-        forest.performDensityAnalysis();
-        awaitAdaptation(forest);
-    }
-
-    /** Start this write on another thread in the middle of the next split or merge. */
-    private <T> Supplier<Future<T>> during(Callable<T> write) {
-        return during(id -> write.call());
-    }
-
-    private interface Write<T> {
-        T on(LongEntityID copied) throws Exception;
-    }
-
-    private <T> Supplier<Future<T>> during(Write<T> write) {
-        var started = new ArrayList<Future<T>>();
-        forest.hook = (treeId, copied) -> started.add(elsewhere(() -> write.on(copied)));
-        return () -> {
-            assertEquals(1, started.size(), "the split or merge never copied an entity");
-            return started.get(0);
-        };
-    }
-
-    /** Start a task on a thread of its own, and return once it has finished or is waiting for a lock. */
-    private static <T> FutureTask<T> elsewhere(Callable<T> task) {
-        var future = new FutureTask<>(task);
-        var thread = new Thread(future, "elsewhere");
-        thread.setDaemon(true);
-        thread.start();
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (thread.getState() != Thread.State.TERMINATED && thread.getState() != Thread.State.WAITING) {
-            assertTrue(System.nanoTime() < deadline, () -> "neither finished nor waiting: " + thread.getState());
-            Thread.onSpinWait();
-        }
-        return future;
-    }
-
-    private static <T> T finished(Supplier<Future<T>> started) {
-        return finished(started.get());
-    }
-
-    private static <T> T finished(Future<T> future) {
-        assertNotNull(future, "the split or merge never copied an entity");
-        try {
-            return future.get(10, TimeUnit.SECONDS);
-        } catch (Exception e) {
-            throw new AssertionError("the write did not finish", e);
-        }
-    }
-
-    private static void await(CountDownLatch latch) {
-        try {
-            assertTrue(latch.await(10, TimeUnit.SECONDS), "the other thread never got there");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError(e);
-        }
-    }
-
-    private List<TreeNode<MortonKey, LongEntityID, String>> holders(LongEntityID id) {
-        return forest.getAllTrees().stream().filter(t -> t.getSpatialIndex().containsEntity(id)).toList();
-    }
-
-    private void assertHeldOnceInALeaf(LongEntityID id) {
-        var held = holders(id);
-        assertEquals(1, held.size(), () -> "entity " + id + " is held by " + held);
-        assertFalse(held.get(0).isSubdivided(), "entity " + id + " is left in a split tree");
-        assertEquals(held.get(0).getTreeId(), manager.getEntityLocation(id).getTreeId(), "the manager follows it");
-    }
-
-    private void assertGone(LongEntityID id) {
-        assertEquals(List.of(), holders(id), "entity " + id);
-        assertNull(manager.getEntityLocation(id), "entity " + id);
     }
 }

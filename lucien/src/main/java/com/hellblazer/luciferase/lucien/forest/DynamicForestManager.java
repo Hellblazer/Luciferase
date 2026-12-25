@@ -72,9 +72,10 @@ import java.util.stream.Collectors;
  *   <li>A split, a merge and a removal hold the write gates of the trees they work on
  *       ({@link com.hellblazer.luciferase.lucien.AbstractSpatialIndex#writeGate()}) from their first check to their
  *       last move: a write to one of those trees, and another split, merge or removal of it, waits until the call has
- *       finished; reads go on, and may see an entity in two trees while it moves. A call made from within a write, a
- *       split or a merge, by a listener, does not wait: where it would have to, it returns false. Listeners told while
- *       a call is under way must not wait for another thread that writes to its trees</li>
+ *       finished; reads go on, and may see an entity in two trees while it moves. A call made by a thread that holds a
+ *       tree's gate or index lock, or is inside an entity manager's write, does not wait: where it would have to, it
+ *       returns false. The index of a tree the call takes away takes no more writes. Listeners told while a call is
+ *       under way must not wait for another thread that writes to its trees</li>
  *   <li>Thread-safe concurrent operations</li>
  *   <li>Pluggable split/merge strategies</li>
  *   <li>Performance monitoring and statistics</li>
@@ -568,15 +569,11 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
             if (picked != null) {
                 indexes.add(picked.getSpatialIndex());
             }
-            try (var gates = TreeGates.exclusive(indexes, !forest.holdsAGate())) {
+            try (var gates = TreeGates.exclusive(indexes, !forest.mustNotWait())) {
                 if (gates == null) {
                     log.warn("Tree {} is not removed: it or its target is in use, and a call from within a write, a "
                              + "split or a merge cannot wait", treeId);
                     return false;
-                }
-                // Either tree may have gone while this waited for them
-                if (forest.getTree(treeId) != tree) {
-                    continue;
                 }
                 if (tree.isSubdivided()) {
                     log.warn("Tree {} is not removed: it is split, and its {} children belong to it", treeId,
@@ -648,6 +645,9 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                 // Remove the tree
                 var removed = forest.removeTree(treeId);
                 if (removed) {
+                    if (held > 0) {
+                        forest.retired(tree, "has been removed from the forest, and its entities moved into another");
+                    }
                     log.info("Removed tree {} from forest", treeId);
                 }
 
@@ -679,7 +679,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                 break;
             }
             // Held from the count to the removal: an entity that arrives in between keeps its tree
-            try (var gates = TreeGates.exclusive(List.of(tree.getSpatialIndex()), !forest.holdsAGate())) {
+            try (var gates = TreeGates.exclusive(List.of(tree.getSpatialIndex()), !forest.mustNotWait())) {
                 // The index says what the tree holds: the cached count and the entity manager know only some of it
                 if (gates != null && !inSplitSet(tree) && tree.getSpatialIndex().entityCount() == 0
                 && removeTree(tree.getTreeId(), null)) {
@@ -907,7 +907,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                      + "subdivides", treeId);
             return false;
         }
-        try (var gates = TreeGates.exclusive(List.of(tree.getSpatialIndex()), !forest.holdsAGate())) {
+        try (var gates = TreeGates.exclusive(List.of(tree.getSpatialIndex()), !forest.mustNotWait())) {
             if (gates == null) {
                 log.warn("Tree {} is not split: it is in use, and a call from within a write, a split or a merge "
                          + "cannot wait for it", treeId);
@@ -977,6 +977,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                 return false;
             }
             removeTree(treeId, null);
+            forest.retired(tree, "was split into trees " + newTreeIds);
             
             // Record statistics
             getOrCreateStats(treeId).recordSplit(migratedCount);
@@ -1094,7 +1095,7 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                                  .map(TreeNode::getSpatialIndex)
                                  .toList();
             // Held from the check to the last move
-            try (var gates = TreeGates.exclusive(indexes, !forest.holdsAGate())) {
+            try (var gates = TreeGates.exclusive(indexes, !forest.mustNotWait())) {
                 if (gates == null) {
                     log.warn("Trees {} are not merged into {}: one of them is in use, and a call from within a write, "
                              + "a split or a merge cannot wait for it", sourceIds, targetId);
@@ -1132,6 +1133,9 @@ public class DynamicForestManager<Key extends SpatialKey<Key>, ID extends Entity
                     // a new server, corrupting its assignment.
                     // The forest refuses to remove a source it has split since the move began.
                     if (stillThere == 0 && (source == null || forest.removeTree(sourceId))) {
+                        if (source != null) {
+                            forest.retired(source, "was merged into tree " + targetId);
+                        }
                         migratedCount += moved.size();
                         getOrCreateStats(sourceId).recordMerge(moved.size());
                         continue;

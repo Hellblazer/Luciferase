@@ -350,9 +350,9 @@ public class DynamicForestManagerTest {
         dynamicManager.enableAutoManagement(100); // 100ms interval
         
         var trees = forest.getAllTrees();
-        var originalTree = trees.get(0).getSpatialIndex();
         
-        // Add entities to trigger auto-split
+        // Add entities to trigger auto-split. Through the manager only: a split may take the tree away at any moment,
+        // and its index then takes no more writes
         for (int i = 0; i < 15000; i++) { // More than default max
             var id = new LongEntityID(i);
             var pos = new Point3f(
@@ -360,7 +360,6 @@ public class DynamicForestManagerTest {
                 (float)(Math.random() * 100),
                 (float)(Math.random() * 100)
             );
-            originalTree.insert(id, pos, (byte)10, "Entity " + i);
             entityManager.insert(id, "Entity " + i, pos, new EntityBounds(pos, pos));
         }
         

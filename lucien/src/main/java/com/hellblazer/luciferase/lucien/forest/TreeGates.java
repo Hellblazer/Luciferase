@@ -18,13 +18,13 @@ package com.hellblazer.luciferase.lucien.forest;
 
 import com.hellblazer.luciferase.lucien.AbstractSpatialIndex;
 import com.hellblazer.luciferase.lucien.SpatialIndex;
+import com.hellblazer.luciferase.lucien.internal.GatedReadWriteLock;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * The write gates ({@link AbstractSpatialIndex#writeGate()}) of some of a forest's trees, held until closed.
@@ -33,11 +33,21 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * it has finished, and reads go on. A write that takes more than one step, such as a managed insert or a move between
  * two trees, holds its trees <em>shared</em>, so that nothing splits or merges them under it.
  * <p>
- * Order: tree gates, then a {@link ForestEntityManager}'s lock, then an index's own lock. A thread holding either of
- * the latter only ever tries for a gate, and several gates are taken all or none, so gates do not deadlock each other.
- * An index that is not an {@link AbstractSpatialIndex} has no gate, and nothing here holds it.
+ * Order: tree gates, then a {@link ForestEntityManager}'s lock, then an index's own lock. A thread that holds any of
+ * the three {@link #mustNotWait must not wait} for a gate: a manager write, a split, a merge, a removal and a balancer
+ * move only try for one then. A write made straight to an index waits for its gate whatever the thread holds.
+ * <p>
+ * Several gates are taken all or none. An index that is not an {@link AbstractSpatialIndex} has no gate, and nothing
+ * here holds it.
  */
 final class TreeGates implements AutoCloseable {
+
+    /** A first timed attempt at a gate, and the longest one: each round of a wait that fails doubles the attempt. */
+    private static final long FIRST_ATTEMPT_MILLIS  = 10;
+    private static final long LONGEST_ATTEMPT_MILLIS = 640;
+
+    /** How many manager writes this thread is inside: a manager's lock is held, whichever forest it manages. */
+    private static final ThreadLocal<int[]> MANAGER_WRITES = ThreadLocal.withInitial(() -> new int[1]);
 
     private final List<Lock> held = new ArrayList<>();
 
@@ -91,17 +101,25 @@ final class TreeGates implements AutoCloseable {
         return all(locks);
     }
 
-    /** Take all of these: wait for one while holding none, then take the rest; on failure wait for that one instead. */
+    /**
+     * Take all of these: wait for one while holding none, then take the rest; on failure wait for that one instead. An
+     * attempt at one of the rest is timed, {@value #FIRST_ATTEMPT_MILLIS} ms at first and twice as long after each
+     * round that fails, up to {@value #LONGEST_ATTEMPT_MILLIS} ms, so that writes which hold the others in turn cannot
+     * keep failing it by each lasting longer than an attempt. At that length it goes on trying: it does not give up, so
+     * writes that each last longer than {@value #LONGEST_ATTEMPT_MILLIS} ms and overlap could still keep it out. Writes
+     * to the gates already taken stand still while an attempt lasts.
+     */
     private static TreeGates all(List<Lock> locks) {
         var gates = new TreeGates();
         var first = 0;
+        var attempt = FIRST_ATTEMPT_MILLIS;
         while (!locks.isEmpty()) {
             locks.get(first).lock();
             gates.held.add(locks.get(first));
             var failed = -1;
             for (var i = 0; i < locks.size() && failed < 0; i++) {
                 if (i != first) {
-                    if (tryBriefly(locks.get(i))) {
+                    if (tryFor(locks.get(i), attempt)) {
                         gates.held.add(locks.get(i));
                     } else {
                         failed = i;
@@ -113,6 +131,7 @@ final class TreeGates implements AutoCloseable {
             }
             gates.close();
             first = failed;
+            attempt = Math.min(attempt * 2, LONGEST_ATTEMPT_MILLIS);
         }
         return gates;
     }
@@ -145,11 +164,63 @@ final class TreeGates implements AutoCloseable {
         }
     }
 
-    /** Whether this thread holds the gate of this index, shared or exclusive. */
-    static boolean isHeld(SpatialIndex<?, ?, ?> index) {
-        return index instanceof AbstractSpatialIndex<?, ?, ?> gated && (gated.writeGate().getReadHoldCount() > 0
-                                                                        || gated.writeGate()
-                                                                                .isWriteLockedByCurrentThread());
+    /** Mark the start of a manager write on this thread, which holds that manager's lock until {@link #wrote}. */
+    static void writing() {
+        MANAGER_WRITES.get()[0]++;
+    }
+
+    static void wrote() {
+        MANAGER_WRITES.get()[0]--;
+    }
+
+    /**
+     * Whether this thread must not wait for a gate: it is inside a manager write, or holds the gate or the lock of one
+     * of these indexes. Whoever holds the gate it would wait for may be waiting for what this thread holds.
+     */
+    static boolean mustNotWait(Collection<? extends SpatialIndex<?, ?, ?>> indexes) {
+        if (MANAGER_WRITES.get()[0] > 0) {
+            return true;
+        }
+        for (var gate : gatesOf(indexes)) {
+            if (gate.getReadHoldCount() > 0 || gate.isWriteLockedByCurrentThread() || gate.indexLockHeld()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Retire an index whose tree has left the forest: writes to it throw from now on. The caller holds its gate
+     * exclusively.
+     */
+    static void retire(SpatialIndex<?, ?, ?> index, String reason) {
+        gatesOf(List.of(index)).forEach(gate -> gate.retire(reason));
+    }
+
+    /** An index is in a forest again. */
+    static void revive(SpatialIndex<?, ?, ?> index) {
+        gatesOf(List.of(index)).forEach(GatedReadWriteLock.Gate::revive);
+    }
+
+    /** Say whether the tree of an index is split, which keeps a balancer from moving entities into it. */
+    static void split(SpatialIndex<?, ?, ?> index, boolean split) {
+        gatesOf(List.of(index)).forEach(gate -> gate.split(split));
+    }
+
+    /** Why nothing may be moved out of this index, or null when it may be. The caller holds its gate. */
+    static String gone(SpatialIndex<?, ?, ?> index) {
+        for (var gate : gatesOf(List.of(index))) {
+            return gate.retired();
+        }
+        return null;
+    }
+
+    /** Why nothing may be moved into this index, or null when it may be. The caller holds its gate. */
+    static String closedTo(SpatialIndex<?, ?, ?> index) {
+        for (var gate : gatesOf(List.of(index))) {
+            return gate.retired() != null ? gate.retired() : gate.isSplit() ? "its tree is split" : null;
+        }
+        return null;
     }
 
     /** Also hold exclusively an index that nothing else has yet, so that taking it cannot wait. */
@@ -168,23 +239,24 @@ final class TreeGates implements AutoCloseable {
         held.clear();
     }
 
-    private static List<ReentrantReadWriteLock> gatesOf(Collection<? extends SpatialIndex<?, ?, ?>> indexes) {
-        var gates = new ArrayList<ReentrantReadWriteLock>(indexes.size());
+    private static List<GatedReadWriteLock.Gate> gatesOf(Collection<? extends SpatialIndex<?, ?, ?>> indexes) {
+        var gates = new ArrayList<GatedReadWriteLock.Gate>(indexes.size());
         for (var index : indexes) {
-            if (index instanceof AbstractSpatialIndex<?, ?, ?> gated && !gates.contains(gated.writeGate())) {
-                gates.add(gated.writeGate());
+            if (index instanceof AbstractSpatialIndex<?, ?, ?> gated
+            && gated.writeGate() instanceof GatedReadWriteLock.Gate gate && !gates.contains(gate)) {
+                gates.add(gate);
             }
         }
         return gates;
     }
 
     /** A timed attempt, which holds back new writers while it waits for those inside to leave. */
-    private static boolean tryBriefly(Lock lock) {
+    private static boolean tryFor(Lock lock, long millis) {
         var interrupted = false;
         try {
             while (true) {
                 try {
-                    return lock.tryLock(10, TimeUnit.MILLISECONDS);
+                    return lock.tryLock(millis, TimeUnit.MILLISECONDS);
                 } catch (InterruptedException e) {
                     interrupted = true;
                 }

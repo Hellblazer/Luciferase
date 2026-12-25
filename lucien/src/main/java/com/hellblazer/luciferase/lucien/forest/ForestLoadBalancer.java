@@ -382,8 +382,11 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
      * already holds, stays in its source. An entity takes its bounds and collision shape with it. The method takes plain
      * indexes, so it cannot see whether a tree is split or is a child of a split.
      * <p>
-     * Each move waits for a split or a merge of either tree to finish, and none starts while it is under way. A plan
-     * made before the split or the merge still names the old trees.
+     * Each move waits for a split, a merge or a removal of either tree to finish, and none starts while it is under way.
+     * A plan made before still names the old trees. A move out of or into a tree that has left its forest, or into a
+     * tree that has been split, is not made: the entity stays in its source and the call logs why. A thread inside a
+     * manager write, or holding the gate or the lock of one of the given trees, does not wait; where it would have to,
+     * the entity stays and the call logs why.
      *
      * @param plan                  the migration plan
      * @param trees                 the tree id → index map
@@ -407,11 +410,20 @@ public class ForestLoadBalancer<Key extends SpatialKey<Key>, ID extends com.hell
             for (var entityId : plan.getEntityIds()) {
                 var moved = false;
                 // Both trees are held over the move, so that no split or merge of either sees it half made
-                var mayWait = !TreeGates.isHeld(sourceTree) && !TreeGates.isHeld(targetTree);
+                var mayWait = !TreeGates.mustNotWait(trees.values());
                 try (var gates = TreeGates.shared(List.of(sourceTree, targetTree), mayWait)) {
                     if (gates == null) {
                         log.warn("Entity {} stays in tree {}: a tree of the move is being split or merged", entityId,
                                  plan.getSourceTreeId());
+                        continue;
+                    }
+                    // A removal, a merge or a split may have taken a tree of the move from the forest while this waited
+                    // for it, or before the call: nothing is moved out of the one, or into the other
+                    var gone = TreeGates.gone(sourceTree);
+                    var closed = gone != null ? gone : TreeGates.closedTo(targetTree);
+                    if (closed != null) {
+                        log.warn("Entity {} is not moved from tree {} to tree {}: {}", entityId,
+                                 plan.getSourceTreeId(), plan.getTargetTreeId(), closed);
                         continue;
                     }
                     var content = sourceTree.getEntity(entityId);

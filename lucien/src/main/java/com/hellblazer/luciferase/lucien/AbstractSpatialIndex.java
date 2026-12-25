@@ -1489,7 +1489,11 @@ implements SpatialIndex<Key, ID, Content>,
      * it. A thread that holds its write lock is the only one that can write to the index until it lets go, across as
      * many writes as it makes: a forest holds it over a split or a merge, and every other writer waits. A thread that
      * holds its read lock keeps that out in turn, over several writes. Take it before any lock of your own that you
-     * write under, never from inside a write to this index, and hold it no longer than needed.
+     * write under, never from inside a write to this index, and hold it no longer than needed. While holding it, do not
+     * wait for another thread that writes to this index; the parallel batch methods run on the calling thread then.
+     * <p>
+     * Once the index's tree has left its forest, every write to the index throws {@link IllegalStateException}, which
+     * says how the tree left; reads go on, and the index takes writes again once a forest holds it.
      */
     public final ReentrantReadWriteLock writeGate() {
         return ((GatedReadWriteLock) lock).gate();
