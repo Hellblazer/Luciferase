@@ -142,7 +142,10 @@ class ForestEntityManagerMigrationTest {
         }
     }
 
-    /** A migration counts an entity, so a move within a tree has a tracked position to keep up to date. */
+    /**
+     * A move within a tree keeps the tracked position of a counted entity up to date, and leaves out one the caller has
+     * taken out of the count.
+     */
     @Test
     void aMoveWithinATreeRefreshesTheTrackedPosition() {
         var config = AdaptiveForest.AdaptationConfig.builder()
@@ -156,6 +159,7 @@ class ForestEntityManagerMigrationTest {
             manager.insertInto(first, id, "a", AT, null);
             var uncounted = new LongEntityID(2);
             manager.insertInto(second, uncounted, "b", AT, null);
+            adaptive.trackEntityRemoval(second, uncounted);
             migrateTo = second;
             assertTrue(manager.updatePosition(id, FAR));
             var moved = new Point3f(500, 500, 500);

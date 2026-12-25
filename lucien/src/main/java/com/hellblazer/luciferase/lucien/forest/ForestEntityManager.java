@@ -377,6 +377,9 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
      * <p>
      * An index finishes an insert whose change listener fails and then throws. This method then throws too, and the
      * entity is tracked in the tree, as it is held there.
+     * <p>
+     * An {@link AdaptiveForest} counts the entity against the tree, and its density analysis may then split that tree.
+     * A refused insert, and one that is undone, counts nothing.
      *
      * @param namedTreeId the tree to insert into
      * @param entityId the entity ID
@@ -426,6 +429,8 @@ public class ForestEntityManager<Key extends SpatialKey<Key>, ID extends EntityI
                 entityLocations.put(entityId, new TreeLocation(treeId, position));
                 // Update tree bounds, with point bounds for an entity without any
                 treeNode.expandGlobalBounds(bounds != null ? bounds : new EntityBounds(position, position));
+                // Counted as a migration counts its entity, so that an AdaptiveForest can split a tree filled this way
+                forest.entityCopied(treeId, entityId, position);
             } catch (Throwable e) {
                 thrown = e;
                 throw e;

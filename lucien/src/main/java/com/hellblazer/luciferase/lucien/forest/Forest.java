@@ -231,7 +231,7 @@ public class Forest<Key extends SpatialKey<Key>, ID extends EntityID, Content> {
         return log;
     }
 
-    /** Told of each entity a move has put into a tree: {@link #copyEntity}, or an entity manager's migration. */
+    /** Told of each entity put into a tree: by {@link #copyEntity}, or by an entity manager's insert or migration. */
     void entityCopied(String treeId, ID entityId, Point3f position) {
     }
 
