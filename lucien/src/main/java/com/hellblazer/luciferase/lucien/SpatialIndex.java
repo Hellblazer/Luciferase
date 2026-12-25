@@ -394,7 +394,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * <p>
      * The ghost update follows the store, outside the write lock. If the tree of this index leaves its forest, or is
      * split, in between, the batch cannot be taken out and <b>stands</b>: a refused update is then logged and the call
-     * returns, and any other failure is thrown with the batch still stored.
+     * returns, and any other failure is thrown with the batch still stored. A caller has no public way to detect a
+     * standing batch: what tells it apart is internal to the library.
      *
      * @param positions the positions of entities to insert
      * @param contents  the contents to store (must be same length as positions)
