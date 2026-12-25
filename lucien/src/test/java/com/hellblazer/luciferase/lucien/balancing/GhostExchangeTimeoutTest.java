@@ -10,6 +10,7 @@ import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
 import com.hellblazer.luciferase.lucien.forest.Forest;
 import com.hellblazer.luciferase.lucien.forest.ForestConfig;
+import com.hellblazer.luciferase.lucien.forest.TreeNode;
 import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostAlgorithm;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostBoundaryDetector;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.Timeout;
 
 import javax.vecmath.Point3f;
 import java.time.Duration;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -322,6 +324,87 @@ class GhostExchangeTimeoutTest {
 
         assertFalse(result.successful(), result.message());
         assertEquals(0, result.refinementsApplied(), result.message());
+    }
+
+    /** A local phase that fails at its first tree refined nothing, whatever earlier balances had. */
+    @Test
+    void aFailedLocalPhaseReportsNoEarlierRefinements() {
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG);
+        balancer.getMetrics().recordRefinementApplied();       // as earlier balances leave the metrics
+        balancer.getMetrics().recordRefinementApplied();
+
+        var result = balancer.balance(distributing(failingAfter(List.of())));
+
+        assertFalse(result.successful(), result.message());
+        assertEquals("Local balance failed", result.message());
+        assertEquals(0, result.refinementsApplied(), result.message());
+    }
+
+    /** What the local phase had refined when it failed is what the call reports. */
+    @Test
+    void aFailedLocalPhaseReportsWhatItHadRefined() {
+        var balancer = new DefaultParallelBalancer<MortonKey, LongEntityID, String>(CONFIG);
+        balancer.getMetrics().recordRefinementApplied();       // as earlier balances leave the metrics
+        balancer.getMetrics().recordRefinementApplied();
+        var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator(), 2, (byte) 21);
+        octree.enableBulkLoading();                            // leaves a cell for the balance to split
+        for (var i = 0; i < 12; i++) {
+            octree.insert(new Point3f(1000 + 40 * i, 500 + 20 * i, 100 + i), (byte) 10, "held");
+        }
+        var trees = new Forest<MortonKey, LongEntityID, String>(ForestConfig.defaultConfig());
+        var tree = trees.getTree(trees.addTree(octree));
+
+        var result = balancer.balance(distributing(failingAfter(List.of(tree))));
+
+        var refined = balancer.getMetrics().refinementsApplied() - 2;
+        assertTrue(refined > 0, "the first tree was split");
+        assertFalse(result.successful(), result.message());
+        assertEquals(refined, result.refinementsApplied(), result.message());
+    }
+
+    /** A forest that lists {@code first} and then a tree whose listing fails. */
+    private static Forest<MortonKey, LongEntityID, String> failingAfter(
+    List<TreeNode<MortonKey, LongEntityID, String>> first) {
+        return new Forest<>(ForestConfig.defaultConfig()) {
+            @Override
+            public List<TreeNode<MortonKey, LongEntityID, String>> getAllTrees() {
+                return new AbstractList<>() {
+                    @Override
+                    public TreeNode<MortonKey, LongEntityID, String> get(int index) {
+                        if (index < first.size()) {
+                            return first.get(index);
+                        }
+                        throw new IllegalStateException("the tree cannot be listed");
+                    }
+
+                    @Override
+                    public int size() {
+                        return first.size() + 1;
+                    }
+                };
+            }
+        };
+    }
+
+    private ParallelBalancer.DistributedForest<MortonKey, LongEntityID, String> distributing(
+    Forest<MortonKey, LongEntityID, String> local) {
+        var peers = distributed(manager(flush -> true));
+        return new ParallelBalancer.DistributedForest<>() {
+            @Override
+            public Forest<MortonKey, LongEntityID, String> getLocalForest() {
+                return local;
+            }
+
+            @Override
+            public DistributedGhostManager<MortonKey, LongEntityID, String> getGhostManager() {
+                return peers.getGhostManager();
+            }
+
+            @Override
+            public ParallelBalancer.PartitionRegistry getPartitionRegistry() {
+                return peers.getPartitionRegistry();
+            }
+        };
     }
 
     private static RefinementExchange<MortonKey, LongEntityID, String> answering() {

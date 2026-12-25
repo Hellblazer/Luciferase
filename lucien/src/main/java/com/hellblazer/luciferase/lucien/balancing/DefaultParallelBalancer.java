@@ -158,7 +158,9 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
         if (phaseResult.successful()) {
             return BalanceResult.success(metrics.snapshot(), phaseResult.refinementsApplied());
         } else {
-            return BalanceResult.failure(metrics.snapshot(), "Local balance failed");
+            // not BalanceResult.failure, whose count is that of every balance this balancer has run
+            return new BalanceResult(false, metrics.snapshot(), phaseResult.refinementsApplied(),
+                                     "Local balance failed");
         }
     }
 
@@ -309,11 +311,12 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
         }
 
         // Track operation while executing balance
+        var applied = new int[1];   // what this call has refined, for a result that reports a failure
         try (var token = tokenOpt.get()) {
-            return executeFullBalance(distributedForest, balance);
+            return executeFullBalance(distributedForest, balance, applied);
         } catch (Exception e) {
             log.error("Operation tracking failed during balance", e);
-            return BalanceResult.failure(metrics.snapshot(), "Balance failed: " + e.getMessage());
+            return new BalanceResult(false, metrics.snapshot(), applied[0], "Balance failed: " + e.getMessage());
         }
     }
 
@@ -321,11 +324,10 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
      * Execute the full balance cycle (all three phases).
      * This is called from balance() after acquiring operation token.
      */
-    private BalanceResult executeFullBalance(DistributedForest<Key, ID, Content> distributedForest, int balance) {
+    private BalanceResult executeFullBalance(DistributedForest<Key, ID, Content> distributedForest, int balance,
+                                             int[] applied) {
         log.info("Starting full parallel balance cycle");
 
-        // What this call has refined so far, for a result that reports a failure
-        var applied = 0;
         try {
             // Store context for a direct call of crossPartitionBalance
             var forest = distributedForest.getLocalForest();
@@ -338,7 +340,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
             if (!localResult.successful()) {
                 return localResult;
             }
-            applied = localResult.refinementsApplied();
+            applied[0] = localResult.refinementsApplied();
 
             // Phase 2: Ghost exchange
             var exchange = exchangeGhosts(ghostManager);
@@ -353,7 +355,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
             var crossPartitionResult = refined.result();
             // A refinement that did not run refined nothing: what Phase 1 did is what there is to report
             if (refined.ran()) {
-                applied = crossPartitionResult.refinementsApplied();
+                applied[0] = crossPartitionResult.refinementsApplied();
             }
 
             // The refinement phase, where it ran, has run the exchange again and judged by the outcome. Where it did
@@ -365,10 +367,10 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
                 var message = crossPartitionResult.successful() ? "Balance did not converge: " + incomplete
                                                                 : crossPartitionResult.message() + "; " + incomplete;
                 log.warn(message);
-                return new BalanceResult(false, metrics.snapshot(), applied, message);
+                return new BalanceResult(false, metrics.snapshot(), applied[0], message);
             }
             if (!refined.ran() && !crossPartitionResult.successful()) {
-                return new BalanceResult(false, metrics.snapshot(), applied, crossPartitionResult.message());
+                return new BalanceResult(false, metrics.snapshot(), applied[0], crossPartitionResult.message());
             }
 
             // Return final result
@@ -377,7 +379,7 @@ public class DefaultParallelBalancer<Key extends SpatialKey<Key>, ID extends Ent
         } catch (Exception e) {
             log.error("Balance cycle failed with exception", e);
             // not BalanceResult.failure, whose count is that of every balance this balancer has run
-            return new BalanceResult(false, metrics.snapshot(), applied, "Balance failed: " + e.getMessage());
+            return new BalanceResult(false, metrics.snapshot(), applied[0], "Balance failed: " + e.getMessage());
         } finally {
             // Clear context after balance cycle
             this.currentForest = null;
