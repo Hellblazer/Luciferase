@@ -451,9 +451,6 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
         for (var root : roots) {
             collectSpanningLeaves(root, coordBits, typeBits, 0, level, bounds, keys);
         }
-        if (meetsOctantWithoutPyramid(bounds, roots)) {
-            keys.add(UNOWNED_CELL); // where calculateSpatialIndex files a position neither root has a cell for
-        }
 
         if (keys.size() > Constants.MAX_SPANNING_CELLS) {
             // The descent can yield more leaves than cube cells (several elements to a cube), so the count of the
@@ -498,11 +495,6 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
         if (out.size() > Constants.MAX_SPANNING_CELLS) {
             return; // cap exceeded — stop descending; the caller detects the overflow and falls back
         }
-        // A position that reaches this pyramid by cube and lies in no pyramid child's cube is filed here, above the
-        // target level (findContainingChild)
-        if (parentLevel > 0 && meetsOctantWithoutPyramid(bounds, parent)) {
-            out.add(PyramidKey.fromLevels((byte) parentLevel, coordBits, typeBits));
-        }
         int row = parent.type() - Pyramid.TYPE_6;
         int childLevel = parentLevel + 1;
         for (int i = 0; i < TetreeConnectivity.CHILDREN_PER_PYRAMID; i++) {
@@ -519,34 +511,6 @@ public class PyramidIndex<ID extends EntityID, Content> extends AbstractSpatialI
                 collectSpanningLeaves((Pyramid) child, coordBits, typeBits, childLevel, targetLevel, bounds, out);
             }
         }
-    }
-
-    /**
-     * Whether the bounds meet an octant of the parents' cube that holds no pyramid child of any of them. The parents
-     * share one cube.
-     */
-    private static boolean meetsOctantWithoutPyramid(EntityBounds b, Pyramid... parents) {
-        var cube = parents[0];
-        int half = cube.length() / 2;
-        var covered = 0;
-        for (var parent : parents) {
-            for (int i = 0; i < TetreeConnectivity.CHILDREN_PER_PYRAMID; i++) {
-                if (parent.child(i) instanceof Pyramid child) {
-                    covered |= 1 << ((child.x() - cube.x()) / half + 2 * ((child.y() - cube.y()) / half)
-                                     + 4 * ((child.z() - cube.z()) / half));
-                }
-            }
-        }
-        for (int octant = 0; octant < 8; octant++) {
-            float x = cube.x() + (octant & 1) * half;
-            float y = cube.y() + (octant >> 1 & 1) * half;
-            float z = cube.z() + (octant >> 2 & 1) * half;
-            if ((covered & 1 << octant) == 0 && b.getMaxX() >= x && b.getMinX() <= x + half && b.getMaxY() >= y
-                && b.getMinY() <= y + half && b.getMaxZ() >= z && b.getMinZ() <= z + half) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /** True if the element's surrounding cube [origin, origin+length] intersects the bounds AABB. */
