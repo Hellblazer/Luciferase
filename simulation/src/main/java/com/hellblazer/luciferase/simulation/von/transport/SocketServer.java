@@ -224,9 +224,12 @@ public class SocketServer {
                         clientSocket.setSoTimeout(READ_TIMEOUT_MS);
                     } catch (SocketException e) {
                         // setSoTimeout can fail if the peer closed immediately after accept;
-                        // close the orphan so it is not leaked (it was not yet tracked).
+                        // close the orphan so it is not leaked (it was not yet tracked). It is this
+                        // connection's failure, not the listener's, so the next one is accepted at once.
+                        log.warn("Closing a connection from {} whose read timeout could not be set: {}",
+                                 clientSocket.getRemoteSocketAddress(), bounded(e.getMessage()));
                         clientSocket.close();
-                        throw e;
+                        continue;
                     }
                     // Luciferase-7wzml.69: enforce connection cap — reject excess immediately
                     // so neither a handler thread nor a tracked FD is consumed by the excess socket.

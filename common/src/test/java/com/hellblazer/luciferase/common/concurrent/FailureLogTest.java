@@ -120,6 +120,10 @@ class FailureLogTest {
         assertEquals(List.of("The thing failed for a", "The thing failed for b", "The thing failed for b"),
                      lines(Level.ERROR));
         assertEquals(List.of(), lines(Level.INFO), "a is still failing");
+
+        now.addAndGet(FailureLog.REPORT_INTERVAL_MS);
+        failures.failed(failure, " for b");
+        assertEquals(3, lines(Level.ERROR).size(), "b has not recovered since its last ERROR: " + appender.list);
     }
 
     @Test

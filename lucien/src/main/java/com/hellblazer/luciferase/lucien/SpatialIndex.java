@@ -150,7 +150,8 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
     void clear();
 
     /**
-     * Finalize bulk loading mode and process any deferred subdivisions.
+     * Finalize bulk loading mode and process any deferred subdivisions. The ghost update that follows runs under the
+     * write lock; when it fails, this throws with everything stored.
      */
     void finalizeBulkLoading();
 
@@ -392,10 +393,13 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * insertions.
      *
      * <p>
-     * The ghost update follows the store, outside the write lock. If the tree of this index leaves its forest, or is
-     * split, in between, the batch cannot be taken out and <b>stands</b>: a refused update is then logged and the call
-     * returns, and any other failure is thrown with the batch still stored. A caller has no public way to detect a
-     * standing batch: what tells it apart is internal to the library.
+     * The ghost update follows the store. It runs after the batch has let the write lock go, except for a batch that
+     * defers subdivision ({@code deferSubdivision}), whose {@link #finalizeBulkLoading} holds the lock, and for a region
+     * of a parallel insert, which holds it through the batch: those wait for the other ranks under it. If the tree of
+     * this index leaves its forest, or is split, while the update runs without the lock, the batch cannot be taken out
+     * and <b>stands</b>: a refused update is then logged and the call returns, and any other failure is thrown with the
+     * batch still stored. A caller has no public way to detect a standing batch: what tells it apart is internal to the
+     * library.
      *
      * @param positions the positions of entities to insert
      * @param contents  the contents to store (must be same length as positions)
@@ -414,9 +418,11 @@ public interface SpatialIndex<Key extends SpatialKey<Key>, ID extends EntityID, 
      * nodes.
      *
      * <p>
-     * The ghost update follows the store, outside the write lock. If the tree of this index leaves its forest, or is
-     * split, in between, the batch cannot be taken out and <b>stands</b>: a refused update is then logged and the call
-     * returns, and any other failure is thrown with the batch still stored.
+     * The ghost update follows the store. It runs after the batch has let the write lock go, except for a batch that
+     * defers subdivision ({@code deferSubdivision}), whose {@link #finalizeBulkLoading} holds the lock. If the tree of
+     * this index leaves its forest, or is split, while the update runs without the lock, the batch cannot be taken out
+     * and <b>stands</b>: a refused update is then logged and the call returns, and any other failure is thrown with the
+     * batch still stored.
      *
      * @param bounds   the bounds of entities to insert
      * @param contents the contents to store (must be same length as bounds)

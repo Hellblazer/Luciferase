@@ -37,6 +37,9 @@ import javax.vecmath.Point3f;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RunnableScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -330,5 +333,88 @@ class DynamicForestManagerFailureTest {
         assertFalse(manager.mergeTrees(failing));
 
         assertEquals(2, loggedErrors("Merge failed into tree " + other), logged.list.toString());
+    }
+
+    /** A pass whose split cannot finish is a failed pass, so the next one does not log the same split again. */
+    @Test
+    void aSplitThatStaysIncompleteFromPassToPassIsLoggedOnce() throws ReflectiveOperationException {
+        var original = addTree("original", 0);
+        fill(original, 0, 20, 0);
+        refused.add(new LongEntityID(7));
+        immune.add(forest.getTree(original).getSpatialIndex());
+        splitOnly(original);
+        manager.setMergeStrategy(trees -> List.of());
+        var pass = autoManagementPass();
+
+        pass.run();
+        clock.advance(60_000);
+        pass.run();
+
+        assertEquals(17, forest.getTreeCount(), "each pass tried the split");
+        assertEquals(1, loggedErrors("Split of tree " + original + " incomplete"), logged.list.toString());
+    }
+
+    /** A split, a merge or a pass that works each makes the next refusal of the same move an ERROR again. */
+    @Test
+    void aSplitAMergeOrAPassThatWorksLetsTheNextRefusedMoveBeAnError() throws ReflectiveOperationException {
+        var stuck = addTree("stuck", 0);
+        var holder = addTree("holder", 200);
+        var splits = addTree("splits", 400);
+        var source = addTree("source", 600);
+        var target = addTree("target", 800);
+        fill(stuck, 0, 10, 0);
+        fill(holder, 10, 2, 200);
+        fill(splits, 20, 10, 400);
+        fill(source, 30, 4, 600);
+        fill(target, 34, 4, 800);
+        var twice = new LongEntityID(0);
+        forest.getTree(holder).getSpatialIndex().insert(twice, new Point3f(250, 50, 50), (byte) 10, "also here");
+        var refusal = new DynamicForestManager.MergeGroup(List.of(holder, stuck), holder);
+        var line = "Entity " + twice + " stays in tree " + stuck;
+        splitOnly("no tree");                       // a pass finds nothing to split or merge
+        manager.setMergeStrategy(trees -> List.of());
+        var pass = autoManagementPass();
+
+        assertFalse(manager.mergeTrees(refusal));
+        assertTrue(manager.splitTree(forest.getTree(splits)));
+        clock.advance(60_000);
+        assertFalse(manager.mergeTrees(refusal));
+        assertEquals(2, loggedErrors(line), "after a split: " + logged.list);
+
+        assertTrue(manager.mergeTrees(new DynamicForestManager.MergeGroup(List.of(target, source), target)));
+        clock.advance(60_000);
+        assertFalse(manager.mergeTrees(refusal));
+        assertEquals(3, loggedErrors(line), "after a merge: " + logged.list);
+
+        pass.run();
+        clock.advance(60_000);
+        assertFalse(manager.mergeTrees(refusal));
+        assertEquals(4, loggedErrors(line), "after a pass: " + logged.list);
+    }
+
+    /** Offer the named tree for splitting, however few entities it holds, and no other. */
+    private void splitOnly(String treeId) {
+        var octants = new DynamicForestManager.EntityCountSplitStrategy<MortonKey, LongEntityID, String>(1);
+        manager.setSplitStrategy(new DynamicForestManager.SplitStrategy<>() {
+            @Override
+            public boolean shouldSplit(TreeNode<MortonKey, LongEntityID, String> tree) {
+                return tree.getTreeId().equals(treeId);
+            }
+
+            @Override
+            public List<DynamicForestManager.SplitSpecification> createSplits(
+            TreeNode<MortonKey, LongEntityID, String> tree) {
+                return octants.createSplits(tree);
+            }
+        });
+    }
+
+    /** The task auto-management hands its scheduler, to be run here by hand. */
+    private Runnable autoManagementPass() throws ReflectiveOperationException {
+        manager.enableAutoManagement(TimeUnit.HOURS.toMillis(1));
+        var field = DynamicForestManager.class.getDeclaredField("scheduler");
+        field.setAccessible(true);
+        var scheduler = (ScheduledThreadPoolExecutor) field.get(manager);
+        return (RunnableScheduledFuture<?>) scheduler.getQueue().peek();
     }
 }

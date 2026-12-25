@@ -428,7 +428,9 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * single-insert for small batches; for batches at/above {@link com.hellblazer.luciferase.lucien.BulkOperationConfig#getBatchSize()}
      * it flips bulk-loading on, drives the inserts, and flushes via {@code finalizeBulkLoading}. It does not roll back
      * the list: on a throw the entries before the failing one stay stored, and the failing one is not stored, or keeps
-     * what it was before. Inserting the same list again completes it.
+     * what it was before. The ghost update of a large list, outside a caller's bulk load, follows the inserts: when it
+     * fails, as when a rank does not answer within the ghost sync timeout, this throws with every entry stored.
+     * Inserting the same list again completes it.
      */
     public void insertAll(List<EntityData<ID, Content>> entities) {
         if (entities == null || entities.isEmpty()) {
@@ -532,10 +534,13 @@ public final class EntityLifecycleManager<Key extends SpatialKey<Key>, ID extend
      * A batch that is a region of a parallel insert is kept only once its ghost updates are done, so that the caller of
      * the insert can give it up while either waits for a lock that the caller holds.
      * <p>
-     * The ghost updates run after the write lock is let go, so the tree of the index can leave its forest, or be split,
-     * in between. The index then takes no more writes, and what was stored cannot be taken back: the batch stands. When
-     * the update failed only because the index refused it, the failure is logged and the call returns. Any other failure
-     * is thrown, with the {@link StandingBatch} that {@code standing} gives suppressed in it.
+     * The ghost updates run after this method lets the write lock go. A caller that holds the lock itself, as a region
+     * of a parallel insert does, keeps it through them, and a batch that defers subdivision has had its update from
+     * {@code finalizeBulkLoading}, under the lock, inside {@code store}. Where they run without the lock, the tree of the
+     * index can leave its forest, or be split, in between. The index then takes no more writes, and what was stored
+     * cannot be taken back: the batch stands. When the update failed only because the index refused it, the failure is
+     * logged and the call returns. Any other failure is thrown, with the {@link StandingBatch} that {@code standing}
+     * gives suppressed in it.
      */
     private void storeAllOrNothing(Supplier<Ghosts> store, Runnable undo, Supplier<StandingBatch> standing) {
         AtomicBoolean region = null;

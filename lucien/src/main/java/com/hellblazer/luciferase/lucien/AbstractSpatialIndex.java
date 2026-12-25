@@ -45,6 +45,7 @@ import org.slf4j.LoggerFactory;
 import javax.vecmath.Point3f;
 import javax.vecmath.Tuple3f;
 import javax.vecmath.Vector3f;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentNavigableMap;
@@ -1136,7 +1137,8 @@ implements SpatialIndex<Key, ID, Content>,
      * Bulk insert with full {@link EntityData} records, under the ids they carry. RDR-008 P6: delegates to
      * {@code EntityLifecycleManager}. The entities are inserted one by one, and not all-or-nothing: on a throw the
      * entries before the failing one stay stored, and the failing one is not stored, or keeps what it was before the
-     * call. Inserting the same list again completes it.
+     * call. The ghost update of a large list, outside a bulk load, follows the inserts: when it fails, this throws with
+     * every entry stored. Inserting the same list again completes it.
      */
     public void insertAll(List<EntityData<ID, Content>> entities) {
         entityLifecycle.insertAll(entities);
@@ -4161,6 +4163,17 @@ implements SpatialIndex<Key, ID, Content>,
      */
     public void setDistributedGhostAutoSync(boolean enabled) {
         ghost.setDistributedGhostAutoSync(enabled);
+    }
+    
+    /**
+     * Set how long a distributed ghost synchronization waits for the other ranks, 30 seconds unless set. A batch whose
+     * ghost update synchronizes and is not complete in that time fails. Does nothing before
+     * {@link #setupDistributedGhosts}.
+     *
+     * @param timeout the wait, positive
+     */
+    public void setDistributedGhostSyncTimeout(Duration timeout) {
+        ghost.setDistributedGhostSyncTimeout(timeout);
     }
     
     /**

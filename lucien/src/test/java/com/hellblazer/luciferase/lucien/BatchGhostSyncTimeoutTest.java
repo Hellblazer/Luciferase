@@ -19,7 +19,6 @@ package com.hellblazer.luciferase.lucien;
 import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.entity.SequentialLongIDGenerator;
-import com.hellblazer.luciferase.lucien.forest.ghost.DistributedGhostManager;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostChannel;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostElement;
 import com.hellblazer.luciferase.lucien.forest.ghost.GhostType;
@@ -103,26 +102,32 @@ class BatchGhostSyncTimeoutTest {
 
     @ParameterizedTest
     @EnumSource(Batch.class)
-    void aBatchIsTakenOutWhenAPeerDoesNotAnswerTheGhostSync(Batch batch) throws ReflectiveOperationException {
+    void aBatchIsTakenOutWhenAPeerDoesNotAnswerTheGhostSync(Batch batch) {
         var index = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
         var held = index.insert(new Point3f(9, 9, 9), LEVEL, "held");
         var peer = new Peer();
         index.setGhostType(GhostType.FACES);
         index.setupDistributedGhosts(peer, null, null, 0, 0L);
         index.addDistributedProcess(1);
-        var ghosts = distributedGhosts(index);
-        ghosts.setSyncTimeout(Duration.ofMillis(200));
+        var timeout = Duration.ofMillis(200);
+        index.setDistributedGhostSyncTimeout(timeout);
 
         var thrown = assertThrows(CompletionException.class, () -> store(index, batch));
 
         assertInstanceOf(TimeoutException.class, thrown.getCause(), thrown.getMessage());
+        assertTrue(thrown.getCause().getMessage().endsWith("did not complete in " + timeout),
+                   thrown.getCause().getMessage());
         assertEquals(1, peer.flushes.size(), "the peer was asked once");
         assertTrue(peer.flushes.getFirst().isCancelled(), "and its flush given up");
         assertEquals(0, thrown.getSuppressed().length, "the batch is not reported as one that stands");
         assertEquals(1, index.entityCount(), "nothing of the batch is left");
         assertEquals(new Point3f(9, 9, 9), index.getEntityPosition(held));
         IndexKind.assertFiled(index); // no node holds an entity of the batch
-        assertTrue(ghosts.isSyncOwed(), "the peer is still owed a synchronization");
+
+        // While the peer is silent, every later batch waits and fails too
+        assertThrows(CompletionException.class, () -> store(index, batch));
+        assertEquals(2, peer.flushes.size(), "the peer was asked again");
+        assertEquals(1, index.entityCount());
 
         // The same batch is kept once the peer answers: only the unanswered sync took it out
         peer.answers = true;
@@ -140,15 +145,5 @@ class BatchGhostSyncTimeoutTest {
                                                                     .map(p -> new EntityBounds(p, 5f))
                                                                     .toList(), contents, LEVEL);
         }
-    }
-
-    /** The index offers no way to its distributed ghost manager, whose default sync timeout is 30 seconds. */
-    @SuppressWarnings("unchecked")
-    private static DistributedGhostManager<MortonKey, LongEntityID, String> distributedGhosts(
-    Octree<LongEntityID, String> index) throws ReflectiveOperationException {
-        AbstractSpatialIndex<MortonKey, LongEntityID, String> base = index;
-        var field = base.ghost.getClass().getDeclaredField("distributedGhostManager");
-        field.setAccessible(true);
-        return (DistributedGhostManager<MortonKey, LongEntityID, String>) field.get(base.ghost);
     }
 }

@@ -226,8 +226,11 @@ public class DistributedViolationAggregator<Key extends SpatialKey<Key>> {
                     // empty-batch fallback without counting it as a success (graceful degradation).
                     if (responseBatch != null) {
                         successfulExchanges.incrementAndGet();
-                        // This rank has its own violations, whoever else did not hear from it
-                        responseBatch.missingRanks().stream().filter(rank -> rank != myRank).forEach(missing::add);
+                        // This rank has its own violations, whoever else did not hear from it. A number that is no
+                        // partition is not passed on: a server refuses a batch that names too many
+                        responseBatch.missingRanks().stream()
+                                     .filter(rank -> rank >= 0 && rank < totalPartitions && rank != myRank)
+                                     .forEach(missing::add);
                         var latency = clock.currentTimeMillis() - startTime;
                         exchangeLatencies.put(partner, latency);
 

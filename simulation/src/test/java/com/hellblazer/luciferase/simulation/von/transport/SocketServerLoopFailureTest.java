@@ -20,6 +20,7 @@ import java.net.SocketException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -28,8 +29,11 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** An unchecked throw in one of the server's own loops is logged, not left to the thread's default handler. */
@@ -136,6 +140,38 @@ class SocketServerLoopFailureTest {
         } finally {
             field.set(server, real);
             time.advance(SocketServer.ACCEPT_BACKOFF_MS);
+        }
+    }
+
+    /** A peer that is gone before its read timeout is set is that connection's failure, with nothing to wait out. */
+    @Test
+    void aConnectionWhoseReadTimeoutCannotBeSetDoesNotHoldUpTheNext() throws Exception {
+        var time = new TestClock(1_000L);                                   // never advanced: a back-off would not end
+        server.shutdown();
+        server = new SocketServer(ProcessAddress.localhost("server", 0), msg -> {}, 8, time, 10_000);
+        server.start();
+        var field = field("serverSocket");
+        var real = (ServerSocket) field.get(server);
+        var gone = mock(Socket.class);
+        doThrow(new SocketException("injected")).when(gone).setSoTimeout(anyInt());
+        var accepts = new AtomicInteger();
+        var release = new CountDownLatch(1);
+        var failing = mock(ServerSocket.class);
+        when(failing.accept()).thenAnswer(invocation -> {
+            if (accepts.incrementAndGet() <= 3) {
+                return gone;
+            }
+            release.await();
+            throw new SocketException("released");
+        });
+        field.set(server, failing);
+        try (var client = new Socket("127.0.0.1", real.getLocalPort())) {  // ends the accept under way
+            await().atMost(Duration.ofSeconds(10)).until(() -> accepts.get() == 4);
+            verify(gone, times(3)).close();
+            assertEquals(List.of(), errors());
+        } finally {
+            field.set(server, real);
+            release.countDown();
         }
     }
 

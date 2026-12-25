@@ -274,6 +274,22 @@ class DistributedViolationAggregatorTest {
         assertEquals(List.of(3), result.missingPartners());
     }
 
+    /** A rank a batch names that is none of the partitions is neither kept nor passed on. */
+    @Test
+    void aMissingRankThatIsNoPartitionIsDropped() {
+        var sent = new ArrayList<ViolationBatch<MortonKey>>();
+        ViolationExchange<MortonKey> exchange = batch -> {
+            sent.add(batch);
+            return new ViolationBatch<>(batch.responderRank(), batch.requesterRank(), batch.roundNumber(), List.of(),
+                                        0L, List.of(-1, 3, 4, 70_000));
+        };
+
+        var result = new DistributedViolationAggregator<>(0, 4, exchange).aggregateDistributed(List.of());
+
+        assertEquals(List.of(3), result.missingPartners());
+        assertEquals(List.of(3), sent.getLast().missingRanks(), "what the next partner is told");
+    }
+
     /**
      * Helper to create a domain BalanceViolation for testing (level-0 Morton keys, levelDiff > 1).
      */

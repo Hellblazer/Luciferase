@@ -48,9 +48,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       partition it reports failure even with an exchange.</li>
  * </ul>
  *
- * <p><b>Paused for recovery</b> ({@link #pauseCrossPartitionBalance}): {@link #balance} and
- * {@link #crossPartitionBalance} are skipped and report success, whatever the partition count. Nothing was compared;
- * the result's message says that the call was skipped and nothing was balanced.
+ * <p><b>Paused for recovery</b> ({@link #pauseCrossPartitionBalance}): a call made while paused to {@link #balance}
+ * or {@link #crossPartitionBalance} is skipped and reports success, whatever the partition count. Nothing was compared;
+ * the result's message says that the call was skipped and nothing was balanced. A balance already running when the
+ * pause is asked for goes on, without Phase 3 if it has not reached it, and still fails if its ghost exchange was
+ * incomplete.
  *
  * <p><b>One balancer per registry</b>: the numbers given to the registry's barrier are counted by the balancer, so two
  * balancers on one registry give the same ones. Nothing refuses a second.

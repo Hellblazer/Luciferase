@@ -1,6 +1,6 @@
 # Ghost API
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-25
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -71,6 +71,16 @@ nothing for that. `initialize`, `createDistributedGhostLayer`, `updateDistribute
 the index's `synchronizeDistributedGhosts` return nothing and throw a `CompletionException` when the synchronization was
 not complete. An incomplete synchronization is owed (`isSyncOwed`): the next `synchronizeIfDue` runs whatever the sync
 interval.
+
+An index with distributed ghosts and auto-sync on (the default) synchronizes after `insertBatch` and
+`insertBatchWithSpanning` (outside the stack-based builder and a caller's bulk load), after an `insertAll` of at least the
+configured batch size outside a bulk load, and in `finalizeBulkLoading`. It does so when there has been no complete
+synchronization for the sync interval (30 seconds) or one is owed. While a rank does not answer, such a call waits the
+sync timeout and fails: `insertBatch` and `insertBatchWithSpanning` take the batch out again, and `insertAll` and
+`finalizeBulkLoading` throw with everything stored. The synchronization stays owed, so every later such call does the
+same until the rank answers, is removed (`removeDistributedProcess`) or auto-sync is turned off
+(`setDistributedGhostAutoSync(false)`). The index sets the timeout with `setDistributedGhostSyncTimeout`; it has no
+setting for the interval.
 
 A complete outcome means every flush succeeded. Over `GrpcGhostChannel` today a flush sends the keys of the queued ghosts
 as a ghost request and drops the reply, so no ghost content moves in either direction. The other rank answers only from a

@@ -29,6 +29,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.vecmath.Point3f;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -412,6 +413,12 @@ public final class GhostCoordinator<Key extends SpatialKey<Key>, ID extends Enti
     public void setDistributedGhostAutoSync(boolean enabled) {
         if (distributedGhostManager != null) {
             distributedGhostManager.setAutoSyncEnabled(enabled);
+        }
+    }
+
+    public void setDistributedGhostSyncTimeout(Duration timeout) {
+        if (distributedGhostManager != null) {
+            distributedGhostManager.setSyncTimeout(timeout);
         }
     }
 

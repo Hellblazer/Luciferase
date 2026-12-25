@@ -1,6 +1,6 @@
 # Bulk operations API
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-25
 **Status**: Current
 **Owner**: Project Maintainers
 
@@ -52,15 +52,19 @@ same way. The rollback is visible to change listeners, which are
 told of the entities as they are added and again as they are removed; a listener that throws again does not stop it.
 
 These batches and loaders update the ghost layer after they have stored, and an update that fails takes the batch out.
-One case differs. The update runs once the write lock is let go, so the tree of the index can leave its forest, or be
-split, in between. The index then takes no write to remove the batch with, and **the batch stands**: if the update
+The update runs once the batch has let the write lock go, except for a batch that defers subdivision and for a region of
+a parallel insert, which run it under the lock, as `finalizeBulkLoading` does.
+One case differs. While the update runs without the lock, the tree of the index can leave its forest, or be split.
+The index then takes no write to remove the batch with, and **the batch stands**: if the update
 failed only because the index refused it, the failure is logged and the call returns as for a success; any other
 failure is thrown, with the batch still stored. A caller has no public way to detect a standing batch. This happens to a
 call made directly, or to a parallel insert small enough to be one batch; a region of a larger one holds the gate until
 it is done.
 
 `insertAll` takes the caller's ids and does not roll back the list: the entries before the failing one stay stored, and
-the failing one is not stored, or keeps what it was before. Inserting the same list again completes it.
+the failing one is not stored, or keeps what it was before. The ghost update of a large list, outside a bulk load,
+follows the inserts; when it fails, `insertAll` throws with every entry stored. Inserting the same list again completes
+it.
 
 What a change listener throws during a single insert, an update, a removal, a node split or a rebalance is thrown once
 that change is made, so it does not leave a node half split. The listener is still called as each record changes.
