@@ -57,12 +57,32 @@ class ESVOKernelHarnessTest {
         assertTrue(refused.getMessage().contains("differ from the CPU reader"), refused.getMessage());
     }
 
+    /** A thousandth of the cube: the reader's arithmetic and the kernel's differ by about a millionth. */
     @Test
     void aHitAtAnotherDistanceIsRefused() {
+        assertRefused((hits, normals, i) -> hits.put(i * 4 + 3, hits.get(i * 4 + 3) + 0.001f));
+    }
+
+    @Test
+    void aHitAtAnotherPointIsRefused() {
+        assertRefused((hits, normals, i) -> hits.put(i * 4, hits.get(i * 4) + 0.0005f));
+    }
+
+    @Test
+    void aHitWithoutTheReadersNormalIsRefused() {
+        assertRefused((hits, normals, i) -> normals.put(i * 4, 0).put(i * 4 + 1, 0).put(i * 4 + 2, 0));
+    }
+
+    private interface Change {
+        void to(FloatBuffer hits, FloatBuffer normals, int ray);
+    }
+
+    /** The reader's own results are refused once every ray's is changed. */
+    private void assertRefused(Change change) {
         var tree = ESVOTraversal.Tree.of(ESVOKernelHarness.tree(5));
         var results = readersResults(tree);
         for (int i = 0; i < RAYS; i++) {
-            results[0].put(i * 4 + 3, results[0].get(i * 4 + 3) + 0.1f);
+            change.to(results[0], results[1], i);
         }
 
         assertThrows(AssertionError.class,
@@ -95,7 +115,7 @@ class ESVOKernelHarnessTest {
             var reader = ESVOKernelHarness.cast(rays, i, tree);
             if (reader.hit) {
                 hits.put(i * 4, reader.x).put(i * 4 + 1, reader.y).put(i * 4 + 2, reader.z).put(i * 4 + 3, reader.t * 8.0f);
-                normals.put(i * 4 + 3, 1.0f);
+                normals.put(i * 4, reader.nx).put(i * 4 + 1, reader.ny).put(i * 4 + 2, reader.nz).put(i * 4 + 3, 1.0f);
             }
         }
         return new FloatBuffer[] { hits, normals };

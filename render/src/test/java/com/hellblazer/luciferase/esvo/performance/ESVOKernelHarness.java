@@ -54,11 +54,17 @@ final class ESVOKernelHarness implements AutoCloseable {
     /** Deeper than any tree built here; the kernel stops at a node of no children well before. */
     private static final int MAX_DEPTH = 24;
 
+    /**
+     * The most a hit point, a distance or a normal may differ from the reader's. Over the trees built here the kernel
+     * and the reader differ by about a millionth.
+     */
+    private static final float TOLERANCE = 1e-4f;
+
     private static final float RAY_HIT  = 1.0f;
     private static final float RAY_MISS = 0.0f;
 
     /** How many of the sampled rays hit, and the largest differences between kernel and reader over them. */
-    record Parity(int sampled, int hits, float worstPoint, float worstDistance) {
+    record Parity(int sampled, int hits, float worstPoint, float worstDistance, float worstNormal) {
     }
 
     private long context;
@@ -185,7 +191,7 @@ final class ESVOKernelHarness implements AutoCloseable {
 
     /**
      * Compare what the kernel wrote for rays spread evenly over {@code rays} with what the reader finds for them: the
-     * same hit or miss, and for a hit the same point and distance.
+     * same hit or miss, and for a hit the same point, distance and normal.
      *
      * @param hits    four floats a ray: hit point, distance
      * @param normals four floats a ray: normal, status
@@ -195,7 +201,7 @@ final class ESVOKernelHarness implements AutoCloseable {
         int count = rays.length / RAY_STRIDE;
         int stride = Math.max(1, count / sample);
         int sampled = 0, hitCount = 0, differing = 0;
-        float worstPoint = 0, worstDistance = 0;
+        float worstPoint = 0, worstDistance = 0, worstNormal = 0;
         String first = null;
         for (int i = 0; i < count; i += stride) {
             sampled++;
@@ -207,10 +213,14 @@ final class ESVOKernelHarness implements AutoCloseable {
                                        Math.max(Math.abs(hits.get(i * 4 + 1) - reader.y),
                                                 Math.abs(hits.get(i * 4 + 2) - reader.z)));
                 float distance = Math.abs(hits.get(i * 4 + 3) - reader.t * SPAN);
+                float normal = Math.max(Math.abs(normals.get(i * 4) - reader.nx),
+                                        Math.max(Math.abs(normals.get(i * 4 + 1) - reader.ny),
+                                                 Math.abs(normals.get(i * 4 + 2) - reader.nz)));
                 worstPoint = Math.max(worstPoint, point);
                 worstDistance = Math.max(worstDistance, distance);
-                // the reader clamps its hit point into the voxel, so a point on a voxel face differs by about EPSILON
-                same = point <= 2e-3f && distance <= 2e-2f;
+                worstNormal = Math.max(worstNormal, normal);
+                // written as "within", so that a NaN from the kernel differs
+                same = point <= TOLERANCE && distance <= TOLERANCE && normal <= TOLERANCE;
             }
             hitCount += reader.hit ? 1 : 0;
             if (!same) {
@@ -227,7 +237,7 @@ final class ESVOKernelHarness implements AutoCloseable {
         if (hitCount == 0) {
             throw new AssertionError("none of the " + sampled + " sampled rays hits, so the comparison shows nothing");
         }
-        return new Parity(sampled, hitCount, worstPoint, worstDistance);
+        return new Parity(sampled, hitCount, worstPoint, worstDistance, worstNormal);
     }
 
     /** What the CPU reader finds for ray {@code i}. */
