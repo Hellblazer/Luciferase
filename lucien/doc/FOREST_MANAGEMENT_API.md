@@ -176,6 +176,9 @@ must not wait for it"), `Forest.removeTree` and `DynamicForestManager.removeTree
 false, `ForestLoadBalancer` and a level move leave the entity where it is, and an entity query of `Forest` or
 `ForestSpatialQueries` that meets a split or a merge taking entities out of their old trees throws
 `IllegalStateException` ("this thread's query must not wait for it"). With no such step running, the query is answered.
+The rule goes by what the thread holds and not by the tree it holds it on: a change listener told from inside a write
+made straight to an index, also of a tree the split or merge does not touch, has its query refused while the step runs,
+although waiting would have been safe there. `HierarchicalForest`'s level queries neither wait nor throw.
 
 What still waits, and can deadlock:
 
@@ -343,7 +346,8 @@ forest.whenAdaptationQuiescent().join();
 ```
 
 The `TETRAHEDRAL` strategy splits a tree with `CubicBounds` into the six tetrahedra of that box, any axis-aligned box, a
-tree with `TetrahedralBounds` into its eight Bey children, and a tree with no bounds into octants. See
+tree with `TetrahedralBounds` into its eight Bey children, and a tree with no bounds into octants. This replaces the
+earlier rule that the strategy split only a cube that is a Tetree grid cell and refused any other. See
 [TETRAHEDRAL_HIERARCHICAL_FOREST.md](TETRAHEDRAL_HIERARCHICAL_FOREST.md).
 
 `createForestGhostLayers()` builds ghost layers for the forest's trees. See [GHOST_API.md](GHOST_API.md).
