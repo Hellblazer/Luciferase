@@ -78,8 +78,9 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     // Entities whose position is in none of the cells that hold them: a spanning entity is stored by its bounds. A
     // search of the cells around a point does not reach them, so it has to look at them one by one.
     private final Set<ID> awayFromNodes = ConcurrentHashMap.newKeySet();
-    // The boxes of markFoundByBounds, a part of awayFromNodes, apart so that a lookup looks at no other entity
-    private final Map<ID, Byte> boundsLevels = new ConcurrentHashMap<>();
+    // The boxes of markFoundByBounds, a part of awayFromNodes, apart so that a lookup looks at no other entity, and by
+    // where they are so that it looks at the ones near its point
+    private final BoxGrid<ID> foundByBounds = new BoxGrid<>();
     // The level each spanned entity was spanned at (getSpanLevel); goes with the entity's record
     private final Map<ID, Byte> spanLevels = new ConcurrentHashMap<>();
 
@@ -145,7 +146,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         synchronized (awayFromNodes) {
             entities.clear();
             awayFromNodes.clear();
-            boundsLevels.clear();
+            foundByBounds.clear();
             spanLevels.clear();
         }
         entityDynamics.clear();
@@ -164,13 +165,14 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
 
     /**
      * {@link #markAwayFromNodes} for a box filed at {@code level} of which some part has no cell, so that a point of it
-     * is looked up by its bounds too ({@link #forEachFoundByBounds}). The index filing the entity again or moving it
+     * is looked up by its bounds too ({@link #foundByBoundsHolding}). The index filing the entity again or moving it
      * ends this, and so does its removal.
      */
     void markFoundByBounds(ID entityId, byte level) {
         synchronized (awayFromNodes) {
-            if (entities.containsKey(entityId)) {
-                boundsLevels.put(entityId, level);
+            var entity = entities.get(entityId);
+            if (entity != null) {
+                foundByBounds.put(entityId, level, entity.getBounds());
             }
         }
         markAwayFromNodes(entityId);
@@ -178,12 +180,17 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
 
     /** Whether any box is recorded with {@link #markFoundByBounds}. */
     boolean hasBoxesFoundByBounds() {
-        return !boundsLevels.isEmpty();
+        return !foundByBounds.isEmpty();
     }
 
-    /** Each box of {@link #markFoundByBounds} with the level it was filed at. */
-    void forEachFoundByBounds(BiConsumer<? super ID, ? super Byte> action) {
-        boundsLevels.forEach(action);
+    /** The entities of {@link #markFoundByBounds}; a live, unmodifiable view. */
+    Set<ID> recordedFoundByBounds() {
+        return foundByBounds.ids();
+    }
+
+    /** The boxes of {@link #markFoundByBounds} that hold {@code point}, each with the level it was filed at. */
+    List<BoxGrid.Box<ID>> foundByBoundsHolding(Point3f point) {
+        return foundByBounds.holding(point);
     }
 
     /** Whether the spanning policy has taken up any entity. */
@@ -194,6 +201,16 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
     /** Each entity the spanning policy took up, with the level it was spanned at. */
     void forEachSpanned(BiConsumer<? super ID, ? super Byte> action) {
         spanLevels.forEach(action);
+    }
+
+    /** Bring the record of boxes up to date with the entity's bounds, after they have been written. */
+    private void rebox(ID entityId) {
+        synchronized (awayFromNodes) {
+            var entity = entities.get(entityId);
+            if (entity != null) {
+                foundByBounds.rebound(entityId, entity.getBounds());
+            }
+        }
     }
 
     /** Adds the record under the lock a removal takes, so a write that races one leaves no id without an entity. */
@@ -374,6 +391,8 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             }
             entity = bounds != null ? new Entity<>(content, position, bounds) : new Entity<>(content, position);
             entities.put(entityId, entity);
+            // An insert of this id can have come between the look above and here, and recorded the box it gave
+            rebox(entityId);
         } else {
             // The record and the position change together, under the monitor every writer of a position takes: an
             // index move comes before both or after both. A rewrite that finds the position it gives already there
@@ -381,7 +400,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             synchronized (entity) {
                 if (filed) {
                     awayFromNodes.remove(entityId);
-                    boundsLevels.remove(entityId);
+                    foundByBounds.remove(entityId);
                 } else if (!entity.getPosition().equals(position)) {
                     recordAway(entityId);
                 }
@@ -389,6 +408,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
             }
             if (bounds != null) {
                 entity.setBounds(bounds);
+                rebox(entityId);
             }
         }
         changed(entityId);
@@ -573,7 +593,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         synchronized (awayFromNodes) {
             removed = entities.remove(entityId);
             awayFromNodes.remove(entityId);
-            boundsLevels.remove(entityId);
+            foundByBounds.remove(entityId);
             spanLevels.remove(entityId);
         }
         changed(entityId);
@@ -637,6 +657,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.setBounds(bounds);
+            rebox(entityId);
             changed(entityId);
         }
     }
@@ -651,6 +672,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
         var entity = entities.get(entityId);
         if (entity != null) {
             entity.setCollisionShape(shape);
+            rebox(entityId);
             changed(entityId);
         }
     }
@@ -696,7 +718,7 @@ public class EntityManager<Key extends SpatialKey<Key>, ID extends EntityID, Con
                 recordAway(entityId);
             } else {
                 awayFromNodes.remove(entityId);
-                boundsLevels.remove(entityId);
+                foundByBounds.remove(entityId);
             }
             entity.setPosition(newPosition);
         }
