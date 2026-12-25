@@ -40,6 +40,7 @@ import java.lang.management.MemoryUsage;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -58,8 +59,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * The tests without a tag are correctness checks: counts, the index's own bookkeeping and no exception from any
  * thread, with no figure that depends on the host's heap or speed, so they run in the default build and in CI. The
- * {@code performance} tests are the heap bounds (growth after a garbage collection, buffer scaling, running to the
- * heap limit), which depend on the machine and the collector.
+ * {@code performance} tests are the heap bounds (growth after a garbage collection, running to the heap limit), which
+ * depend on the machine and the collector, and the scaling of the Z-buffers a cull allocates.
  * <p>
  * History (Luciferase-8znoq.71): the class was tagged {@code performance} as a whole, and on the tree it ran with five
  * failures and one timeout. One failure was a real leak: DSOC kept a visibility record for every entity id it had
@@ -396,33 +397,75 @@ public class DSOCMemoryStressTest {
         assertTrue(totalGrowth < 200 * 1024 * 1024, "Excessive memory growth in concurrent stress test");
     }
 
+    /**
+     * What a cull at each size has allocated: the float arrays of the culler's Z-buffer and of the frame buffer the cull
+     * took, read from the buffers. The bytes never shrink as the side grows and grow by no more than twice the area
+     * ratio.
+     * <p>
+     * The arrays are read, not the heap: the growth of the used heap across {@code enableDSOC} is the new buffers less
+     * the previous ones, with large arrays counted in whole collector regions, and from 1024 to 2048 on a side that
+     * figure came within a kilobyte of the bound.
+     */
     @Test
     @DisplayName("DSOC Z-buffer memory scaling")
     @Tag("performance")
-    void testZBufferMemoryScaling() {
+    void testZBufferMemoryScaling() throws Exception {
         var octree = new Octree<LongEntityID, String>(new SequentialLongIDGenerator());
         for (int i = 0; i < 1000; i++) {
             octree.insert(new LongEntityID(i), new Point3f(i * 0.001f, i * 0.001f, i * 0.001f), (byte) 10, "Entity" + i);
         }
         int[] sizes = { 128, 256, 512, 1024, 2048 };
-        long[] memories = new long[sizes.length];
+        long previous = 0;
         for (int i = 0; i < sizes.length; i++) {
-            forceGC();
-            long before = getUsedMemory();
             octree.enableDSOC(config, sizes[i], sizes[i]);
             octree.forceZBufferActivation(); // a scene of points never allocates the buffer
             octree.updateCamera(createIdentityMatrix(), createIdentityMatrix(), new Point3f(0, 0, -1));
             octree.frustumCullVisible(createTestFrustum(), new Point3f(0, 0, -1));
-            forceGC();
-            memories[i] = getUsedMemory() - before;
-            System.out.printf("Z-buffer %dx%d memory: %d KB%n", sizes[i], sizes[i], memories[i] / 1024);
+            var buffers = zBuffers(octree);
+            assertEquals(2, buffers.size(), sizes[i] + ": the culler's buffer and the one frame the cull took");
+            long bytes = 0;
+            for (var buffer : buffers) {
+                bytes += allocatedBytes(buffer);
+            }
+            assertEquals(zBufferBytes(octree), bytes, sizes[i] + ": the culler accounts for what it allocated");
+            System.out.printf("Z-buffer %dx%d memory: %d KB%n", sizes[i], sizes[i], bytes / 1024);
+            assertTrue(bytes >= 2L * sizes[i] * sizes[i] * Float.BYTES,
+                       sizes[i] + ": at least one float per pixel in each buffer: " + bytes);
+            if (i > 0) {
+                double area = Math.pow((double) sizes[i] / sizes[i - 1], 2);
+                assertTrue(bytes > previous, sizes[i] + ": larger than the buffers before them");
+                assertTrue(bytes < previous * area * 2.0, "Z-buffer memory scaling is excessive");
+            }
+            previous = bytes;
         }
-        for (int i = 1; i < sizes.length; i++) {
-            assertTrue(memories[i - 1] > 0 && memories[i] > 0, "the buffer shows in the heap at " + sizes[i]);
-            double expectedRatio = Math.pow((double) sizes[i] / sizes[i - 1], 2);
-            double actualRatio = (double) memories[i] / memories[i - 1];
-            assertTrue(actualRatio < expectedRatio * 2.0, "Z-buffer memory scaling is excessive");
+    }
+
+    /** The culler's Z-buffer and every buffer its frames have made. */
+    @SuppressWarnings({ "rawtypes", "unchecked" })
+    private static List<HierarchicalZBuffer> zBuffers(AbstractSpatialIndex<?, LongEntityID, String> index)
+    throws Exception {
+        var controller = DsocOcclusionCorrectnessTest.controllerOf(index);
+        var culler = privateField(DsocController.class, "occlusionCuller", controller);
+        var buffers = new ArrayList<HierarchicalZBuffer>();
+        buffers.add((HierarchicalZBuffer) privateField(HierarchicalOcclusionCuller.class, "zBuffer", culler));
+        buffers.addAll((Set<HierarchicalZBuffer>) privateField(HierarchicalOcclusionCuller.class, "frameBuffers",
+                                                               culler));
+        return buffers;
+    }
+
+    /** The bytes of the depth arrays of every level of one Z-buffer. */
+    private static long allocatedBytes(HierarchicalZBuffer buffer) throws Exception {
+        long bytes = 0;
+        for (var level : (float[][]) privateField(HierarchicalZBuffer.class, "zBuffers", buffer)) {
+            bytes += (long) level.length * Float.BYTES;
         }
+        return bytes;
+    }
+
+    private static Object privateField(Class<?> owner, String name, Object instance) throws Exception {
+        var field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(instance);
     }
 
     // ---- helpers -------------------------------------------------------------------------------------------------
