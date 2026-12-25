@@ -296,8 +296,10 @@ class VolumeAnimatorGhostTest {
      * ghosts. They are timed in alternation, 500 frames to a pass, after warm-up. A pass's cost of a ghost is the
      * difference between the two frames divided by the ghosts, and the bound is on the median of 21 passes.
      * <p>
-     * A ghost lives 500 ms from its newest timestamp. The frames' times stay within 300 ms of the start and every ghost
-     * is sent again with the frame's time, so all 250 stay live: each pass checks how many entities it animated.
+     * A ghost lives 500 ms from its newest timestamp and the frames' times stay within 300 ms of the start, so all 250
+     * stay live with or without a resend or a tick: the counts before timing and in each pass show only that the ghosts
+     * are there. After the timed passes the test checks that the work was done: every ghost holds what the last frame
+     * sent, and a tick 1000 ms after the start, past every lifetime, leaves none.
      */
     @Test
     @Tag("performance")
@@ -321,6 +323,10 @@ class VolumeAnimatorGhostTest {
             var aloneNs = alone.pass();
             ghostNs[pass] = (ghosted.pass() - aloneNs) / ((double) FRAMES_PER_PASS * LIVE_GHOSTS);
         }
+        ghosted.assertHoldsLastFrame();
+        bubble.tickGhosts(ghosted.start + 1000);
+        assertEquals(0, bubble.getGhostStateManager().getActiveGhostCount(),
+                     "ghosts left by a tick past their 500 ms lifetime");
         Arrays.sort(ghostNs);
         var median = ghostNs[TIMED_PASSES / 2];
         var figures = String.format(Locale.ROOT, "median %.1f, min %.1f, max %.1f ns per ghost per frame "
@@ -376,6 +382,19 @@ class VolumeAnimatorGhostTest {
             assertEquals((long) (OWNED_ENTITIES + ghosts.length) * FRAMES_PER_PASS, animated,
                          "entities animated in the pass");
             return elapsed;
+        }
+
+        /** Every ghost holds the frame number and the position that the last frame of a pass sent. */
+        void assertHoldsLastFrame() {
+            var age = ((FRAMES_PER_PASS - 1) % 30) * 10L;
+            for (int g = 0; g < ghosts.length; g++) {
+                var name = ghosts[g].toString();
+                var held = target.getGhostStateManager().getGhost(ghosts[g]);
+                var sent = new Point3f(0.5f + g * 0.002f + GHOST_VELOCITY.x * age / 1000f,
+                                       0.5f + GHOST_VELOCITY.y * age / 1000f, 0.5f);
+                assertAll(() -> assertEquals(FRAMES_PER_PASS - 1, held.bucket(), name + " frame of its last resend"),
+                          () -> assertEquals(sent, held.position(), name + " position of its last resend"));
+            }
         }
     }
 
