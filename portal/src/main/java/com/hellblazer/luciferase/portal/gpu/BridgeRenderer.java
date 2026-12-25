@@ -85,7 +85,14 @@ public final class BridgeRenderer<R extends AutoCloseable> {
     }
 
     private void makeAndStart() {
-        var candidate = make.get();
+        R candidate;
+        try {
+            candidate = make.get();
+        } catch (RuntimeException | Error e) {
+            // start reports its own failures; a renderer that was never made has no one else to report it
+            log.error("Failed to create the renderer", e);
+            throw e;
+        }
         var started = false;
         try {
             start.accept(candidate);

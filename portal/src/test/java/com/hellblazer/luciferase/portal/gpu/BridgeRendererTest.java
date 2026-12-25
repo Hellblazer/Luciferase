@@ -16,7 +16,12 @@
  */
 package com.hellblazer.luciferase.portal.gpu;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -114,6 +119,31 @@ class BridgeRendererTest {
         assertEquals(1, made.size());
         assertEquals(1, made.get(0).closes);
         assertNull(renderer.get());
+    }
+
+    /** A constructor that throws leaves nothing to close and nothing for start to report, so the bridge says it. */
+    @Test
+    void aRendererThatCannotBeMadeIsLogged() {
+        var failure = new IllegalStateException("scripted");
+        var broken = new BridgeRenderer<Fake>(renderThread::add, () -> {
+            throw failure;
+        }, fake -> fail("nothing was made to start"));
+        var logger = (Logger) LoggerFactory.getLogger(BridgeRenderer.class);
+        var logged = new ListAppender<ILoggingEvent>();
+        logged.start();
+        logger.addAppender(logged);
+        try {
+            var failed = broken.initialize();
+            runRenderThread();
+
+            assertSame(failure, assertThrows(CompletionException.class, failed::join).getCause());
+            assertEquals(1, logged.list.size(), () -> "logged: " + logged.list);
+            var event = logged.list.get(0);
+            assertEquals(Level.ERROR, event.getLevel());
+            assertEquals("scripted", event.getThrowableProxy().getMessage());
+        } finally {
+            logger.detachAppender(logged);
+        }
     }
 
     private void runRenderThread() {
