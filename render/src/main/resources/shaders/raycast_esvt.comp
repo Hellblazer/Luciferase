@@ -28,9 +28,15 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 const int CAST_STACK_DEPTH = 22;          // 21 levels + root
 const int MAX_RAYCAST_ITERATIONS = 10000;
-const float EPSILON = 1e-7;
-// The smallest direction component the traversal divides by: 2^-21, as ESVTRay.EPSILON of the CPU reader
-const float DIR_EPSILON = 4.7683716e-7;
+// A triangle hit is at a distance above 0. A triangle is rejected as parallel to the ray when |a|, the determinant, is
+// at most DETERMINANT_TOLERANCE (2^-19) times the largest component of each of its two edges from v0 and of the
+// direction: the same test as MollerTrumboreIntersection, where it is derived, and the OpenCL kernel
+const float DETERMINANT_TOLERANCE = 1.9073486328125e-6;
+// A hit whose |a| is at most this times the same product is kept only if the point at t is on the triangle
+// (MollerTrumboreIntersection.GRAZING_TOLERANCE)
+const float GRAZING_TOLERANCE = 0.00390625;
+// A direction component under the least normal float is a ray parallel to that axis' faces of the unit cube (slab)
+const float SMALLEST_NORMAL = 1.17549435e-38;
 // A ray whose entry into the unit cube is more than REORIGIN_DISTANCE away starts REORIGIN_MARGIN before the entry, so the
 // positions and distances of the traversal are of the size of the cube whatever the camera distance (ESVTTraversal.REORIGIN_*)
 const float REORIGIN_DISTANCE = 2.0;
@@ -43,6 +49,10 @@ const float BOUNDARY_TOLERANCE = 1e-5;
 // is the larger one from an edge under 0.04, a leaf of depth 5 or deeper), so a ray that touches a deep leaf only along
 // an edge or at a vertex still enters it
 const float BOUNDARY_FLOAT_ERROR = 4e-7;
+// A cell whose side is under SMALL_CELL is tested from an origin on the ray beside it, with the slack of positions known
+// to SMALL_CELL_FLOAT_ERROR (MollerTrumboreIntersection, the same constants)
+const float SMALL_CELL = 0.000244140625;
+const float SMALL_CELL_FLOAT_ERROR = 1e-7;
 
 // Slack on the barycentric coordinates of the "origin is inside" test (pointInTetrahedron), the same as
 // MollerTrumboreIntersection.INSIDE_TOLERANCE.
@@ -440,7 +450,24 @@ ContourRefinement refineHitWithContours(uvec2 node, int entryFace, float tEntry,
 // MOLLER-TRUMBORE RAY-TRIANGLE INTERSECTION
 // ============================================================================
 
-TriangleHit intersectTriangle(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v1, vec3 v2) {
+// The largest component in magnitude
+float maxAbs(vec3 v) {
+    vec3 m = abs(v);
+    return max(max(m.x, m.y), m.z);
+}
+
+// Whether the point at t is on the triangle of edge1 and edge2; s is the origin less their common vertex
+bool onTriangle(float t, vec3 rayDir, vec3 s, vec3 edge1, vec3 edge2, float tol) {
+    vec3 p = fma(vec3(t), rayDir, s);
+    float d11 = dot(edge1, edge1), d12 = dot(edge1, edge2), d22 = dot(edge2, edge2);
+    float p1 = dot(p, edge1), p2 = dot(p, edge2);
+    float inverse = 1.0 / (d11 * d22 - d12 * d12);
+    float u = (d22 * p1 - d12 * p2) * inverse, v = (d11 * p2 - d12 * p1) * inverse;
+    return !(u < -tol || v < -tol || u + v > 1.0 + tol);
+}
+
+// A hit at a distance above least
+TriangleHit intersectTriangle(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v1, vec3 v2, float least, float floatError) {
     TriangleHit result;
     result.hit = false;
     result.t = 1e30;
@@ -454,14 +481,15 @@ TriangleHit intersectTriangle(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v1, vec
     float a = dot(edge1, h);
 
     // Ray parallel to triangle
-    if (abs(a) < EPSILON) {
+    float leastA = DETERMINANT_TOLERANCE * maxAbs(edge1) * maxAbs(edge2) * maxAbs(rayDir);
+    if (abs(a) <= leastA) {
         return result;
     }
 
     float f = 1.0 / a;
     vec3 s = rayOrigin - v0;
     float u = f * dot(s, h);
-    float tol = max(BOUNDARY_TOLERANCE, BOUNDARY_FLOAT_ERROR / min(length(edge1), length(edge2)));
+    float tol = max(BOUNDARY_TOLERANCE, floatError / min(length(edge1), length(edge2)));
 
     if (u < -tol || u > 1.0 + tol) {
         return result;
@@ -476,7 +504,11 @@ TriangleHit intersectTriangle(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v1, vec
 
     float t = f * dot(edge2, q);
 
-    if (t > EPSILON) {
+    if (t > least) {
+        if (abs(a) <= GRAZING_TOLERANCE * maxAbs(edge1) * maxAbs(edge2) * maxAbs(rayDir)
+            && !onTriangle(t, rayDir, s, edge1, edge2, tol)) {
+            return result;
+        }
         result.hit = true;
         result.t = t;
         result.u = u;
@@ -490,9 +522,8 @@ TriangleHit intersectTriangle(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v1, vec
 // RAY-TETRAHEDRON INTERSECTION (TEST ALL 4 FACES)
 // ============================================================================
 
-// True when p is inside the tetrahedron (v0..v3) or within rounding of its boundary: all four barycentric
-// coordinates are at least -INSIDE_TOLERANCE. As in the kernel.
-bool pointInTetrahedron(vec3 p, vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
+// The least of the four barycentric coordinates of p; below every bound for a flat tetrahedron
+float leastBarycentric(vec3 p, vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
     vec3 a = v1 - v0;
     vec3 b = v2 - v0;
     vec3 c = v3 - v0;
@@ -500,27 +531,43 @@ bool pointInTetrahedron(vec3 p, vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
     vec3 bc = cross(b, c);
     float det = dot(a, bc);
     if (abs(det) < 1e-30) {
-        return false;
+        return -1e30;
     }
     float inv = 1.0 / det;
     float l1 = dot(d, bc) * inv;
     float l2 = dot(a, cross(d, c)) * inv;
     float l3 = dot(a, cross(b, d)) * inv;
     float l0 = 1.0 - l1 - l2 - l3;
-    return l0 >= -INSIDE_TOLERANCE && l1 >= -INSIDE_TOLERANCE && l2 >= -INSIDE_TOLERANCE && l3 >= -INSIDE_TOLERANCE;
+    return min(min(l0, l1), min(l2, l3));
 }
 
-TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
+// True when p is inside the tetrahedron (v0..v3) or within rounding of its boundary: all four barycentric
+// coordinates are at least -INSIDE_TOLERANCE. As in the kernel.
+bool pointInTetrahedron(vec3 p, vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
+    return leastBarycentric(p, v0, v1, v2, v3) >= -INSIDE_TOLERANCE;
+}
+
+// Inside with no slack: in the tetrahedron's box and with no barycentric coordinate below 0
+bool strictlyInside(vec3 p, vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
+    vec3 low = min(min(v0, v1), min(v2, v3));
+    vec3 high = max(max(v0, v1), max(v2, v3));
+    return all(greaterThanEqual(p, low)) && all(lessThanEqual(p, high))
+           && leastBarycentric(p, v0, v1, v2, v3) >= 0.0;
+}
+
+// The four faces (face i is opposite vertex i): the nearest hit as tEntry, the farthest as tExit, and how many hit
+TetrahedronHit castFaces(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v1, vec3 v2, vec3 v3, float least,
+                         float floatError, out int hitCount) {
     TetrahedronHit result;
     result.hit = false;
     result.tEntry = 1e30;
     result.tExit = -1e30;
     result.entryFace = -1;
     result.exitFace = -1;
-    int hitCount = 0;
+    hitCount = 0;
 
     // Face 0: opposite v0, triangle (v1, v2, v3)
-    TriangleHit tri = intersectTriangle(rayOrigin, rayDir, v1, v2, v3);
+    TriangleHit tri = intersectTriangle(rayOrigin, rayDir, v1, v2, v3, least, floatError);
     if (tri.hit) {
         hitCount++;
         if (tri.t < result.tEntry) {
@@ -534,7 +581,7 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
     }
 
     // Face 1: opposite v1, triangle (v0, v2, v3)
-    tri = intersectTriangle(rayOrigin, rayDir, v0, v2, v3);
+    tri = intersectTriangle(rayOrigin, rayDir, v0, v2, v3, least, floatError);
     if (tri.hit) {
         hitCount++;
         if (tri.t < result.tEntry) {
@@ -548,7 +595,7 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
     }
 
     // Face 2: opposite v2, triangle (v0, v1, v3)
-    tri = intersectTriangle(rayOrigin, rayDir, v0, v1, v3);
+    tri = intersectTriangle(rayOrigin, rayDir, v0, v1, v3, least, floatError);
     if (tri.hit) {
         hitCount++;
         if (tri.t < result.tEntry) {
@@ -562,7 +609,7 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
     }
 
     // Face 3: opposite v3, triangle (v0, v1, v2)
-    tri = intersectTriangle(rayOrigin, rayDir, v0, v1, v2);
+    tri = intersectTriangle(rayOrigin, rayDir, v0, v1, v2, least, floatError);
     if (tri.hit) {
         hitCount++;
         if (tri.t < result.tEntry) {
@@ -575,20 +622,63 @@ TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v
         }
     }
 
+    return result;
+}
+
+TetrahedronHit intersectTetrahedron(vec3 rayOrigin, vec3 rayDir, vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
+    // Every edge of a tetrahedron of a tree has the cell's side as its largest component. A small cell is tested from an
+    // origin on the ray at about its own distance, base further on; a hit must still be ahead of the ray's own origin
+    float base = 0.0;
+    vec3 from = rayOrigin;
+    float floatError = BOUNDARY_FLOAT_ERROR;
+    if (maxAbs(v1 - v0) < SMALL_CELL) {
+        floatError = SMALL_CELL_FLOAT_ERROR;
+        float along = dot(v0 - rayOrigin, rayDir) / dot(rayDir, rayDir);
+        if (along > 0.0) {
+            base = along;
+            from = fma(vec3(base), rayDir, rayOrigin);
+        }
+    }
+    int hitCount;
+    TetrahedronHit result = castFaces(from, rayDir, v0, v1, v2, v3, -base, floatError, hitCount);
+    bool forward = hitCount >= 1 && result.exitFace >= 0 && result.tExit > -base;
+
+    // Origin inside with no slack: the ray only leaves. Asked first, because a ray aimed at an edge crosses the two faces
+    // of that edge at distances that differ by rounding, which reads as entry and exit
+    if (forward && strictlyInside(rayOrigin, v0, v1, v2, v3)) {
+        result.hit = true;
+        result.tEntry = -base;
+        result.entryFace = result.exitFace;
+    }
     // Valid hit requires entry before exit
-    if (result.entryFace >= 0 && result.exitFace >= 0 && result.tEntry < result.tExit) {
+    else if (result.entryFace >= 0 && result.exitFace >= 0 && result.tEntry < result.tExit) {
         result.hit = true;
     }
-    // Origin inside the tetrahedron: the ray leaves it through one face, so there is one forward hit. One forward
-    // hit is also what a ray gives that grazes a face of a tetrahedron it does not start in (for example a ray
-    // lying in the plane two root tetrahedra share); that is a miss, so the origin must be inside. The kernel and
-    // the CPU reader apply the same rule (Luciferase-r8jrw). entryFace stays the face of the one hit, as in the
-    // kernel.
-    else if (hitCount == 1 && result.exitFace >= 0 && result.tExit > 0.0
+    // Origin inside within rounding: the ray leaves at one distance, so there is one forward hit, or two or three at that
+    // distance when it leaves through an edge or a vertex. A ray that grazes a tetrahedron it does not start in (for
+    // example a ray lying in the plane two root tetrahedra share) gives the same; that is a miss, so the origin must be
+    // inside. The kernel and the CPU reader apply the same rule (Luciferase-r8jrw). entryFace stays the face of the hit,
+    // as in the kernel.
+    else if (hitCount >= 1 && result.exitFace >= 0 && result.tExit > -base
              && pointInTetrahedron(rayOrigin, v0, v1, v2, v3)) {
         result.hit = true;
-        result.tEntry = 0.0;
+        result.tEntry = -base;
     }
+    // Two or more faces at one distance and no entry: the entry and exit of the cell round to one float distance. Test
+    // once more from an origin on the ray at that distance, and keep the answer only if it has an entry and an exit
+    else if (hitCount >= 2) {
+        float shift = base + result.tEntry;
+        vec3 nearOrigin = fma(vec3(shift), rayDir, rayOrigin);
+        int again;
+        TetrahedronHit near = castFaces(nearOrigin, rayDir, v0, v1, v2, v3, -shift, floatError, again);
+        if (again >= 2 && near.tEntry < near.tExit) {
+            result = near;
+            result.hit = true;
+            base = shift;
+        }
+    }
+    result.tEntry += base;
+    result.tExit += base;
 
     return result;
 }
@@ -639,6 +729,24 @@ float tetSize(vec3 v0, vec3 v1, vec3 v2, vec3 v3) {
     return max(max(v0.x, v1.x), max(v2.x, v3.x)) - tetAnchor(v0, v1, v2, v3).x;
 }
 
+// The distances at which the ray enters and leaves the space between the planes 0 and 1 of one axis. A component under
+// the least normal float is a parallel ray: everywhere between them, or nowhere, by the origin (the planes included).
+// As MollerTrumboreIntersection.slab.
+void slab(float origin, float dir, out float tNear, out float tFar) {
+    if (dir < SMALLEST_NORMAL && dir > -SMALLEST_NORMAL) {
+        float infinity = uintBitsToFloat(0x7F800000u);
+        bool between = origin >= 0.0 && origin <= 1.0;
+        tNear = between ? -infinity : infinity;
+        tFar = between ? infinity : -infinity;
+        return;
+    }
+    float inverse = 1.0 / dir;
+    float t1 = (0.0 - origin) * inverse;
+    float t2 = (1.0 - origin) * inverse;
+    tNear = min(t1, t2);
+    tFar = max(t1, t2);
+}
+
 // Ray against the unit cube [0,1]^3 (slab method): the root-level test, as in the kernel and ESVTTraversal.
 TetrahedronHit intersectUnitCube(vec3 rayOrigin, vec3 rayDir) {
     TetrahedronHit result;
@@ -647,11 +755,13 @@ TetrahedronHit intersectUnitCube(vec3 rayOrigin, vec3 rayDir) {
     result.tExit = -1e30;
     result.entryFace = 0;
     result.exitFace = 0;
-    vec3 invDir = 1.0 / rayDir;
-    vec3 t1 = (vec3(0.0) - rayOrigin) * invDir;
-    vec3 t2 = (vec3(1.0) - rayOrigin) * invDir;
-    float tEntry = max(max(min(t1.x, t2.x), min(t1.y, t2.y)), min(t1.z, t2.z));
-    float tExit = min(min(max(t1.x, t2.x), max(t1.y, t2.y)), max(t1.z, t2.z));
+    vec3 tNear;
+    vec3 tFar;
+    slab(rayOrigin.x, rayDir.x, tNear.x, tFar.x);
+    slab(rayOrigin.y, rayDir.y, tNear.y, tFar.y);
+    slab(rayOrigin.z, rayDir.z, tNear.z, tFar.z);
+    float tEntry = max(max(tNear.x, tNear.y), tNear.z);
+    float tExit = min(min(tFar.x, tFar.y), tFar.z);
     if (tEntry <= tExit && tExit > 0.0) {
         result.hit = true;
         result.tEntry = max(tEntry, 0.0);
@@ -798,17 +908,8 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
     hitPoint = vec3(0.0);
     hitNormal = vec3(0.0, 1.0, 0.0);
 
-    // The direction as given: the clamp below tilts a zero component by up to 2^-21, and the move to the cube is along the
-    // direction as given, so that the tilt is about the point it moves to (a far camera would shift the ray by the tilt
-    // times its distance)
-    vec3 givenDir = ray.direction;
-
-    // Avoid division by zero
-    // The clamp of the CPU reader ESVTRay.prepareForTraversal: a component under 2^-21 becomes 2^-21 with its sign, by
-    // the sign bit (copySign: -0.0 gives -2^-21). It was EPSILON (1e-7) for any component under it, whatever its sign.
-    if (abs(ray.direction.x) < DIR_EPSILON) ray.direction.x = (floatBitsToInt(ray.direction.x) < 0) ? -DIR_EPSILON : DIR_EPSILON;
-    if (abs(ray.direction.y) < DIR_EPSILON) ray.direction.y = (floatBitsToInt(ray.direction.y) < 0) ? -DIR_EPSILON : DIR_EPSILON;
-    if (abs(ray.direction.z) < DIR_EPSILON) ray.direction.z = (floatBitsToInt(ray.direction.z) < 0) ? -DIR_EPSILON : DIR_EPSILON;
+    // The direction is taken as given, zero components and all, as in ESVTTraversal: only the unit cube test divides by
+    // one, and it treats a zero exactly (slab)
 
     // Stack initialization
     int threadIdx = int(gl_LocalInvocationIndex);
@@ -846,10 +947,10 @@ void castRayESVT(inout Ray ray, out vec3 hitPoint, out vec3 hitNormal, out bool 
     // the distance between the two (ray.origin itself stays the camera, for the caller's distance)
     float tShift = 0.0;
     float rayTmin = ray.tmin;
-    float givenLength = length(givenDir);
+    float givenLength = length(ray.direction);
     if (rootHit.tEntry * givenLength > REORIGIN_DISTANCE) {
         tShift = rootHit.tEntry - REORIGIN_MARGIN / givenLength;
-        rayOrigin = fma(vec3(tShift), givenDir, rayOrigin);
+        rayOrigin = fma(vec3(tShift), ray.direction, rayOrigin);
         rayTmin = ray.tmin - tShift;
         rootHit = intersectUnitCube(rayOrigin, ray.direction);
         if (!rootHit.hit) {

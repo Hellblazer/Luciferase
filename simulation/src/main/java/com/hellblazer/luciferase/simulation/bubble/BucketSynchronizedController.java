@@ -55,7 +55,8 @@ public class BucketSynchronizedController extends RealTimeController {
         // duration as drift on every tick.
         long nextDeadlineNs = startNs + tickPeriodNs;
 
-        while (running.get()) {
+        // As the parent's loop: a thread stop() gave up waiting for must not tick beside its successor
+        while (running.get() && Thread.currentThread() == tickThread) {
             var currentSimTime = simulationTime.incrementAndGet();
             var currentLamportClock = clockGenerator.tick();
 

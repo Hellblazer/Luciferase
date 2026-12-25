@@ -21,6 +21,9 @@ import jdk.incubator.vector.VectorMask;
 import jdk.incubator.vector.VectorOperators;
 import jdk.incubator.vector.VectorSpecies;
 
+import javax.vecmath.Point3f;
+import javax.vecmath.Vector3f;
+
 /**
  * SIMD-optimized Möller-Trumbore ray-tetrahedron intersection.
  *
@@ -43,8 +46,6 @@ public final class MollerTrumboreSIMD {
     // Use 128-bit species (4 floats) - works on all SIMD platforms
     private static final VectorSpecies<Float> SPECIES = FloatVector.SPECIES_128;
     private static final int LANES = SPECIES.length(); // 4 for 128-bit
-
-    private static final float EPSILON = 1e-7f;
 
     /**
      * Result of SIMD tetrahedron intersection.
@@ -119,6 +120,12 @@ public final class MollerTrumboreSIMD {
             TetrahedronResult result) {
 
         result.reset();
+        // a small cell is tested from a moved origin with a tighter slack: the scalar reader does that
+        boolean small = isSmall(v0x, v0y, v0z, v1x, v1y, v1z);
+        if (small) {
+            return exact(rayOx, rayOy, rayOz, rayDx, rayDy, rayDz, new Point3f(v0x, v0y, v0z), new Point3f(v1x, v1y, v1z),
+                         new Point3f(v2x, v2y, v2z), new Point3f(v3x, v3y, v3z), result);
+        }
 
         // Setup edge vectors for all 4 faces
         // Face 0: v1, v2, v3 (opposite v0)
@@ -169,9 +176,10 @@ public final class MollerTrumboreSIMD {
         var a = e1x.mul(hx).add(e1y.mul(hy)).add(e1z.mul(hz));
 
         // Check for parallel rays (|a| < epsilon)
-        var epsVec = FloatVector.broadcast(SPECIES, EPSILON);
-        var negEps = FloatVector.broadcast(SPECIES, -EPSILON);
-        var notParallel = a.compare(VectorOperators.LT, negEps).or(a.compare(VectorOperators.GT, epsVec));
+        var leastA = e1x.abs().max(e1y.abs()).max(e1z.abs()).mul(0x1p-19f)
+                        .mul(e2x.abs().max(e2y.abs()).max(e2z.abs()))
+                        .mul(Math.max(Math.abs(rayDx), Math.max(Math.abs(rayDy), Math.abs(rayDz))));
+        var notParallel = a.abs().compare(VectorOperators.GT, leastA);
 
         // f = 1 / a
         var one = FloatVector.broadcast(SPECIES, 1.0f);
@@ -188,10 +196,14 @@ public final class MollerTrumboreSIMD {
         // u = f * (s · h)
         var u = f.mul(sx.mul(hx).add(sy.mul(hy)).add(sz.mul(hz)));
 
-        // Check u in [0, 1]
+        // the scalar reader's slack, per face: max(1e-5, 4e-7 / shorter edge)
         var zero = FloatVector.broadcast(SPECIES, 0.0f);
-        var validU = u.compare(VectorOperators.LT, zero).not().and(
-            u.compare(VectorOperators.LT, one).or(u.compare(VectorOperators.EQ, one)));
+        var d11 = e1x.mul(e1x).add(e1y.mul(e1y)).add(e1z.mul(e1z));
+        var d12 = e1x.mul(e2x).add(e1y.mul(e2y)).add(e1z.mul(e2z));
+        var d22 = e2x.mul(e2x).add(e2y.mul(e2y)).add(e2z.mul(e2z));
+        var tol = FloatVector.broadcast(SPECIES, MollerTrumboreIntersection.BOUNDARY_FLOAT_ERROR)
+                             .div(d11.min(d22).sqrt()).max(MollerTrumboreIntersection.BOUNDARY_TOLERANCE);
+        var validU = u.compare(VectorOperators.GE, tol.neg()).and(u.compare(VectorOperators.LE, tol.add(1.0f)));
 
         // q = s × edge1
         var qx = sy.mul(e1z).sub(sz.mul(e1y));
@@ -203,17 +215,22 @@ public final class MollerTrumboreSIMD {
 
         // Check v >= 0 and u + v <= 1
         var uPlusV = u.add(v);
-        var validV = v.compare(VectorOperators.LT, zero).not().and(
-            uPlusV.compare(VectorOperators.LT, one).or(uPlusV.compare(VectorOperators.EQ, one)));
+        var validV = v.compare(VectorOperators.GE, tol.neg()).and(uPlusV.compare(VectorOperators.LE, tol.add(1.0f)));
 
         // t = f * (edge2 · q)
         var t = f.mul(e2x.mul(qx).add(e2y.mul(qy)).add(e2z.mul(qz)));
 
-        // Check t > epsilon
-        var validT = t.compare(VectorOperators.GT, epsVec);
+        // a hit is ahead of the origin, however little
+        var validT = t.compare(VectorOperators.GT, zero);
 
         // Combine all validity checks
         var validHit = notParallel.and(validU).and(validV).and(validT);
+        // nearly edge-on (|a| <= 2^-8 span = leastA * 2^11): keep the hit only if the point at t is on the triangle
+        var grazing = validHit.and(a.abs().compare(VectorOperators.LE, leastA.mul(0x1p11f)));
+        if (grazing.anyTrue()) {
+            validHit = validHit.andNot(grazing.andNot(onTriangle(t, rdx, rdy, rdz, sx, sy, sz, e1x, e1y, e1z, e2x, e2y,
+                                                                 e2z, d11, d12, d22, tol)));
+        }
 
         // Extract results
         t.intoArray(tResults, 0);
@@ -241,8 +258,17 @@ public final class MollerTrumboreSIMD {
             }
         }
 
+        // strictly inside: the ray only leaves, asked first as the scalar reader does
+        boolean forward = exitFace >= 0 && maxT > 0;
+        var p = new Point3f(rayOx, rayOy, rayOz);
+        var c0 = new Point3f(v0x, v0y, v0z);
+        var c1 = new Point3f(v1x, v1y, v1z);
+        var c2 = new Point3f(v2x, v2y, v2z);
+        var c3 = new Point3f(v3x, v3y, v3z);
+        boolean strict = forward && MollerTrumboreIntersection.strictlyInside(p, c0, c1, c2, c3);
+
         // Valid hit requires entry and exit
-        if (entryFace >= 0 && exitFace >= 0 && minT < maxT) {
+        if (!strict && entryFace >= 0 && exitFace >= 0 && minT < maxT) {
             result.hit = true;
             result.tEntry = minT;
             result.tExit = maxT;
@@ -251,8 +277,8 @@ public final class MollerTrumboreSIMD {
             return true;
         }
 
-        // Special case: ray origin inside (only exit found)
-        if (entryFace < 0 && exitFace >= 0 && maxT > 0) {
+        // Origin inside, or within rounding of the boundary: the faces ahead are all exits
+        if (strict || (forward && MollerTrumboreIntersection.containsPoint(p, c0, c1, c2, c3))) {
             result.hit = true;
             result.tEntry = 0;
             result.tExit = maxT;
@@ -261,7 +287,8 @@ public final class MollerTrumboreSIMD {
             return true;
         }
 
-        return false;
+        // faces ahead at one distance and no entry: the scalar reader tests again from nearer
+        return exitFace >= 0 && exact(rayOx, rayOy, rayOz, rayDx, rayDy, rayDz, c0, c1, c2, c3, result);
     }
 
     /**
@@ -303,9 +330,10 @@ public final class MollerTrumboreSIMD {
         var a = ve1x.mul(hx).add(ve1y.mul(hy)).add(ve1z.mul(hz));
 
         // Check parallel
-        var eps = FloatVector.broadcast(SPECIES, EPSILON);
-        var negEps = FloatVector.broadcast(SPECIES, -EPSILON);
-        var notParallel = a.compare(VectorOperators.LT, negEps).or(a.compare(VectorOperators.GT, eps));
+        float m1 = Math.max(Math.abs(e1x), Math.max(Math.abs(e1y), Math.abs(e1z)));
+        float m2 = Math.max(Math.abs(e2x), Math.max(Math.abs(e2y), Math.abs(e2z)));
+        var leastA = vrdx.abs().max(vrdy.abs()).max(vrdz.abs()).mul(0x1p-19f * m1 * m2);
+        var notParallel = a.abs().compare(VectorOperators.GT, leastA);
 
         // f = 1/a
         var one = FloatVector.broadcast(SPECIES, 1.0f);
@@ -327,9 +355,12 @@ public final class MollerTrumboreSIMD {
         // u = f * (s · h)
         var u = f.mul(sx.mul(hx).add(sy.mul(hy)).add(sz.mul(hz)));
 
-        // Check u in [0,1]
         var zero = FloatVector.broadcast(SPECIES, 0.0f);
-        var validU = u.compare(VectorOperators.GE, zero).and(u.compare(VectorOperators.LE, one));
+        float s11 = e1x * e1x + e1y * e1y + e1z * e1z, s12 = e1x * e2x + e1y * e2y + e1z * e2z;
+        float s22 = e2x * e2x + e2y * e2y + e2z * e2z;
+        float tol = Math.max(MollerTrumboreIntersection.BOUNDARY_TOLERANCE,
+                             MollerTrumboreIntersection.BOUNDARY_FLOAT_ERROR / (float) Math.sqrt(Math.min(s11, s22)));
+        var validU = u.compare(VectorOperators.GE, -tol).and(u.compare(VectorOperators.LE, 1.0f + tol));
 
         // q = s × edge1
         var qx = sy.mul(ve1z).sub(sz.mul(ve1y));
@@ -341,16 +372,23 @@ public final class MollerTrumboreSIMD {
 
         // Check v >= 0 and u+v <= 1
         var uPlusV = u.add(v);
-        var validV = v.compare(VectorOperators.GE, zero).and(uPlusV.compare(VectorOperators.LE, one));
+        var validV = v.compare(VectorOperators.GE, -tol).and(uPlusV.compare(VectorOperators.LE, 1.0f + tol));
 
         // t = f * (edge2 · q)
         var t = f.mul(ve2x.mul(qx).add(ve2y.mul(qy)).add(ve2z.mul(qz)));
 
-        // Check t > epsilon
-        var validT = t.compare(VectorOperators.GT, eps);
+        var validT = t.compare(VectorOperators.GT, zero);
 
         // Combined validity
         var valid = notParallel.and(validU).and(validV).and(validT);
+        var grazing = valid.and(a.abs().compare(VectorOperators.LE, leastA.mul(0x1p11f)));
+        if (grazing.anyTrue()) {
+            valid = valid.andNot(grazing.andNot(onTriangle(t, vrdx, vrdy, vrdz, sx, sy, sz, ve1x, ve1y, ve1z, ve2x, ve2y,
+                                                           ve2z, FloatVector.broadcast(SPECIES, s11),
+                                                           FloatVector.broadcast(SPECIES, s12),
+                                                           FloatVector.broadcast(SPECIES, s22),
+                                                           FloatVector.broadcast(SPECIES, tol))));
+        }
 
         // Store results
         t.intoArray(tOut, 0);
@@ -385,6 +423,15 @@ public final class MollerTrumboreSIMD {
         // Reset results
         for (int i = 0; i < 4; i++) {
             results[i].reset();
+        }
+        if (isSmall(v0x, v0y, v0z, v1x, v1y, v1z)) {
+            int count = 0;
+            for (int i = 0; i < 4; i++) {
+                count += exact(rayOx[i], rayOy[i], rayOz[i], rayDx[i], rayDy[i], rayDz[i], new Point3f(v0x, v0y, v0z),
+                               new Point3f(v1x, v1y, v1z), new Point3f(v2x, v2y, v2z), new Point3f(v3x, v3y, v3z),
+                               results[i]) ? 1 : 0;
+            }
+            return count;
         }
 
         float[] tOut = new float[4];
@@ -436,24 +483,75 @@ public final class MollerTrumboreSIMD {
         // Finalize results
         int hitCount = 0;
         for (int i = 0; i < 4; i++) {
-            if (entryFace[i] >= 0 && exitFace[i] >= 0 && minT[i] < maxT[i]) {
+            boolean forward = exitFace[i] >= 0 && maxT[i] > 0;
+            var p = new Point3f(rayOx[i], rayOy[i], rayOz[i]);
+            var c0 = new Point3f(v0x, v0y, v0z);
+            var c1 = new Point3f(v1x, v1y, v1z);
+            var c2 = new Point3f(v2x, v2y, v2z);
+            var c3 = new Point3f(v3x, v3y, v3z);
+            boolean strict = forward && MollerTrumboreIntersection.strictlyInside(p, c0, c1, c2, c3);
+            if (!strict && entryFace[i] >= 0 && exitFace[i] >= 0 && minT[i] < maxT[i]) {
                 results[i].hit = true;
                 results[i].tEntry = minT[i];
                 results[i].tExit = maxT[i];
                 results[i].entryFace = entryFace[i];
                 results[i].exitFace = exitFace[i];
                 hitCount++;
-            } else if (entryFace[i] < 0 && exitFace[i] >= 0 && maxT[i] > 0) {
+            } else if (strict || (forward && MollerTrumboreIntersection.containsPoint(p, c0, c1, c2, c3))) {
                 results[i].hit = true;
                 results[i].tEntry = 0;
                 results[i].tExit = maxT[i];
                 results[i].entryFace = -1;
                 results[i].exitFace = exitFace[i];
                 hitCount++;
+            } else if (exitFace[i] >= 0 && exact(rayOx[i], rayOy[i], rayOz[i], rayDx[i], rayDy[i], rayDz[i], c0, c1, c2,
+                                                 c3, results[i])) {
+                hitCount++;
             }
         }
 
         return hitCount;
+    }
+
+    /** The lanes whose point at t is on the triangle; s is the origin less its first vertex. */
+    private static VectorMask<Float> onTriangle(FloatVector t, FloatVector dx, FloatVector dy, FloatVector dz,
+                                                FloatVector sx, FloatVector sy, FloatVector sz, FloatVector e1x,
+                                                FloatVector e1y, FloatVector e1z, FloatVector e2x, FloatVector e2y,
+                                                FloatVector e2z, FloatVector d11, FloatVector d12, FloatVector d22,
+                                                FloatVector tol) {
+        var px = t.fma(dx, sx);
+        var py = t.fma(dy, sy);
+        var pz = t.fma(dz, sz);
+        var p1 = px.mul(e1x).add(py.mul(e1y)).add(pz.mul(e1z));
+        var p2 = px.mul(e2x).add(py.mul(e2y)).add(pz.mul(e2z));
+        var inverse = FloatVector.broadcast(SPECIES, 1.0f).div(d11.mul(d22).sub(d12.mul(d12)));
+        var u = d22.mul(p1).sub(d12.mul(p2)).mul(inverse);
+        var v = d11.mul(p2).sub(d12.mul(p1)).mul(inverse);
+        return u.compare(VectorOperators.GE, tol.neg()).and(v.compare(VectorOperators.GE, tol.neg()))
+                .and(u.add(v).compare(VectorOperators.LE, tol.add(1.0f)));
+    }
+
+    private final MollerTrumboreIntersection scalar = MollerTrumboreIntersection.create();
+    private final MollerTrumboreIntersection.TetrahedronResult scalarResult = new MollerTrumboreIntersection.TetrahedronResult();
+
+    private static boolean isSmall(float v0x, float v0y, float v0z, float v1x, float v1y, float v1z) {
+        return Math.max(Math.abs(v1x - v0x), Math.max(Math.abs(v1y - v0y), Math.abs(v1z - v0z)))
+               < MollerTrumboreIntersection.SMALL_CELL;
+    }
+
+    /** The scalar reader's answer, with -1 for the entry face of an origin inside, as this class reports it. */
+    private boolean exact(float ox, float oy, float oz, float dx, float dy, float dz, Point3f c0, Point3f c1, Point3f c2,
+                          Point3f c3, TetrahedronResult result) {
+        var r = scalarResult;
+        if (!scalar.intersectTetrahedron(new Point3f(ox, oy, oz), new Vector3f(dx, dy, dz), c0, c1, c2, c3, r)) {
+            return false;
+        }
+        result.hit = true;
+        result.tEntry = r.tEntry;
+        result.tExit = r.tExit;
+        result.entryFace = r.tEntry == 0 && r.entryFace == r.exitFace ? -1 : r.entryFace;
+        result.exitFace = r.exitFace;
+        return true;
     }
 
     /**

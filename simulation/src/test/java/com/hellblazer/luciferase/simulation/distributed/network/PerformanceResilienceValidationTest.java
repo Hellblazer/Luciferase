@@ -16,9 +16,8 @@ import org.slf4j.LoggerFactory;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.stream.Collectors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -29,6 +28,9 @@ import static org.mockito.Mockito.*;
  * stress scenarios, and consistency under extreme conditions.
  * Validates that the distributed simulation framework meets performance
  * targets across all topologies and failure modes.
+ * <p>
+ * The untagged tests check what each workload leaves in the migrators. Throughput and latency bounds are tagged
+ * {@code performance} and run under {@code -Pperformance}.
  */
 @DisplayName("Performance & Resilience Validation - Phase 7F Day 8")
 class PerformanceResilienceValidationTest {
@@ -42,21 +44,12 @@ class PerformanceResilienceValidationTest {
     private UUID[] nodeIds;
     private DistributedBubbleNode[] nodes;
     private OptimisticMigratorImpl[] migrators;
+    private FakeNetworkChannel[] channels;
     private int clusterSize;
-
-    // Performance metrics
-    private List<Long> migrationLatencies;
-    private AtomicInteger successfulMigrations;
-    private AtomicInteger failedMigrations;
-    private AtomicLong totalMigrationTime;
 
     @BeforeEach
     void setUp() {
         FakeNetworkChannel.clearNetwork();
-        migrationLatencies = Collections.synchronizedList(new ArrayList<>());
-        successfulMigrations = new AtomicInteger(0);
-        failedMigrations = new AtomicInteger(0);
-        totalMigrationTime = new AtomicLong(0);
     }
 
     @AfterEach
@@ -70,7 +63,7 @@ class PerformanceResilienceValidationTest {
         nodes = new DistributedBubbleNode[clusterSize];
         migrators = new OptimisticMigratorImpl[clusterSize];
 
-        var channels = new FakeNetworkChannel[clusterSize];
+        channels = new FakeNetworkChannel[clusterSize];
 
         // Phase 1: Create all node IDs and initialize channels
         for (int i = 0; i < clusterSize; i++) {
@@ -108,125 +101,103 @@ class PerformanceResilienceValidationTest {
         log.info("Cluster initialized: {} nodes", clusterSize);
     }
 
+    /** One migration of {@code entityId} from a node to the next: initiate, defer one update, flush it. */
+    private void migrate(int sourceIdx, UUID entityId, int i) {
+        int targetIdx = (sourceIdx + 1) % clusterSize;
+        assertTrue(nodes[sourceIdx].initiateRemoteMigration(entityId, nodeIds[targetIdx]),
+                   "migration of " + entityId + " must start");
+        migrators[sourceIdx].queueDeferredUpdate(entityId,
+            new float[]{i, i+1, i+2}, new float[]{0.1f, 0.2f, 0.3f});
+        migrators[sourceIdx].flushDeferredUpdates(entityId);
+    }
+
+    /** {@code count} migrations of distinct entities, spread over the source nodes. Returns each one's duration in ns. */
+    private long[] migrateDistinctEntities(int count) {
+        var durations = new long[count];
+        for (int i = 0; i < count; i++) {
+            var entityId = UUID.randomUUID();
+            long start = System.nanoTime();
+            migrate(i % (clusterSize - 1), entityId, i);
+            durations[i] = System.nanoTime() - start;
+        }
+        return durations;
+    }
+
+    /** Every migration was started, had its one deferred update queued and flushed, and left nothing pending. */
+    private void assertEveryMigrationCompleted(long expected) {
+        var all = Arrays.asList(migrators);
+        assertEquals(expected, all.stream().mapToLong(OptimisticMigratorImpl::getTotalMigrationsInitiated).sum());
+        assertEquals(expected, all.stream().mapToLong(OptimisticMigratorImpl::getTotalDeferredEventsQueued).sum());
+        assertEquals(expected, all.stream().mapToLong(OptimisticMigratorImpl::getTotalDeferredEventsFlushed).sum());
+        assertEquals(expected, all.stream().mapToLong(OptimisticMigratorImpl::getTotalMigrationsCompleted).sum());
+        assertEquals(0, all.stream().mapToInt(OptimisticMigratorImpl::getPendingDeferredCount).sum());
+    }
+
+    private double throughputOf(int migrations) {
+        long start = System.nanoTime();
+        migrateDistinctEntities(migrations);
+        return migrations / ((System.nanoTime() - start) / 1_000_000_000.0);
+    }
+
     @Test
-    @DisplayName("Throughput benchmark: migrations per second (3-node cluster)")
+    @DisplayName("Throughput benchmark workload completes (3-node cluster)")
     void testThroughputBenchmark() {
         initializeCluster(SMALL_CLUSTER);
+        migrateDistinctEntities(200);
+        assertEveryMigrationCompleted(200);
+    }
 
-        int totalMigrations = 200;
-        long startTime = System.nanoTime();
-
-        for (int i = 0; i < totalMigrations; i++) {
-            int sourceIdx = i % (clusterSize - 1);
-            int targetIdx = (sourceIdx + 1) % clusterSize;
-
-            var entityId = UUID.randomUUID();
-            nodes[sourceIdx].initiateRemoteMigration(entityId, nodeIds[targetIdx]);
-            migrators[sourceIdx].queueDeferredUpdate(entityId,
-                new float[]{i, i+1, i+2}, new float[]{0.1f, 0.2f, 0.3f});
-            migrators[sourceIdx].flushDeferredUpdates(entityId);
-
-            successfulMigrations.incrementAndGet();
-        }
-
-        long endTime = System.nanoTime();
-        double durationSeconds = (endTime - startTime) / 1_000_000_000.0;
-        double throughput = totalMigrations / durationSeconds;
-
-        log.info("Throughput: {:.2f} migrations/second ({} migrations in {:.2f}s)",
-                 throughput, totalMigrations, durationSeconds);
-
-        // Target: >100 migrations/second for 3-node cluster
+    @Test
+    @Tag("performance")
+    @DisplayName("Throughput above 100 migrations/second (3-node cluster)")
+    void throughputIsAboveOneHundredPerSecond() {
+        initializeCluster(SMALL_CLUSTER);
+        var throughput = throughputOf(200);
         assertTrue(throughput > 100, "Throughput too low: " + throughput);
     }
 
     @Test
-    @DisplayName("Latency percentiles: p50, p95, p99, p99.9 (6-node cluster)")
+    @DisplayName("Latency percentile workload completes (6-node cluster)")
     void testLatencyPercentiles() {
         initializeCluster(MEDIUM_CLUSTER);
+        migrateDistinctEntities(500);
+        assertEveryMigrationCompleted(500);
+    }
 
-        int totalMigrations = 500;
+    @Test
+    @Tag("performance")
+    @DisplayName("Latency percentiles: p50, p95, p99 (6-node cluster)")
+    void latencyPercentilesAreWithinTargets() {
+        initializeCluster(MEDIUM_CLUSTER);
+        var durations = migrateDistinctEntities(500);
+        Arrays.sort(durations);
+        long p50 = durations[durations.length / 2] / 1_000_000;
+        long p95 = durations[(int) (durations.length * 0.95)] / 1_000_000;
+        long p99 = durations[(int) (durations.length * 0.99)] / 1_000_000;
 
-        for (int i = 0; i < totalMigrations; i++) {
-            int sourceIdx = i % (clusterSize - 1);
-            int targetIdx = (sourceIdx + 1) % clusterSize;
+        log.info("Latency percentiles (ms): p50={}, p95={}, p99={}", p50, p95, p99);
 
-            var entityId = UUID.randomUUID();
-
-            long startTime = System.nanoTime();
-            nodes[sourceIdx].initiateRemoteMigration(entityId, nodeIds[targetIdx]);
-            migrators[sourceIdx].queueDeferredUpdate(entityId,
-                new float[]{i, i+1, i+2}, new float[]{0.1f, 0.2f, 0.3f});
-            migrators[sourceIdx].flushDeferredUpdates(entityId);
-            long endTime = System.nanoTime();
-
-            long latencyMs = (endTime - startTime) / 1_000_000;
-            migrationLatencies.add(latencyMs);
-            successfulMigrations.incrementAndGet();
-        }
-
-        // Calculate percentiles
-        Collections.sort(migrationLatencies);
-        long p50 = migrationLatencies.get((int) (migrationLatencies.size() * 0.50));
-        long p95 = migrationLatencies.get((int) (migrationLatencies.size() * 0.95));
-        long p99 = migrationLatencies.get((int) (migrationLatencies.size() * 0.99));
-        long p999 = migrationLatencies.get((int) (migrationLatencies.size() * 0.999));
-
-        log.info("Latency percentiles (ms): p50={}, p95={}, p99={}, p99.9={}", p50, p95, p99, p999);
-
-        // Assertions: latency targets for 6-node cluster
         assertTrue(p50 < 50, "p50 latency too high: " + p50);
         assertTrue(p95 < 200, "p95 latency too high: " + p95);
         assertTrue(p99 < 500, "p99 latency too high: " + p99);
     }
 
     @Test
-    @DisplayName("Sustained load: 100+ concurrent entities over time")
+    @DisplayName("Sustained load: repeated migrations of 200 entities")
     void testSustainedLoad() {
         initializeCluster(MEDIUM_CLUSTER);
 
-        int totalEntities = 200;
-        int migrationsPerEntity = 5;
-        int totalMigrations = totalEntities * migrationsPerEntity;
-
         var entities = new ArrayList<UUID>();
-        for (int i = 0; i < totalEntities; i++) {
+        for (int i = 0; i < 200; i++) {
             entities.add(UUID.randomUUID());
         }
-
-        long startTime = System.nanoTime();
-
-        for (int migration = 0; migration < migrationsPerEntity; migration++) {
-            for (int entityIdx = 0; entityIdx < totalEntities; entityIdx++) {
-                var entityId = entities.get(entityIdx);
-                int sourceIdx = entityIdx % (clusterSize - 1);
-                int targetIdx = (sourceIdx + 1) % clusterSize;
-
-                try {
-                    nodes[sourceIdx].initiateRemoteMigration(entityId, nodeIds[targetIdx]);
-                    migrators[sourceIdx].queueDeferredUpdate(entityId,
-                        new float[]{migration, migration+1, migration+2},
-                        new float[]{0.1f, 0.2f, 0.3f});
-                    migrators[sourceIdx].flushDeferredUpdates(entityId);
-                    successfulMigrations.incrementAndGet();
-                } catch (Exception e) {
-                    failedMigrations.incrementAndGet();
-                }
+        for (int migration = 0; migration < 5; migration++) {
+            for (int entityIdx = 0; entityIdx < entities.size(); entityIdx++) {
+                migrate(entityIdx % (clusterSize - 1), entities.get(entityIdx), migration);
             }
         }
 
-        long endTime = System.nanoTime();
-        double durationSeconds = (endTime - startTime) / 1_000_000_000.0;
-
-        log.info("Sustained load: {} migrations of {} entities completed in {:.2f}s (success: {}, failed: {})",
-                 totalMigrations, totalEntities, durationSeconds,
-                 successfulMigrations.get(), failedMigrations.get());
-
-        // All migrations should succeed
-        assertEquals(totalMigrations, successfulMigrations.get(),
-                    "Not all sustained load migrations succeeded");
-        assertEquals(0, failedMigrations.get(),
-                    "Some migrations failed under sustained load");
+        assertEveryMigrationCompleted(1000);
     }
 
     @Test
@@ -248,7 +219,6 @@ class PerformanceResilienceValidationTest {
             migrators[sourceIdx].queueDeferredUpdate(entityId,
                 new float[]{i, i+1, i+2}, new float[]{0.1f, 0.2f, 0.3f});
             migrators[sourceIdx].flushDeferredUpdates(entityId);
-            successfulMigrations.incrementAndGet();
         }
 
         // Force garbage collection
@@ -268,40 +238,46 @@ class PerformanceResilienceValidationTest {
 
     @Test
     @DisplayName("Stress test: combined latency and packet loss (8-node cluster)")
-    void testStressWithCombinedConditions() {
+    void testStressWithCombinedConditions() throws InterruptedException {
         initializeCluster(LARGE_CLUSTER);
 
-        // Configure stress conditions on all channels
+        var delivered = ConcurrentHashMap.<UUID>newKeySet();
+        var arrivals = new Semaphore(0);
         for (int i = 0; i < clusterSize; i++) {
             nodes[i].setNetworkLatency(50 + (i * 10)); // 50-120ms varied latency
+            channels[i].setSeed(1000 + i);
             nodes[i].setPacketLoss(0.20); // 20% packet loss
+            var node = nodes[i];
+            channels[i].setEntityDepartureListener((source, event) -> {
+                // Recorded first: what is checked is what the network delivers, and the node then refuses an entity it
+                // has never tracked by throwing
+                delivered.add(event.getEntityId());
+                arrivals.release();
+                node.onEntityDeparture(source, event);
+            });
         }
 
         int totalMigrations = 300;
+        var sent = new HashSet<UUID>();
         for (int i = 0; i < totalMigrations; i++) {
             int sourceIdx = i % (clusterSize - 1);
             int targetIdx = (sourceIdx + 1) % clusterSize;
-
             var entityId = UUID.randomUUID();
-
-            try {
-                nodes[sourceIdx].initiateRemoteMigration(entityId, nodeIds[targetIdx]);
-                migrators[sourceIdx].queueDeferredUpdate(entityId,
-                    new float[]{i, i+1, i+2}, new float[]{0.1f, 0.2f, 0.3f});
-                migrators[sourceIdx].flushDeferredUpdates(entityId);
-                successfulMigrations.incrementAndGet();
-            } catch (Exception e) {
-                failedMigrations.incrementAndGet();
+            // Loss and latency are the network's: starting and flushing a migration must not depend on them
+            migrate(sourceIdx, entityId, i);
+            var event = new EntityDepartureEvent(entityId, nodeIds[sourceIdx], nodeIds[targetIdx],
+                                                 EntityMigrationState.MIGRATING_OUT, i);
+            if (nodes[sourceIdx].sendEntityDeparture(nodeIds[targetIdx], event)) {
+                sent.add(entityId);
             }
         }
 
-        // Under stress, expect 80%+ success rate (20% loss doesn't mean 20% migration failure
-        // due to potential retries and routing alternatives)
-        double successRate = (double) successfulMigrations.get() / totalMigrations;
-        log.info("Stress test success rate: {:.1f}% ({} of {} migrations)",
-                 successRate * 100, successfulMigrations.get(), totalMigrations);
-
-        assertTrue(successRate >= 0.70, "Success rate too low under stress: " + successRate);
+        assertEveryMigrationCompleted(totalMigrations);
+        assertTrue(sent.size() < totalMigrations, "20% loss must drop some departures");
+        assertTrue(sent.size() >= totalMigrations * 7 / 10, "too many dropped: sent " + sent.size());
+        assertTrue(arrivals.tryAcquire(sent.size(), 60, TimeUnit.SECONDS),
+                   "every departure that was not dropped arrives, got " + delivered.size() + " of " + sent.size());
+        assertEquals(sent, delivered, "exactly the departures sent arrive");
     }
 
     @Test
@@ -309,191 +285,90 @@ class PerformanceResilienceValidationTest {
     void testConsistencyUnderExtremeLoad() {
         initializeCluster(LARGE_CLUSTER);
 
-        int totalEntities = 500;
-        int migrationsPerEntity = 3;
-
-        var entities = new ConcurrentHashMap<UUID, AtomicInteger>();
-        for (int i = 0; i < totalEntities; i++) {
-            entities.put(UUID.randomUUID(), new AtomicInteger(0));
+        var entities = new ArrayList<UUID>();
+        for (int i = 0; i < 500; i++) {
+            entities.add(UUID.randomUUID());
         }
-
-        // Run migrations and track consistency
-        for (int migration = 0; migration < migrationsPerEntity; migration++) {
-            for (var entityId : entities.keySet()) {
-                int sourceIdx = Math.abs(entityId.hashCode()) % (clusterSize - 1);
-                int targetIdx = (sourceIdx + 1) % clusterSize;
-
-                try {
-                    nodes[sourceIdx].initiateRemoteMigration(entityId, nodeIds[targetIdx]);
-                    migrators[sourceIdx].queueDeferredUpdate(entityId,
-                        new float[]{migration, migration+1, migration+2},
-                        new float[]{0.1f, 0.2f, 0.3f});
-                    migrators[sourceIdx].flushDeferredUpdates(entityId);
-
-                    entities.get(entityId).incrementAndGet();
-                    successfulMigrations.incrementAndGet();
-                } catch (Exception e) {
-                    failedMigrations.incrementAndGet();
-                }
+        for (int migration = 0; migration < 3; migration++) {
+            for (var entityId : entities) {
+                migrate(Math.floorMod(entityId.hashCode(), clusterSize - 1), entityId, migration);
             }
         }
 
-        // Validate all entities reached target migration count
-        int consistentEntities = 0;
-        for (var count : entities.values()) {
-            if (count.get() == migrationsPerEntity) {
-                consistentEntities++;
-            }
-        }
-
-        log.info("Consistency check: {}/{} entities at target migration count",
-                 consistentEntities, totalEntities);
-
-        assertEquals(totalEntities, consistentEntities,
-                    "Not all entities reached target migration count");
+        assertEveryMigrationCompleted(1500);
     }
 
+    /**
+     * A thousand migrations on the small cluster all complete. No baseline is stored and no rate is measured, so this
+     * detects no performance regression.
+     */
     @Test
-    @DisplayName("Regression detection: validate performance hasn't degraded")
-    void testRegressionDetection() {
+    @DisplayName("A thousand migrations on the small cluster all complete")
+    void thousandMigrationsOnTheSmallClusterComplete() {
         initializeCluster(SMALL_CLUSTER);
-
-        // Baseline: measure performance with optimal conditions
-        int baselineMigrations = 1000;
-        long baselineStartTime = System.nanoTime();
-
-        for (int i = 0; i < baselineMigrations; i++) {
-            int sourceIdx = i % (clusterSize - 1);
-            int targetIdx = (sourceIdx + 1) % clusterSize;
-
-            var entityId = UUID.randomUUID();
-            nodes[sourceIdx].initiateRemoteMigration(entityId, nodeIds[targetIdx]);
-            migrators[sourceIdx].queueDeferredUpdate(entityId,
-                new float[]{i, i+1, i+2}, new float[]{0.1f, 0.2f, 0.3f});
-            migrators[sourceIdx].flushDeferredUpdates(entityId);
-            successfulMigrations.incrementAndGet();
-        }
-
-        long baselineEndTime = System.nanoTime();
-        double baselineTime = (baselineEndTime - baselineStartTime) / 1_000_000_000.0;
-        double baselineThroughput = baselineMigrations / baselineTime;
-
-        log.info("Baseline throughput: {:.2f} migrations/second", baselineThroughput);
-
-        // Regression threshold: must maintain 90% of baseline throughput
-        double regressionThreshold = baselineThroughput * 0.90;
-        assertTrue(baselineThroughput > regressionThreshold,
-                  "Performance regression detected: baseline=" + baselineThroughput
-                  + " below threshold=" + regressionThreshold);
+        migrateDistinctEntities(1000);
+        assertEveryMigrationCompleted(1000);
     }
 
     @Test
-    @DisplayName("Network scalability: validates topology-agnostic performance across cluster sizes")
+    @DisplayName("Network scalability: the workload completes on 3, 4, 6 and 8 nodes")
     void testNetworkScalability() {
-        var results = new ArrayList<String>();
-
-        // Test across different cluster sizes
-        int[] clusterSizes = {3, 4, 6, 8};
-
-        for (int size : clusterSizes) {
+        for (int size : new int[]{3, 4, 6, 8}) {
             FakeNetworkChannel.clearNetwork();
             initializeCluster(size);
-
-            int migrationsPerSize = 100;
-            long startTime = System.nanoTime();
-
-            for (int i = 0; i < migrationsPerSize; i++) {
-                int sourceIdx = i % (size - 1);
-                int targetIdx = (sourceIdx + 1) % size;
-
-                var entityId = UUID.randomUUID();
-                nodes[sourceIdx].initiateRemoteMigration(entityId, nodeIds[targetIdx]);
-                migrators[sourceIdx].queueDeferredUpdate(entityId,
-                    new float[]{i, i+1, i+2}, new float[]{0.1f, 0.2f, 0.3f});
-                migrators[sourceIdx].flushDeferredUpdates(entityId);
-            }
-
-            long endTime = System.nanoTime();
-            double durationSeconds = (endTime - startTime) / 1_000_000_000.0;
-            double throughput = migrationsPerSize / durationSeconds;
-
-            results.add("Cluster size " + size + ": " + String.format("%.2f migrations/s", throughput));
+            migrateDistinctEntities(100);
+            assertEveryMigrationCompleted(100);
         }
-
-        for (var result : results) {
-            log.info(result);
-        }
-
-        // All cluster sizes should support >50 migrations/second minimum
-        // (actual values will be higher, this is just a floor)
     }
 
     @Test
-    @DisplayName("Final validation: comprehensive phase 7F test suite validation")
+    @Tag("performance")
+    @DisplayName("Network scalability: over 50 migrations/second on 3, 4, 6 and 8 nodes")
+    void everyClusterSizeSustainsFiftyMigrationsPerSecond() {
+        for (int size : new int[]{3, 4, 6, 8}) {
+            FakeNetworkChannel.clearNetwork();
+            initializeCluster(size);
+            var throughput = throughputOf(100);
+            assertTrue(throughput > 50, "cluster size " + size + " throughput too low: " + throughput);
+        }
+    }
+
+    @Test
+    @DisplayName("Final validation: a mixed workload over every pair of 8 nodes completes")
     void testFinalPhase7FValidation() {
-        // This test serves as a final validation that:
-        // 1. All previous days' functionality is working
-        // 2. Performance targets are met
-        // 3. Consistency is maintained
-        // 4. System scales to 8+ nodes
-        // 5. Fault tolerance is robust
-
         initializeCluster(LARGE_CLUSTER);
+        runMixedWorkload(400);
+        assertEveryMigrationCompleted(400);
+    }
 
-        // Run a comprehensive mixed workload
-        int mixedWorkloadSize = 400;
-        var entityIds = new ArrayList<UUID>();
-        var migrationPairs = new ArrayList<Integer[]>();
+    @Test
+    @Tag("performance")
+    @DisplayName("Final validation: the mixed workload exceeds 50 migrations/second")
+    void mixedWorkloadExceedsFiftyMigrationsPerSecond() {
+        initializeCluster(LARGE_CLUSTER);
+        long start = System.nanoTime();
+        runMixedWorkload(400);
+        var throughput = 400 / ((System.nanoTime() - start) / 1_000_000_000.0);
+        assertTrue(throughput > 50, "Final throughput below acceptable threshold: " + throughput);
+    }
 
-        // Create diverse migration patterns
-        for (int i = 0; i < LARGE_CLUSTER; i++) {
-            for (int j = 0; j < LARGE_CLUSTER; j++) {
+    /** Migrations over every ordered pair of distinct nodes in turn. */
+    private void runMixedWorkload(int size) {
+        var pairs = new ArrayList<int[]>();
+        for (int i = 0; i < clusterSize; i++) {
+            for (int j = 0; j < clusterSize; j++) {
                 if (i != j) {
-                    migrationPairs.add(new Integer[]{i, j});
+                    pairs.add(new int[]{i, j});
                 }
             }
         }
-
-        for (int i = 0; i < mixedWorkloadSize; i++) {
-            entityIds.add(UUID.randomUUID());
+        for (int i = 0; i < size; i++) {
+            var entityId = UUID.randomUUID();
+            var pair = pairs.get(i % pairs.size());
+            assertTrue(nodes[pair[0]].initiateRemoteMigration(entityId, nodeIds[pair[1]]));
+            migrators[pair[0]].queueDeferredUpdate(entityId,
+                new float[]{i, i+1, i+2}, new float[]{0.1f, 0.2f, 0.3f});
+            migrators[pair[0]].flushDeferredUpdates(entityId);
         }
-
-        long workloadStartTime = System.nanoTime();
-
-        for (int i = 0; i < mixedWorkloadSize; i++) {
-            var entityId = entityIds.get(i);
-            var pair = migrationPairs.get(i % migrationPairs.size());
-
-            try {
-                nodes[pair[0]].initiateRemoteMigration(entityId, nodeIds[pair[1]]);
-                migrators[pair[0]].queueDeferredUpdate(entityId,
-                    new float[]{i, i+1, i+2}, new float[]{0.1f, 0.2f, 0.3f});
-                migrators[pair[0]].flushDeferredUpdates(entityId);
-                successfulMigrations.incrementAndGet();
-            } catch (Exception e) {
-                failedMigrations.incrementAndGet();
-            }
-        }
-
-        long workloadEndTime = System.nanoTime();
-        double workloadDuration = (workloadEndTime - workloadStartTime) / 1_000_000_000.0;
-        double finalThroughput = mixedWorkloadSize / workloadDuration;
-
-        log.info("\n====== PHASE 7F FINAL VALIDATION REPORT ======");
-        log.info("Cluster size: {} nodes", LARGE_CLUSTER);
-        log.info("Mixed workload: {} migrations", mixedWorkloadSize);
-        log.info("Duration: {:.2f} seconds", workloadDuration);
-        log.info("Throughput: {:.2f} migrations/second", finalThroughput);
-        log.info("Success rate: {:.1f}% ({}/{})",
-                 (100.0 * successfulMigrations.get() / mixedWorkloadSize),
-                 successfulMigrations.get(), mixedWorkloadSize);
-        log.info("Failed migrations: {}", failedMigrations.get());
-        log.info("===============================================\n");
-
-        // Final validation assertions
-        assertEquals(mixedWorkloadSize, successfulMigrations.get(),
-                    "Not all migrations succeeded in final validation");
-        assertTrue(finalThroughput > 50,
-                  "Final throughput below acceptable threshold: " + finalThroughput);
     }
 }

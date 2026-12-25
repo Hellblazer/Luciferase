@@ -20,6 +20,7 @@ import com.hellblazer.luciferase.lucien.entity.EntityBounds;
 import com.hellblazer.luciferase.lucien.entity.EntityIDGenerator;
 import com.hellblazer.luciferase.lucien.entity.LongEntityID;
 import com.hellblazer.luciferase.lucien.octree.Octree;
+import com.hellblazer.luciferase.lucien.tetree.BeySubdivision;
 import org.junit.jupiter.api.Test;
 
 import javax.vecmath.Point3f;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static com.hellblazer.luciferase.lucien.forest.ForestTestUtil.adapt;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -45,65 +47,6 @@ import static org.junit.jupiter.api.Assertions.*;
  * @author hal.hildebrand
  */
 class TetrahedralForestE2ETest {
-
-    /**
-     * Deadline of every poll for the asynchronous subdivision to settle. A poll returns as soon as its condition
-     * holds, so the long deadline costs nothing when the executor is quick and absorbs a starved CI runner.
-     */
-    private static final int SETTLE_MS = 10_000;
-
-    /**
-     * Helper method to wait for tree subdivision to complete.
-     *
-     * @param tree the tree to wait for
-     * @param maxWaitMs maximum wait time in milliseconds
-     * @return actual wait time in milliseconds
-     * @throws AssertionError if subdivision doesn't complete within timeout
-     */
-    private int waitForSubdivision(TreeNode<?, ?, ?> tree, int maxWaitMs) {
-        int waited = 0;
-        while (waited < maxWaitMs) {
-            try {
-                Thread.sleep(50);
-                waited += 50;
-                // Require children registered, not just the flag: isSubdivided() flips before
-                // establishHierarchy() finishes adding child tree ids, so polling the flag alone races
-                // under load (Luciferase-tlb). This hardens all waitForSubdivision callers, not just the
-                // three that switched to the stricter waitForCondition(size==N) below.
-                if (tree.isSubdivided() && !tree.getChildTreeIds().isEmpty()) {
-                    return waited;
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            }
-        }
-        fail(String.format("Tree %s did not subdivide within %dms (waited %dms)",
-                          tree.getTreeId(), maxWaitMs, waited));
-        return waited; // unreachable
-    }
-
-    /**
-     * Poll until {@code condition} holds or {@code maxWaitMs} elapses, failing with {@code desc} on timeout. Use this
-     * (rather than {@link #waitForSubdivision}) when the test depends on state that settles <i>after</i> the
-     * {@code isSubdivided()} flag flips — e.g. child-tree registration, which lags the flag under load (Luciferase-tlb).
-     */
-    private void waitForCondition(int maxWaitMs, String desc, java.util.function.BooleanSupplier condition) {
-        int waited = 0;
-        while (waited < maxWaitMs) {
-            if (condition.getAsBoolean()) {
-                return;
-            }
-            try {
-                Thread.sleep(50);
-                waited += 50;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            }
-        }
-        fail(String.format("Condition not met within %dms: %s", maxWaitMs, desc));
-    }
 
     /**
      * Helper method to validate tetrahedral AABB bounds for ghost boundary detection.
@@ -162,6 +105,7 @@ class TetrahedralForestE2ETest {
             .maxEntitiesPerTree(10) // Low threshold to trigger subdivision
             .minTreeVolume(1.0f) // Allow small trees to subdivide
             .enableAutoSubdivision(false) // Manual control for testing
+            .enableAutoMerging(false)
             .build();
 
         var idCounter = new AtomicLong(0);
@@ -178,7 +122,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(1000.0f, 1000.0f, 1000.0f)
+            new Point3f(2048.0f, 2048.0f, 2048.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("Root")
@@ -200,11 +144,8 @@ class TetrahedralForestE2ETest {
             forest.trackEntityInsertion(rootId, entityId, position);
         }
 
-        // 3. Trigger CUBIC_TO_TET subdivision manually
-        forest.checkAndAdapt();
-
-        // Wait for async subdivision to complete
-        waitForSubdivision(root, SETTLE_MS);
+        // 3. Trigger CUBIC_TO_TET subdivision manually, and wait for it
+        adapt(forest);
 
         // 4. Verify subdivision occurred: should have 1 parent + 6 children = 7 trees
         assertTrue(forest.getAllTrees().size() >= 7,
@@ -271,6 +212,7 @@ class TetrahedralForestE2ETest {
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
             .maxEntitiesPerTree(5)
             .enableAutoSubdivision(false)
+            .enableAutoMerging(false)
             .build();
 
         var idCounter = new AtomicLong(0);
@@ -287,7 +229,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(2000.0f, 2000.0f, 2000.0f)
+            new Point3f(2048.0f, 2048.0f, 2048.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("CascadeRoot")
@@ -297,68 +239,83 @@ class TetrahedralForestE2ETest {
         var rootId = forest.addTree((com.hellblazer.luciferase.lucien.AbstractSpatialIndex) spatialIndex, metadata);
         var root = forest.getTree(rootId);
 
-        // 2. Add entities to trigger first-level subdivision (cubic → 6 tets)
+        // 2. Eight entities spread over the six orderings: no tet child gets more than two, so none splits yet
         for (int i = 0; i < 8; i++) {
             var entityId = idGenerator.generateID();
-            var position = new Point3f(200.0f + i * 100.0f, 200.0f, 200.0f);
+            var position = spreadPosition(0.0f, i);
             spatialIndex.insert(entityId, position, (byte) 0, "FirstLevel " + i);
             forest.trackEntityInsertion(rootId, entityId, position);
         }
 
-        forest.checkAndAdapt();
-        // Wait for first subdivision to complete
-        waitForSubdivision(root, SETTLE_MS);
+        adapt(forest);
 
         // 3. Verify first subdivision: 6 tet children
         assertEquals(6, root.getChildTreeIds().size(), "Should have 6 tet children after first subdivision");
 
-        // 4. Add more entities to ONE specific tet child to trigger TET_TO_SUBTET
+        // 4. Ten more in the first tet, at the centroids of its eight Bey children, two of which get a second one:
+        // the tet goes over the threshold of 7.5 entities and none of its children will
         var targetTetId = root.getChildTreeIds().get(0);
         var targetTet = forest.getTree(targetTetId);
         var tetIndex = targetTet.getSpatialIndex();
+        var beyTets = BeySubdivision.subdivide(((TetrahedralBounds) targetTet.getTreeBounds()).tet());
 
-        // Add entities concentrated in this tet
         for (int i = 0; i < 10; i++) {
             var entityId = idGenerator.generateID();
-            var position = new Point3f(100.0f + i * 10.0f, 100.0f + i * 10.0f, 100.0f);
+            var position = new TetrahedralBounds(beyTets[i % beyTets.length]).centroid();
             tetIndex.insert(entityId, position, (byte) 0, "SecondLevel " + i);
             forest.trackEntityInsertion(targetTetId, entityId, position);
         }
 
         // 5. Trigger second-level subdivision
-        forest.checkAndAdapt();
-        // Wait for targetTet subdivision to complete
-        waitForSubdivision(targetTet, SETTLE_MS);
+        adapt(forest);
 
-        // 6. Verify cascade: parent has 6 children, one child has 8 children
-        assertEquals(6, root.getChildTreeIds().size(), "Root should still have 6 children");
-        assertTrue(targetTet.isSubdivided(), "Target tet should be subdivided");
-        assertEquals(8, targetTet.getChildTreeIds().size(), "Target tet should have 8 Bey children");
+        // 6. The whole tree: the root, six tets of types 0 to 5, and eight Bey children under the first tet
+        assertEquals(15, forest.getTreeCount(), "root, 6 tets, 8 Bey children");
+        assertEquals(2, forest.getSubdivisionCount(), "the root and the first tet, once each");
+        assertEquals(14, forest.getDescendants(rootId).size(), "Should have 14 total descendants (6 tets + 8 Bey)");
+        assertEquals(6, forest.getTreesAtLevel(1).size(), "Should have 6 trees at level 1");
+        assertEquals(8, forest.getTreesAtLevel(2).size(), "Should have 8 trees at level 2");
 
-        // 7. Verify hierarchy levels: root=0, tets=1, Bey=2
         assertEquals(0, root.getHierarchyLevel(), "Root should be at level 0");
-        assertEquals(1, targetTet.getHierarchyLevel(), "Tet children should be at level 1");
-
-        var beyChild = forest.getTree(targetTet.getChildTreeIds().get(0));
-        assertEquals(2, beyChild.getHierarchyLevel(), "Bey children should be at level 2");
-
-        // 8. Verify TreeBounds types
         assertInstanceOf(CubicBounds.class, root.getTreeBounds(), "Root should have CubicBounds");
-        assertInstanceOf(TetrahedralBounds.class, targetTet.getTreeBounds(),
-                        "Tet child should have TetrahedralBounds");
-        assertInstanceOf(TetrahedralBounds.class, beyChild.getTreeBounds(),
-                        "Bey child should have TetrahedralBounds");
+        assertEquals(6, root.getChildTreeIds().size(), "Root should still have 6 children");
+        assertEquals(0, root.getSpatialIndex().entityCount(), "the root handed all its entities down");
 
-        // 9. Verify all descendants - should be 6 tets + 8 Bey = 14 total
-        var allDescendants = forest.getDescendants(rootId);
-        assertEquals(14, allDescendants.size(), "Should have 14 total descendants (6 tets + 8 Bey)");
+        // Of the first eight, spreadPosition puts one in each of types 0, 1, 2 and 5 and two in types 3 and 4; type 0
+        // handed its one, and the ten added to it, to its children
+        var tetEntities = new int[] { 0, 1, 1, 2, 2, 1 };
+        for (int type = 0; type < 6; type++) {
+            var child = forest.getTree(root.getChildTreeIds().get(type));
+            assertEquals(rootId, child.getParentTreeId(), "tet " + type);
+            assertEquals(1, child.getHierarchyLevel(), "tet " + type);
+            assertEquals(type, ((TetrahedralBounds) child.getTreeBounds()).tet().type(), "tet " + type);
+            assertEquals(type == 0 ? 8 : 0, child.getChildTreeIds().size(), "children of tet " + type);
+            assertEquals(tetEntities[type], child.getSpatialIndex().entityCount(), "entities in tet " + type);
+        }
 
-        // 10. Query at specific levels
-        var level1Trees = forest.getTreesAtLevel(1);
-        assertEquals(6, level1Trees.size(), "Should have 6 trees at level 1");
+        // The first tet also held one of the first eight entities, the one at (670, 170, 420)
+        var firstRound = spreadPosition(0.0f, 4);
+        int holdersOfTheFirstRoundEntity = 0;
+        assertEquals(8, targetTet.getChildTreeIds().size(), "Target tet should have 8 Bey children");
+        for (int i = 0; i < 8; i++) {
+            var child = forest.getTree(targetTet.getChildTreeIds().get(i));
+            var tet = ((TetrahedralBounds) child.getTreeBounds()).tet();
+            var holdsIt = child.getTreeBounds().containsPoint(firstRound.x, firstRound.y, firstRound.z);
+            holdersOfTheFirstRoundEntity += holdsIt ? 1 : 0;
 
-        var level2Trees = forest.getTreesAtLevel(2);
-        assertEquals(8, level2Trees.size(), "Should have 8 trees at level 2");
+            assertEquals(targetTetId, child.getParentTreeId(), "Bey child " + i);
+            assertEquals(2, child.getHierarchyLevel(), "Bey child " + i);
+            assertTrue(child.isLeaf(), "Bey child " + i + " is within the threshold");
+            assertArrayEquals(beyTets[i].coordinates(), tet.coordinates(), "Bey child " + i);
+            assertEquals((i < 2 ? 2 : 1) + (holdsIt ? 1 : 0), child.getSpatialIndex().entityCount(),
+                         "entities in Bey child " + i);
+        }
+        assertEquals(1, holdersOfTheFirstRoundEntity, "one Bey child covers the first-round entity");
+
+        // 7. The tree is settled: another check splits nothing
+        adapt(forest);
+        assertEquals(15, forest.getTreeCount(), "no tree is over the threshold that is not split already");
+        assertEquals(2, forest.getSubdivisionCount());
 
         // Cleanup
         forest.shutdown();
@@ -369,10 +326,9 @@ class TetrahedralForestE2ETest {
 
     /**
      * Entity i of a region whose cube starts at {@code origin}. Entities cycle through the six strict coordinate
-     * orderings, so each of the six child tetrahedra of a split receives one or two of ten entities. A child
-     * therefore never holds more than the 7.5 entities (1.5 x maxEntitiesPerTree) that make the forest split it
-     * again; a line of entities (equal y and z) put eight in one child, and the cascading split gave 13 leaves
-     * instead of 6.
+     * orderings, so each of the six child tetrahedra of a split receives one or two of up to ten entities. A child
+     * therefore never holds more than the 7.5 entities (1.5 x maxEntitiesPerTree) that would make the next check
+     * split it.
      */
     private static Point3f spreadPosition(float origin, int i) {
         var values = new float[] {origin + 150.0f + i * 5.0f, origin + 400.0f + i * 5.0f, origin + 650.0f + i * 5.0f};
@@ -394,6 +350,7 @@ class TetrahedralForestE2ETest {
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
             .maxEntitiesPerTree(5)
             .enableAutoSubdivision(false)
+            .enableAutoMerging(false)
             .build();
 
         var idCounter = new AtomicLong(0);
@@ -410,7 +367,7 @@ class TetrahedralForestE2ETest {
         var regionASpatialIndex = new Octree<>(idGenerator);
         var regionABounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(1000.0f, 1000.0f, 1000.0f)
+            new Point3f(1024.0f, 1024.0f, 1024.0f)
         );
         var regionAMetadata = TreeMetadata.builder()
             .name("RegionA")
@@ -431,8 +388,8 @@ class TetrahedralForestE2ETest {
         // 2. Create second tree (region B)
         var regionBSpatialIndex = new Octree<>(idGenerator);
         var regionBBounds = new EntityBounds(
-            new Point3f(2000.0f, 2000.0f, 2000.0f),
-            new Point3f(3000.0f, 3000.0f, 3000.0f)
+            new Point3f(2048.0f, 2048.0f, 2048.0f),
+            new Point3f(3072.0f, 3072.0f, 3072.0f)
         );
         var regionBMetadata = TreeMetadata.builder()
             .name("RegionB")
@@ -451,16 +408,7 @@ class TetrahedralForestE2ETest {
         }
 
         // 3. Trigger subdivisions
-        forest.checkAndAdapt();
-        // Wait for both regions to subdivide
-        waitForSubdivision(regionATree, SETTLE_MS);
-        waitForSubdivision(regionBTree, SETTLE_MS);
-
-        // The children register, and the leaves settle, after the isSubdivided() flag flips
-        waitForCondition(SETTLE_MS, "region A has 6 child trees and 6 leaves",
-                         () -> regionATree.getChildTreeIds().size() == 6 && forest.findLeavesUnder(regionAId).size() == 6);
-        waitForCondition(SETTLE_MS, "region B has 6 child trees and 6 leaves",
-                         () -> regionBTree.getChildTreeIds().size() == 6 && forest.findLeavesUnder(regionBId).size() == 6);
+        adapt(forest);
 
         // 4. Verify both subdivisions occurred independently
         assertTrue(regionATree.isSubdivided(), "Region A should be subdivided");
@@ -501,6 +449,7 @@ class TetrahedralForestE2ETest {
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
             .maxEntitiesPerTree(5)
             .enableAutoSubdivision(false)
+            .enableAutoMerging(false)
             .build();
 
         var idCounter = new AtomicLong(0);
@@ -517,7 +466,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(1000.0f, 1000.0f, 1000.0f)
+            new Point3f(1024.0f, 1024.0f, 1024.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("QueryRoot")
@@ -535,9 +484,7 @@ class TetrahedralForestE2ETest {
             forest.trackEntityInsertion(rootId, entityId, position);
         }
 
-        forest.checkAndAdapt();
-        // Wait for subdivision to complete
-        waitForSubdivision(root, SETTLE_MS);
+        adapt(forest);
 
         // 3. Verify subdivision created children
         assertTrue(root.isSubdivided(), "Root should be subdivided");
@@ -584,6 +531,7 @@ class TetrahedralForestE2ETest {
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
             .maxEntitiesPerTree(5)
             .enableAutoSubdivision(false)
+            .enableAutoMerging(false)
             .build();
 
         var idCounter = new AtomicLong(0);
@@ -600,7 +548,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(500.0f, 500.0f, 500.0f)
+            new Point3f(512.0f, 512.0f, 512.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("EntityRoot")
@@ -628,12 +576,7 @@ class TetrahedralForestE2ETest {
         }
 
         // 3. Trigger subdivision
-        forest.checkAndAdapt();
-
-        // Wait for the terminal state, not the intermediate flag: isSubdivided() flips before the 6 child
-        // trees finish registering, so polling the flag alone races under load (Luciferase-tlb).
-        waitForCondition(SETTLE_MS, "root subdivided into 6 child trees",
-                         () -> root.isSubdivided() && root.getChildTreeIds().size() == 6);
+        adapt(forest);
 
         // 4. Verify subdivision occurred
         assertTrue(root.isSubdivided(), "Root should be subdivided");
@@ -698,6 +641,7 @@ class TetrahedralForestE2ETest {
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
             .maxEntitiesPerTree(5)
             .enableAutoSubdivision(false)
+            .enableAutoMerging(false)
             .build();
 
         var idCounter = new AtomicLong(0);
@@ -714,7 +658,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(400.0f, 400.0f, 400.0f)
+            new Point3f(512.0f, 512.0f, 512.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("GhostRoot")
@@ -733,12 +677,7 @@ class TetrahedralForestE2ETest {
         }
 
         // 3. Trigger subdivision
-        forest.checkAndAdapt();
-
-        // Wait for the terminal state, not the intermediate flag: isSubdivided() flips before the 6 child
-        // trees finish registering, so polling the flag alone races under load (Luciferase-tlb).
-        waitForCondition(SETTLE_MS, "root subdivided into 6 child trees",
-                         () -> root.isSubdivided() && root.getChildTreeIds().size() == 6);
+        adapt(forest);
 
         // 4. Verify subdivision occurred
         assertTrue(root.isSubdivided(), "Root should be subdivided");
@@ -781,6 +720,7 @@ class TetrahedralForestE2ETest {
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
             .maxEntitiesPerTree(5)
             .enableAutoSubdivision(false)
+            .enableAutoMerging(false)
             .build();
 
         var idCounter = new AtomicLong(0);
@@ -797,7 +737,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(600.0f, 600.0f, 600.0f)
+            new Point3f(1024.0f, 1024.0f, 1024.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("DistRoot")
@@ -819,12 +759,7 @@ class TetrahedralForestE2ETest {
         }
 
         // 3. Trigger subdivision
-        forest.checkAndAdapt();
-
-        // Wait for the terminal state, not the intermediate flag: isSubdivided() flips before the 6 child
-        // trees finish registering, so polling the flag alone races under load (Luciferase-tlb).
-        waitForCondition(SETTLE_MS, "root subdivided into 6 child trees",
-                         () -> root.isSubdivided() && root.getChildTreeIds().size() == 6);
+        adapt(forest);
 
         // 4. Verify subdivision occurred
         assertTrue(root.isSubdivided(), "Root should be subdivided");
@@ -870,8 +805,8 @@ class TetrahedralForestE2ETest {
         // 9. Verify round-robin pattern: create second root, should get different server
         var spatialIndex2 = new Octree<>(idGenerator);
         var rootBounds2 = new EntityBounds(
-            new Point3f(1000.0f, 1000.0f, 1000.0f),
-            new Point3f(1600.0f, 1600.0f, 1600.0f)
+            new Point3f(1024.0f, 1024.0f, 1024.0f),
+            new Point3f(2048.0f, 2048.0f, 2048.0f)
         );
         var metadata2 = TreeMetadata.builder()
             .name("DistRoot2")
@@ -890,8 +825,8 @@ class TetrahedralForestE2ETest {
         }
 
         // Trigger second subdivision
-        forest.checkAndAdapt();
-        waitForSubdivision(root2, SETTLE_MS);
+        adapt(forest);
+        assertEquals(6, root2.getChildTreeIds().size(), "Second root should have 6 tetrahedral children");
 
         // Verify round-robin: second root should have different server (likely server-1, but any != server-0)
         var rootServer2 = bridge.getServerAssignment(rootId2);
@@ -920,6 +855,7 @@ class TetrahedralForestE2ETest {
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
             .maxEntitiesPerTree(20) // Threshold = 20 * 1.5 = 30 entities
             .enableAutoSubdivision(false)
+            .enableAutoMerging(false)
             .build();
 
         var idCounter = new AtomicLong(0);
@@ -936,7 +872,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(800.0f, 800.0f, 800.0f)
+            new Point3f(1024.0f, 1024.0f, 1024.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("NoSubdivisionRoot")
@@ -954,15 +890,9 @@ class TetrahedralForestE2ETest {
             forest.trackEntityInsertion(rootId, entityId, position);
         }
 
-        // 3. Trigger adaptation check
-        forest.checkAndAdapt();
-
-        // 4. Wait a bit to ensure subdivision would have completed if triggered
-        try {
-            Thread.sleep(500); // Half the normal wait time
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        // 3. Trigger adaptation check, and wait until it has finished
+        adapt(forest);
+        assertEquals(0, forest.getSubdivisionCount(), "nothing was split");
 
         // 5. Verify NO subdivision occurred
         assertFalse(root.isSubdivided(), "Root should NOT be subdivided when below threshold");
@@ -1004,6 +934,7 @@ class TetrahedralForestE2ETest {
             .subdivisionStrategy(AdaptiveForest.AdaptationConfig.SubdivisionStrategy.TETRAHEDRAL)
             .maxEntitiesPerTree(5)  // Low threshold to trigger subdivisions
             .enableAutoSubdivision(false)
+            .enableAutoMerging(false)
             .build();
 
         var idCounter = new AtomicLong(0);
@@ -1020,7 +951,7 @@ class TetrahedralForestE2ETest {
         var spatialIndex = new Octree<>(idGenerator);
         var rootBounds = new EntityBounds(
             new Point3f(0.0f, 0.0f, 0.0f),
-            new Point3f(400.0f, 400.0f, 400.0f)
+            new Point3f(512.0f, 512.0f, 512.0f)
         );
         var metadata = TreeMetadata.builder()
             .name("BeyGhostRoot")
@@ -1041,8 +972,7 @@ class TetrahedralForestE2ETest {
         }
 
         // 3. Trigger Case A subdivision (cubic → 6 tets)
-        forest.checkAndAdapt();
-        waitForSubdivision(root, SETTLE_MS);
+        adapt(forest);
 
         // 4. Verify Case A subdivision created 6 tetrahedral children
         assertTrue(root.isSubdivided(), "Root should be subdivided (Case A)");
@@ -1065,8 +995,7 @@ class TetrahedralForestE2ETest {
         }
 
         // 6. Trigger Case B subdivision (tet → 8 subtets via Bey)
-        forest.checkAndAdapt();
-        waitForSubdivision(firstChild, SETTLE_MS);
+        adapt(forest);
 
         // 7. Verify Case B subdivision created 8 tetrahedral grandchildren
         assertTrue(firstChild.isSubdivided(), "First child should be subdivided (Case B)");

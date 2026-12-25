@@ -118,24 +118,17 @@ This test method carries `@DisabledIfEnvironmentVariable(named = "CI", matches =
 
 **Location**: `simulation/src/test/java/com/hellblazer/luciferase/simulation/animation/VolumeAnimatorGhostTest.java`
 
-**Configuration**:
+**Configuration** (`testNoPerformanceRegression`):
 ```java
-// Line 288-289: method-level disable on testNoPerformanceRegression
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Flaky performance test: Ghost animation overhead varies with CI runner performance")
+@Test
+@Tag("performance")
 void testNoPerformanceRegression() {
-
-// Line 349: performance threshold in testNoPerformanceRegression
-assertTrue(overhead < 1.5,  // 150% overhead tolerance
-    "Ghost animation overhead should be < 150%, was: " + (overhead * 100) + "%");
+    ...
+    assertTrue(overhead < 1.5,  // 150% overhead tolerance
+        "Ghost animation overhead should be < 150%, was: " + (overhead * 100) + "%");
 ```
 
-The class itself is not disabled. Only `testNoPerformanceRegression` is skipped in CI. The other tests in the class run there. Since Luciferase-8znoq.56 `testNoPerformanceRegression` also carries `@Tag("performance")`: it runs under `-Pperformance` only, not in the default local run.
-
-**Recent Fix** (commit b1084c26):
-- Problem: Performance overhead varies with CI runner speed (189% vs 50% local, as recorded in the commit and earlier revisions of this guide)
-- Solution: Disabled `testNoPerformanceRegression` in CI, increased acceptance threshold to 150%
-- Status: Optimization planned for Phase 7B.5+ (caching and batching)
+The bound is a wall-clock one, so it runs under `-Pperformance` only (Luciferase-8znoq.56). The other tests in the class run in the default build and in CI. An earlier `@DisabledIfEnvironmentVariable` on this method added nothing to the tag and was removed (Luciferase-8znoq.61, commit `172b5a80`).
 
 **Threshold Values**:
 - Current acceptance: 150% overhead (temporary, will be optimized)
@@ -145,7 +138,7 @@ The class itself is not disabled. Only `testNoPerformanceRegression` is skipped 
 
 **When to Adjust**:
 - If optimizations implemented: Reduce threshold toward 100% target
-- If Phase 7B.5 caching complete: Remove CI disable and enforce <100%
+- If Phase 7B.5 caching complete: enforce <100%
 - Testing locally: Run with `mvn test -Dtest=VolumeAnimatorGhostTest`
 
 #### 3. MultiBubbleLoadTest (simulation module)
@@ -250,15 +243,7 @@ void testProbabilisticBehavior() {
 
 The annotation is applied per method in these examples. Each `disabledReason` string is copied from the source.
 
-**1. VolumeAnimatorGhostTest (Performance variance)**
-```java
-@Test
-@DisabledIfEnvironmentVariable(named = "CI", matches = "true",
-    disabledReason = "Flaky performance test: Ghost animation overhead varies with CI runner performance")
-void testNoPerformanceRegression() { ... }
-```
-
-**2. ForestConcurrencyTest (Lock contention)**
+**1. ForestConcurrencyTest (Lock contention)**
 ```java
 @Test
 @DisabledIfEnvironmentVariable(
@@ -269,14 +254,14 @@ void testNoPerformanceRegression() { ... }
 void testConcurrentEntityOperations() { ... }
 ```
 
-**3. and 4. testHeavyLoad500Entities, testLatencyDistribution** carried `@DisabledIfEnvironmentVariable(named = "CI", ...)` for a P99 bound until Luciferase-8znoq.73. The skips are removed: the bounds are tagged `performance` (see MultiBubbleLoadTest above).
+**2. and 3. testHeavyLoad500Entities, testLatencyDistribution** carried `@DisabledIfEnvironmentVariable(named = "CI", ...)` for a P99 bound until Luciferase-8znoq.73. The skips are removed: the bounds are tagged `performance` (see MultiBubbleLoadTest above).
 
 ### Wall-clock and Resource Bounds: Tag Them
 
 Owner decision of 2026-12-17 (Luciferase-8znoq.56): every assertion on elapsed wall-clock time, throughput or a host-dependent resource bound (a heap delta from `Runtime.totalMemory() - freeMemory()`, a thread count) carries `@Tag("performance")`. The default build and the PR build (`maven.yml`) exclude the group (root pom `test.excluded.groups`); `-Pperformance` runs it. `weekly-integration.yml` runs one tagged class, `PredatorPreyGridOracleLongTest`, by name, and `weekly-performance.yml` runs the whole `-Pperformance` group every Sunday on the self-hosted hellmini pool (`-Dtest.forks=4`) and compares it with `.github/perf-baseline-hellmini.json` through `scripts/perf_baseline_check.py` (see `.github/CI_PERFORMANCE_METRICS.md`): a new failing performance test fails that run, and a run that started on a loaded host is advisory. Do not widen the bound, add retries or sleeps.
 
 - A test that also checks correctness is split in two. The correctness half is untagged and runs in the default cycle and in CI, with no CI skip. The timing half is tagged. Example: `HilbertCurveComparatorTest.testLargeDatasetSortOrder` and `testLargeDatasetPerformance`.
-- A `@Timeout` that guards against a hang is not a performance assertion. Give it a limit far above the expected run time and state the reason. Every 5 s `@Timeout` guard in the tree is 60 s (46 methods, owner decision of 2026-12-17): at 5 s `CrossPartitionBalancePhaseTest` and `DistributedForestImplTest` failed on a runner that stalled the JVM for 5-6 s inside a method that only logs. A test that waits out a production timeout keeps its own limit (`testIdentifyRefinementNeeds_AsyncTimeout`, 10 s). `PredatorPreyGridDefaultsTest.theShippedThresholdsSplitAtTheFirstCheckAndCollapseAtTheMeasuredTick` has the 60 s guard: it runs 600 ticks of 2,000 entities, a few seconds on a laptop (it ran 1,340 ticks under a 180 s guard until Luciferase-rfxk9 moved the first collapse).
+- A `@Timeout` that guards against a hang is not a performance assertion. Give it a limit far above the expected run time and state the reason. Every 5 s `@Timeout` guard in the tree is 60 s (46 methods, owner decision of 2026-12-17): at 5 s `CrossPartitionBalancePhaseTest` and `DistributedForestImplTest` failed on a runner that stalled the JVM for 5-6 s inside a method that only logs. `testIdentifyRefinementNeeds_AsyncTimeout` used to wait out a 5 s request timeout under a 10 s guard, the same 5 s margin that failed elsewhere; it now reads the wait the phase asks for, ends it at once, and keeps the class's 60 s guard (Luciferase-8znoq.73). `PredatorPreyGridDefaultsTest.theShippedThresholdsSplitAtTheFirstCheckAndCollapseAtTheMeasuredTick` has the 60 s guard: it runs 600 ticks of 2,000 entities, a few seconds on a laptop (it ran 1,340 ticks under a 180 s guard until Luciferase-rfxk9 moved the first collapse).
 - A heap delta read from `totalMemory() - freeMemory()` moves in TLAB-sized steps and depends on the GC and heap size, so it is not a measure of what the code allocated. `CausalRollbackPrototypeTest.testMemoryFootprint` read 2097152 against a `< 2_000_000` bound on one host and 0 under other flags on another.
 - Moving tests behind the tag lowers the per-module executed counts in `.github/test-floors.json`. Lower the floor in the same PR and name the bead.
 
@@ -582,9 +567,9 @@ assertTrue(latch.await(60, TimeUnit.SECONDS), ...);
 
 **Status**: Temporary limitation, optimized in Phase 7B.5
 
-**Current**: `testNoPerformanceRegression` is disabled in CI to prevent false failures
+**Current**: `testNoPerformanceRegression` is tagged `performance`, so the default build and CI exclude it
 
-**Workaround**: Run locally with `mvn test -Dtest=VolumeAnimatorGhostTest`
+**Run it**: `mvn test -pl simulation -Dtest=VolumeAnimatorGhostTest` (naming a class clears the tag exclusion)
 
 ### MultiBubbleLoadTest P99 Exceeds Threshold
 

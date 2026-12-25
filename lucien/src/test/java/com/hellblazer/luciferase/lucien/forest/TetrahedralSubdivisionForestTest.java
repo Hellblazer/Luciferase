@@ -437,7 +437,7 @@ class TetrahedralSubdivisionForestTest {
     @Test
     void testNegativeCoordinateValidation() {
         // Verify that negative coordinates are properly handled
-        // (should fall back to OCTANT subdivision)
+        // (a TETRAHEDRAL forest refuses such a cube)
 
         var boundsWithNegativeX = new EntityBounds(
             new Point3f(-100.0f, 0.0f, 0.0f),
@@ -448,7 +448,7 @@ class TetrahedralSubdivisionForestTest {
         var cubic = new CubicBounds(boundsWithNegativeX);
         assertTrue(cubic.containsPoint(-50.0f, 50.0f, 50.0f));
 
-        // But tetree cannot (will be validated in subdivideCubicToTets)
+        // But tetree cannot, as TetrahedralCubeSplitTest checks
     }
 
     @Test

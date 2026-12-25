@@ -108,15 +108,16 @@ public sealed interface ForestEvent permits
     ) implements ForestEvent {}
 
     /**
-     * Event emitted when multiple trees are merged into one. The merged tree is created without its own
-     * {@code TreeAdded} event, so this is the <em>only</em> announcement of its existence — a listener
-     * that tracks trees must handle {@code TreesMerged} (not just {@code TreeAdded}) to learn of it
-     * (RDR-010 Luciferase-l4p0).
+     * Event emitted when multiple trees are merged into one. Either every child of a split tree has merged back into
+     * it, and {@code mergedId} is that tree, which has been in the forest all along; or two trees that are not children
+     * of a split have been merged into a new one. A new merged tree is created without its own {@code TreeAdded} event,
+     * so this is the <em>only</em> announcement of its existence — a listener that tracks trees must handle
+     * {@code TreesMerged} (not just {@code TreeAdded}) to learn of it (RDR-010 Luciferase-l4p0).
      *
      * @param timestamp event timestamp
      * @param forestId forest identifier
      * @param sourceIds trees being merged
-     * @param mergedId resulting merged tree ID
+     * @param mergedId the tree that now holds their entities: the split parent, or a new tree
      */
     record TreesMerged(
         long timestamp,

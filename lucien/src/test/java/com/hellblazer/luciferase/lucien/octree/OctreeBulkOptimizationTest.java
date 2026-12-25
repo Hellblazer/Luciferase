@@ -82,7 +82,7 @@ public class OctreeBulkOptimizationTest {
         }
 
         System.out.println("\nConfiguration Details:");
-        System.out.println("- Default: deferSubdivision=true, preSortByMorton=true");
+        System.out.println("- Default: deferSubdivision=false, preSortByMorton=false");
         System.out.println("- Optimized: deferSubdivision=true, preSortByMorton=true, batchSize=5000");
         System.out.println("- Note: Parallel processing not yet implemented");
     }
