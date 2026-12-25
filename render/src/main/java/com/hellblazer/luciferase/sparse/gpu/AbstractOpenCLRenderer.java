@@ -497,6 +497,18 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
         rayBuffer.upload(cpuRayBuffer);
     }
 
+    /** The work sizes of one frame's dispatch; a {@code local} of 0 leaves the group size to the driver. */
+    record WorkSize(int global, int local) {
+    }
+
+    /**
+     * One work item per ray. {@link #LOCAL_WORK_SIZE} is used when it divides the rays, as OpenCL requires of a group
+     * size; else the driver picks one.
+     */
+    static WorkSize workSize(int rayCount) {
+        return new WorkSize(rayCount, rayCount % LOCAL_WORK_SIZE == 0 ? LOCAL_WORK_SIZE : 0);
+    }
+
     protected void executeKernel() throws ComputeKernel.KernelExecutionException {
         // Set common kernel arguments
         kernel.setBufferArg(0, rayBuffer, ComputeKernel.BufferAccess.READ);
@@ -504,9 +516,13 @@ public abstract class AbstractOpenCLRenderer<N extends SparseVoxelNode, D extend
         // Delegate to subclass for type-specific arguments
         setKernelArguments();
 
-        // Execute kernel with explicit local work size
-        long adjustedGlobal = ((rayCount + LOCAL_WORK_SIZE - 1) / LOCAL_WORK_SIZE) * LOCAL_WORK_SIZE;
-        kernel.execute((int) adjustedGlobal, 1, 1, LOCAL_WORK_SIZE, 1, 1);
+        // One work item per ray: the kernels do not check the work item's index against the buffers
+        var size = workSize(rayCount);
+        if (size.local() == 0) {
+            kernel.execute(size.global());
+        } else {
+            kernel.execute(size.global(), 1, 1, size.local(), 1, 1);
+        }
 
         // Wait for completion
         kernel.finish();
