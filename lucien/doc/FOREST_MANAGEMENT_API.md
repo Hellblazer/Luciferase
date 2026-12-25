@@ -151,12 +151,17 @@ A write to one of those trees waits. What it does afterwards depends on who make
 Writes and reads that do not wait:
 
 - A write to any other tree does not wait.
-- A query does not wait, with one exception: a DSOC cull that has deferred moves to apply writes to the index. It
-  applies none to an index that takes no writes, one whose tree has gone or been split while it waited included. A query
-  made while a tree is split or merged is not a snapshot: it can see an entity in the old tree and the new one, and one
-  that goes from tree to tree can miss an entity that is moving. The queries of `Forest`, `ForestSpatialQueries` and
-  `HierarchicalForest` report each ID once, which also reports once two different entities that share an ID in
-  different trees.
+- A query does not wait, with two exceptions.
+  - The entity queries of `Forest` and `ForestSpatialQueries` (region, nearest neighbours, within a distance, ray and
+    frustum) wait while an `AdaptiveForest` takes the entities of a split or a merge out of their old trees, and hold
+    that step off while they run. So such a query finds an entity that is moving, in one tree or the other.
+  - A DSOC cull that has deferred moves to apply writes to the index. It applies none to an index that takes no writes,
+    one whose tree has gone or been split while it waited included.
+
+  A query made while a tree is split or merged is still not a snapshot: it can see an entity in the old tree and the new
+  one, and one made through a tree's index, or one of `HierarchicalForest`'s level queries, can miss an entity that is
+  moving. The queries of `Forest`, `ForestSpatialQueries` and `HierarchicalForest` report each ID once, which also
+  reports once two different entities that share an ID in different trees.
 
 Code that the library calls while it is in the middle of something cannot wait without risking a deadlock. That is a
 listener told from inside a write, a split, a merge or a removal (`TreeAdded` in a split, `TreesMerged`, `TreeRemoved`
@@ -173,6 +178,8 @@ What still waits, and can deadlock:
 
 - a write made straight to an index, its batch methods included, from any of that code;
 - a DSOC cull run from a listener, of an index with deferred moves to apply: applying them is a write, so it waits;
+- a query of `Forest` or `ForestSpatialQueries` from a visitor of a traversal of a tree that an `AdaptiveForest` is
+  splitting or merging: the query waits for the split, and the split waits for the traversal;
 - a call on a forest from a visitor of a traversal of a tree of another forest: that thread holds only the index's lock,
   which this forest does not see;
 - a `ForestLoadBalancer` move made from a visitor of a tree that is not in the map the balancer is given, whose lock it
