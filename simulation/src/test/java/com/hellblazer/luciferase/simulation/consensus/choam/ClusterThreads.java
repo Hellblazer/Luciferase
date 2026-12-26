@@ -4,32 +4,26 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
-import com.sun.management.HotSpotDiagnosticMXBean;
-import com.sun.management.HotSpotDiagnosticMXBean.ThreadDumpFormat;
-
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.lang.management.ManagementFactory;
 import java.lang.reflect.InvocationTargetException;
-import java.nio.file.Files;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.regex.Pattern;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
  * The threads a cluster started. Delos starts its virtual threads without names and keeps no handle to most of them, so
- * whether they have ended is asked of the JDK's thread containers, which list every virtual thread without a look at its
- * stack, and which of them are Delos's is read from a thread dump.
+ * they are asked of the JDK's thread containers, which list every live thread. Which threads are in Delos's code is read
+ * from each one's {@link Thread#getStackTrace}.
  * <p>
- * A thread dump walks the stack of every thread, and on JDK 25 that can kill the JVM: a virtual thread which unmounts
- * while its snapshot is being taken leaves HotSpot reading the state of a carrier that is null (SIGSEGV in
+ * No thread dump is taken. {@code HotSpotDiagnosticMXBean.dumpThreads} can kill a JDK 25 JVM: a virtual thread which
+ * unmounts while its snapshot is being taken leaves HotSpot reading the state of a carrier that is null (SIGSEGV in
  * {@code java_lang_Thread::get_thread_status} under {@code GetThreadSnapshotClosure::do_thread}). It was seen twice here
  * (Oracle GraalVM 25.0.3+9.1, bsd-aarch64). It matches JDK-8364314, fixed in the JDK's main line in August 2025 and not
- * in the 25 update repository when this was written. So a dump is taken only to describe a failure, once, never to
- * decide whether a wait is over.
+ * in the 25 update repository when this was written. {@code getStackTrace} does not go that way, by the sources of
+ * jdk-25.0.3+9: a platform thread and a mounted virtual thread are walked by {@code GetStackTraceClosure}
+ * ({@code javaClasses.cpp}), which looks at a virtual thread's carrier only if it still has that thread mounted, and an
+ * unmounted virtual thread is kept from running while its continuation is walked ({@code VirtualThread}).
  * <p>
  * Listing the containers needs {@code --add-exports java.base/jdk.internal.vm=ALL-UNNAMED}, which the module's surefire
  * configuration passes.
@@ -38,11 +32,14 @@ import java.util.stream.Stream;
  */
 final class ClusterThreads {
 
-    private static final String        DELOS  = "com.hellblazer.delos.";
-    private static final Pattern       HEADER = Pattern.compile("^#(\\d+) \"(.*)\".*$");
-    /** The one platform thread Delos names; it writes checkpoints. */
-    private static final String        CHECKPOINTS = "checkpoint-creator-";
-    private static final AtomicInteger DUMPS  = new AtomicInteger();
+    private static final String DELOS = "com.hellblazer.delos.";
+
+    /**
+     * What was there when a cluster was built: the threads made later have larger identifiers, and these platform threads
+     * were in Delos's code already.
+     */
+    record Mark(long id, Set<Long> inDelos) {
+    }
 
     /** One live thread and its stack, the innermost frame first. */
     record Live(long id, String name, List<String> stack) {
@@ -56,70 +53,60 @@ final class ClusterThreads {
     private ClusterThreads() {
     }
 
-    /** A mark for {@link #startedSince}: the threads made from now on have larger identifiers. */
-    static long mark() {
-        return new Thread().threadId();
+    /** A mark for {@link #startedSince}. */
+    static Mark mark() {
+        var inDelos = live().filter(t -> !t.isVirtual() && inDelos(t))
+                            .map(Thread::threadId)
+                            .collect(Collectors.toSet());
+        return new Mark(new Thread().threadId(), inDelos);
     }
 
     /**
-     * The threads made after the mark that are still running: every live virtual thread, and Delos's checkpoint writer
-     * while it is at work. Never the calling thread. No stack is looked at.
+     * The threads still at work for a cluster built at the mark: every live virtual thread made since, and every platform
+     * thread that is in Delos's code. A platform thread may be older than the mark, as a pool's are, which run one
+     * cluster's work after another's; one that was in Delos's code at the mark is left out. An idle pool thread has no
+     * Delos frame. Never the calling thread.
      */
-    static List<Thread> startedSince(long mark) {
+    static List<Thread> startedSince(Mark mark) {
         var self = Thread.currentThread();
-        return all(container("jdk.internal.vm.ThreadContainers", "root", null))
-        .filter(t -> t != self && t.threadId() > mark && t.isAlive())
-        .filter(t -> t.isVirtual() || atWork(t))
-        .toList();
+        return live().filter(t -> t != self)
+                     .filter(t -> t.isVirtual() ? t.threadId() > mark.id()
+                                                : !mark.inDelos().contains(t.threadId()) && inDelos(t))
+                     .toList();
     }
 
-    /** Whether this is Delos's checkpoint writer and it is not waiting for something to write. */
-    private static boolean atWork(Thread thread) {
-        return thread.getName().startsWith(CHECKPOINTS)
-        && (thread.getState() == Thread.State.RUNNABLE || thread.getState() == Thread.State.BLOCKED);
-    }
-
-    /** The Delos threads among these, with their stacks as they are now. One thread dump. */
+    /** The threads among these that are in Delos's code, with their stacks as they are now. */
     static List<Live> delosAmong(List<Thread> threads) {
-        var ids = threads.stream().map(Thread::threadId).collect(Collectors.toSet());
-        return all().stream()
-                    .filter(t -> ids.contains(t.id()))
-                    .filter(t -> t.stack().stream().anyMatch(f -> f.contains(DELOS)))
-                    .toList();
+        return threads.stream()
+                      .map(ClusterThreads::stackOf)
+                      .filter(t -> t.stack().stream().anyMatch(f -> f.contains(DELOS)))
+                      .toList();
     }
 
-    /** How many thread dumps have been taken. */
-    static int dumps() {
-        return DUMPS.get();
-    }
-
-    /** Every live thread, from one thread dump: for the description of a failure. */
+    /** Every live thread with its stack: for the description of a failure. */
     static List<Live> all() {
-        var threads = new ArrayList<Live>();
-        List<String> stack = null;
-        for (var line : dump()) {
-            var header = HEADER.matcher(line);
-            if (header.matches()) {
-                stack = new ArrayList<>();
-                threads.add(new Live(Long.parseLong(header.group(1)), header.group(2), stack));
-            } else if (line.isBlank()) {
-                stack = null;
-            } else if (stack != null) {
-                stack.add(line.strip());
-            }
-        }
-        if (threads.isEmpty()) {
-            throw new IllegalStateException("No thread was read from the thread dump");
-        }
-        return threads;
+        return live().map(ClusterThreads::stackOf).toList();
+    }
+
+    private static boolean inDelos(Thread thread) {
+        return Arrays.stream(thread.getStackTrace()).anyMatch(f -> f.getClassName().startsWith(DELOS));
+    }
+
+    private static Live stackOf(Thread thread) {
+        return new Live(thread.threadId(), thread.getName(),
+                        Arrays.stream(thread.getStackTrace()).map(StackTraceElement::toString).toList());
+    }
+
+    private static Stream<Thread> live() {
+        return under(container("jdk.internal.vm.ThreadContainers", "root", null)).filter(Thread::isAlive).distinct();
     }
 
     /** The threads of a container and of all that are under it, as the executors of Delos's are. */
     @SuppressWarnings("unchecked")
-    private static Stream<Thread> all(Object container) {
+    private static Stream<Thread> under(Object container) {
         var own = (Stream<Thread>) container("jdk.internal.vm.ThreadContainer", "threads", container);
-        var under = (Stream<Object>) container("jdk.internal.vm.ThreadContainer", "children", container);
-        return Stream.concat(own, under.flatMap(ClusterThreads::all));
+        var children = (Stream<Object>) container("jdk.internal.vm.ThreadContainer", "children", container);
+        return Stream.concat(own, children.flatMap(ClusterThreads::under));
     }
 
     private static Object container(String type, String method, Object on) {
@@ -130,24 +117,6 @@ final class ClusterThreads {
             "Run the JVM with --add-exports java.base/jdk.internal.vm=ALL-UNNAMED to list its virtual threads", e);
         } catch (ClassNotFoundException | NoSuchMethodException | InvocationTargetException e) {
             throw new IllegalStateException("Cannot list the threads of this JDK", e);
-        }
-    }
-
-    private static List<String> dump() {
-        DUMPS.incrementAndGet();
-        try {
-            var directory = Files.createTempDirectory("threads-");
-            var file = directory.resolve("dump.txt");
-            try {
-                ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class)
-                                 .dumpThreads(file.toString(), ThreadDumpFormat.TEXT_PLAIN);
-                return Files.readAllLines(file);
-            } finally {
-                Files.deleteIfExists(file);
-                Files.delete(directory);
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
         }
     }
 }

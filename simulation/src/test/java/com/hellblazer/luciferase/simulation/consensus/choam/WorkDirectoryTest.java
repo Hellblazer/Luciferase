@@ -4,6 +4,7 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
+import com.hellblazer.delos.utils.Utils;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -13,6 +14,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -36,6 +38,14 @@ class WorkDirectoryTest {
         if (handedOut != null) {
             assertFalse(Files.exists(handedOut), "left behind: " + handedOut);
         }
+    }
+
+    /** What the report says of the thread of this name: its line and the frames under it, or nothing. */
+    private static String entry(String report, String name) {
+        return Arrays.stream(report.split("\n  #"))
+                     .filter(e -> e.contains("\"" + name + "\""))
+                     .findFirst()
+                     .orElse("");
     }
 
     /** The other half of this is {@link #theWorkDirectoryWasRemovedAfterItsTest}. */
@@ -62,13 +72,15 @@ class WorkDirectoryTest {
                 Thread.currentThread().interrupt();
             }
         });
+        assertTrue(Utils.waitForCondition(10_000, 5, () -> writer.getState() == Thread.State.WAITING),
+                   "the writer did not get to its wait: " + writer.getState());
         // a directory without the write permission keeps what it holds
         Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("r-x------"));
         try {
             var failure = assertThrows(IOException.class, () -> WorkDirectory.Resolver.delete(root)).getMessage();
 
             assertAll(() -> assertTrue(failure.contains("locked/left.bin, 3 bytes, modified "), failure),
-                      () -> assertTrue(failure.contains("\"late-writer\""), failure),
+                      () -> assertTrue(entry(failure, "late-writer").contains("CountDownLatch.await"), failure),
                       () -> assertFalse(Files.exists(removable), "what could be removed was"));
         } finally {
             Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwx------"));

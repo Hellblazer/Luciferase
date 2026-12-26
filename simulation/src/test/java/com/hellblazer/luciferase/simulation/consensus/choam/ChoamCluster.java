@@ -287,7 +287,7 @@ final class ChoamCluster implements AutoCloseable {
     private final int                            bias;
     private final List<Node>                     nodes = new ArrayList<>();
     private final String                         previousHome;
-    private final long                           threadsBefore;
+    private final ClusterThreads.Mark            threadsBefore;
     /** The calls the routers' servers have not closed; closing the cluster ends them. */
     private final OpenServerCalls                openCalls = new OpenServerCalls();
     private       int                            incarnation;
@@ -855,8 +855,11 @@ final class ChoamCluster implements AutoCloseable {
         }
     }
 
-    /** Close every store that can be closed, then report those that cannot. */
-    private void closeBlockStores() {
+    /**
+     * Close every store that can be closed, then report those that cannot. {@link #close} does this; a test whose close
+     * failed by design does it afterwards.
+     */
+    void closeBlockStores() {
         IllegalStateException failed = null;
         for (var node : nodes) {
             try {
@@ -914,9 +917,8 @@ final class ChoamCluster implements AutoCloseable {
     }
 
     /**
-     * Wait for the threads the cluster started to end. The wait asks only which of them are alive. If some still are when
-     * it is over, one thread dump says which are Delos's and where each is, and those are reported; see
-     * {@link ClusterThreads} for why no dump is taken before that.
+     * Wait for the threads the cluster started to end, and for the platform threads to be out of Delos's code (see
+     * {@link ClusterThreads#startedSince}). Those still in it when the wait is over are reported, with their stacks.
      */
     private List<String> awaitThreadsEnded(long deadline) {
         var remaining = (int) Math.max(0, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
