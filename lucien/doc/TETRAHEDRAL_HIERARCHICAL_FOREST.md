@@ -156,7 +156,7 @@ A `DynamicForestManager` run on the forest picks candidates with its own strateg
 
 Split guards use `AtomicBoolean`. Fields that are read across threads are `volatile`. Child and listener lists are `CopyOnWriteArrayList`, and parent links are `AtomicReference`. `TreeNode.expandGlobalBounds` uses a `synchronized (this)` block.
 
-A split or a merge holds off writes to its trees: they wait until it has finished or, where waiting could deadlock, are refused (a write made straight to the index of a tree that has been split or removed is refused afterwards too); writes to other trees and reads go on. [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md) has the rules, including what a listener may not do. Subdivisions run on the forest's own thread, and its periodic analysis runs there every ten seconds. `setAdaptationEnabled(false)` stops the periodic analysis, but not the checks that `trackEntityInsertion` and `checkAndAdapt()` make.
+A split or a merge holds off writes to its trees: they wait until it has finished or, where waiting could deadlock, are refused (a write made straight to the index of a tree that has been split or removed is refused afterwards too); writes to other trees go on. Reads go on too, except that the entity queries of `Forest` and `ForestSpatialQueries` wait while the entities of an `AdaptiveForest` split or merge are taken out of their old trees. [FOREST_MANAGEMENT_API.md](FOREST_MANAGEMENT_API.md) has the rules, including what a listener may not do. Subdivisions run on the forest's own thread, and its periodic analysis runs there every ten seconds. `setAdaptationEnabled(false)` stops the periodic analysis, but not the checks that `trackEntityInsertion` and `checkAndAdapt()` make.
 
 ## Known limitations
 
@@ -174,9 +174,9 @@ Counts are test methods in each file, taken 2026-12-23. This is not a pass count
 | Test class | Methods | Covers |
 |------------|---------|--------|
 | `TetrahedralBoundsPartitionTest` | 4 | the six tetrahedra of a box and their children partition it |
-| `TetrahedralBoundsContainmentTest` | 10 | `containsPoint` against the determinant oracle (`ExactTetrahedronOracle`) and, inside grid cells, against `Tet.contains12DOP` |
+| `TetrahedralBoundsContainmentTest` | 6 (11 executions) | `containsPoint` against the determinant oracle (`ExactTetrahedronOracle`) and, inside grid cells, against `Tet.contains12DOP` |
 | `TetrahedralSubdivisionForestTest` | 30 | bounds, both split paths, redistribution, cascade |
-| `AdaptiveForestSubdivisionTest` | 11 | no entity is lost to a split |
+| `AdaptiveForestSubdivisionTest` | 14 | no entity is lost to a split |
 | `AdaptiveForestRootRegionTest` | 4 | the region a root tree covers, with and without bounds of its own |
 | `AdaptiveForestQueryCompletenessTest` | 2, over every strategy | queries find every entity, boxed or not, after splits and merges, and it keeps its box, shape and velocity history |
 | `HierarchyNavigationForestTest` | 15 | parent and child links, navigation, queries, the split guard |
