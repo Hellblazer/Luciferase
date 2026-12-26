@@ -33,8 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * with no transaction applied more often than it was submitted, and its {@code currentHeight()} is at least the others'
  * from before that transaction. From Delos 0.5.2 the first block after genesis is always a checkpoint. On Delos 0.5.3 a
  * joiner goes on from the genesis while there is no later checkpoint, and otherwise restores the newest checkpoint that
- * enough members hold (Delos ADR-0020, "Taking the genesis"). That the restorer is called is shown by
- * {@link #aMemberThatAnchorsOnACheckpointBlockCatchesUp}.
+ * enough members hold (Delos ADR-0020, "Taking the genesis"). That it chooses that checkpoint by itself is shown by
+ * {@link #aMemberAwayWhileALaterCheckpointIsMadeRestoresItAndCatchesUp}.
  *
  * @author hal.hildebrand
  */
@@ -65,6 +65,30 @@ class A4RejoinTest {
     }
 
     /**
+     * A member that was away while the group made a checkpoint after the first one: with nothing queued for it, it takes
+     * the genesis, restores a later checkpoint and goes on from there.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void aMemberAwayWhileALaterCheckpointIsMadeRestoresItAndCatchesUp(@WorkDirectory Path dir) throws Exception {
+        try (var restored = new LogWatch("com.hellblazer.delos.choam.CHOAM");
+             var scenario = RejoinScenario.absentFromTheStart(dir, CHECKPOINTING)) {
+            var before = scenario.load(1);
+            var later = scenario.awaitCheckpointAbove(scenario.survivor().ledger().height());
+
+            var node = scenario.restart(NATURAL);
+
+            awaitRestore(restored, node);
+            assertEquals(1, node.ledger().restoredHeights().size(), "one checkpoint: " + node.choam().logState());
+            assertTrue(node.ledger().restoredHeights().getFirst() >= later,
+                       "it restored the checkpoint at " + node.ledger().restoredHeights() + ", not one from " + later);
+            var held = node.ledger().restoredTransactions().getFirst();
+            assertTrue(held.containsAll(before), "the restored checkpoint does not hold " + before + ": " + held);
+            assertCaughtUp(scenario, node);
+        }
+    }
+
+    /**
      * On Delos 0.5.1 such a member restored the ledger, left its head at genesis and processed no block again. It takes
      * two checkpoints after genesis to set that up: the member synchronizes from the newest checkpoint block, the oldest
      * block gossip holds, and does not hold the checkpoint before it. Block 1 is the first of the two.
@@ -81,12 +105,7 @@ class A4RejoinTest {
 
             var node = scenario.restart(ON_CHECKPOINT);
 
-            assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20,
-                                              () -> !node.ledger().restoredHeights().isEmpty()
-                                              && restored.containing("Restored to: ")
-                                                         .stream()
-                                                         .anyMatch(m -> m.contains("on: " + node.member().getId()))),
-                       "no checkpoint was restored: " + node.choam().logState());
+            awaitRestore(restored, node);
             assertEquals(List.of(scenario.anchorHeight()), node.ledger().restoredHeights(),
                          "it restored the checkpoint queued as its anchor");
             var held = node.ledger().restoredTransactions().getFirst();
@@ -96,6 +115,16 @@ class A4RejoinTest {
             assertCaughtUp(scenario, node);
             scenario.phase("caught up");
         }
+    }
+
+    /** The restorer has been called and CHOAM has said it restored. */
+    private static void awaitRestore(LogWatch restored, ChoamCluster.Node node) {
+        assertTrue(Utils.waitForCondition((int) WAIT.toMillis(), 20,
+                                          () -> !node.ledger().restoredHeights().isEmpty()
+                                          && restored.containing("Restored to: ")
+                                                     .stream()
+                                                     .anyMatch(m -> m.contains("on: " + node.member().getId()))),
+                   "no checkpoint was restored: " + node.choam().logState());
     }
 
     private static void assertCaughtUp(RejoinScenario scenario, ChoamCluster.Node node) {

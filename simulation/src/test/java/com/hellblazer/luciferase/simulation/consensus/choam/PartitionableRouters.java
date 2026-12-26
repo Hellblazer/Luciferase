@@ -14,7 +14,6 @@ import com.hellblazer.delos.archipelago.RouterImpl;
 import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
-import com.hellblazer.luciferase.simulation.integration.TestClusterBuilder;
 import io.grpc.Metadata;
 import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
@@ -34,7 +33,7 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.digest;
  *
  * @author hal.hildebrand
  */
-final class PartitionableRouters implements TestClusterBuilder.RouterFactory {
+final class PartitionableRouters implements ClusterRouters {
 
     private volatile Set<Digest> side = Set.of();
 
@@ -48,7 +47,7 @@ final class PartitionableRouters implements TestClusterBuilder.RouterFactory {
     }
 
     @Override
-    public Router router(String prefix, ControlledIdentifierMember member) {
+    public Router router(String prefix, ControlledIdentifierMember member, ServerInterceptor held) {
         var to = member.getId();
         var cache = ServerConnectionCache.newBuilder().setTarget(200);
         ServerInterceptor cut = new ServerInterceptor() {
@@ -65,7 +64,7 @@ final class PartitionableRouters implements TestClusterBuilder.RouterFactory {
                 return next.startCall(call, headers);
             }
         };
-        return new LocalServer(prefix, member).router(cache, RouterImpl::defaultServerLimit, null, List.of(cut), null,
+        return new LocalServer(prefix, member).router(cache, RouterImpl::defaultServerLimit, null, List.of(held, cut), null,
                                                       null);
     }
 }

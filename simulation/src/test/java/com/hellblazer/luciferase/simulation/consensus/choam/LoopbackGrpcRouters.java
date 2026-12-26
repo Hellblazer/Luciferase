@@ -14,7 +14,6 @@ import com.hellblazer.delos.archipelago.ServerConnectionCache;
 import com.hellblazer.delos.cryptography.Digest;
 import com.hellblazer.delos.membership.stereotomy.ControlledIdentifierMember;
 import com.hellblazer.delos.protocols.ClientIdentity;
-import com.hellblazer.luciferase.simulation.integration.TestClusterBuilder;
 import io.grpc.CallOptions;
 import io.grpc.Channel;
 import io.grpc.ClientCall;
@@ -50,7 +49,7 @@ import static com.hellblazer.delos.cryptography.QualifiedBase64.qb64;
  *
  * @author hal.hildebrand
  */
-final class LoopbackGrpcRouters implements TestClusterBuilder.RouterFactory {
+final class LoopbackGrpcRouters implements ClusterRouters {
 
     /** Keeps the server that {@link RouterImpl} builds, to learn the port it was given. */
     private static final class CapturingBuilder extends ForwardingServerBuilder<CapturingBuilder> {
@@ -88,11 +87,12 @@ final class LoopbackGrpcRouters implements TestClusterBuilder.RouterFactory {
     }
 
     @Override
-    public Router router(String prefix, ControlledIdentifierMember from) {
+    public Router router(String prefix, ControlledIdentifierMember from, ServerInterceptor held) {
         var name = prefix + qb64(from.getId());
         var server = new CapturingBuilder(NettyServerBuilder.forAddress(
         new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
                                                             .executor(Executors.newVirtualThreadPerTaskExecutor())
+                                                            .intercept(held)
                                                             .intercept(identify()), built -> servers.put(name, built));
         var cache = ServerConnectionCache.newBuilder().setTarget(200).setFactory(to -> {
             var peer = servers.get(prefix + qb64(to.getId()));

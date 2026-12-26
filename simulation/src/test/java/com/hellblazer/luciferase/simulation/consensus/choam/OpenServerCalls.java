@@ -4,11 +4,6 @@
  */
 package com.hellblazer.luciferase.simulation.consensus.choam;
 
-import com.hellblazer.delos.archipelago.LocalServer;
-import com.hellblazer.delos.archipelago.RouterImpl;
-import com.hellblazer.delos.archipelago.ServerConnectionCache;
-import com.hellblazer.delos.archipelago.MicrometerServerConnectionCacheMetrics;
-import com.hellblazer.luciferase.simulation.integration.TestClusterBuilder;
 import io.grpc.ForwardingServerCall.SimpleForwardingServerCall;
 import io.grpc.ForwardingServerCallListener.SimpleForwardingServerCallListener;
 import io.grpc.Metadata;
@@ -16,7 +11,8 @@ import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
 import io.grpc.ServerInterceptor;
 import io.grpc.Status;
-import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Set;
@@ -32,15 +28,9 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 final class OpenServerCalls implements ServerInterceptor {
 
-    private final Set<Held<?, ?>> open = ConcurrentHashMap.newKeySet();
+    private static final Logger log = LoggerFactory.getLogger(OpenServerCalls.class);
 
-    /** The in-process routers of {@link TestClusterBuilder#localRouters}, with their server calls held here. */
-    TestClusterBuilder.RouterFactory routers() {
-        var metrics = new MicrometerServerConnectionCacheMetrics(new SimpleMeterRegistry());
-        return (prefix, member) -> new LocalServer(prefix, member).router(
-        ServerConnectionCache.newBuilder().setTarget(200).setMetrics(metrics), RouterImpl::defaultServerLimit, null,
-        List.of(this));
-    }
+    private final Set<Held<?, ?>> open = ConcurrentHashMap.newKeySet();
 
     /**
      * End every call that is still open. The routers are closed first, so no new call arrives.
@@ -50,7 +40,12 @@ final class OpenServerCalls implements ServerInterceptor {
     List<String> end() {
         var ended = List.copyOf(open);
         ended.forEach(Held::end);
-        return ended.stream().map(call -> call.getMethodDescriptor().getFullMethodName()).toList();
+        var methods = ended.stream().map(call -> call.getMethodDescriptor().getFullMethodName()).toList();
+        if (!methods.isEmpty()) {
+            // also on a close that succeeds: which handlers were left open is otherwise never seen
+            log.warn("Ended {} server calls still open as the cluster closed: {}", methods.size(), methods);
+        }
+        return methods;
     }
 
     @Override

@@ -21,6 +21,8 @@ import com.hellblazer.delos.utils.Utils;
 import io.grpc.Status;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -97,6 +99,40 @@ class ChoamClusterTest {
         }
     }
 
+    /**
+     * Bias 2, the default of Delos's contexts and of {@code TestClusterBuilder}, gives four members a committee of three.
+     * A founding takes 3f + 1 or 3f + 2 founders, so the committee's three are refused. With all four named, the group
+     * is formed and decides under the founders, and the view after theirs is not assembled: assembly is tried and finds
+     * no majority. The clusters above, on bias 3, go from view to view.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void fourMembersOnBiasTwoNeedFourFoundersAndAssembleNoViewAfterTheirs(@WorkDirectory Path dir) throws Exception {
+        var refused = assertThrows(IllegalArgumentException.class,
+                                   () -> ChoamCluster.builder(dir.resolve("three")).bias(2).build());
+        assertTrue(refused.getMessage().contains("3f + 1"), refused.getMessage());
+
+        try (var assembly = new LogWatch("com.hellblazer.delos.choam.ViewAssembly");
+             var cluster = ChoamCluster.builder(dir.resolve("four"))
+                                       .bias(2)
+                                       .founders(4)
+                                       .settings(ChoamSettings.standard().withEpochs(15, 6))
+                                       .start()) {
+            var context = cluster.node(0).view().getContext();
+            assertEquals(3, context.bftSubset(context.getId()).size(), "the committee of a view");
+            var view = cluster.node(0).choam().getViewId();
+            assertTrue(cluster.submitUntilApplied(cluster.nodes(), cluster.nodes(), List.of(1L), WAIT),
+                       cluster.states());
+
+            assertTrue(Utils.waitForCondition(20_000, 100, () -> assembly.containing("No majority views").size() >= 10),
+                       "the next view was not tried: " + cluster.states());
+
+            assertTrue(cluster.submitUntilApplied(cluster.nodes(), cluster.nodes(), List.of(2L), WAIT),
+                       "the founders' view decides no longer: " + cluster.states());
+            assertEquals(view, cluster.node(0).choam().getViewId(), "a later view began: " + cluster.states());
+        }
+    }
+
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aMemberRebuiltFromItsFilesKeepsItsIdentity(@WorkDirectory Path dir) throws Exception {
@@ -167,14 +203,20 @@ class ChoamClusterTest {
         }
     }
 
+    /** The router factories a cluster is built with. */
+    enum Routers {
+        DEFAULT, PARTITIONABLE, LOOPBACK
+    }
+
     /**
      * A handler that throws {@code RejectedExecutionException} leaves its call open: Delos neither completes nor fails
      * it. The caller waits for the call's deadline, 10 s, which is as long as closing a cluster waits for its threads,
-     * so closing has to end the call.
+     * so closing has to end the call, whichever routers the cluster runs on.
      */
-    @Test
+    @ParameterizedTest
+    @EnumSource(Routers.class)
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
-    void closingAClusterEndsACallItsServerNeverAnswers(@WorkDirectory Path dir) throws Exception {
+    void closingAClusterEndsACallItsServerNeverAnswers(Routers kind, @WorkDirectory Path dir) throws Exception {
         var served = new CountDownLatch(1);
         var silent = new GossiperService() {
             @Override
@@ -189,7 +231,13 @@ class ChoamClusterTest {
         };
         var context = DigestAlgorithm.DEFAULT.digest("a call that is never answered");
         var answer = new CompletableFuture<Status.Code>();
-        try (var cluster = ChoamCluster.builder(dir).build()) {
+        var builder = ChoamCluster.builder(dir);
+        if (kind == Routers.PARTITIONABLE) {
+            builder.routers(new PartitionableRouters());
+        } else if (kind == Routers.LOOPBACK) {
+            builder.routers(new LoopbackGrpcRouters());
+        }
+        try (var cluster = builder.build()) {
             var links = new ArrayList<CommonCommunications<Gossiper, GossiperService>>();
             for (int i = 0; i < 2; i++) {
                 var router = cluster.communications(i);

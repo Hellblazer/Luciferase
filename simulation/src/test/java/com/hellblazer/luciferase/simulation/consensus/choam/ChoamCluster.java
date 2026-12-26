@@ -289,28 +289,29 @@ final class ChoamCluster implements AutoCloseable {
     private final List<Node>                     nodes = new ArrayList<>();
     private final String                         previousHome;
     private final Set<Long>                      threadsBefore;
-    /** The calls the default routers' servers have not closed; closing the cluster ends them. */
+    /** The calls the routers' servers have not closed; closing the cluster ends them. */
     private final OpenServerCalls                openCalls = new OpenServerCalls();
     private       int                            incarnation;
     private final AtomicLong                     probes = new AtomicLong(1L << 40);
     private final Map<Long, Integer>             submissions = new ConcurrentHashMap<>();
 
     private ChoamCluster(Path workDirectory, ChoamSettings settings, List<ControlledIdentifierMember> identities,
-                         KERL.AppendKERL kerl, TestClusterBuilder.RouterFactory routers, boolean feedViews, int bias,
-                         boolean blocksOnDisk, List<Digest> absent) {
+                         KERL.AppendKERL kerl, ClusterRouters routers, boolean feedViews, int bias,
+                         boolean blocksOnDisk, List<Digest> absent, Integer founderCount) {
         this.bias = bias;
         this.blocksOnDisk = blocksOnDisk;
         this.workDirectory = workDirectory;
         this.settings = settings;
         this.cardinality = identities.size();
-        this.founding = founding(identities, absent);
+        this.founding = founding(identities, absent, founderCount);
         this.feedViews = feedViews;
         // CHOAM's Session creates a directory in the user's home
         this.previousHome = System.setProperty("user.home", workDirectory.toString());
         try {
             this.threadsBefore = ClusterThreads.ids();
             var builder = new TestClusterBuilder().identities(identities, kerl).bias(bias).pByz(P_BYZ);
-            builder.routers(routers != null ? routers : openCalls.routers());
+            var made = routers != null ? routers : ClusterRouters.local();
+            builder.routers((prefix, member) -> made.router(prefix, member, openCalls));
             this.fireflies = builder.build();
         } catch (Throwable failure) {
             restoreHome();
@@ -330,7 +331,7 @@ final class ChoamCluster implements AutoCloseable {
      * As many founders as a committee has seats, one for each ring of a context. The absent ones, which are no member of
      * the cluster, take the places of the last of them.
      */
-    private Founding founding(List<ControlledIdentifierMember> identities, List<Digest> absent) {
+    private Founding founding(List<ControlledIdentifierMember> identities, List<Digest> absent, Integer founderCount) {
         var seats = DynamicContext.<Member>newBuilder()
                                   .setBias(bias)
                                   .setpByz(P_BYZ)
@@ -340,7 +341,7 @@ final class ChoamCluster implements AutoCloseable {
         var founders = new ArrayList<>(identities.stream()
                                                  .map(ControlledIdentifierMember::getId)
                                                  .sorted()
-                                                 .limit(seats - absent.size())
+                                                 .limit((founderCount == null ? seats : founderCount) - absent.size())
                                                  .toList());
         founders.addAll(absent);
         var genesisData = Founding.settings(DigestAlgorithm.DEFAULT, settings.checkpointDelta(), List.of());
@@ -383,11 +384,12 @@ final class ChoamCluster implements AutoCloseable {
         private       int                              members   = 4;
         private       ChoamSettings                    settings  = ChoamSettings.standard();
         private final List<DiskIdentity>               disks     = new ArrayList<>();
-        private       TestClusterBuilder.RouterFactory routers;
+        private       ClusterRouters                   routers;
         private       boolean                          feedViews = true;
         private       int                              bias      = BIAS;
         private       boolean                          blocksOnDisk = true;
         private       boolean                          absentFounder;
+        private       Integer                          founderCount;
         private       Duration                         firstStart = FIRST_START;
         private       Duration                         viewGossip = DEFAULT_VIEWS;
 
@@ -411,7 +413,7 @@ final class ChoamCluster implements AutoCloseable {
             return this;
         }
 
-        Builder routers(TestClusterBuilder.RouterFactory routers) {
+        Builder routers(ClusterRouters routers) {
             this.routers = routers;
             return this;
         }
@@ -419,6 +421,12 @@ final class ChoamCluster implements AutoCloseable {
         /** The bias of the views' contexts and of CHOAM's. */
         Builder bias(int bias) {
             this.bias = bias;
+            return this;
+        }
+
+        /** Name this many of the members as founders, in place of as many as a committee has seats. */
+        Builder founders(int founderCount) {
+            this.founderCount = founderCount;
             return this;
         }
 
@@ -473,7 +481,7 @@ final class ChoamCluster implements AutoCloseable {
             var absent = absentFounder ? List.of(new ControlledIdentifierMember(stereotomy.newIdentifier()).getId())
                                        : List.<Digest>of();
             var cluster = new ChoamCluster(workDirectory, settings, identities, kerl, routers, feedViews, bias,
-                                           blocksOnDisk, absent);
+                                           blocksOnDisk, absent, founderCount);
             cluster.spares = stereotomy;
             cluster.viewGossip = viewGossip;
             return cluster;
